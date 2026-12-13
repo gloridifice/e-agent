@@ -251,6 +251,11 @@ impl Desktop {
                 grouped.entry(&chat.info.cwd).or_default().push(key);
             }
         }
+        let follow = w.with_global_id("active-session".into(), |id, w| {
+            w.with_element_state(id, |previous: Option<Key>, _| {
+                (previous != Some(self.current), self.current)
+            })
+        });
         let mut found = false;
         for (i, path) in self.projects.iter().enumerate() {
             let keys = grouped.remove(path).unwrap_or_default();
@@ -382,6 +387,27 @@ impl Desktop {
                             .cursor_pointer()
                             .text_color(mix(ink, INK, a))
                             .bg(bg)
+                            .when(follow && self.current == key, |row| {
+                                let scroll = self.project_scroll.clone();
+                                row.relative().child(
+                                    canvas(
+                                        move |bounds, w, _| {
+                                            let viewport = scroll.bounds();
+                                            let delta = (viewport.top() - bounds.top()).max(px(0.))
+                                                + (viewport.bottom() - bounds.bottom()).min(px(0.));
+                                            if delta != px(0.) && viewport.size.height > px(0.) {
+                                                scroll.set_offset(
+                                                    scroll.offset() + point(px(0.), delta),
+                                                );
+                                                w.request_animation_frame();
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                            })
                             .child(status(("tree-status", key), c.status, angle, w, cx))
                             .child(div().flex_1().min_w_0().truncate().child(self.title(key)))
                             .child(action)
@@ -628,7 +654,7 @@ impl Render for Desktop {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release));
         let geo = self.layout.geometry(area);
         for (&key, chat) in &mut self.chats {
-            if chat.flight.is_some()
+            if (chat.width.is_some() || chat.flight.is_some())
                 && !geo.docks.iter().any(|(id, _)| {
                     self.layout
                         .dock(*id)
@@ -636,6 +662,7 @@ impl Render for Desktop {
                 })
             {
                 chat.flight = None;
+                chat.width = None;
             }
         }
         self.tab_scroll
@@ -707,6 +734,6 @@ impl Render for Desktop {
         if let Some((menu, point)) = self.menu {
             root = root.child(self.overlay(menu, point, w, cx));
         }
-        root
+        root.child(crate::content::links::overlay(w, cx))
     }
 }

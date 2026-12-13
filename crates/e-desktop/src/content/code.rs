@@ -12,12 +12,12 @@ use yummy_gpui::kit::{
 
 use super::{MONO, MUTED, tool_group};
 
-const MAX_BYTES: usize = 64 * 1024;
+pub(super) const MAX_BYTES: usize = 64 * 1024;
 const MAX_ROWS: usize = 512;
 const ADDED: u32 = 0xaed2a2;
 const REMOVED: u32 = 0xef949b;
 
-type Spans = Vec<(Range<usize>, HighlightStyle)>;
+pub(super) type Spans = Vec<(Range<usize>, HighlightStyle)>;
 type Highlighter = Arc<dyn Fn(&CodeBlock) -> Spans + Send + Sync>;
 
 pub(super) fn fences() -> Highlighter {
@@ -36,7 +36,7 @@ pub(super) fn fences() -> Highlighter {
     HIGHLIGHT.clone()
 }
 
-fn highlight(code: &str) -> Spans {
+pub(super) fn highlight(code: &str) -> Spans {
     let mut spans = Vec::new();
     let mut chars = code.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {

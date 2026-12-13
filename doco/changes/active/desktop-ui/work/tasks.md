@@ -45,6 +45,13 @@
 - [x] 4.11 Align the icon-only Settings button with the left dock edge.
   - Acceptance: Keep Settings accessible by gear and shortcut, with the other title-bar menus intact.
 
+- [x] 4.12 Follow live output and ease the working indicator. Anchor composer menus above their controls.
+  - Acceptance: Scrolling away suspends following. Model and effort menus align left and adjust only for limited space.
+- [x] 4.13 Initialize Preview without sliding and select new live content.
+  - Acceptance: Show the selected tool with a subtle rounded fill, keep explicit collapse, and do not replay history as new output. Assistant answers must never enter Preview through clicks, restored selections or live updates.
+- [x] 4.14 Render richer Markdown in replies and thinking Preview.
+  - Acceptance: Borderless blocks show a language and code-only copy action, syntax colors, native formulas and fading full link destinations. Keep original message copy intact.
+
 ## Verification
 Verification: On Windows, `cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop` produced sibling executables with `CARGO_PROFILE_DEV_DEBUG=0`. Locked metadata retained `e-agent` as the sole default member. `git submodule status` reported yummy-gpui at f9264763.
 
@@ -63,4 +70,5 @@ Verification: On Windows, `cargo build --locked -p e-agent -p e-desktop --bin e-
 - 4.9: Timed Windows fixture captures of first and subsequent sends showed the bubble rising and fading in with fixed horizontal bounds. The 216 ms and 280 ms samples matched at rest. Desktop formatting, all-target Clippy and ten tests passed.
 - 4.10: Reproduced a rightward drag over the occluding Preview being treated as a click. Windows captures verified reversal, a second rightward drag, release without an intervening move, folding across the 160 px threshold, restoration, Escape and click toggling. Timed Pi loopback captures showed appended reasoning, tool labels and Markdown fading while earlier text stayed steady. Checked reduced motion in the fixture. The build, formatting, scoped all-target Clippy and ten desktop tests passed, including history versus live transcript delivery.
 - 4.11: Clicked the leading gear in the Windows mock window and inspected the open Settings menu, left inset and remaining menu labels. The Ctrl+, binding is unchanged. All 27 scoped tests, workspace formatting and Clippy passed with existing warnings.
+- 4.12–4.14: Windows captures of a 50-paragraph Pi loopback response showed the working row following output, a stable reading position after scrolling up and resumed following at the bottom. Preview advanced from thinking to a file read and retained it through answer completion. Restoring a saved answer selection fell back to the last tool; clicking answer text and whitespace left Preview unchanged. Checked both picker anchors, rounded tool selection, syntax colors, block copy feedback, the link destination and inline and display math. Eleven desktop and twelve architecture tests passed, along with formatting and Clippy (existing warnings outside the desktop).
 - Not exercised: paid inference, end-to-end sessions with the other native agents, non-Windows desktop builds or hosted CI. Non-binary decisions still require terminal takeover.

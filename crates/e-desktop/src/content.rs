@@ -1,6 +1,10 @@
 mod code;
 mod controls;
+mod fence;
+pub(crate) mod links;
+mod math;
 mod reveal;
+mod rich;
 mod send;
 pub(crate) use reveal::Reveal;
 use send::BubbleFrame;
@@ -23,6 +27,18 @@ const TEXT: u32 = 0xdedade;
 const MUTED: u32 = 0xa09aa5;
 const ACCENT: u32 = 0xffbc96;
 const BARK: u32 = 0x6f5d63;
+
+pub fn auto_preview(item: &Item) -> bool {
+    match item {
+        Item::Tool { .. } => true,
+        Item::Thinking(body) => !body.trim().is_empty(),
+        _ => false,
+    }
+}
+
+pub fn previewable(item: &Item) -> bool {
+    matches!(item, Item::User(_)) || auto_preview(item)
+}
 
 pub fn title(item: &Item) -> String {
     match item {
@@ -76,6 +92,8 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
                 .rounded(px(4.)),
         );
     view.style(style)
+        .markdown_extensions(rich::extensions())
+        .link_tooltip(links::tooltip)
         .shared_code_block_highlighter(code::fences())
         .scrollable(false)
         .selectable(true)
@@ -159,7 +177,15 @@ fn tools(
                     .max_w_full()
                     .h(px(25.))
                     .gap(px(5.))
-                    .rounded(px(4.))
+                    .rounded(px(6.))
+                    .pr(px(6.))
+                    .child(controls::selection(
+                        reveal.key,
+                        index,
+                        selected == Some(index),
+                        window,
+                        cx,
+                    ))
                     .text_color(rgb(if selected == Some(index) {
                         0xd1d1e0
                     } else {
@@ -191,14 +217,7 @@ fn tools(
                         this.child(div().min_w_0().truncate().font_family(MONO).child(
                             reveal.label(("operand", index), operand.to_owned(), true, window, cx),
                         ))
-                    })
-                    .child(controls::underline(
-                        reveal.key,
-                        index,
-                        selected == Some(index),
-                        window,
-                        cx,
-                    )),
+                    }),
             );
     }
     row
@@ -281,13 +300,9 @@ pub fn transcript(
             }
             Item::Answer(answer) => {
                 let body = shared_body(format!("reply:{key}:{i}"), answer, window, cx);
-                let reply = reveal.reply(i, body.clone(), window, cx);
-                stack = stack.child(
-                    target(i, &preview)
-                        .w_full()
-                        .min_w_0()
-                        .child(markdown(reply, cx)),
-                );
+                let prose = rich::prose(body.clone(), format!("tex:{key}:{i}"), window, cx);
+                let reply = reveal.reply(i, prose, window, cx);
+                stack = stack.child(div().w_full().min_w_0().child(markdown(reply, cx)));
                 if matches!(
                     items.get(i + 1),
                     None | Some(Item::User(_) | Item::Notice(_))
@@ -354,9 +369,10 @@ pub fn detail(
             .text_size(px(13.))
             .line_height(px(24.))
             .child(body)
-    } else if matches!(item, Item::Answer(_) | Item::Thinking(_)) {
+    } else if matches!(item, Item::Thinking(_)) {
+        let prose = rich::prose(body, ("preview-tex", key), window, cx);
         container.child(markdown(
-            base::TextView::markdown(("detail-markdown", key), body),
+            base::TextView::markdown(("detail-markdown", key), prose),
             cx,
         ))
     } else {

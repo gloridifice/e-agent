@@ -6,7 +6,7 @@ Use this guide when adding or reviewing a surface in `e-desktop`. The [workspace
 
 Give the strongest contrast to the conversation, the draft and anything that needs an answer before work can continue. A user who looks away and comes back should be able to find the active tab, selected session and current Preview without rereading the transcript. Tool activity and secondary actions should be easy to find when needed, but quiet between uses.
 
-For example, after a run of file edits, the answer should be easier to spot than the list of files. Group related operations compactly, keep each one selectable and show the selected operation in Preview. Avoid repeating the agent name and logo above every reply. A subdued copy action is enough below the answer.
+For example, after a run of file edits, the answer should be easier to spot than the list of files. Group related operations compactly, keep each one selectable and show the selected operation in Preview. Avoid repeating the agent name and logo above every reply. A subdued copy action is enough below the answer. Keep code blocks borderless. Align the language with the code on the left and the block’s copy action on the right.
 
 ## Ferra surfaces and color
 

@@ -1,0 +1,170 @@
+use super::*;
+use base::{MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin};
+use markdown::mdast::Node;
+use std::sync::LazyLock;
+
+pub(super) fn extensions() -> MarkdownExtensions {
+    static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+        MarkdownExtensions::default()
+            .plugin(Block)
+            .plugin(InlineMath)
+    });
+    EXTENSIONS.clone()
+}
+
+// Translate paired TeX escapes only in prose. Fences, code spans, link
+// destinations and the original source used by Copy stay untouched.
+pub(super) fn prose(
+    body: SharedString,
+    id: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> SharedString {
+    if !(body.contains(r"\(") || body.contains(r"\[")) {
+        return body;
+    }
+    let cached = window.use_keyed_state(id, cx, |_, _| {
+        (SharedString::default(), SharedString::default())
+    });
+    if cached.read(cx).0 != body {
+        let display = delimiters(&body);
+        cached.update(cx, |entry, _| *entry = (body, display.into()));
+    }
+    cached.read(cx).1.clone()
+}
+
+fn delimiters(body: &str) -> String {
+    let mut result = String::new();
+    let mut start = 0;
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_flow = true;
+    options.constructs.math_text = true;
+    if let Ok(doc) = markdown::to_mdast(body, &options) {
+        let mut pending = vec![&doc];
+        while let Some(node) = pending.pop() {
+            if let Some(children) = node.children() {
+                pending.extend(children.iter().rev());
+            }
+            let Node::Text(text) = node else { continue };
+            let Some(pos) = &text.position else { continue };
+            // mdast excludes the escape byte from a leading escaped character.
+            let mut offset = pos.start.offset;
+            if offset > start && body[..offset].ends_with('\\') {
+                offset -= 1;
+            }
+            let mut rest = &body[offset..pos.end.offset];
+            while let Some((_, tail)) = rest.split_once('\\') {
+                rest = tail;
+                let (end, mark) = match tail.as_bytes().first() {
+                    Some(b'(') => (r"\)", "$"),
+                    Some(b'[') => (r"\]", "$$"),
+                    Some(b'\\') => {
+                        rest = &tail[1..];
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let Some((tex, after)) = tail[1..].split_once(end) else {
+                    break;
+                };
+                let begin = pos.end.offset - tail.len() - 1;
+                result.push_str(&body[start..begin]);
+                result.push_str(mark);
+                result.push_str(tex);
+                result.push_str(mark);
+                rest = after;
+                start = pos.end.offset - rest.len();
+            }
+        }
+    }
+    result.push_str(&body[start..]);
+    result
+}
+
+struct Block;
+impl MarkdownPlugin for Block {
+    fn name(&self) -> &str {
+        "desktop-block"
+    }
+    fn is_block(&self) -> bool {
+        true
+    }
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        if let Node::Paragraph(p) = node
+            && let [Node::InlineMath(math)] = p.children.as_slice()
+            && let Some(raw) = cx.node_source(node)
+            && raw.starts_with("$$")
+        {
+            return Some(
+                MarkdownNode::new(self.name(), None::<String>)
+                    .text(math.value.clone())
+                    .markdown(raw.to_owned()),
+            );
+        }
+        let (lang, body) = match node {
+            Node::Code(code) => (Some(code.lang.clone().unwrap_or_default()), &code.value),
+            Node::Math(math) => (None, &math.value),
+            _ => return None,
+        };
+        Some(
+            MarkdownNode::new(self.name(), lang)
+                .text(body.clone())
+                .markdown(cx.node_source(node)?.to_owned()),
+        )
+    }
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(Some(language)) = node.data::<Option<String>>() {
+            let id = ("fence", node.source_range().map_or(0, |range| range.start));
+            fence::fence(id.into(), language, node.as_text(), window, cx).into_any_element()
+        } else {
+            math::render(node.as_text(), true)
+        }
+    }
+}
+
+struct InlineMath;
+impl MarkdownPlugin for InlineMath {
+    fn name(&self) -> &str {
+        "desktop-math"
+    }
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::InlineMath(math) = node else {
+            return None;
+        };
+        let raw = cx.node_source(node)?;
+        Some(
+            MarkdownNode::new(self.name(), raw.starts_with("$$"))
+                .text(math.value.clone())
+                .markdown(raw.to_owned()),
+        )
+    }
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        math::render(node.as_text(), node.data::<bool>() == Some(&true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::delimiters;
+
+    #[test]
+    fn tex_escapes_in_prose_do_not_rewrite_code_or_links() {
+        let input = r"\[\sum_{k=1}^n k\]
+
+中文 \(x^2\) `\(raw\)` [example](https://e.test/\(x\))
+
+```text
+\[raw\]
+```";
+        assert_eq!(
+            delimiters(input),
+            r"$$\sum_{k=1}^n k$$
+
+中文 $x^2$ `\(raw\)` [example](https://e.test/\(x\))
+
+```text
+\[raw\]
+```"
+        );
+    }
+}

@@ -30,26 +30,26 @@ impl Desktop {
         } else {
             (rect.w * c.prefs.fraction).clamp(PREVIEW_MIN, rect.w - CHAT_MIN)
         };
+        let animate_width = !c.history_pending && self.drag.is_none() && !cx.reduce_motion();
         let width = c
             .width
             .get_or_insert_with(|| Transition::new(target))
-            .sample(target, 190., self.drag.is_none() && !cx.reduce_motion(), w)
+            .sample(target, 190., animate_width, w)
             .min(rect.w);
         if full || cx.reduce_motion() || self.drag.is_some() {
             c.flight = None;
         }
         let mut body = div().flex().flex_1().min_h_0().relative().overflow_hidden();
         if rect.w - width > 1. {
-            if c.last_chat_size != (rect.w - width, rect.h) {
-                if c.at_end() {
-                    c.scroll.scroll_to_bottom();
+            // GPUI consumes this request once, against the new layout's scroll range.
+            if c.at_end() {
+                c.scroll.scroll_to_bottom();
+                if c.status == Status::Unread && w.is_window_active() {
+                    c.status = Status::Idle;
+                    w.request_animation_frame();
                 }
-                c.last_chat_size = (rect.w - width, rect.h);
             }
-            if c.status == Status::Unread && c.at_end() && w.is_window_active() {
-                c.status = Status::Idle;
-                w.request_animation_frame();
-            }
+            c.manual_scroll |= self.drag.is_some();
             body = body.child(chat(k, c, rect.w - width, angle, w, cx));
         }
         if width > 1. {
@@ -96,6 +96,8 @@ fn chat(
     w: &mut Window,
     cx: &mut Cx,
 ) -> impl IntoElement {
+    let animate =
+        !std::mem::take(&mut c.manual_scroll) && !c.history_pending && !cx.reduce_motion();
     let reveal = content::Reveal::new(k, std::mem::take(&mut c.history_pending), w, cx);
     let flight = content::SendFlight::frame(&mut c.flight, &c.items, c.pending.is_some(), w);
     let inset = (width * 0.05).clamp(14., 42.);
@@ -175,21 +177,45 @@ fn chat(
         stack = stack.child(column().flex_shrink_0().child(transcript));
     }
     if matches!(c.status, Status::Working | Status::Blocked) {
-        stack = stack.child(
-            row()
-                .gap(px(8.))
-                .text_color(rgb(if c.status == Status::Working {
-                    GOLD
-                } else {
-                    RED
-                }))
-                .child(status(("chat-status", k), c.status, angle, w, cx))
-                .child(if c.status == Status::Working {
-                    "工作中"
-                } else {
-                    "需要处理"
-                }),
-        );
+        let working = c.status == Status::Working;
+        let indicator = row()
+            .gap(px(8.))
+            .text_color(rgb(if working { GOLD } else { RED }))
+            .child(status(("chat-status", k), c.status, angle, w, cx))
+            .child(if working { "工作中" } else { "需要处理" });
+        if working {
+            let scroll = c.scroll.clone();
+            let mut indicator = indicator.into_any_element();
+            stack = stack.child(
+                canvas(
+                    move |bounds, w, cx| {
+                        // Ease only the visible displacement after automatic scrolling.
+                        let top = scroll.bounds().top();
+                        let target = f32::from(bounds.top() - top);
+                        let y = w.with_global_id(("working-y", k).into(), |id, w| {
+                            w.with_element_state(id, |state, w| {
+                                let mut y = state.unwrap_or_else(|| Transition::new(target));
+                                (y.sample(target, 160., animate, w), y)
+                            })
+                        });
+                        let origin =
+                            point(bounds.left(), top + px(y.clamp(target - 14., target + 14.)));
+                        indicator.prepaint_as_root(
+                            origin,
+                            bounds.size.map(AvailableSpace::Definite),
+                            w,
+                            cx,
+                        );
+                        indicator
+                    },
+                    |_, mut indicator, w, cx| indicator.paint(w, cx),
+                )
+                .h(w.line_height())
+                .flex_shrink_0(),
+            );
+        } else {
+            stack = stack.child(indicator);
+        }
     }
     if !c.items.is_empty() {
         stack = stack.child(div().flex_1());
@@ -249,7 +275,9 @@ fn chat(
         .track_scroll(&c.scroll)
         .child(stack)
         .on_scroll(cx.listener(move |s, _, _, cx| {
-            s.chats.get_mut(&k).unwrap().flight = None;
+            let c = s.chats.get_mut(&k).unwrap();
+            c.manual_scroll = true;
+            c.flight = None;
             cx.notify();
         }))
 }
@@ -271,26 +299,24 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
         )
         .child(div().w(px(1.)).h(px(13.)).mx(px(5.)).bg(rgb(0x4b474c)))
         .child(
-            button(w, cx, ("model", k))
+            menus::picker_button(w, cx, ("model", k), Menu::Models(k))
                 .max_w(px((width * 0.46).clamp(78., 220.)))
                 .child(glyph(Glyph::Cpu, 14.))
                 .child(div().truncate().child(model))
-                .child(glyph(Glyph::ChevronDown, 11.))
-                .on_click(click(cx, move |s, w, cx| s.popup(Menu::Models(k), w, cx))),
+                .child(glyph(Glyph::ChevronDown, 11.)),
         );
     if let Some(model) = &route.model
         && width > 320.
     {
         tools = tools.child(
-            button(w, cx, ("effort", k))
+            menus::picker_button(w, cx, ("effort", k), Menu::Effort(k))
                 .child(
                     model
                         .reasoning_effort
                         .clone()
                         .unwrap_or_else(|| "默认".into()),
                 )
-                .child(glyph(Glyph::ChevronDown, 11.))
-                .on_click(click(cx, move |s, w, cx| s.popup(Menu::Effort(k), w, cx))),
+                .child(glyph(Glyph::ChevronDown, 11.)),
         );
     }
     let (send, over) = interactive(("send", k), w, cx);
@@ -426,6 +452,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         let mut layers = div().relative().flex_1().min_h_0().overflow_hidden();
         if t < 1.
             && let Some(previous) = prev.and_then(|idx| c.items.get(idx))
+            && content::previewable(previous)
         {
             let old = w.with_element_namespace("outgoing-preview", |w| {
                 content::detail(k, previous, source, w, cx)

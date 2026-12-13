@@ -1,5 +1,7 @@
 use super::*;
 use e_runtime::{BackendId, shared_session::Route};
+use std::{cell::Cell, rc::Rc};
+use yummy_gpui::kit::base::ElementExt;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
@@ -56,6 +58,38 @@ fn menu_label(text: String, shortcut: Option<&'static str>) -> Div {
         .children(shortcut.map(|keys| div().flex_shrink_0().font_family(MONO).child(keys)))
 }
 
+const PICKER_HEIGHT: f32 = 28.;
+const OPTION_HEIGHT: f32 = 32.;
+const MENU_PADDING: f32 = 7.;
+
+pub(super) fn picker_button(
+    w: &mut Window,
+    cx: &Cx,
+    id: impl Into<ElementId>,
+    menu: Menu,
+) -> Stateful<Div> {
+    let anchor = Rc::new(Cell::new(Point::default()));
+    let measured = anchor.clone();
+    let follow = cx.listener(move |s, origin: &Point<Pixels>, _, cx| {
+        if let Some((active, point)) = &mut s.menu
+            && *active == menu
+            && *point != *origin
+        {
+            *point = *origin;
+            cx.notify();
+        }
+    });
+    button(w, cx, id)
+        .h(px(PICKER_HEIGHT))
+        .on_prepaint(move |bounds, w, cx| {
+            measured.set(bounds.origin);
+            follow(&bounds.origin, w, cx);
+        })
+        .on_click(click(cx, move |s, w, cx| {
+            s.popup_at(menu, anchor.get(), w, cx);
+        }))
+}
+
 impl Desktop {
     pub(super) fn choose(&mut self, attachment: Option<Key>, w: &mut Window, cx: &mut Cx) {
         let files = attachment.is_some();
@@ -105,7 +139,10 @@ impl Desktop {
         .detach();
     }
     pub(super) fn popup(&mut self, m: Menu, w: &mut Window, cx: &mut Cx) {
-        self.menu = Some((m, w.mouse_position()));
+        self.popup_at(m, w.mouse_position(), w, cx);
+    }
+    fn popup_at(&mut self, m: Menu, anchor: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
+        self.menu = Some((m, anchor));
         self.opened_menu = Instant::now();
         if let Menu::Rename(key) = m {
             let title = self.title(key);
@@ -416,20 +453,12 @@ impl Desktop {
         cx: &Cx,
     ) -> impl IntoElement {
         let options = self.options(m);
-        let width = if matches!(m, Menu::Help | Menu::Models(_)) {
+        let width: f32 = if matches!(m, Menu::Help | Menu::Models(_)) {
             380.
         } else {
             238.
         };
-        let max_h = (self.viewport.h - 28.).clamp(120., 430.);
-        let h = (options.len() as f32 * 32.
-            + match m {
-                Menu::Help => 310.,
-                Menu::Settings => 96.,
-                Menu::Rename(_) => 65.,
-                _ => 16.,
-            })
-        .min(max_h);
+        let rows_height = options.len() as f32 * OPTION_HEIGHT;
         let t = if cx.reduce_motion() {
             1.
         } else {
@@ -438,20 +467,45 @@ impl Desktop {
         if t < 1. {
             w.request_animation_frame();
         }
+        let area = self.viewport;
+        let y = f32::from(p.y);
+        let (width, top, max_h) = if matches!(m, Menu::Models(_) | Menu::Effort(_)) {
+            let gap = 6.;
+            let above = (y - gap - area.y).max(0.);
+            let below_top = y + PICKER_HEIGHT + gap;
+            let below = (area.y + area.h - below_top).max(0.);
+            let height = (rows_height + 2. * MENU_PADDING).min(430.);
+            let width = width.min(area.w);
+            if height <= above || above >= below {
+                let height = height.min(above);
+                (width, y - gap - height, height)
+            } else {
+                (width, below_top, height.min(below))
+            }
+        } else {
+            let max_h = (area.h - 28.).clamp(120., 430.);
+            let extra = match m {
+                Menu::Help => 310.,
+                Menu::Settings => 96.,
+                Menu::Rename(_) => 65.,
+                _ => 16.,
+            };
+            let h = (rows_height + extra).min(max_h);
+            let top = (y + 8.).clamp(36., (area.h + 30. - h).max(36.)) - 4. * (1. - t);
+            (width, top, max_h)
+        };
         let mut list = column()
             .absolute()
             .left(px(
-                f32::from(p.x).clamp(8., (self.viewport.w - width + 8.).max(8.))
+                f32::from(p.x).clamp(area.x, area.x + (area.w - width).max(0.))
             ))
-            .top(px((f32::from(p.y) + 8.)
-                .clamp(36., (self.viewport.h + 30. - h).max(36.))
-                - 4. * (1. - t)))
+            .top(px(top))
             .opacity(0.5 + 0.5 * t)
             .bg(rgb(RAISED))
             .shadow_lg()
             .w(px(width))
             .rounded(px(11.))
-            .p(px(7.))
+            .p(px(MENU_PADDING))
             .id("options")
             .max_h(px(max_h))
             .overflow_y_scroll()
@@ -483,7 +537,7 @@ impl Desktop {
             list = list.child(
                 button(w, cx, ("option", i))
                     .w_full()
-                    .h(px(32.))
+                    .h(px(OPTION_HEIGHT))
                     .child(menu_label(text, op.shortcut()))
                     .on_click(click(cx, move |s, w, cx| s.execute(op.clone(), w, cx))),
             );

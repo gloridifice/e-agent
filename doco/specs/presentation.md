@@ -6,6 +6,12 @@ The GPUI workspace has one project tab and at most one open tab per conversation
 
 Each conversation owns its draft, scroll and Preview. The composer follows the transcript in the same scroll region. Preview is a second scroll region within that tab, never an independent dock. It adapts to the width of its own dock. Space-related collapse can reverse automatically; an explicit collapse persists until the user reopens Preview. A single tool click selects content, a double click can reveal it. Dock corners, splitters, folded docks and Preview use a shared handle interaction. Hover highlights the handle without resizing it. Holding it down adds thickness until release or cancellation, even when the pointer leaves the target. Short bars retain the full splitter hit area. Dragging tracks the pointer directly. Reduced motion skips interpolated transitions.
 
+A conversation opens at its settled Preview width. New thinking and tool rows update Preview without overriding a manual collapse. Selecting an older row keeps it visible until another previewable row arrives. An assistant answer is already displayed in full: neither clicking it, restoring a tab nor following output can select it for Preview. The selected tool uses a muted rounded fill.
+
+The transcript follows new output at the bottom and pauses while the reader scrolls back. The working indicator eases between positions during live updates. Model and effort menus open above the left edge of their controls unless the window lacks space.
+
+Markdown supports inline and display formulas, full link destinations on hover and syntax-colored code blocks. The block action copies code without its fence or language label; the reply action still copies the original Markdown.
+
 Preview resizing follows the pointer across either pane, including a change of direction. While dragging, only a width below the Preview minimum folds it. Releasing a drag is not a click.
 
 New reply, thinking and tool text fades in by batch. Previously displayed text stays at full opacity. The fade does not pace incoming content or replay on history loads, tab switches or Preview updates.

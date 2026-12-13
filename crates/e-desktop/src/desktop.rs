@@ -25,7 +25,7 @@ pub struct Chat {
     pub selection: Option<Route>,
     pub pending: Option<String>,
     pub flight: Option<crate::content::SendFlight>,
-    pub last_chat_size: (f32, f32),
+    pub manual_scroll: bool,
     pub show_empty: bool,
     pub editor: Option<Entity<TextareaState>>,
     pub connected: bool,
@@ -55,7 +55,7 @@ impl Chat {
             selection: None,
             pending: None,
             flight: None,
-            last_chat_size: (0., 0.),
+            manual_scroll: false,
             show_empty: false,
             editor: None,
             connected: false,
@@ -97,7 +97,7 @@ impl Chat {
         self.selection.as_ref().unwrap_or(&self.info.route)
     }
     pub fn at_end(&self) -> bool {
-        self.scroll.max_offset().y + self.scroll.offset().y <= px(6.)
+        self.scroll.max_offset().y + self.scroll.offset().y.min(px(0.)) <= px(6.)
     }
     pub fn select(&mut self, idx: usize, force: bool) {
         if self.prefs.selected != Some(idx) {
@@ -121,7 +121,7 @@ impl Chat {
             || (!self.show_empty && self.prefs.selected.is_none()));
         self.show_empty = true;
         if self.prefs.selected.is_none() {
-            self.prefs.selected = self.items.len().checked_sub(1);
+            self.prefs.selected = self.items.iter().rposition(crate::content::auto_preview);
         }
         self.auto_hidden = false;
     }
@@ -527,13 +527,7 @@ impl Desktop {
         cx.subscribe_in(&edit, w, move |this, _, event, w, cx| {
             match event {
                 InputEvent::PressEnter { shift: false, .. } => this.send(key, w, cx),
-                InputEvent::Change => {
-                    if let Some(c) = this.chats.get(&key)
-                        && c.at_end()
-                    {
-                        c.scroll.scroll_to_bottom();
-                    }
-                }
+                InputEvent::Change => {}
                 _ => return,
             }
             cx.notify();
@@ -729,7 +723,6 @@ impl Desktop {
             c.flight = (!cx.reduce_motion() && c.at_end())
                 .then(|| crate::content::SendFlight::new(&text, &c.items));
             c.pending = Some(text);
-            c.scroll.scroll_to_bottom();
         }
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
@@ -772,9 +765,6 @@ impl Desktop {
                 let Some(c) = self.chats.get_mut(&k) else {
                     return;
                 };
-                if c.at_end() && !matches!(other, Transcript(..)) {
-                    c.scroll.scroll_to_bottom();
-                }
                 let watching = c.settled == Some(Settlement::Watching);
                 let blocked = matches!(
                     other,
@@ -798,9 +788,6 @@ impl Desktop {
                         });
                     }
                     Transcript(_, items, older, origin) => {
-                        if c.items.is_empty() || c.at_end() {
-                            c.scroll.scroll_to_bottom();
-                        }
                         // A single UI update can drain both a snapshot and live changes.
                         c.history_pending |= origin == TranscriptOrigin::History;
                         if (c.info.title.is_empty()
@@ -817,7 +804,15 @@ impl Desktop {
                                 .take(48)
                                 .collect();
                         }
-                        if !c.items.is_empty()
+                        let latest = items.iter().rposition(crate::content::auto_preview);
+                        if origin == TranscriptOrigin::Live {
+                            // Do not steal a manual selection on every streamed token.
+                            if let Some(index) = latest
+                                && !c.items.get(index).is_some_and(crate::content::auto_preview)
+                            {
+                                c.select(index, false);
+                            }
+                        } else if !c.items.is_empty()
                             && c.older
                             && let Some(index) = c.prefs.selected
                             && let Some(old) = c.items.get(index)
@@ -831,13 +826,14 @@ impl Desktop {
                                 c.prefs.selected = Some(index + delta);
                             }
                         }
-                        if c.prefs.selected.is_none_or(|idx| idx >= items.len()) {
-                            let diff = items.iter().rposition(|i| {
-                                matches!(i, Item::Tool { detail, .. } if detail.starts_with("diff ") || detail.starts_with("--- "))
-                            });
-                            c.prefs.selected = diff.or_else(|| {
-                                items.iter().rposition(|i| matches!(i, Item::Tool { .. }))
-                            });
+                        if !c
+                            .prefs
+                            .selected
+                            .and_then(|idx| items.get(idx))
+                            .is_some_and(crate::content::previewable)
+                        {
+                            c.prefs.selected = latest;
+                            c.prefs.source = false;
                         }
                         c.items = items;
                         c.older = older;

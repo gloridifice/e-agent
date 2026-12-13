@@ -107,19 +107,19 @@ impl Render for CopyReply {
     }
 }
 
-struct Underline {
+struct SelectionFill {
     selected: bool,
     progress: Transition<f32>,
 }
 
-pub(super) fn underline(
+pub(super) fn selection(
     key: u64,
     index: usize,
     selected: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let view = local_view(key, index, window, cx, || Underline {
+    let view = local_view(key, index, window, cx, || SelectionFill {
         selected,
         progress: Transition::new(if selected { 1. } else { 0. }),
     });
@@ -129,7 +129,7 @@ pub(super) fn underline(
     view
 }
 
-impl Render for Underline {
+impl Render for SelectionFill {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.progress.sample(
             if self.selected { 1. } else { 0. },
@@ -139,12 +139,10 @@ impl Render for Underline {
         );
         div()
             .absolute()
-            .bottom_0()
-            .left_0()
-            .w(relative(t))
-            .h(px(1.))
+            .inset_0()
+            .rounded(px(6.))
             .opacity(t)
-            .bg(rgb(ACCENT))
+            .bg(rgba(0xffbc9618))
     }
 }
 
