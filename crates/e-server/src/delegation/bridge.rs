@@ -3,6 +3,8 @@ pub(crate) mod stdio;
 
 use std::{io, time::Duration};
 
+use super::Targets;
+
 use crate::{
     backends::pi::process::PiAppBridge,
     storage::{RunId, TaskId},
@@ -95,6 +97,7 @@ pub struct Bridge {
     server: JoinHandle<()>,
     requests: mpsc::Receiver<Request>,
     scope: Scope,
+    pub(crate) targets: Targets,
     task_epoch: u64,
 }
 
@@ -103,6 +106,12 @@ enum Scope {
     DefaultRunner,
     SharedMcp,
     SharedPi,
+}
+
+impl PiAppBridge {
+    pub fn new(url: String, token: String, ordinary_runs_only: bool) -> Self {
+        Self::with_targets(url, token, ordinary_runs_only, Targets::default().names())
+    }
 }
 
 impl Bridge {
@@ -130,13 +139,17 @@ impl Bridge {
             (u64::from_le_bytes(secret[..8].try_into().unwrap()) & ((1 << 62) - 1)) | (1 << 62);
         let (send, requests) = mpsc::channel(CONNECTIONS);
         let auth = format!("Bearer {token}");
+        let targets = match scope {
+            Scope::DefaultRunner => Targets::default(),
+            Scope::SharedPi | Scope::SharedMcp => Targets::shared(),
+        };
         let server = tokio::spawn(async move {
             let mut sockets = JoinSet::new();
             loop {
                 tokio::select! {
                     result = listener.accept(), if sockets.len() < CONNECTIONS => {
                         let Ok((socket, _)) = result else { break };
-                        sockets.spawn(serve(socket, send.clone(), auth.clone(), scope));
+                        sockets.spawn(serve(socket, send.clone(), auth.clone(), scope, targets));
                     }
                     _ = sockets.join_next(), if !sockets.is_empty() => {}
                 }
@@ -149,6 +162,7 @@ impl Bridge {
             server,
             requests,
             scope,
+            targets,
             task_epoch,
         })
     }
@@ -166,10 +180,11 @@ impl Bridge {
     }
 
     pub fn pi_launch(&self) -> PiAppBridge {
-        PiAppBridge::new(
+        PiAppBridge::with_targets(
             self.url.clone(),
             self.token.clone(),
             self.scope == Scope::SharedPi,
+            self.targets.names(),
         )
     }
 
@@ -207,7 +222,13 @@ impl Drop for Bridge {
     }
 }
 
-async fn serve(mut socket: TcpStream, send: mpsc::Sender<Request>, auth: String, scope: Scope) {
+async fn serve(
+    mut socket: TcpStream,
+    send: mpsc::Sender<Request>,
+    auth: String,
+    scope: Scope,
+    targets: Targets,
+) {
     let response = match timeout(IO_LIMIT, parse(&mut socket, &auth)).await {
         Ok(Ok((Route::Tasks, _))) if scope == Scope::SharedMcp => {
             Response::error(403, "The companion route is available only to Pi parents")
@@ -224,10 +245,12 @@ async fn serve(mut socket: TcpStream, send: mpsc::Sender<Request>, auth: String,
         Ok(Ok((Route::Mcp, _))) if scope == Scope::SharedPi => {
             Response::error(403, "MCP is not registered for shared Pi parents")
         }
-        Ok(Ok((Route::Mcp, body))) => match mcp::request(&mut socket, &send, &body).await {
-            Some(response) => response,
-            None => return,
-        },
+        Ok(Ok((Route::Mcp, body))) => {
+            match mcp::request(&mut socket, &send, &body, targets).await {
+                Some(response) => response,
+                None => return,
+            }
+        }
         Ok(Err(code)) => Response::error(
             code,
             match code {

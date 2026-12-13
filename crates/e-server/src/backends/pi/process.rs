@@ -32,6 +32,7 @@ pub enum ProjectTrust {
 const APP_BRIDGE_URL: &str = "EAGENT_APP_BRIDGE_URL";
 const APP_BRIDGE_TOKEN: &str = "EAGENT_APP_BRIDGE_TOKEN";
 const APP_BRIDGE_SCOPE: &str = "EAGENT_APP_BRIDGE_SCOPE";
+const APP_BRIDGE_TARGETS: &str = "EAGENT_APP_BRIDGE_TARGETS";
 const MODEL_ALIASES_FILE: &str = "EAGENT_MODEL_ALIASES_FILE";
 
 #[derive(Clone)]
@@ -39,14 +40,21 @@ pub struct PiAppBridge {
     url: String,
     token: String,
     ordinary_runs_only: bool,
+    targets: Vec<&'static str>,
 }
 
 impl PiAppBridge {
-    pub fn new(url: String, token: String, ordinary_runs_only: bool) -> Self {
+    pub(crate) fn with_targets(
+        url: String,
+        token: String,
+        ordinary_runs_only: bool,
+        targets: Vec<&'static str>,
+    ) -> Self {
         Self {
             url,
             token,
             ordinary_runs_only,
+            targets,
         }
     }
 }
@@ -227,6 +235,7 @@ impl PiProcess {
             .env_remove(APP_BRIDGE_URL)
             .env_remove(APP_BRIDGE_TOKEN)
             .env_remove(APP_BRIDGE_SCOPE)
+            .env_remove(APP_BRIDGE_TARGETS)
             .env_remove(MODEL_ALIASES_FILE)
             // Stale parent environments must not pass retired bridge credentials to tools.
             .env_remove("PIE_APP_BRIDGE_URL")
@@ -235,7 +244,8 @@ impl PiProcess {
         if let Some(bridge) = &options.app_bridge {
             command
                 .env(APP_BRIDGE_URL, &bridge.url)
-                .env(APP_BRIDGE_TOKEN, &bridge.token);
+                .env(APP_BRIDGE_TOKEN, &bridge.token)
+                .env(APP_BRIDGE_TARGETS, serde_json::to_string(&bridge.targets)?);
             if bridge.ordinary_runs_only {
                 command.env(APP_BRIDGE_SCOPE, "ordinary-runs-only");
             }

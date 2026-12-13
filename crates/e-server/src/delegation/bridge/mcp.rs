@@ -3,12 +3,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::{net::TcpStream, sync::mpsc};
 
-use super::{dispatch, Action, Caller, Request, Response};
+use super::{dispatch, Action, Caller, Request, Response, Targets};
 
 pub(super) async fn request(
     socket: &mut TcpStream,
     send: &mpsc::Sender<Request>,
     body: &[u8],
+    targets: Targets,
 ) -> Option<Response> {
     let Ok(packet) = serde_json::from_slice::<Value>(body) else {
         return Some(rpc_error(Value::Null, -32700, "Parse error"));
@@ -35,7 +36,7 @@ pub(super) async fn request(
             json!({"protocolVersion": version, "capabilities": {"tools": {}},
                 "serverInfo": {"name": "e-agent", "version": env!("CARGO_PKG_VERSION")}})
         }
-        "tools/list" => json!({"tools": tools()}),
+        "tools/list" => json!({"tools": tools(targets)}),
         "tools/call" => match tool_call(&packet["params"], id) {
             Ok(action) => {
                 let response = dispatch(socket, send, Caller::Mcp, action).await?;
@@ -137,7 +138,7 @@ fn tool_call(params: &Value, id: &Value) -> Result<Action, &'static str> {
     }
 }
 
-fn tools() -> [Value; 4] {
+fn tools(targets: Targets) -> [Value; 4] {
     let tool = |name, description, properties: Value, required: &[&str]| {
         json!({"name": name, "description": description, "inputSchema": {
             "type": "object", "additionalProperties": false, "properties": properties, "required": required
@@ -145,7 +146,7 @@ fn tools() -> [Value; 4] {
     };
     let task = json!({"task_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}});
     let delegate_properties = json!({
-            "agent": {"type": "string", "enum": ["codex", "pi", "antigravity", "dsh"]},
+            "agent": {"type": "string", "enum": targets.names()},
             "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_BYTES},
             "label": {"type": "string", "minLength": 1, "maxLength": 20, "description": "Choose a short task name for the status strip (letters or digits only)."},
             "worktree": {"type": "string", "description": "Existing worktree of the parent's Git project, by exact directory name or absolute path. Omit to inherit the parent's execution directory. Does not create a worktree."},
