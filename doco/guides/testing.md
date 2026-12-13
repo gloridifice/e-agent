@@ -88,6 +88,41 @@ python tools/probe-dsh-acp.py (Join-Path $prefix 'node_modules/@deepseek-ai/dsh/
 
 The probe creates a temporary DSH home and uses a loopback model fixture. It exercises consecutive prompts, output before the correlated response, overlap rejection, ordinary cancellation, completion and cancellation with native child work, and process loss without a terminal response. It does not validate access to a live model or app-managed MCP calls and does not enable an ACP route in `e`.
 
+## Repeatable terminal acceptance
+
+Run this from a Git checkout with Rust, Node.js 24 and npm. On Windows the reference native CLIs on `PATH` are Pi 1.10.0 and Codex 0.173.0. Use a disposable machine or prefix to install specific versions, not a production profile. The manually dispatched **Terminal acceptance** GitHub workflow installs these versions on a Windows runner. Its `modules` input accepts `all`, `tui` or a comma-separated list and it retains evidence for seven days.
+
+```powershell
+npm ci --prefix tools
+node tools/accept.mjs --help
+node tools/accept.mjs                           # full gate
+node tools/accept.mjs --only tui                # real terminals only
+node tools/accept.mjs --only pi-route,pi-ipc    # one risk across two boundaries
+```
+
+The runner builds both debug executables with the locked workspace dependencies. `--no-build` reuses existing matching debug binaries; fixture executables are still resolved by Cargo. The real `e` runs in a 120×36 PTY connected to its sibling `e-server`. Each case owns a temporary home, workspace, config, state and child processes. Inference uses only loopback responses, not provider credentials. Cargo and npm may need network access for installation. Use trusted local CLIs: the temporary directories are not an OS sandbox.
+
+| Modules | What a pass establishes |
+| --- | --- |
+| `settings` | Help opens, Behavior navigation works, and unsupported application retry is absent. |
+| `pi-handled`, `pi-command`, `pi-route` | Installed Pi handles local input, distinguishes registered and unknown commands, and routes a typed macro to a temporary model before returning to baseline. Checks include the actual HTTP request sequence and rendered answers. |
+| `codex` | Installed Codex app-server completes two Responses API turns and the TUI displays both unique replies. |
+| `antigravity-tui`, `dsh-tui` | Real TUI and service with compiled ACP peers, not installed agents. Check streamed progress and tool display, or reject an approval and send again. DSH ACP requires Windows. |
+| `pi-ipc`, `codex-ipc`, `antigravity`, `dsh-acp` | Protocol fixtures exercise the session layer, including replacement snapshots, control transfer, native task handoff and recovery. |
+| `bridge`, `architecture`, `keys`, `rendering` | Bridge tests and generated checks, module boundaries, input routing and transcript presentation. |
+
+Each invocation prints an `Evidence:` directory under the system temporary directory or `--out <parent>`. `events.jsonl` records steps, changes to the rendered viewport sampled every 350 ms, and failure frames. `summary.json` records revision, dirty state, kinds, outcomes and timings. Per-module logs contain command output. Missing required tools, timeouts, failed checks and blocked cases return nonzero. On non-Windows systems the default and `tui` runs mark DSH ACP as skipped; explicitly requesting a Windows-only module fails there. Repeat the same command after integration; do not combine successes from different revisions.
+
+### Read-only supervision
+
+Give an observer the printed run directory. In another process a human or AI can follow a single module, including frames, without sending input to the terminal or taking session control:
+
+```powershell
+node tools/acceptance/observe.mjs <run-directory> --module pi-route --follow --frames
+```
+
+The observer writes JSON lines with the rendered text in `screen`. Without `--frames` it omits intermediate repaints; without `--follow` it reads the existing evidence once. `--module` filters the view, not the overall exit status. Inspect the specific failed step and compare it with the module log before repeating. The evidence contains local paths and synthetic transcripts; review it before sharing and delete the run directory when finished. Do not treat this as hosted-model, installed Antigravity, deployed DSH or physical keyboard qualification.
+
 ## Terminal compatibility gate
 
 Binding defaults live in [`default_key_mapping.toml`](../../crates/e-tui/assets/default_key_mapping.toml), not in this checklist. Use the [key mapping guide](key-mapping.md) to configure and reload overrides. Automated routing success does not establish physical shortcut delivery by every terminal.

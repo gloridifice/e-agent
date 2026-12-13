@@ -29,6 +29,9 @@ const BINDING: Binding = Binding {
 async fn main() {
     if std::env::args().nth(1).as_deref() == Some("acp") {
         server();
+    } else if std::env::args().nth(1).as_deref() == Some("models") {
+        // A detached TUI probes the catalog before the ACP session starts.
+        println!("fixture-model\tFixture model");
     } else if std::env::args().nth(1).as_deref() == Some("shared") {
         tokio::time::timeout(Duration::from_secs(25), shared::sharing())
             .await

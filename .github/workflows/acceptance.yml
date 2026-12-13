@@ -1,0 +1,48 @@
+name: Terminal acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      modules:
+        description: 'tui, a comma-separated module list, or all'
+        required: true
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install terminal driver and native CLIs
+        run: |
+          npm ci --prefix tools
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --global @earendil-works/pi-coding-agent@1.10.0 @openai/codex@0.173.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm prefix --global >> $env:GITHUB_PATH
+      - name: Run isolated acceptance
+        env:
+          MODULES: ${{ inputs.modules }}
+        run: |
+          $options = @('--out', "$env:RUNNER_TEMP/acceptance")
+          if ($env:MODULES -ne 'all') { $options += @('--only', $env:MODULES) }
+          node tools/accept.mjs @options
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terminal-acceptance
+          path: ${{ runner.temp }}/acceptance
+          retention-days: 7

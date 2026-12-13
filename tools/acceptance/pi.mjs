@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+
+export async function settings(ctx) {
+  await ctx.start('pi');
+  await ctx.submit('/help');
+  await ctx.expect('Help — e');
+  await ctx.expect('Reading View');
+  ctx.step('Open help and inspect keyboard actions');
+  ctx.key('\x1b');
+  await ctx.until(text => !text.includes('Help — e'), 'dismiss help');
+  await ctx.submit('/settings');
+  await ctx.expect('Appearance');
+  ctx.key('\x1b[C');
+  await ctx.expect('Language used by frontend');
+  ctx.key('jjjjjj');
+  await ctx.expect('Input history limit');
+  assert(!/Retry model errors|additional retries/.test(ctx.screen()), 'Unsupported retry is still visible');
+  ctx.step('Navigate to the final Behavior options without unsupported retry');
+  ctx.key('\x1b');
+  await ctx.until(text => !text.includes('Appearance'), 'dismiss settings');
+}
+
+// Model transport only. Input handling, RPC, commands and model selection belong to the installed Pi.
+async function startPi(ctx) {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    try {
+      assert.equal(req.url, '/v1/chat/completions');
+      let body = '';
+      for await (const chunk of req.setEncoding('utf8')) {
+        body += chunk;
+        assert(body.length <= 1024 * 1024, 'Oversized request');
+      }
+      const { messages, model } = JSON.parse(body);
+      const { content, role } = messages.at(-1);
+      assert.equal(role, 'user');
+      const text = typeof content === 'string' ? content : content.map(part => part.text).join('');
+      requests.push([model, text]);
+      const answer = `Receipt-${requests.length}-${model}`;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const stop of [false, true]) {
+        const delta = stop ? {} : { role: 'assistant', content: answer };
+        const event = { id: 'local', object: 'chat.completion.chunk', created: 123, model,
+          choices: [{ index: 0, delta, finish_reason: stop ? 'stop' : null }] };
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      }
+      res.end('data: [DONE]\n\n');
+    } catch (error) {
+      requests.push(['invalid', error.message]);
+      res.writeHead(400).end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  ctx.cleanup(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  });
+  const dir = ctx.env.PI_CODING_AGENT_DIR;
+  mkdirSync(path.join(dir, 'extensions'), { recursive: true });
+  const provider = {
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'offline',
+    models: ['baseline', 'temporary'].map(id => ({ id, name: id })),
+  };
+  writeFileSync(path.join(dir, 'models.json'), JSON.stringify({ providers: { acceptance: provider } }));
+  writeFileSync(path.join(dir, 'extensions', 'local.js'), `
+    import { writeFileSync } from 'node:fs';
+    export default function (pi) {
+      pi.registerCommand('acceptance-probe', {
+        description: 'Confirm native command dispatch',
+        handler: async args => { if (args === 'ok') writeFileSync('known-command', 'yes'); },
+      });
+      pi.on('input', async event => {
+        if (event.text !== 'local only') return;
+        writeFileSync('handled', 'yes');
+        return { action: 'handled' };
+      });
+    }`);
+  appendFileSync(path.join(ctx.env.EAGENT_CONFIG_DIR, 'config.toml'), `
+startup_model = { agent = "pi", provider = "acceptance", model = "baseline" }
+[[runtime_models]]
+backend = "pi"
+prompt_macros = [{ id = "alternate", model = "acceptance/temporary", prompt = "temporary turn" }]
+`);
+  await ctx.start('pi');
+  const expected = [];
+  async function send(input, model = 'baseline', body = input) {
+    expected.push([model, body]);
+    await ctx.submit(input);
+    await ctx.expect(`Receipt-${expected.length}-${model}`);
+    assert.deepEqual(requests, expected);
+    ctx.step(`Turn ${expected.length}: ${body} on ${model}`);
+  }
+  await send('first turn');
+  return { send, requests };
+}
+
+export async function handled(ctx) {
+  const { send } = await startPi(ctx);
+  await ctx.submit('local only');
+  await ctx.until(() => existsSync(path.join(ctx.cwd, 'handled')), 'Pi extension handled input');
+  ctx.step('Pi handled a local input without inference');
+  await send('after handled');
+}
+
+export async function command(ctx) {
+  const { send, requests } = await startPi(ctx);
+  await ctx.submit('/acceptance-probe ok');
+  await ctx.until(() => existsSync(path.join(ctx.cwd, 'known-command')), 'registered Pi command');
+  ctx.step('Registered extension command executed locally');
+  await ctx.submit('/missing audit-only');
+  await ctx.until(text => requests.length > 1 || text.includes('Unknown Pi command or skill'), 'unknown command error');
+  assert.equal(requests.length, 1, 'Unknown command reached the model');
+  await ctx.expect('❯ /missing audit-only');
+  ctx.step('Reject an unknown slash command without inference and restore the draft');
+  ctx.key('\x03');
+  await ctx.until(text => !text.includes('❯ /missing'), 'clear rejected draft');
+  await send('after rejection');
+}
+
+export async function route(ctx) {
+  const { send } = await startPi(ctx);
+  await send('alternate', 'temporary', 'temporary turn');
+  await send('after override');
+}

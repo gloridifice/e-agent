@@ -419,8 +419,9 @@ fn pending_submissions_render_before_any_agent_echo() {
             if drafting {
                 assert!(find_text(buffer, "old session content").is_none());
             } else {
-                let (_, thinking_y) = find_text(buffer, "Thinking").expect("pending thinking");
-                assert!(thinking_y > card_y);
+                let (_, response_y) = find_text(buffer, "Responding...").expect("pending response");
+                assert!(response_y > card_y);
+                assert!(find_text(buffer, "Thinking...").is_none());
             }
         }
     }
