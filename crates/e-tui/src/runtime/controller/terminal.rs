@@ -903,13 +903,13 @@ pub(super) fn apply_ordinary_key(
                 || app.pending_backend.is_some()
                 || app.awaiting_first_admission)
     };
-    let saved = (matches!(
-        ui.config
-            .key_mapping
-            .resolve(ui.input.key_scope(idle), &key),
-        Some(Action::Send | Action::SendAsap | Action::SendAfterTurn)
-    ) && defer_send)
-        .then(|| ui.input.clone());
+    let scope = ui.input.key_scope(idle);
+    let can_submit = match ui.config.key_mapping.resolve(scope, &key) {
+        Some(Action::Send | Action::SendAsap | Action::SendAfterTurn) => true,
+        Some(Action::Accept) => scope == Scope::MessageSuggest,
+        _ => false,
+    };
+    let saved = (defer_send && can_submit).then(|| ui.input.clone());
     let model_hint = ui.input.model_hint(ui.config, &catalogs);
     let action = ui.input.handle_key_with_macros(
         &key,

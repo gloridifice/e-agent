@@ -880,6 +880,7 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
         CommandAction::Side => {
             let available = context.state.lock().unwrap().side_sessions_available;
             if !available {
+                outcome.restore_input = true;
                 push_error(
                     context.state,
                     "Side sessions are not available in this runtime",

@@ -326,7 +326,13 @@ fn shared_records_preserve_exact_input_until_server_acceptance() {
                 reasoning_effort: None,
             });
         }
-        h.interaction.input.restore_text(input.into());
+        if input == "routed" {
+            for c in input.chars() {
+                h.press(KeyCode::Char(c), KeyModifiers::NONE);
+            }
+        } else {
+            h.interaction.input.restore_text(input.into());
+        }
         let effects = h.press(KeyCode::Enter, KeyModifiers::NONE);
         assert!(!effects
             .iter()
