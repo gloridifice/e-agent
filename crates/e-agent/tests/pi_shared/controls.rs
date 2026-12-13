@@ -447,8 +447,81 @@ async fn run() {
     ] {
         assert_eq!(records.iter().filter(|(_, row)| matches!(&row.content, RecordContent::User { text } if text == expected)).count(), 1, "missing or duplicated durable Record: {expected}");
     }
-    assert!(!records.iter().any(|(_, row)| matches!(&row.content, RecordContent::User { text } if text == "must never dispatch" || text == "/missing")));
+    assert!(!records.iter().any(|(_, row)| matches!(&row.content, RecordContent::User { text } if text == "must never dispatch" || text == "/missing" || text == "handled locally")));
     assert_eq!(records.iter().filter(|(_, row)| matches!(&row.content, RecordContent::Assistant { text } if text == "skill with early state finished")).count(), 1, "command-state confirmation prematurely closed the skill run");
+}
+
+async fn check_handled_input(
+    client: &mut Connection,
+    generation: u64,
+    binding: Binding,
+    cwd: &Path,
+) {
+    let local = submit("handled locally", PromptDelivery::Asap);
+    assert_eq!(act(client, generation, 17, binding, local).await, None);
+    let mut admission = None;
+    let mut settled = false;
+    let mut echoed = false;
+    loop {
+        let update = match next(client).await {
+            ServerMessage::Update { update, .. } => update,
+            ServerMessage::Reply { id: 18, error } => {
+                assert_eq!(error, None);
+                fs::write(cwd.join("release-handled-state"), []).unwrap();
+                continue;
+            }
+            _ => continue,
+        };
+        match update {
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptAdmission {
+                request_id,
+                expects_run: false,
+                ..
+            })) => {
+                admission = Some(request_id);
+                client
+                    .send(&ClientMessage::Act {
+                        generation,
+                        id: 18,
+                        binding: Some(binding),
+                        action: submit("after local input", PromptDelivery::AfterTurn),
+                    })
+                    .await
+                    .unwrap();
+            }
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                request_id,
+                confirmed: true,
+                ..
+            })) if admission.as_ref() == Some(&request_id) => settled = true,
+            Update::Submissions(entries) if !settled => {
+                assert_eq!(
+                    entries.first().map(|head| head.text.as_str()),
+                    Some("handled locally"),
+                    "handled input released without settlement"
+                );
+            }
+            Update::SubmissionEcho { record, .. } => {
+                assert!(settled && !echoed);
+                assert!(
+                    matches!(record.fact, TimelineFact::UserMessage { text, .. } if text == "after local input")
+                );
+                echoed = true;
+            }
+            Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+                if matches!(record.fact, TimelineFact::RunFinished) =>
+            {
+                assert!(echoed);
+                break;
+            }
+            _ => (),
+        }
+    }
+    let wire = fs::read_to_string(cwd.join("native-controls")).unwrap();
+    assert!(
+        wire.ends_with("prompt handled locally\nprompt after local input\n"),
+        "{wire}"
+    );
 }
 
 async fn check_mcp(
@@ -465,7 +538,7 @@ async fn check_mcp(
         act(
             client,
             generation,
-            24,
+            32,
             binding,
             action(McpRequest::Get {
                 id: "inspect-mcp".into()
@@ -499,7 +572,7 @@ async fn check_mcp(
         act(
             client,
             generation,
-            25,
+            33,
             binding,
             action(McpRequest::Action {
                 id: "auth-mcp".into(),
@@ -839,23 +912,36 @@ async fn check_records(
         None
     );
     settled(client).await;
-    assert_eq!(
-        act(client, generation, 17, binding, record("/missing", None)).await,
-        None
-    );
-    let failed = failed_record(client, e_runtime::prompt_queue::SubmissionPhase::Failed).await;
-    assert_eq!(
-        act(
+    check_handled_input(client, generation, binding, cwd).await;
+    let before = fs::read_to_string(cwd.join("native-controls")).unwrap();
+    for (id, text, restore_route) in [
+        (19, "/missing", false),
+        (20, "/skill:missing args", true),
+        (21, "/skill missing args", false),
+        (22, "/inspect\nnot an argument", true),
+        (23, " /inspect", true),
+    ] {
+        let error = act(
             client,
             generation,
-            18,
+            id,
             binding,
-            Action::CancelQueuedPrompt { submission: failed }
+            Action::SubmitRecord {
+                text: text.into(),
+                state: PromptState::default(),
+                restore_route,
+                delivery: PromptDelivery::Asap,
+            },
         )
-        .await,
-        None
+        .await
+        .expect("unknown slash input was accepted");
+        assert!(error.contains("/reload"), "{error}");
+    }
+    assert_eq!(
+        fs::read_to_string(cwd.join("native-controls")).unwrap(),
+        before
     );
-    for (id, model) in [(19, "compact-model"), (20, "fixture-model")] {
+    for (id, model) in [(24, "compact-model"), (25, "fixture-model")] {
         assert_eq!(
             act(
                 client,
@@ -891,7 +977,7 @@ async fn check_records(
     assert!(act(
         client,
         generation,
-        21,
+        26,
         binding,
         Action::SubmitRecord {
             text,
@@ -903,12 +989,26 @@ async fn check_records(
     .await
     .unwrap()
     .contains("Only direct native commands"));
-    for (id, text) in [(22, "/login test-provider"), (23, "/LOGOUT")] {
+    for (id, text) in [(27, "/login test-provider"), (28, "/LOGOUT")] {
         assert!(act(client, generation, id, binding, record(text, None))
             .await
             .unwrap()
             .contains("native agent CLI"));
     }
+
+    fs::write(cwd.join("remove-command"), []).unwrap();
+    let reload = control(NativeControl::Reload);
+    assert_eq!(act(client, generation, 29, binding, reload).await, None);
+    let queued = record("/choose-fixture-model compact-model", None);
+    assert_eq!(act(client, generation, 30, binding, queued).await, None);
+    fs::write(cwd.join("release-reload"), []).unwrap();
+    settled(client).await;
+    let submission = failed_record(client, SubmissionPhase::Failed).await;
+    assert!(fs::read_to_string(cwd.join("native-controls"))
+        .unwrap()
+        .ends_with("reload\n"));
+    let cancel = Action::CancelQueuedPrompt { submission };
+    assert_eq!(act(client, generation, 31, binding, cancel).await, None);
 }
 
 async fn failed_record(
@@ -957,6 +1057,12 @@ pub(super) fn native(session: &Path) {
                 );
                 if request["id"]
                     .as_str()
+                    .is_some_and(|id| id.starts_with("pie-handled-state-"))
+                {
+                    wait_for_file("release-handled-state");
+                }
+                if request["id"]
+                    .as_str()
                     .is_some_and(|id| id.starts_with("pie-prompt-state-"))
                     && cwd.join("fail-fence").exists()
                 {
@@ -973,9 +1079,24 @@ pub(super) fn native(session: &Path) {
                     fs::write(cwd.join("skill-state-read"), []).unwrap();
                 }
             }
-            "get_commands" => reply(
-                json!({"commands":[{"name":"__pie_reload_v1","source":"extension"},{"name":"inspect","source":"extension"},{"name":"skill:review","source":"skill"},{"name":"login","source":"extension"},{"name":"logout","source":"extension"},{"name":"mcp","sourceInfo":{"path":"builtin:mcp"}},{"name":"__pie_mcp_get_v1"},{"name":"__pie_mcp_save_v1"}]}),
-            ),
+            "get_commands" => {
+                let mut commands = json!([
+                    {"name":"__pie_reload_v1","source":"extension"},
+                    {"name":"inspect","source":"extension"},
+                    {"name":"skill:review","source":"skill"},
+                    {"name":"login","source":"extension"},
+                    {"name":"logout","source":"extension"},
+                    {"name":"mcp","sourceInfo":{"path":"builtin:mcp"}},
+                    {"name":"__pie_mcp_get_v1"},{"name":"__pie_mcp_save_v1"}
+                ]);
+                if !cwd.join("remove-command").exists() {
+                    commands
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"name":"choose-fixture-model","source":"extension"}));
+                }
+                reply(json!({"commands":commands}));
+            }
             "get_available_models" => reply(
                 json!({"models":[model("fixture-model"),model("compact-model"),model("unavailable")]}),
             ),
@@ -1060,6 +1181,9 @@ pub(super) fn native(session: &Path) {
             }
             "prompt" if request["message"] == "/__pie_reload_v1" => {
                 writeln!(wire, "reload").unwrap();
+                if cwd.join("remove-command").exists() {
+                    wait_for_file("release-reload");
+                }
                 reply(json!({"disposition":"handled"}));
             }
             "prompt"
@@ -1077,10 +1201,9 @@ pub(super) fn native(session: &Path) {
                 writeln!(wire, "native-model {id}").unwrap();
                 reply(json!({"disposition":"handled"}));
             }
-            "prompt" if request["message"] == "/missing" => {
-                emit(
-                    json!({"id":request["id"],"type":"response","command":"prompt","success":false,"error":"Unknown command: missing"}),
-                );
+            "prompt" if request["message"] == "handled locally" => {
+                writeln!(wire, "prompt handled locally").unwrap();
+                reply(json!({"disposition":"handled"}));
             }
             "prompt"
                 if request["message"]

@@ -227,9 +227,14 @@ fn mcp_inspection_timeout_releases_work_without_late_response_replay() {
 }
 
 #[test]
-fn reload_catalog_failure_releases_barrier_without_success() {
+fn reload_catalog_failure_clears_stale_names_and_releases_barrier_without_success() {
     let mut adapter = PiAdapter::new(".", ".");
-    adapter.reload_available = true;
+    adapter.shared_extension_ui = true;
+    adapter.commands_response(Some(&json!({"commands":[
+        {"name":RELOAD_COMMAND,"source":"extension"},
+        {"name":"inspect","source":"extension"},
+        {"name":"skill:review","source":"skill"}
+    ]})));
     command(&mut adapter, "/reload");
     for cmd in ["prompt", "get_state"] {
         let id = reload_id(&adapter);
@@ -245,6 +250,8 @@ fn reload_catalog_failure_releases_barrier_without_success() {
     );
     assert!(adapter.pending_reload.is_none());
     assert!(adapter.configuration_request.is_none());
+    assert!(output.events.iter().any(|event| matches!(event, AgentEvent::Catalog(CatalogEvent::Commands(items)) if items.is_empty())));
+    assert!(output.events.iter().any(|event| matches!(event, AgentEvent::Catalog(CatalogEvent::Skills(items)) if items.is_empty())));
     assert!(output.events.iter().all(|event| !matches!(event, AgentEvent::Interaction(InteractionEvent::CommandResult { outcome, .. }) if outcome == "success")));
 }
 

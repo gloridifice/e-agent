@@ -1855,6 +1855,7 @@ impl Actor {
                     self.withdraw_question("retired")?;
                 }
                 let mut admitted = false;
+                let mut handled_locally = false;
                 let mut record_echo = false;
                 let mut dsh_echo = false;
                 if let Some(log) = &mut self.log {
@@ -1867,7 +1868,10 @@ impl Actor {
                         self.fail_submission("Pi rejected the prompt", false);
                         return Ok(());
                     }
-                    if !is_pi {
+                    if is_pi {
+                        handled_locally =
+                            log.pi_handled_input(self.prompt, operation, &event).await?;
+                    } else {
                         log.original_echo(&mut event);
                     }
                     let model = self
@@ -1947,7 +1951,11 @@ impl Actor {
                         }
                     }
                 }
-                if admitted {
+                if handled_locally {
+                    self.prompt = None;
+                    self.submission_echo = None;
+                    self.consumed_submission()?;
+                } else if admitted {
                     self.prompt = None;
                     self.record_consumed();
                     if self.native_record.is_none() {

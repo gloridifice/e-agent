@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-13T10:57:25Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-13T10:57:25Z completed-at=2026-12-13T11:23:52Z archived-at=- -->
 # Settle local Pi input and reject unknown commands
 
 ## Purpose
@@ -10,4 +10,4 @@ An extension can handle ordinary text without a model run, leaving the actor wai
 - Exercise both regressions across the shared session boundary. Do not change native retry or steering semantics.
 
 ## Result
-Pending — not completed.
+Shared Pi now releases locally handled ordinary input after matching no-run admission and confirmed settlement, without inventing a user message or model run. Direct commands, skills and expanded Records must match the binding's catalog at queue acceptance and execution. Unknown or removed names no longer reach Pi as model text. Shared-session, adapter, transcript and frontend regressions passed, including steering and reload.

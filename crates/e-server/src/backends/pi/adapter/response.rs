@@ -1,6 +1,6 @@
 //! RPC response and error dispatch for the Pi adapter.
 
-use e_runtime::agent::{AgentEvent, InteractionEvent};
+use e_runtime::agent::{AgentEvent, CatalogEvent, InteractionEvent};
 
 use super::super::protocol::{response, RpcCommand, RpcRecord};
 use serde_json::Value;
@@ -446,6 +446,13 @@ pub(super) fn dispatch(adapter: &mut PiAdapter, mut record: RpcRecord) -> Adapte
         }
     }
     if reload {
+        if !successful && adapter.shared_extension_ui {
+            // Resources can change before discovery fails. Never authorize a stale name.
+            output.events.extend([
+                AgentEvent::Catalog(CatalogEvent::Commands(Vec::new())),
+                AgentEvent::Catalog(CatalogEvent::Skills(Vec::new())),
+            ]);
+        }
         output.merge(super::mcp::reload_finished(adapter, successful));
     }
     drain_deferred(adapter, &mut output);

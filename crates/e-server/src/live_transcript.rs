@@ -12,6 +12,8 @@ use e_runtime::{
     AgentRequest, BackendId, OperationId, RuntimeErrorKind,
 };
 
+#[cfg(test)]
+mod tests;
 mod tool_activity;
 
 pub struct LiveTranscript {
@@ -54,6 +56,7 @@ struct Input {
     op: OperationId,
     record: bool,
     skill_seen: bool,
+    handled_locally: bool,
     delivery: storage::OperationId,
     run: RunId,
     request_id: Option<String>,
@@ -233,6 +236,42 @@ impl LiveTranscript {
             return Ok(None);
         }
         self.rejection(Some(op), RuntimeErrorKind::Rejected).await
+    }
+
+    pub(crate) async fn pi_handled_input(
+        &mut self,
+        prompt: Option<OperationId>,
+        operation: Option<OperationId>,
+        event: &AgentEvent,
+    ) -> storage::Result<bool> {
+        let Some(input) = self.native_input.as_mut().filter(|input| {
+            !input.record && Some(input.op) == prompt && operation.is_none_or(|op| op == input.op)
+        }) else {
+            return Ok(false);
+        };
+        let matches = |request: &str, session: &str| {
+            input.request_id.as_deref() == Some(request) && self.session == session
+        };
+        match event {
+            AgentEvent::Interaction(InteractionEvent::PromptAdmission {
+                request_id,
+                session_id,
+                expects_run,
+            }) if matches(request_id, session_id) => input.handled_locally = !expects_run,
+            AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                request_id,
+                session_id,
+                confirmed: true,
+            }) if input.handled_locally && matches(request_id, session_id) => {
+                // Pi handled the input, but neither it nor its history reference entered a run.
+                return Ok(self
+                    .rejection(prompt, RuntimeErrorKind::Rejected)
+                    .await?
+                    .is_some());
+            }
+            _ => (),
+        }
+        Ok(false)
     }
 
     pub fn original_echo(&self, event: &mut AgentEvent) {
@@ -452,6 +491,7 @@ impl LiveTranscript {
             op,
             record,
             skill_seen: false,
+            handled_locally: false,
             delivery: storage::OperationId::random()?,
             run: RunId::random()?,
             request_id: None,
@@ -706,21 +746,21 @@ impl LiveTranscript {
                 request_id,
                 session_id,
                 record_id,
-            }) if *session_id == self.session
-                && (self.owns(op)
-                    || (self.backend == BackendId::Pi
-                        && self.native_input.as_ref().is_some_and(|input| {
-                            input.record && *record_id == Some(input.op.0)
-                        }))
-                    || (self.backend == BackendId::Pi
-                        && record_id.is_none()
-                        && request_id.starts_with("pie-prompt-")
-                        && self
-                            .native_input
-                            .as_ref()
-                            .is_some_and(|input| input.request_id.is_none()))) =>
-            {
-                self.native_input.as_mut().unwrap().request_id = Some(request_id.clone());
+            }) if *session_id == self.session => {
+                let Some(input) = &mut self.native_input else {
+                    return Ok(());
+                };
+                if self.backend == BackendId::Pi {
+                    let owned = match (input.record, record_id) {
+                        (true, Some(id)) => *id == input.op.0,
+                        (false, None) => request_id.starts_with("pie-prompt-"),
+                        _ => false,
+                    };
+                    if !owned || input.request_id.is_some() || op.is_some_and(|op| op != input.op) {
+                        return Ok(());
+                    }
+                }
+                input.request_id = Some(request_id.clone());
             }
             AgentEvent::Interaction(InteractionEvent::PromptAdmission {
                 request_id,
