@@ -829,26 +829,17 @@ impl<'a> Workspace<'a> {
             },
             "This side operation is not available for the current backend"
         );
-        let route = client
-            .state
-            .lock()
-            .unwrap()
-            .catalogs
-            .current_model
-            .clone()
-            .or_else(|| {
-                client
-                    .selection
-                    .as_ref()
-                    .filter(|selection| {
-                        client.binding.is_none() && selection.backend == BackendId::Pi
-                    })
-                    .and_then(|selection| match &selection.target {
-                        ModelRouteTarget::Exact(model) => Some(model.clone()),
-                        ModelRouteTarget::BackendDefault => None,
-                    })
-            })
-            .or_else(|| client.route.clone());
+        let route = match client
+            .selection
+            .as_ref()
+            .filter(|selection| client.binding.is_none() && selection.backend == BackendId::Pi)
+        {
+            Some(selection) => match &selection.target {
+                ModelRouteTarget::Exact(model) => Some(model.clone()),
+                ModelRouteTarget::BackendDefault => None,
+            },
+            None => client.route.clone(),
+        };
         let target = AttachTarget::NewPi {
             project_approval: None,
             cwd: Some(client.cwd.clone()),

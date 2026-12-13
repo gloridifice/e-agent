@@ -434,10 +434,10 @@ impl Actor {
         route.backend == self.backend
             && match &route.model {
                 Some(expected) => self
-                    .model
+                    .live_model
                     .as_ref()
                     .is_some_and(|current| confirms(current, expected)),
-                None => self.route.is_none(),
+                None => self.using_backend_default,
             }
     }
 
@@ -717,11 +717,9 @@ impl Actor {
                 .as_ref()
                 .is_some_and(|target| confirms(model, target))
         }) {
-            self.model = Some(model.clone());
-            self.route.clone_from(&head.route.model);
             let route = Route {
                 backend: self.backend,
-                model: self.model.clone(),
+                model: Some(model.clone()),
             };
             self.lease
                 .as_ref()
@@ -729,7 +727,7 @@ impl Actor {
                 .save_shared_route(serde_json::to_string(&route)?)
                 .await?;
             self.route_control = None;
-            self.broadcast(Update::Route(route))?;
+            self.publish_confirmed_route(route, false)?;
         } else {
             self.fail_route_control(
                 "Native binding did not confirm the requested model and effort",

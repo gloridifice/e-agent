@@ -41,6 +41,18 @@ pub(super) fn observed_collaboration(event: &RuntimeEventKind) -> bool {
 }
 
 impl Actor {
+    pub(super) fn publish_confirmed_route(
+        &mut self,
+        route: Route,
+        using_backend_default: bool,
+    ) -> anyhow::Result<()> {
+        self.backend = route.backend;
+        self.using_backend_default = using_backend_default;
+        self.send_model.clone_from(&route.model);
+        self.live_model.clone_from(&route.model);
+        self.broadcast(Update::Route(route))
+    }
+
     pub(super) fn switch_idle(&self) -> anyhow::Result<()> {
         ensure!(
             self.backend != BackendId::Dsh,
@@ -249,26 +261,23 @@ impl Actor {
                 _ => None,
             };
             let pi_idle = candidate.plan.pi_idle();
-            let persisted = serde_json::to_string(&Route {
+            let route = Route {
                 backend: candidate.route.backend,
-                model: model.clone(),
-            })?;
+                model,
+            };
             let (log, notice, bridge, aliases) = candidate
                 .plan
                 .commit(
                     self.lease.as_ref().context("Missing source lease")?,
                     &attached,
-                    model.as_ref(),
+                    route.model.as_ref(),
                     candidate.continuation,
-                    Some(persisted),
+                    Some(serde_json::to_string(&route)?),
                 )
                 .await?;
 
             let binding = candidate.worker.binding();
             self.worker = Some(candidate.worker);
-            self.backend = candidate.route.backend;
-            self.route.clone_from(&candidate.route.model);
-            self.model = model;
             self.models = match &catalog {
                 Some(CatalogEvent::Models { providers, .. }) => providers.clone(),
                 _ => Vec::new(),
@@ -280,10 +289,7 @@ impl Actor {
             self.can_review = matches!(capabilities.approvals, Support::Available { .. });
             self.tasks.replace_parent(binding, bridge, aliases);
             self.live = LiveState::default();
-            self.broadcast(Update::Route(Route {
-                backend: self.backend,
-                model: self.model.clone(),
-            }))?;
+            self.publish_confirmed_route(route, candidate.route.model.is_none())?;
             self.broadcast(Update::Binding(Some(binding)))?;
             self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Attached(
                 attached,

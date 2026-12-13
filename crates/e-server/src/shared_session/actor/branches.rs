@@ -54,7 +54,7 @@ impl Actor {
             };
             let route = serde_json::to_string(&Route {
                 backend: self.backend,
-                model: self.model.clone().or_else(|| self.route.clone()),
+                model: self.send_model.clone(),
             })?;
             let editor = lease
                 .branch_history(conversation.clone(), point, route, native)
