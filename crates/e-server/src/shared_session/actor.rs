@@ -94,7 +94,8 @@ struct Actor {
     checkout: Option<GitCheckout>,
     previous_workspace: Option<PathBuf>,
     executable: Option<(BackendId, PathBuf)>,
-    route: Option<ModelSelection>,
+    send_model: Option<ModelSelection>,
+    using_backend_default: bool,
     dsh: Option<dsh::Options>,
     dsh_admission: bool,
     dsh_settlement: bool,
@@ -128,7 +129,7 @@ struct Actor {
     pi_idle: Option<watch::Receiver<bool>>,
     log: Option<LiveTranscript>,
     status: AgentStatus,
-    model: Option<ModelSelection>,
+    live_model: Option<ModelSelection>,
     models: Vec<e_runtime::agent::ModelProvider>,
     can_review: bool,
     approval: Option<ApprovalKey>,
@@ -570,7 +571,8 @@ impl Actor {
             checkout,
             previous_workspace,
             executable,
-            route,
+            using_backend_default: route.is_none(),
+            send_model: route,
             dsh,
             dsh_admission: false,
             dsh_settlement: false,
@@ -604,7 +606,7 @@ impl Actor {
             pi_idle: None,
             log: None,
             status: AgentStatus::Idle,
-            model: None,
+            live_model: None,
             models: Vec::new(),
             can_review: false,
             approval: None,
@@ -722,7 +724,7 @@ impl Actor {
         let attached = ServerMessage::Attached {
             conversation: self.id.as_str().into(),
             backend: self.backend,
-            route: self.model.clone().or_else(|| self.route.clone()),
+            route: self.send_model.clone(),
             cwd: self.cwd.clone(),
             title: self.title.clone(),
             seed_draft: cursor.is_none().then(|| self.seed_draft.clone()).flatten(),
@@ -1082,7 +1084,7 @@ impl Actor {
         self.tasks.coordinator.retire_parent();
         self.pi_approval = None;
         self.log = None;
-        self.model = None;
+        self.live_model = None;
         self.status = AgentStatus::Idle;
         self.can_review = false;
         self.pi_decision_ids.clear();
@@ -1092,7 +1094,7 @@ impl Actor {
         self.broadcast(Update::Workspace(target))?;
         self.broadcast(Update::Route(Route {
             backend: self.backend,
-            model: self.route.clone(),
+            model: self.send_model.clone(),
         }))
     }
 
@@ -1561,6 +1563,10 @@ impl Actor {
                         Some(CatalogEvent::Models { current, .. }) => current.as_ref(),
                         _ => None,
                     };
+                    let route = Route {
+                        backend: starting.route.backend,
+                        model: model.cloned(),
+                    };
                     let (log, notice, bridge, aliases) = starting
                         .plan
                         .commit(
@@ -1568,35 +1574,26 @@ impl Actor {
                             &attached,
                             model,
                             starting.continuation,
-                            Some(serde_json::to_string(&Route {
-                                backend: starting.route.backend,
-                                model: model.cloned(),
-                            })?),
+                            Some(serde_json::to_string(&route)?),
                         )
                         .await?;
                     self.restart = Restart::Normal;
-                    self.backend = starting.route.backend;
-                    self.route = starting.route.model;
                     self.log = Some(log);
                     self.tasks.bridge = bridge.map(|bridge| (event.binding, bridge));
                     self.tasks.aliases = aliases;
-                    if self.backend == BackendId::Dsh {
+                    if route.backend == BackendId::Dsh {
                         self.dsh_admission =
                             matches!(capabilities.prompt_admission, Support::Available { .. });
                         self.dsh_settlement =
                             matches!(capabilities.prompt_settlement, Support::Available { .. });
                     }
-                    self.can_review = (self.backend != BackendId::Dsh || self.uses_dsh_acp())
+                    self.can_review = (route.backend != BackendId::Dsh || self.uses_dsh_acp())
                         && matches!(capabilities.approvals, Support::Available { .. });
-                    self.model = model.cloned();
                     self.models = match &starting.catalog {
                         Some(CatalogEvent::Models { providers, .. }) => providers.clone(),
                         _ => Vec::new(),
                     };
-                    self.broadcast(Update::Route(Route {
-                        backend: self.backend,
-                        model: self.model.clone(),
-                    }))?;
+                    self.publish_confirmed_route(route, starting.route.model.is_none())?;
                     self.broadcast(Update::Binding(Some(event.binding)))?;
                     self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Attached(
                         attached,
@@ -1752,7 +1749,7 @@ impl Actor {
                         }
                     }
                     AgentEvent::Catalog(CatalogEvent::Models { current, providers }) => {
-                        self.model.clone_from(current);
+                        self.live_model.clone_from(current);
                         self.models.clone_from(providers);
                     }
                     AgentEvent::Interaction(InteractionEvent::Approval {
@@ -1871,7 +1868,7 @@ impl Actor {
                         log.original_echo(&mut event);
                     }
                     let model = self
-                        .model
+                        .live_model
                         .as_ref()
                         .filter(|model| {
                             [&model.provider, &model.model].iter().all(|id| {
@@ -2088,7 +2085,7 @@ impl Actor {
         self.retire_pending_task_results().await?;
         self.stop_worker().await;
         self.log = None;
-        self.model = None;
+        self.live_model = None;
         self.status = AgentStatus::Idle;
         self.can_review = false;
         self.dsh_cancellation = None;
@@ -2103,10 +2100,6 @@ impl Actor {
         self.recovery_request = None;
         if self.backend != BackendId::Dsh {
             self.restart = Restart::AwaitingSend;
-            if self.native_record.is_none() && self.route_control.is_none() && self.model.is_some()
-            {
-                self.route.clone_from(&self.model);
-            }
             if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
                 if let Err(error) = lease
                     .retire_failed_binding(log.task_parent().0, false)
@@ -2173,7 +2166,7 @@ impl Actor {
             self.dsh_cancellation = None;
         }
         self.log = None;
-        self.model = None;
+        self.live_model = None;
         self.status = AgentStatus::Idle;
         self.can_review = false;
         self.stop_worker().await;
@@ -2185,7 +2178,7 @@ impl Actor {
         let _ = self.broadcast(Update::Binding(None));
         let _ = self.broadcast(Update::Route(Route {
             backend: self.backend,
-            model: self.route.clone(),
+            model: self.send_model.clone(),
         }));
         let _ = self.publish_queue();
         if self.restart == Restart::AwaitingSend

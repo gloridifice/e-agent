@@ -1,5 +1,8 @@
 use super::*;
-use e_runtime::shared_session::NativeControl;
+use e_runtime::{
+    agent::{CatalogEvent, ModelSelection},
+    shared_session::{Control, NativeControl, Route},
+};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -23,7 +26,19 @@ async fn settled(client: &mut Connection) {
     }
 }
 
+struct Snapshot {
+    control: Control,
+    pending: bool,
+    route: Route,
+    current: Option<ModelSelection>,
+}
+
 async fn attach_existing(endpoint: &Endpoint, conversation: &str) -> (Connection, u64, bool) {
+    let (client, snapshot) = snapshot(endpoint, conversation).await;
+    (client, snapshot.control.generation, snapshot.pending)
+}
+
+async fn snapshot(endpoint: &Endpoint, conversation: &str) -> (Connection, Snapshot) {
     let mut client = endpoint.connect().await.unwrap();
     client
         .send(&ClientMessage::Attach {
@@ -40,6 +55,8 @@ async fn attach_existing(endpoint: &Endpoint, conversation: &str) -> (Connection
         .unwrap();
     let ServerMessage::Attached {
         control,
+        backend,
+        route,
         mode: AttachMode::Snapshot { state_events, .. },
         ..
     } = next(&mut client).await
@@ -51,12 +68,16 @@ async fn attach_existing(endpoint: &Endpoint, conversation: &str) -> (Connection
         ServerMessage::History { .. }
     ));
     let mut pending = false;
+    let mut current = None;
     let (mut commands, mut skills) = (false, false);
     for _ in 0..state_events {
         match next(&mut client).await {
             ServerMessage::SnapshotEvent {
                 event: AgentEvent::Session(SessionEvent::ControlPending(true)),
             } => pending = true,
+            ServerMessage::SnapshotEvent {
+                event: AgentEvent::Catalog(CatalogEvent::Models { current: model, .. }),
+            } => current = model,
             ServerMessage::SnapshotEvent {
                 event: AgentEvent::Catalog(e_runtime::agent::CatalogEvent::Commands(items)),
             } => {
@@ -86,7 +107,18 @@ async fn attach_existing(endpoint: &Endpoint, conversation: &str) -> (Connection
         commands && skills,
         "replacement snapshot lost command/skill discovery"
     );
-    (client, control.generation, pending)
+    (
+        client,
+        Snapshot {
+            control,
+            pending,
+            route: Route {
+                backend,
+                model: route,
+            },
+            current,
+        },
+    )
 }
 
 pub(super) async fn check() {
@@ -563,28 +595,38 @@ async fn check_mcp(
     assert!(cwd.join("mcp-cancelled").is_file());
 }
 
+async fn take_control(client: &mut Connection, mut control: Control) -> u64 {
+    client
+        .send(&ClientMessage::TakeControl {
+            generation: control.generation,
+            id: 1,
+        })
+        .await
+        .unwrap();
+    loop {
+        match next(client).await {
+            ServerMessage::Update {
+                update: Update::Control(value),
+                ..
+            } => control = value,
+            ServerMessage::Reply { id: 1, error } => {
+                assert_eq!(error, None);
+                assert!(control.controller);
+                return control.generation;
+            }
+            _ => (),
+        }
+    }
+}
+
 async fn check_record_disconnect(
     endpoint: &Endpoint,
     conversation: &str,
     binding: Binding,
     cwd: &Path,
 ) {
-    let (mut client, generation, _) = attach_existing(endpoint, conversation).await;
-    client
-        .send(&ClientMessage::TakeControl { generation, id: 1 })
-        .await
-        .unwrap();
-    let mut generation = generation;
-    loop {
-        match next(&mut client).await {
-            ServerMessage::Update {
-                update: Update::Control(control),
-                ..
-            } => generation = control.generation,
-            ServerMessage::Reply { id: 1, error: None } => break,
-            _ => (),
-        }
-    }
+    let (mut client, before) = snapshot(endpoint, conversation).await;
+    let generation = take_control(&mut client, before.control).await;
     assert_eq!(
         act(
             &mut client,
@@ -600,7 +642,7 @@ async fn check_record_disconnect(
                         model: "compact-model".into(),
                         reasoning_effort: None
                     }),
-                    effort: None
+                    effort: Some("high".into())
                 },
                 delivery: PromptDelivery::Asap,
             }
@@ -623,8 +665,14 @@ async fn check_record_disconnect(
     }
     drop(client);
     tokio::time::sleep(Duration::from_millis(2200)).await;
-    let (mut observer, _, pending) = attach_existing(endpoint, conversation).await;
+    let (_owner, _, pending) = attach_existing(endpoint, conversation).await;
     assert!(pending, "last detach lost the Record/restoration owner");
+    let (mut observer, snapshot) = snapshot(endpoint, conversation).await;
+    assert!(!snapshot.control.controller);
+    let live = snapshot.current.unwrap();
+    assert_eq!(live.model, "compact-model");
+    assert_eq!(live.reasoning_effort.as_deref(), Some("high"));
+    let generation = take_control(&mut observer, snapshot.control).await;
     fs::write(cwd.join("release-record"), []).unwrap();
     settled(&mut observer).await;
     let wire = fs::read_to_string(cwd.join("native-controls")).unwrap();
@@ -632,6 +680,48 @@ async fn check_record_disconnect(
     assert!(
         wire.ends_with("prompt temporary detach\nmodel fixture-model\n"),
         "detached Record did not restore its model: {wire}"
+    );
+    for (id, text, route) in [
+        (2, "after takeover", snapshot.route.clone()),
+        (
+            3,
+            "explicit selection",
+            Route {
+                backend: BackendId::Pi,
+                model: Some(live),
+            },
+        ),
+    ] {
+        let action = Action::Submit {
+            text: text.into(),
+            route,
+            delivery: PromptDelivery::Asap,
+        };
+        assert_eq!(
+            act(&mut observer, generation, id, binding, action).await,
+            None
+        );
+        loop {
+            if matches!(next(&mut observer).await, ServerMessage::Update {
+                update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), ..
+            } if matches!(record.fact, TimelineFact::RunFinished))
+            {
+                break;
+            }
+        }
+    }
+    let wire = fs::read_to_string(cwd.join("native-controls")).unwrap();
+    assert!(
+        wire.contains("prompt after takeover fixture-model off\n"),
+        "wrong implicit route: {wire}"
+    );
+    assert_eq!(
+        snapshot.route, before.route,
+        "override changed the send route"
+    );
+    assert!(
+        wire.contains("prompt explicit selection compact-model high\n"),
+        "lost explicit route: {wire}"
     );
 }
 
@@ -1093,25 +1183,32 @@ pub(super) fn native(session: &Path) {
             }
             "prompt" => {
                 assert!(!busy.load(Ordering::SeqCst));
-                assert_eq!(
-                    current["id"],
-                    if request["message"]
-                        .as_str()
-                        .is_some_and(|text| text.starts_with("temporary "))
-                    {
-                        "compact-model"
-                    } else {
-                        "fixture-model"
-                    },
-                    "prompt used an unexpected model"
-                );
+                let text = request["message"].as_str().unwrap();
+                if matches!(text, "after takeover" | "explicit selection") {
+                    writeln!(
+                        wire,
+                        "prompt {text} {} {thinking}",
+                        current["id"].as_str().unwrap()
+                    )
+                    .unwrap();
+                } else {
+                    assert_eq!(
+                        current["id"],
+                        if text.starts_with("temporary ") {
+                            "compact-model"
+                        } else {
+                            "fixture-model"
+                        },
+                        "prompt used an unexpected model"
+                    );
+                    writeln!(wire, "prompt {text}").unwrap();
+                }
                 if request["message"] == "effort-only body" {
                     assert_eq!(thinking, "high");
                 }
                 if request["message"] == "effort restored" {
                     assert_eq!(thinking, "off");
                 }
-                writeln!(wire, "prompt {}", request["message"].as_str().unwrap()).unwrap();
                 fs::write(
                     session,
                     format!(

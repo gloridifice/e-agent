@@ -1762,10 +1762,7 @@ impl Client {
                 model: if self.backend == BackendId::Dsh {
                     None
                 } else {
-                    let state = self.state.lock().unwrap();
-                    self.route
-                        .clone()
-                        .or_else(|| state.catalogs.current_model.clone())
+                    self.route.clone()
                 },
             },
         };
