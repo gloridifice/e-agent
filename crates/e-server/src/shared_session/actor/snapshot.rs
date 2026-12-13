@@ -116,6 +116,18 @@ impl LiveState {
         *slot = Some(state_event(event.clone()));
     }
 
+    pub(super) fn has_command(&self, name: &str) -> bool {
+        matches!(self.commands.as_deref(), Some(ServerMessage::SnapshotEvent {
+            event: AgentEvent::Catalog(CatalogEvent::Commands(items)),
+        }) if items.iter().any(|item| item.name == name))
+    }
+
+    pub(super) fn has_skill(&self, name: &str) -> bool {
+        matches!(self.skills.as_deref(), Some(ServerMessage::SnapshotEvent {
+            event: AgentEvent::Catalog(CatalogEvent::Skills(items)),
+        }) if items.iter().any(|item| item.name == name))
+    }
+
     pub(super) fn compacting(&self) -> bool {
         self.compaction.is_some()
     }

@@ -106,7 +106,7 @@ impl Actor {
         record: Option<e_runtime::shared_session::SubmittedRecord>,
     ) -> anyhow::Result<Submission> {
         if record.is_some() {
-            records::validate(&text)?;
+            records::validate(&text, &self.live)?;
         } else {
             validate_prompt(&text)?;
         }

@@ -38,7 +38,7 @@ impl Execution {
     }
 }
 
-pub(super) fn validate(text: &str) -> anyhow::Result<()> {
+pub(super) fn validate(text: &str, live: &LiveState) -> anyhow::Result<()> {
     ensure!(
         !text.trim().is_empty() && text.len() <= crate::storage::MAX_TEXT_BYTES,
         "Record requires bounded nonempty text"
@@ -78,6 +78,19 @@ pub(super) fn validate(text: &str) -> anyhow::Result<()> {
         ),
         "Use the dedicated control for this command"
     );
+    if name.starts_with('/') {
+        // Pi dispatches extension commands only at byte zero, with a literal space before args.
+        let known = if text.starts_with("/skill:") || text.starts_with("/skill ") {
+            PromptInput::text(text)
+                .skill_name()
+                .is_some_and(|skill| live.has_skill(skill))
+        } else {
+            text.strip_prefix('/')
+                .and_then(|line| line.split(' ').next())
+                .is_some_and(|command| !command.is_empty() && live.has_command(command))
+        };
+        ensure!(known, "Unknown Pi command or skill. Check the name and spacing or run /reload to refresh available commands and skills.");
+    }
     Ok(())
 }
 
@@ -129,6 +142,7 @@ impl Actor {
             self.backend == BackendId::Pi && self.binding() == Some(record.binding),
             "Record binding retired before dispatch; nothing was sent"
         );
+        validate(&head.text, &self.live)?;
         ensure!(
             !self
                 .log
