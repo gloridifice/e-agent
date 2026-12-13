@@ -174,6 +174,23 @@ impl RuntimeState {
         }
     }
 
+    pub(crate) fn supports_error_recovery(&self) -> bool {
+        !self.application_conversation && self.frontend == crate::FrontendKind::Pi
+    }
+
+    pub(crate) fn open_settings(
+        &self,
+        modes: &[crate::command_catalog::NewMode],
+        themes: &[crate::ThemeFile],
+    ) -> InputPageSession {
+        InputPageSession::settings(crate::settings::SettingsState {
+            modes: modes.iter().map(|mode| mode.id.clone()).collect(),
+            themes: themes.iter().map(|theme| theme.name.clone()).collect(),
+            error_recovery_available: self.supports_error_recovery(),
+            ..Default::default()
+        })
+    }
+
     pub(crate) fn open_model_picker(&self) -> InputPageSession {
         let live_backend = (self.pending_backend.is_none()).then(|| self.frontend.backend());
         let backend = self.pending_model_route.as_ref().map_or_else(

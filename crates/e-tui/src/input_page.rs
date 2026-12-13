@@ -26,7 +26,7 @@ use crate::{
     catalog::CatalogModel,
     config::Config,
     question::QuestionBatch,
-    settings::{items_in, ItemKind, SettingsAction, SettingsState},
+    settings::{ItemKind, SettingsAction, SettingsState},
     theme::ThemeFile,
 };
 
@@ -400,7 +400,7 @@ impl InputPageSession {
         };
         match &mut self.page {
             InputPage::Settings(settings) => {
-                for (index, item) in items_in(settings.category).iter().enumerate() {
+                for (index, item) in settings.visible_items().iter().enumerate() {
                     if *id == settings_item_focus(settings.category, item.key) {
                         settings.pos[settings.category] = index;
                         return;
@@ -468,7 +468,8 @@ fn settings_focus_id(settings: &SettingsState) -> Option<FocusId> {
 }
 
 fn settings_focus_nodes(settings: &SettingsState) -> Vec<FocusNode> {
-    let active_items: Vec<FocusId> = items_in(settings.category)
+    let active_items: Vec<FocusId> = settings
+        .visible_items()
         .into_iter()
         .filter(|item| item.kind != ItemKind::ReadOnly)
         .map(|item| settings_item_focus(settings.category, item.key))

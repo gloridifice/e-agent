@@ -26,7 +26,7 @@ use crate::{
     i18n::{tr, tr_args, Language},
     input_page::InputPageSession,
     model_picker::{ModelRouteIntent, ModelRouteTarget},
-    settings, ThemeFile,
+    ThemeFile,
 };
 
 #[derive(Default)]
@@ -588,19 +588,8 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
             if reject_arguments(&context, name, raw_input) {
                 return outcome;
             }
-            *context.input_page = Some(InputPageSession::settings(settings::SettingsState {
-                modes: context
-                    .new_modes
-                    .iter()
-                    .map(|mode| mode.id.clone())
-                    .collect(),
-                themes: context
-                    .themes
-                    .iter()
-                    .map(|theme| theme.name.clone())
-                    .collect(),
-                ..Default::default()
-            }));
+            let app = context.state.lock().unwrap();
+            *context.input_page = Some(app.open_settings(context.new_modes, context.themes));
         }
         CommandAction::Theme => {
             if reject_arguments(&context, name, raw_input) {

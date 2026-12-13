@@ -116,7 +116,7 @@ impl Harness {
         )
     }
 
-    fn render(&mut self) {
+    fn render(&mut self) -> String {
         use ratatui::{backend::TestBackend, Terminal};
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         terminal
@@ -131,7 +131,7 @@ impl Harness {
                         help_visible: self.interaction.help_visible,
                         help_scroll: Some(&mut self.interaction.help_scroll),
                         toast: None,
-                        input_page: None,
+                        input_page: self.interaction.input_page.as_mut(),
                         settings: None,
                         approval: None,
                         queue: &[],
@@ -140,6 +140,62 @@ impl Harness {
                 );
             })
             .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+}
+
+#[test]
+fn pi_settings_only_offer_fallback_retry_outside_shared_sessions() {
+    for (shared, shortcut, enabled) in [
+        (false, false, false),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let mut h = Harness::new("");
+        let mut config = h.config.clone();
+        config.error_auto_retry = enabled;
+        h.reload(config);
+        {
+            let mut state = h.state.lock().unwrap();
+            state.frontend = crate::FrontendKind::Pi;
+            state.application_conversation = shared;
+        }
+        if shortcut {
+            h.press(KeyCode::Char(','), KeyModifiers::CONTROL);
+        } else {
+            h.interaction.input.restore_text("/settings".into());
+            h.press(KeyCode::Enter, KeyModifiers::NONE);
+        }
+        h.press(KeyCode::Right, KeyModifiers::NONE);
+        for _ in 0..10 {
+            h.press(KeyCode::Down, KeyModifiers::NONE);
+        }
+        let screen = h.render();
+        assert!(screen.contains("Input history limit"), "{screen}");
+        assert_eq!(screen.contains("Retry model errors"), !shared, "{screen}");
+        h.press(KeyCode::Enter, KeyModifiers::NONE);
+        if shared {
+            h.press(KeyCode::Char('7'), KeyModifiers::NONE);
+        } else {
+            h.press(KeyCode::Left, KeyModifiers::NONE);
+        }
+        let effects = h.press(KeyCode::Enter, KeyModifiers::NONE);
+        let [UiAction::PersistConfig(saved)] = effects.as_slice() else {
+            panic!("expected a settings edit");
+        };
+        let saved = Config::from_user_toml(&toml::to_string(saved).unwrap()).unwrap();
+        if shared {
+            assert_eq!(saved.error_auto_retry, enabled);
+            assert_eq!(saved.history_limit, 7);
+        } else {
+            assert!(saved.error_auto_retry);
+        }
     }
 }
 

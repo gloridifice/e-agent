@@ -538,19 +538,8 @@ pub(super) fn apply_terminal_route(
                     }
                 }
                 Action::OpenSettings => {
-                    *ui.input_page =
-                        Some(InputPageSession::settings(crate::settings::SettingsState {
-                            modes: state
-                                .lock()
-                                .unwrap()
-                                .catalogs
-                                .new_modes
-                                .iter()
-                                .map(|m| m.id.clone())
-                                .collect(),
-                            themes: ui.themes.iter().map(|t| t.name.clone()).collect(),
-                            ..Default::default()
-                        }));
+                    let app = state.lock().unwrap();
+                    *ui.input_page = Some(app.open_settings(&app.catalogs.new_modes, ui.themes));
                 }
                 _ => {}
             }

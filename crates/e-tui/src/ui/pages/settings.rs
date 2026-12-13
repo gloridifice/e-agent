@@ -79,7 +79,7 @@ fn render_settings_grid(
     ])
     .split(area);
     let left_width = columns[0].width as usize;
-    let items = crate::settings::items_in(settings.category);
+    let items = settings.visible_items();
     let focus_index = items
         .get(settings.pos[settings.category])
         .filter(|item| item.kind != crate::settings::ItemKind::ReadOnly)
