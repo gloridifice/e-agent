@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-13T10:57:26Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-13T10:57:26Z completed-at=2026-12-13T11:31:21Z archived-at=- -->
 # Drive real terminals and expose observable acceptance runs
 
 ## Purpose
@@ -11,4 +11,6 @@ IPC fixtures cannot tell whether a user can finish a workflow in the actual term
 - Run the merged audit fixes through a repeatable combined gate including adapter-specific checks, architecture and Bridge. Missing required dependencies cannot silently pass. Do not claim real hosted inference from offline runs.
 
 ## Result
-Pending — not completed.
+The acceptance runner supports a full gate, selected modules and read-only live or recorded inspection. Seven real terminal scenarios exercise the frontend and service with native Pi and Codex over loopback and with controlled Antigravity and DSH ACP peers. Scoped integration checks cover the remaining boundaries. The testing guide describes local use and the manual Windows CI workflow.
+
+Verification: Two consecutive Windows runs at clean revision 22ce41f passed the build and all 15 modules. Separate observer, failure, interruption and cleanup checks passed. Hosted models, installed Antigravity, deployed DSH and physical terminal compatibility remain outside the offline gate.
