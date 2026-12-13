@@ -67,7 +67,11 @@ pub(super) async fn act(
         .unwrap();
 }
 
-async fn join(endpoint: &Endpoint, conversation: &str, cursor: Option<Cursor>) -> Connection {
+pub(super) async fn join(
+    endpoint: &Endpoint,
+    conversation: &str,
+    cursor: Option<Cursor>,
+) -> Connection {
     let mut client = endpoint.connect().await.unwrap();
     client
         .send(&ClientMessage::Attach {
@@ -81,7 +85,7 @@ async fn join(endpoint: &Endpoint, conversation: &str, cursor: Option<Cursor>) -
     client
 }
 
-fn snapshot_cursor() -> Option<Cursor> {
+pub(super) fn snapshot_cursor() -> Option<Cursor> {
     Some(Cursor {
         stream: "expired".into(),
         sequence: 0,

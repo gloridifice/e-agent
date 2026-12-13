@@ -144,6 +144,14 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     assert!(properties.get("cwd").is_some() && properties.get("worktree").is_some());
     let (ok, caps) = tool(endpoint, 2, "e_capabilities", json!({}));
     assert!(ok && caps["targets"][0]["available"] == true);
+    let targets: Vec<_> = caps["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["agent"])
+        .collect();
+    assert_eq!(json!(targets), properties["agent"]["enum"]);
+    assert_eq!(caps["unavailable_agents"][0]["agent"], "dsh");
     let args = json!({"agent":"codex","prompt":"fixture-scoped-second","label":"Managed","model":"test/fixture-model","reasoning_effort":"high"});
     let mut invalid = args.clone();
     invalid["worktree"] = json!("another");
@@ -158,6 +166,7 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     invalid["agent"] = json!("dsh");
     let (ok, error) = tool(endpoint, 4, "e_delegate", invalid);
     assert!(!ok && error.as_str().unwrap().contains("DSH does not expose"));
+    assert_eq!(error, caps["unavailable_agents"][0]["reason"]);
     let (ok, result) = tool(endpoint, 5, "e_delegate", args.clone());
     assert!(ok && result["next"].is_string(), "{result}");
     let (ok, repeated) = tool(endpoint, 5, "e_delegate", args);
@@ -181,6 +190,7 @@ pub(super) async fn scoped_handoff() {
         .arg("--state-dir")
         .arg(endpoint.state_dir())
         .env("EAGENT_WAVE2_SMOKE_LOG", &log)
+        .env_remove("EAGENT_EXPERIMENTAL_DSH_ACP")
         .kill_on_drop(true)
         .spawn()
         .unwrap();

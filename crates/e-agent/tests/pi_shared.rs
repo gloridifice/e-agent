@@ -661,6 +661,8 @@ async fn sharing() {
         .arg("--state-dir")
         .arg(endpoint.state_dir())
         .env("EAGENT_CODEX_EXECUTABLE", std::env::current_exe().unwrap())
+        .env("EAGENT_EXPERIMENTAL_DSH_ACP", "1")
+        .env("EAGENT_DSH_ACP_EXECUTABLE", cwd.join("missing-dsh.exe"))
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -768,6 +770,18 @@ async fn sharing() {
         sequence,
         before: None,
     };
+    assert_rejected(
+        &mut a,
+        control.generation,
+        2,
+        binding,
+        Action::Delegate {
+            agent: "dsh".into(),
+            brief: "Manual delegation must not use the ACP experiment".into(),
+        },
+        "DSH does not expose correlated task settlement over WebSocket",
+    )
+    .await;
     fs::write(cwd.join("ask"), b"").unwrap();
     loop {
         if matches!(next(&mut b).await, ServerMessage::Update { update: Update::Agent(AgentEvent::Interaction(
@@ -1154,6 +1168,35 @@ impl TaskBridge {
     fn delegate(&self) -> (Value, JoinHandle<Value>) {
         let caps = self.ok(json!({"action":"capabilities"}));
         let targets = caps["targets"].as_array().unwrap();
+        let advertised: Vec<String> = serde_json::from_str(
+            &std::env::var("EAGENT_APP_BRIDGE_TARGETS").expect("missing Pi target schema"),
+        )
+        .unwrap();
+        assert_eq!(
+            advertised,
+            targets
+                .iter()
+                .map(|t| t["agent"].as_str().unwrap())
+                .collect::<Vec<_>>()
+        );
+        let (code, error) = self.post(json!({"action":"delegate", "call_id":"dsh-probe",
+            "agent":"dsh", "prompt":"An unavailable target must not launch"}));
+        assert_eq!(code, 409, "{error}");
+        let dsh = targets.iter().find(|t| t["agent"] == "dsh");
+        if cfg!(windows) {
+            let dsh = dsh.expect("opted-in DSH must be eligible");
+            assert_eq!(dsh["available"], false);
+            assert!(dsh["reason"]
+                .as_str()
+                .unwrap()
+                .contains("EAGENT_DSH_ACP_EXECUTABLE"));
+            assert_eq!(error["error"], dsh["reason"]);
+            assert_eq!(caps["unavailable_agents"], json!([]));
+        } else {
+            assert!(dsh.is_none());
+            assert_eq!(caps["unavailable_agents"][0]["agent"], "dsh");
+            assert_eq!(error["error"], caps["unavailable_agents"][0]["reason"]);
+        }
         let target = targets
             .iter()
             .find(|target| target["agent"] == "codex")

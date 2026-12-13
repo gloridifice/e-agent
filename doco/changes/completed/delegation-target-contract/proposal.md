@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-13T10:57:25Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-13T10:57:25Z completed-at=2026-12-13T11:13:05Z archived-at=- -->
 # Align managed delegation targets across parents
 
 ## Purpose
@@ -10,4 +10,4 @@ Pi and MCP tools disagree on DSH even when the actor has resolved the platform a
 - Verify the default Codex parent tool contract, gated DSH eligibility and both schema paths. Do not switch default DSH transport or expand who can delegate.
 
 ## Result
-Pending — not completed.
+Pi and MCP now advertise the same binding-scoped targets the service validates. The Windows ACP opt-in adds DSH only for managed calls. Missing executables are reported separately from unsupported targets. Manual delegation retains its three targets. Offline Windows fixtures passed for both schemas, capability reporting and admission, including gated and unavailable DSH.

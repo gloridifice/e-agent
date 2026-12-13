@@ -542,37 +542,100 @@ pub fn status(task: &AppTask) -> Value {
     payload
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Targets {
+    dsh_acp: bool,
+}
+
+impl Targets {
+    fn shared() -> Self {
+        Self {
+            dsh_acp: cfg!(windows)
+                && std::env::var("EAGENT_EXPERIMENTAL_DSH_ACP").as_deref() == Ok("1"),
+        }
+    }
+
+    fn iter(self) -> impl Iterator<Item = BackendId> {
+        [BackendId::Codex, BackendId::Pi, BackendId::Antigravity]
+            .into_iter()
+            .chain(self.dsh_acp.then_some(BackendId::Dsh))
+    }
+
+    pub(crate) fn names(self) -> Vec<&'static str> {
+        self.iter().map(BackendId::name).collect()
+    }
+
+    pub(crate) fn resolve(self, agent: &str) -> anyhow::Result<BackendId> {
+        self.iter()
+            .find(|backend| backend.name() == agent)
+            .with_context(|| {
+                if agent == BackendId::Dsh.name() {
+                    DSH_UNAVAILABLE.to_owned()
+                } else {
+                    format!("Unknown target; choose {}", self.names().join(", "))
+                }
+            })
+    }
+
+    pub(crate) fn capabilities(
+        self,
+        parent: BackendId,
+        active: i64,
+        available: impl Fn(BackendId) -> anyhow::Result<bool>,
+    ) -> Value {
+        let targets: Vec<_> = self
+            .iter()
+            .map(|backend| {
+                let reason = match available(backend) {
+                    Ok(true) => None,
+                    Ok(false) => Some(missing_executable(backend).to_owned()),
+                    Err(error) => Some(error.to_string()),
+                };
+                let mut target = json!({"agent":backend.name(), "available":reason.is_none(),
+                "mode":"native", "max_prompt_bytes":MAX_SUMMARY_BYTES});
+                if let Some(reason) = reason {
+                    target["reason"] = json!(reason);
+                }
+                target
+            })
+            .collect();
+        let unavailable = if self.dsh_acp {
+            vec![]
+        } else {
+            vec![json!({"agent":"dsh", "available":false, "reason":DSH_UNAVAILABLE})]
+        };
+        json!({"parent_agent":parent.name(), "max_active_tasks":ACTIVE_TASK_LIMIT,
+            "active_tasks":active, "targets":targets, "unavailable_agents":unavailable})
+    }
+}
+
 pub async fn capabilities(
     lease: &Conversation,
     parent_agent: BackendId,
     targets: [NativeLaunch; 3],
 ) -> anyhow::Result<Value> {
-    let active_tasks = lease.active_task_count().await?;
-    let targets = targets.map(|launch| {
-        let available = launch.locate_executable().is_some();
-        let mut target = json!({"agent": launch.backend.name(), "available": available,
-            "mode": "native", "max_prompt_bytes": MAX_SUMMARY_BYTES});
-        if !available {
-            target["reason"] = json!(missing_executable(launch.backend));
-        }
-        target
-    });
-    let unavailable = [json!({"agent": "dsh", "available": false, "reason": DSH_UNAVAILABLE})];
     Ok(
-        json!({"parent_agent": parent_agent.name(), "max_active_tasks": ACTIVE_TASK_LIMIT,
-        "active_tasks": active_tasks, "targets": targets, "unavailable_agents": unavailable}),
+        Targets::default().capabilities(
+            parent_agent,
+            lease.active_task_count().await?,
+            |backend| {
+                Ok(targets.iter().any(|launch| {
+                    launch.backend == backend && launch.locate_executable().is_some()
+                }))
+            },
+        ),
     )
 }
 
 pub const DSH_UNAVAILABLE: &str =
-    "DSH does not expose correlated task settlement; open a DSH conversation separately";
+    "DSH does not expose correlated task settlement over WebSocket; delegation requires the experimental Windows ACP route and a managed tool call";
 
 pub fn missing_executable(backend: BackendId) -> &'static str {
     match backend {
         BackendId::Pi => "Pi executable not found; install Pi or configure --pi or EAGENT_PI_EXECUTABLE before delegating",
         BackendId::Codex => "Codex executable not found; install Codex or set EAGENT_CODEX_EXECUTABLE to its absolute path before delegating",
         BackendId::Antigravity => "Antigravity executable not found; install agy or set EAGENT_ANTIGRAVITY_EXECUTABLE to its absolute path before delegating",
-        BackendId::Dsh => DSH_UNAVAILABLE,
+        BackendId::Dsh => "DSH executable not found; install a compatible DSH CLI or set EAGENT_DSH_ACP_EXECUTABLE to its absolute path before delegating",
     }
 }
 

@@ -14,10 +14,10 @@ use crate::{
     backends::pi::process::PiLaunchOptions,
     delegation::{
         self, Action, Bridge, Caller, ChildTask, Delegation, Launch, NativeDelivery, NativeLaunch,
-        Parent, PendingInteraction, Progress, Request, Response,
+        Parent, PendingInteraction, Progress, Request, Response, Targets,
     },
     model_aliases::Snapshot,
-    storage::{AppTask, TaskChildState, TaskId, ACTIVE_TASK_LIMIT, MAX_SUMMARY_BYTES},
+    storage::{AppTask, TaskChildState, TaskId},
     worktrees,
 };
 
@@ -85,11 +85,13 @@ impl Actor {
             !self.tasks.coordinator.awaiting_receipt(),
             "Wait for the Pi result follow-up to settle before delegating"
         );
+        let targets = Targets::default();
         ensure!(
             !brief.trim_start().starts_with("--"),
-            "Use /delegate <pi|codex|antigravity> <brief>; manual launch options are unavailable"
+            "Use /delegate <{}> <brief>; manual launch options are unavailable",
+            targets.names().join("|")
         );
-        let backend = child_backend(agent)?;
+        let backend = targets.resolve(agent)?;
         let cwd = self.child_workspace(None, None).await?;
         let task = ChildTask::new(TaskId::random()?, None, brief)?;
         self.admit_child(&parent, self.child_launch(backend, cwd, None)?, task)
@@ -128,7 +130,6 @@ impl Actor {
             });
         }
         if backend == BackendId::Dsh {
-            ensure!(dsh_targets_enabled(), "{}", delegation::DSH_UNAVAILABLE);
             ensure!(
                 route.is_none(),
                 "DSH managed children use the native default model"
@@ -314,6 +315,7 @@ impl Actor {
         caller: &Caller,
         action: Action,
     ) -> anyhow::Result<Value> {
+        let (_, bridge) = self.tasks.bridge.as_ref().context("Task bridge retired")?;
         match action {
             Action::RefreshAliases => {
                 self.tasks
@@ -326,30 +328,15 @@ impl Actor {
             }
             Action::Capabilities => {
                 let lease = self.lease.as_ref().expect("committed lease");
-                let targets: Vec<_> = [BackendId::Codex, BackendId::Pi, BackendId::Antigravity, BackendId::Dsh].into_iter().filter(|backend| *backend != BackendId::Dsh || dsh_targets_enabled()).map(|backend| {
-                    let reason = match self.child_launch(backend, self.cwd.clone(), None) {
-                        Ok(launch) if launch.executable_available() => None,
-                        Ok(_) => Some(delegation::missing_executable(backend).into()),
-                        Err(error) => Some(error.to_string()),
-                    };
-                    let mut target = json!({"agent":backend.name(), "available":reason.is_none(), "mode":"native", "max_prompt_bytes":MAX_SUMMARY_BYTES});
-                    if let Some(reason) = reason {
-                        target["reason"] = json!(reason);
-                    }
-                    target
-                }).collect();
-                let unavailable = if dsh_targets_enabled() {
-                    vec![]
-                } else {
-                    vec![
-                        json!({"agent":"dsh", "available":false,"reason":delegation::DSH_UNAVAILABLE}),
-                    ]
-                };
-                Ok(
-                    json!({"parent_agent":self.backend.name(), "max_active_tasks":ACTIVE_TASK_LIMIT,
-                    "active_tasks":lease.active_task_count().await?, "targets":targets,
-                    "unavailable_agents":unavailable}),
-                )
+                Ok(bridge.targets.capabilities(
+                    self.backend,
+                    lease.active_task_count().await?,
+                    |backend| {
+                        Ok(self
+                            .child_launch(backend, self.cwd.clone(), None)?
+                            .executable_available())
+                    },
+                ))
             }
             Action::Delegate {
                 agent,
@@ -361,7 +348,7 @@ impl Actor {
                 reasoning_effort,
                 call_id,
             } => {
-                let backend = child_backend(&agent)?;
+                let backend = bridge.targets.resolve(&agent)?;
                 let cwd = self.child_workspace(cwd, worktree).await?;
                 let route = if let Some(model) = model {
                     let (provider, model) = model
@@ -387,7 +374,6 @@ impl Actor {
                     );
                     None
                 };
-                let (_, bridge) = self.tasks.bridge.as_ref().context("Task bridge retired")?;
                 let id = bridge.task_id(
                     parent.run.as_ref().context("No active parent run")?,
                     caller,
@@ -736,14 +722,4 @@ fn valid_route_part(id: &str) -> bool {
         && id.len() <= 256
         && !id.starts_with('-')
         && !id.chars().any(|c| c.is_control() || c.is_whitespace())
-}
-
-fn child_backend(agent: &str) -> anyhow::Result<BackendId> {
-    let backend = BackendId::from_name(agent)
-        .context("Unknown target; choose codex, pi, antigravity or dsh")?;
-    Ok(backend)
-}
-
-fn dsh_targets_enabled() -> bool {
-    cfg!(windows) && std::env::var("EAGENT_EXPERIMENTAL_DSH_ACP").as_deref() == Ok("1")
 }

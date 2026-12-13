@@ -9,12 +9,16 @@ import { setTimeout as delay } from "node:timers/promises";
 // Survive a companion reload without exporting the capability to subprocesses.
 const bridgeKey = Symbol.for("pie.app-task-bridge");
 if (process.env.EAGENT_APP_BRIDGE_URL && process.env.EAGENT_APP_BRIDGE_TOKEN) {
-  globalThis[bridgeKey] = Object.freeze({ url: process.env.EAGENT_APP_BRIDGE_URL, token: process.env.EAGENT_APP_BRIDGE_TOKEN, scope: process.env.EAGENT_APP_BRIDGE_SCOPE });
+  globalThis[bridgeKey] = Object.freeze({
+    url: process.env.EAGENT_APP_BRIDGE_URL, token: process.env.EAGENT_APP_BRIDGE_TOKEN,
+    scope: process.env.EAGENT_APP_BRIDGE_SCOPE, targets: process.env.EAGENT_APP_BRIDGE_TARGETS,
+  });
 }
 delete process.env.EAGENT_APP_BRIDGE_URL;
 delete process.env.EAGENT_APP_BRIDGE_TOKEN;
 delete process.env.EAGENT_APP_BRIDGE_SCOPE;
-const { url: bridgeUrl, token: bridgeToken, scope: bridgeScope } = globalThis[bridgeKey] ?? {};
+delete process.env.EAGENT_APP_BRIDGE_TARGETS;
+const { url: bridgeUrl, token: bridgeToken, scope: bridgeScope, targets: bridgeTargets } = globalThis[bridgeKey] ?? {};
 const ordinaryRunsOnly = bridgeScope === "ordinary-runs-only";
 const sessionKey = (ctx) => ctx.sessionManager.getSessionFile() ?? ctx.sessionManager.getSessionId();
 
@@ -79,7 +83,7 @@ function registerApplicationDelegation(pi) {
   });
   tool("e_capabilities", "capabilities", "Report available application delegation targets, their limits, and active task capacity.", {});
   tool("e_delegate", "delegate", "Start a fresh native agent session with a self-contained brief. Returns immediately; completion arrives as a follow-up.", {
-    agent: { type: "string", enum: ["codex", "pi", "antigravity"] },
+    agent: { type: "string", enum: JSON.parse(bridgeTargets) },
     prompt: { type: "string", minLength: 1, maxLength: 16384 },
     label: { type: "string", minLength: 1, maxLength: 20, description: "Choose a short task name for the status strip (letters or digits only)." },
     worktree: { type: "string", description: "Existing worktree of the parent's Git project, by exact directory name or absolute path. Omit to inherit the parent's execution directory. Does not create a worktree." },

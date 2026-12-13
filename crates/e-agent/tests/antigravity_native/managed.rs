@@ -8,13 +8,13 @@ use std::{
 use e_runtime::{
     agent::{InteractionEvent, TimelineEvent, TimelineFact},
     local_ipc::Endpoint,
-    shared_session::{AttachTarget, ClientMessage, ServerMessage, Update},
+    shared_session::{AttachMode, AttachTarget, ClientMessage, ServerMessage, Update},
     AgentEvent, ApprovalDecision,
 };
 use e_server::storage::{ConversationId, Store, TaskChildState, TaskDeliveryState};
 use serde_json::{json, Value};
 
-use super::shared::{act, next, submission, wait_for};
+use super::shared::{act, join, next, snapshot_cursor, submission, wait_for};
 
 const INPUT: &str = "Start one managed task";
 const ADMITTED: &str = "Parent has started";
@@ -56,6 +56,11 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
         .kill_on_drop(true);
     if let Some(agy) = &live {
         cmd.env("E_TEST_MANAGED_AGY_LAUNCHER", agy);
+    } else {
+        cmd.env("EAGENT_EXPERIMENTAL_DSH_ACP", "1").env(
+            "EAGENT_DSH_ACP_EXECUTABLE",
+            std::env::current_exe().unwrap(),
+        );
     }
     let mut server = cmd.spawn().unwrap();
     let mut client = loop {
@@ -77,6 +82,7 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
         .unwrap();
     let ServerMessage::Attached {
         conversation,
+        stream,
         control,
         ..
     } = next(&mut client).await
@@ -89,6 +95,7 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
         INPUT
     };
     act(&mut client, control.generation, 1, None, submission(input)).await;
+    let mut binding = None;
     let mut result_seen = false;
     let mut settlements = 0;
     let mut approvals = 0;
@@ -114,24 +121,72 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
                 );
             }
             ServerMessage::Update {
-                update: Update::ChildTask(_),
+                update: Update::Binding(current),
                 ..
+            } => binding = current,
+            ServerMessage::Update {
+                update: Update::ChildTask(child),
+                sequence,
             } if live.is_none() => {
+                let parent = binding.expect("child without a parent binding");
                 client.send(&ClientMessage::Detach).await.unwrap();
                 drop(client);
-                client = endpoint.connect().await.unwrap();
-                client
-                    .send(&ClientMessage::Attach {
-                        target: AttachTarget::Existing {
-                            conversation: conversation.clone(),
-                            cursor: None,
-                        },
-                    })
-                    .await
-                    .unwrap();
-                assert!(
-                    matches!(next(&mut client).await, ServerMessage::Attached { conversation: attached, binding: Some(_), .. } if attached == conversation)
-                );
+                let cursor = if settled { None } else { snapshot_cursor() };
+                client = join(&endpoint, &conversation, cursor).await;
+                let ServerMessage::Attached {
+                    conversation: attached,
+                    stream: resumed,
+                    binding: reported,
+                    mode,
+                    ..
+                } = next(&mut client).await
+                else {
+                    panic!("missing managed reattachment");
+                };
+                assert_eq!(attached, conversation);
+                assert_eq!(resumed, stream);
+                assert!(matches!(
+                    next(&mut client).await,
+                    ServerMessage::History { .. }
+                ));
+                match mode {
+                    AttachMode::Initial if settled => {
+                        assert_eq!(reported, None);
+                        let mut replayed = None;
+                        loop {
+                            let ServerMessage::Update {
+                                sequence: seq,
+                                update,
+                            } = next(&mut client).await
+                            else {
+                                panic!("expected initial replay");
+                            };
+                            match update {
+                                Update::Binding(current) => replayed = current,
+                                Update::ChildTask(status) => {
+                                    assert_eq!(seq, sequence);
+                                    assert_eq!(status, child);
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                        assert_eq!(replayed, Some(parent));
+                    }
+                    AttachMode::Snapshot { state_events, .. } if !settled => {
+                        assert_eq!(reported, Some(parent));
+                        let mut active = Vec::new();
+                        for _ in 0..state_events {
+                            if let ServerMessage::SnapshotChildTasks { tasks } =
+                                next(&mut client).await
+                            {
+                                active.extend(tasks);
+                            }
+                        }
+                        assert_eq!(active, [child]);
+                    }
+                    _ => panic!("unexpected managed reattachment mode"),
+                }
                 fs::write(cwd.join("complete-child"), []).unwrap();
             }
             ServerMessage::Update {
@@ -258,11 +313,17 @@ impl Mcp {
             mcp.rpc(1, "initialize", json!({"protocolVersion":"2025-03-26"}))["protocolVersion"],
             "2025-03-26"
         );
-        assert!(mcp.rpc(2, "tools/list", json!({}))["tools"]
+        let list = mcp.rpc(2, "tools/list", json!({}));
+        let delegate = list["tools"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["name"] == "e_delegate"));
+            .find(|tool| tool["name"] == "e_delegate")
+            .unwrap();
+        let agents = delegate["inputSchema"]["properties"]["agent"]["enum"]
+            .as_array()
+            .unwrap();
+        assert_eq!(agents.iter().any(|agent| agent == "dsh"), cfg!(windows));
         mcp
     }
 

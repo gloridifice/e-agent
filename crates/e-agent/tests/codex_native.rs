@@ -1537,6 +1537,15 @@ fn server() {
                     continue;
                 }
                 reply(id, json!({"turn":turn("inProgress")}));
+                if let Some(history) =
+                    text.strip_prefix("fixture-replacement-parent\n\n<historical-reference>\n")
+                {
+                    assert!(history.contains("fixture-scoped-parent"));
+                    assert!(!managed_bridge.is_null());
+                    wait_for_gate("finish-replacement");
+                    notify("turn/completed", scoped(&thread, "completed"));
+                    continue;
+                }
                 if let Some(scope) = ["parent", "first", "second"]
                     .into_iter()
                     .find(|name| text.contains(&format!("fixture-scoped-{name}")))
@@ -1565,12 +1574,6 @@ fn server() {
                             "e_agent_orchestration_02": {"kind":"application", "value":"Second instruction"}
                         })
                     );
-                    notify("turn/completed", scoped(&thread, "completed"));
-                    continue;
-                }
-                if text == "fixture-replacement-parent" {
-                    assert!(!managed_bridge.is_null());
-                    wait_for_gate("finish-replacement");
                     notify("turn/completed", scoped(&thread, "completed"));
                     continue;
                 }
