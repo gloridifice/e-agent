@@ -159,7 +159,8 @@ impl RuntimeController {
     ) {
         let mut state = state.lock().unwrap();
         let budget = crate::ui::tips_budget(size, &state);
-        if state.reconcile_tips(budget, now) {
+        let error_recovery_available = state.supports_error_recovery();
+        if state.reconcile_tips(budget, now, error_recovery_available) {
             scheduler.request(crate::runtime::scheduler::DirtyReason::Content, now);
         }
     }

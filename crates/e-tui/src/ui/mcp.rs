@@ -371,7 +371,7 @@ pub(super) fn render(
         }
     });
     let authorization_hint = if menu.authorization_url.is_some() {
-        crate::help::key_hints(config, Scope::Mcp, &[Action::OpenLink, Action::CopyLink])
+        crate::help::key_hints(config, Scope::Mcp, crate::login::LINK_ACTIONS)
     } else {
         String::new()
     };

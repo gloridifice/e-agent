@@ -11,7 +11,7 @@ background_color = "#000000"
 
 # Behavior
 language = "en"
-# Additional recovery after Pi's native retries settle; ignored by DSH.
+# Pi fallback recovery for non-shared clients only. Shared sessions ignore this value.
 error_auto_retry = true
 model_marks = []
 model_default_efforts = []

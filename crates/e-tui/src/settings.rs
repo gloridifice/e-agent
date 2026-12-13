@@ -53,6 +53,7 @@ pub struct ItemDef {
     pub apply: fn(&mut Config, value: String),
 }
 
+const ERROR_AUTO_RETRY: &str = "error_auto_retry";
 const BOOL_OPTIONS: &[ChoiceOption] = &[("on", "common.on"), ("off", "common.off")];
 const ALIGN_OPTIONS: &[ChoiceOption] = &[
     ("center", "settings.choice.align.center"),
@@ -249,7 +250,7 @@ pub static ITEMS: &[ItemDef] = &[
     },
     ItemDef {
         category: 1,
-        key: "error_auto_retry",
+        key: ERROR_AUTO_RETRY,
         label: "settings.item.error_auto_retry.label",
         desc: "settings.item.error_auto_retry.desc",
         kind: ItemKind::Choice {
@@ -480,6 +481,7 @@ pub struct SettingsState {
     /// Theme names discovered from the themes directory — the option list
     /// of the 主题 item.
     pub themes: Vec<String>,
+    pub error_recovery_available: bool,
 }
 
 impl Default for SettingsState {
@@ -491,6 +493,7 @@ impl Default for SettingsState {
             scroll: 0,
             modes: Vec::new(),
             themes: Vec::new(),
+            error_recovery_available: false,
         }
     }
 }
@@ -503,16 +506,22 @@ pub enum SettingsAction {
 }
 
 impl SettingsState {
+    pub(crate) fn visible_items(&self) -> Vec<&'static ItemDef> {
+        let mut items = items_in(self.category);
+        if !self.error_recovery_available {
+            items.retain(|item| item.key != ERROR_AUTO_RETRY);
+        }
+        items
+    }
+
     pub fn current_item(&self) -> Option<&'static ItemDef> {
-        items_in(self.category)
-            .get(self.pos[self.category])
-            .copied()
+        self.visible_items().get(self.pos[self.category]).copied()
     }
 
     /// Keep the hovered index inside the category's item range after a
     /// category switch.
     fn clamp_item(&mut self) {
-        let n = items_in(self.category).len().saturating_sub(1);
+        let n = self.visible_items().len().saturating_sub(1);
         self.pos[self.category] = self.pos[self.category].min(n);
     }
 
@@ -600,7 +609,7 @@ impl SettingsState {
                 SettingsAction::None
             }
             Command(Action::MoveUp) => {
-                let items = items_in(self.category);
+                let items = self.visible_items();
                 let current = self.pos[self.category];
                 if let Some(previous) = (0..current)
                     .rev()
@@ -611,7 +620,7 @@ impl SettingsState {
                 SettingsAction::None
             }
             Command(Action::MoveDown) => {
-                let items = items_in(self.category);
+                let items = self.visible_items();
                 let current = self.pos[self.category];
                 if let Some(next) = (current + 1..items.len())
                     .find(|index| items[*index].kind != ItemKind::ReadOnly)

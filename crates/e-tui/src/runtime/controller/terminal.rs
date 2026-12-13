@@ -45,16 +45,8 @@ pub(super) fn apply_terminal_route(
                 | TerminalRoute::Reading(key)
                 | TerminalRoute::History(key)
                 | TerminalRoute::Approval(key) => {
-                    let input = if matches!(menu.view, crate::mcp::McpView::Login)
-                        && matches!(
-                            ui.config
-                                .key_mapping
-                                .resolve(crate::key_mapping::Scope::Mcp, &key),
-                            Some(Action::OpenLink | Action::CopyLink)
-                        ) {
-                        ui.config
-                            .key_mapping
-                            .input(crate::key_mapping::Scope::Mcp, &key)
+                    let input = if matches!(menu.view, crate::mcp::McpView::Login) {
+                        crate::login::input(&ui.config.key_mapping, &key, menu.key_scope())
                     } else {
                         ui.config.key_mapping.input(menu.key_scope(), &key)
                     };
@@ -546,19 +538,8 @@ pub(super) fn apply_terminal_route(
                     }
                 }
                 Action::OpenSettings => {
-                    *ui.input_page =
-                        Some(InputPageSession::settings(crate::settings::SettingsState {
-                            modes: state
-                                .lock()
-                                .unwrap()
-                                .catalogs
-                                .new_modes
-                                .iter()
-                                .map(|m| m.id.clone())
-                                .collect(),
-                            themes: ui.themes.iter().map(|t| t.name.clone()).collect(),
-                            ..Default::default()
-                        }));
+                    let app = state.lock().unwrap();
+                    *ui.input_page = Some(app.open_settings(&app.catalogs.new_modes, ui.themes));
                 }
                 _ => {}
             }

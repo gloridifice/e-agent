@@ -18,7 +18,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{
     config::{Config, Theme},
     i18n::Language,
-    syntax::SyntaxRequests,
+    syntax::{PendingHighlight, SyntaxRequests},
 };
 
 /// One rendered screen line plus its provenance.
@@ -182,6 +182,28 @@ pub fn render_markdown(
     units: &mut HashMap<u64, String>,
 ) -> Vec<RenderLine> {
     render_markdown_with_syntax(text, theme, next_unit, options, units, None, false)
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PendingSyntax(Vec<PendingHighlight>);
+
+impl PendingSyntax {
+    pub(crate) fn changed(&self) -> bool {
+        self.0.iter().any(PendingHighlight::completed)
+    }
+}
+
+pub(crate) fn render_transcript_markdown(
+    text: &str,
+    theme: &Theme,
+    next_unit: &mut u64,
+    options: &RenderOptions,
+    units: &mut HashMap<u64, String>,
+) -> (Vec<RenderLine>, PendingSyntax) {
+    let syntax = SyntaxRequests::default();
+    let lines =
+        render_markdown_with_syntax(text, theme, next_unit, options, units, Some(&syntax), true);
+    (lines, PendingSyntax(syntax.into_pending()))
 }
 
 pub(crate) fn render_markdown_with_syntax(

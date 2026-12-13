@@ -583,7 +583,12 @@ impl TuiApp {
         transcript || preview || status || resume || tips || tasks
     }
 
-    pub(crate) fn reconcile_tips(&mut self, budget: usize, now: Instant) -> bool {
+    pub(crate) fn reconcile_tips(
+        &mut self,
+        budget: usize,
+        now: Instant,
+        error_recovery_available: bool,
+    ) -> bool {
         use crate::tips::TipPrerequisite as P;
         let working = self.config.show_tips
             && self.session.new_conversation.is_none()
@@ -621,7 +626,7 @@ impl TuiApp {
             (P::NewModes, !self.catalogs.new_modes.is_empty()),
             (P::UserMessages, self.transcript.nodes().iter().any(|node| matches!(&node.item, DisplayItem::Card(card) if matches!(card.role, CardRole::User | CardRole::Attachment | CardRole::Skill)))),
             (P::NativeMcp, self.mcp_available),
-            (P::ErrorRecovery, self.config.error_auto_retry),
+            (P::ErrorRecovery, error_recovery_available && self.config.error_auto_retry),
         ];
         prerequisites.extend(
             facts

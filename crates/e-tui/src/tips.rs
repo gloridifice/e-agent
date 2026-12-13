@@ -461,3 +461,43 @@ impl TipRotation {
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{FrameScheduler, RuntimeController, RuntimeState};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn pi_recovery_tip_requires_support_as_well_as_the_saved_preference() {
+        for (shared, enabled) in [(false, true), (true, true), (false, false)] {
+            let mut state = RuntimeState::default();
+            state.frontend = crate::FrontendKind::Pi;
+            state.application_conversation = shared;
+            state.config.error_auto_retry = enabled;
+            state.session.working = true;
+            state.tips.definitions = vec![TipDefinition::bilingual(
+                "recovery",
+                "自动重试",
+                "Automatic retry",
+                &[],
+                vec![TipRequirement::Prerequisite(TipPrerequisite::ErrorRecovery)],
+            )];
+            let state = Arc::new(Mutex::new(state));
+            let now = Instant::now();
+            let mut scheduler = FrameScheduler::new(now);
+            let size = crate::ui::TerminalSize {
+                width: 120,
+                height: 40,
+            };
+            RuntimeController::reconcile_tips(&state, size, &mut scheduler, now);
+            let due = now + INITIAL_DELAY;
+            state.lock().unwrap().tick_reveals(due);
+            RuntimeController::reconcile_tips(&state, size, &mut scheduler, due);
+            assert_eq!(
+                state.lock().unwrap().render.tips.line.is_some(),
+                !shared && enabled
+            );
+        }
+    }
+}

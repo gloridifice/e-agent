@@ -138,7 +138,7 @@ impl Prompt {
             .title(format!(" {} ", tr(language, title)))
             .style(base);
         let body = block.inner(rect);
-        crate::ui::suppress_graphics(rect);
+        crate::math_graphics::suppress(rect);
         frame.render_widget(Clear, rect);
         frame.render_widget(block, rect);
 
