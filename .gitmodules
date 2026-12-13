@@ -1,0 +1,3 @@
+[submodule "vendor/yummy-gpui"]
+	path = vendor/yummy-gpui
+	url = https://github.com/gloridifice/yummy-gpui.git

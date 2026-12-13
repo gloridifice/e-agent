@@ -31,7 +31,8 @@ function verify() {
     'metadata', '--no-deps', '--format-version', '1', '--locked',
   ], { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' }))
   const workspace = metadata.packages.filter((pkg) => metadata.workspace_members.includes(pkg.id))
-  const remaining = new Map(workspace.map(pkg => [pkg.name, pkg]))
+  const publishable = workspace.filter(pkg => pkg.publish?.length !== 0)
+  const remaining = new Map(publishable.map(pkg => [pkg.name, pkg]))
   const packages = []
   while (remaining.size) {
     const ready = [...remaining.values()].filter(pkg =>
@@ -46,7 +47,7 @@ function verify() {
 
   run(cargo, [
     'package',
-    '--workspace',
+    ...packages.flatMap(pkg => ['-p', pkg.name]),
     '--no-verify',
     '--locked',
     ...(allowDirty ? ['--allow-dirty'] : []),
@@ -79,6 +80,10 @@ function verify() {
       '',
     ].join('\n'))
     copyFileSync(join(root, 'Cargo.lock'), join(verificationRoot, 'Cargo.lock'))
+    // Prune private workspace members and their unused dependencies before locked builds.
+    if (publishable.length !== workspace.length) {
+      run(cargo, ['update', '--workspace', '--offline'], { cwd: verificationRoot })
+    }
 
     // Keep workspace and previous archive artifacts out of this verification.
     // Build separately so feature unification cannot hide missing dependencies.

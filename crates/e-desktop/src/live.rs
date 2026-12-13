@@ -1,0 +1,736 @@
+//! Desktop subscriptions. Only this runtime owns IPC streams and storage handles.
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use async_channel::{Receiver, Sender, bounded};
+use e_runtime::{
+    BackendId, Binding,
+    agent::{
+        AgentEvent, AgentStatus, CatalogEvent, InteractionEvent, ModelProvider, SessionEvent,
+        TimelineEvent,
+    },
+    local_ipc::{Endpoint, Reader, Writer},
+    prompt_queue::PromptDelivery,
+    shared_session::{
+        Action, AttachMode, AttachTarget, ClientMessage, Control, Route, ServerMessage, Update,
+        cancellable_submission,
+    },
+};
+use e_server::storage::{MAX_TEXT_BYTES, Store, resolve_state_root};
+use tokio::{task::JoinSet, time::timeout};
+
+use crate::port::{Command, Commands, Event, Events, Key, Session, Status, TranscriptOrigin};
+
+mod catalog;
+mod decisions;
+#[cfg(test)]
+mod tests;
+mod transcript;
+
+use catalog::{Catalog, Preferences};
+use decisions::Decisions;
+use transcript::Transcript;
+
+type Models = (BackendId, Vec<ModelProvider>);
+
+pub fn start(state_dir: Option<PathBuf>) -> (Commands, Events) {
+    let (commands, inbox) = bounded(64);
+    let (out, events) = bounded(16);
+    let startup_errors = out.clone();
+    if let Err(error) = std::thread::Builder::new()
+        .name("desktop-ipc".into())
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(anyhow::Error::from)
+                .and_then(|runtime| {
+                    runtime.block_on(async {
+                        let root = resolve_state_root(state_dir)?;
+                        let prefs = Preferences::load().unwrap_or_else(|error| {
+                            let _ =
+                                out.try_send(Event::Error(None, format!("config.toml: {error:#}")));
+                            Preferences::default()
+                        });
+                        run(root, prefs, inbox, out.clone()).await
+                    })
+                });
+            if let Err(error) = result {
+                let _ = out.send_blocking(Event::Error(None, format!("桌面服务不可用：{error:#}")));
+            }
+        })
+    {
+        let _ = startup_errors.try_send(Event::Error(None, format!("启动 IPC 线程失败：{error}")));
+    }
+    (commands, events)
+}
+
+async fn run(
+    root: PathBuf,
+    prefs: Preferences,
+    inbox: Receiver<Command>,
+    out: Sender<Event>,
+) -> Result<()> {
+    let endpoint = Arc::new(Endpoint::new(&root)?);
+    let store = Store::open(Some(root)).await?;
+    let mut catalog = Catalog::new(&store, prefs).await?;
+    let (models, updates) = bounded::<Models>(16);
+    let mut peers = HashMap::new();
+    let mut workers = JoinSet::new();
+    loop {
+        let command = tokio::select! {
+            _ = out.closed() => break,
+            command = inbox.recv() => match command { Ok(command) => command, Err(_) => break },
+            Some(result) = workers.join_next(), if !workers.is_empty() => {
+                match result {
+                    Ok(key) => { peers.remove(&key); }
+                    Err(error) if error.is_cancelled() => {}
+                    Err(error) => { out.send(Event::Error(None, error.to_string())).await?; }
+                }
+                continue;
+            }
+            Ok((backend, providers)) = updates.recv() => {
+                catalog.replace(backend, providers);
+                catalog.publish(&out).await?;
+                continue;
+            }
+        };
+        let key = match command {
+            Command::List => {
+                catalog.publish(&out).await?;
+                match catalog::recent(&store).await {
+                    Ok(rows) => out.send(Event::Sessions(rows)).await?,
+                    Err(error) => {
+                        out.send(Event::Error(None, format!("读取会话失败：{error:#}")))
+                            .await?;
+                    }
+                }
+                continue;
+            }
+            Command::Attach {
+                key,
+                cwd,
+                route,
+                existing,
+            } => {
+                if peers.len() >= crate::port::MAX_OPEN_SESSIONS {
+                    out.send(Event::Disconnected(
+                        key,
+                        "打开的会话过多，请先关闭其他会话".into(),
+                    ))
+                    .await?;
+                    continue;
+                }
+                let target = match catalog.target(cwd, route, existing) {
+                    Ok(target) => target,
+                    Err(error) => {
+                        out.send(Event::Disconnected(key, error.to_string()))
+                            .await?;
+                        continue;
+                    }
+                };
+                let (tx, rx) = bounded(16);
+                let endpoint = endpoint.clone();
+                let out = out.clone();
+                let models = models.clone();
+                let task = workers.spawn(async move {
+                    if let Err(error) = subscribe(&endpoint, target, key, &rx, &out, models).await {
+                        rx.close();
+                        while let Ok(command) = rx.try_recv() {
+                            reject(&out, key, command, "连接已关闭，未发送").await;
+                        }
+                        let _ = out
+                            .send(Event::Disconnected(key, format!("{error:#}")))
+                            .await;
+                    }
+                    key
+                });
+                peers.insert(key, (tx, task));
+                continue;
+            }
+            Command::Detach(key) => {
+                // Closing both halves is a service detach, even mid-handshake or with a full queue.
+                if let Some((_, task)) = peers.remove(&key) {
+                    task.abort();
+                }
+                continue;
+            }
+            Command::TakeControl(key)
+            | Command::Older(key)
+            | Command::Interrupt(key)
+            | Command::Decide(key, ..)
+            | Command::Send(key, ..) => key,
+        };
+        if let Some((tx, _)) = peers.get(&key) {
+            if let Err(error) = tx.try_send(command) {
+                reject(
+                    &out,
+                    key,
+                    error.into_inner(),
+                    "服务繁忙或连接已关闭，未发送",
+                )
+                .await;
+            }
+        } else {
+            reject(&out, key, command, "未连接到此会话").await;
+        }
+    }
+    workers.shutdown().await;
+    Ok(())
+}
+
+async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
+    let event = match command {
+        Command::Send(_, text, _) => Event::Rejected(key, text, reason.into()),
+        _ => Event::Error(Some(key), reason.into()),
+    };
+    let _ = out.send(event).await;
+}
+
+async fn send(writer: &mut Writer, message: ClientMessage) -> Result<()> {
+    timeout(Duration::from_secs(3), writer.send(&message))
+        .await
+        .context("写入 e-server 超时")??;
+    Ok(())
+}
+
+async fn receive(reader: &mut Reader) -> Result<ServerMessage> {
+    match reader.recv().await?.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "e-server 已断开连接")
+    })? {
+        ServerMessage::Error { message } => bail!("e-server: {message}"),
+        message => Ok(message),
+    }
+}
+
+async fn subscribe(
+    endpoint: &Endpoint,
+    target: AttachTarget,
+    key: Key,
+    rx: &Receiver<Command>,
+    out: &Sender<Event>,
+    models: Sender<Models>,
+) -> Result<()> {
+    let (mut reader, mut writer) = endpoint
+        .connect_or_launch()
+        .await
+        .context("连接 e-server 失败")?
+        .split();
+    send(&mut writer, ClientMessage::Attach { target }).await?;
+    let mut client = timeout(
+        Duration::from_secs(15),
+        Client::attach(&mut reader, key, out.clone(), models.clone(), None),
+    )
+    .await
+    .context("打开会话超时")??;
+    loop {
+        let connected = std::time::Instant::now();
+        let result = client.listen(&mut reader, &mut writer, rx).await;
+        drop((reader, writer));
+        if client.transcript.deadline.is_some() {
+            client.flush().await?;
+        }
+        if client.decisions.blocked() {
+            out.send(Event::Decision(key, None)).await?;
+        }
+        if let Some(text) = client.pending.take().and_then(|request| request.text) {
+            let warning = "连接中断，送达情况未知；请先检查会话，勿重复发送";
+            out.send(Event::Rejected(key, text, warning.into())).await?;
+        }
+        if !result.as_ref().is_err_and(|e| e.is::<std::io::Error>()) {
+            return result;
+        }
+        out.send(Event::Control(key, false)).await?;
+        if connected.elapsed() < Duration::from_secs(2) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let target = AttachTarget::Existing {
+            conversation: client.session.id.clone(),
+            cursor: Some(e_runtime::shared_session::Cursor {
+                stream: client.stream.clone(),
+                sequence: client.sequence,
+                before: client.transcript.before,
+            }),
+        };
+        (reader, writer) = endpoint.connect_or_launch().await?.split();
+        send(&mut writer, ClientMessage::Attach { target }).await?;
+        while let Ok(command) = rx.try_recv() {
+            reject(out, key, command, "连接已重置，未发送").await;
+        }
+        client = timeout(
+            Duration::from_secs(15),
+            Client::attach(&mut reader, key, out.clone(), models.clone(), Some(client)),
+        )
+        .await
+        .context("重新连接超时")??;
+    }
+}
+
+struct Request {
+    id: u64,
+    text: Option<String>,
+    recovering: bool,
+}
+
+struct Client {
+    key: Key,
+    out: Sender<Event>,
+    models: Sender<Models>,
+    session: Session,
+    stream: String,
+    sequence: u64,
+    control: Control,
+    binding: Option<Binding>,
+    next_id: u64,
+    pending: Option<Request>,
+    loading: bool,
+    transcript: Transcript,
+    decisions: Decisions,
+    status: Option<Status>,
+    agent: AgentStatus,
+    barrier: bool,
+}
+
+impl Client {
+    async fn attach(
+        reader: &mut Reader,
+        key: Key,
+        out: Sender<Event>,
+        models: Sender<Models>,
+        previous: Option<Self>,
+    ) -> Result<Self> {
+        let ServerMessage::Attached {
+            conversation,
+            backend,
+            route,
+            cwd,
+            title,
+            stream,
+            mode,
+            sequence,
+            control,
+            binding,
+            before,
+            ..
+        } = receive(reader).await?
+        else {
+            bail!("缺少会话标识")
+        };
+        if let Some(old) = &previous {
+            ensure!(old.session.id == conversation, "重新连接时会话标识不匹配");
+        }
+        if matches!(mode, AttachMode::Resume) {
+            let mut client = previous.context("未请求续传")?;
+            ensure!(
+                client.stream == stream
+                    && client.sequence == sequence
+                    && client.transcript.before == before,
+                "续传位置不一致"
+            );
+            client.control = control;
+            client.loading = false;
+            client.decisions.control_changed();
+            client
+                .out
+                .send(Event::Control(key, control.controller))
+                .await?;
+            return Ok(client);
+        }
+        let ServerMessage::History {
+            before: cursor,
+            entries,
+        } = receive(reader).await?
+        else {
+            bail!("缺少初始历史记录")
+        };
+        ensure!(cursor == before, "历史游标不匹配");
+        let count = match mode {
+            AttachMode::Initial => 0,
+            AttachMode::Snapshot {
+                durable_through,
+                state_events,
+            } => {
+                ensure!(
+                    entries
+                        .iter()
+                        .all(|entry| entry.sequence <= durable_through),
+                    "历史记录超出快照范围"
+                );
+                state_events
+            }
+            AttachMode::Resume => bail!("未请求续传"),
+        };
+        let mut client = Self {
+            key,
+            out,
+            models,
+            session: Session {
+                id: conversation,
+                cwd,
+                title,
+                route: Route {
+                    backend,
+                    model: route,
+                },
+            },
+            stream,
+            sequence,
+            control,
+            binding,
+            next_id: 0,
+            pending: None,
+            loading: false,
+            transcript: Transcript::default(),
+            decisions: Decisions::default(),
+            status: None,
+            agent: AgentStatus::Idle,
+            barrier: false,
+        };
+        if let Some(old) = previous {
+            client.decisions = old.decisions;
+            client.decisions.retire();
+        }
+        client.transcript.history(entries, before)?;
+        for _ in 0..count {
+            match receive(reader).await? {
+                ServerMessage::SnapshotEvent { event } => client.agent_event(event).await?,
+                ServerMessage::SnapshotChildDecisions { decisions } if binding.is_some() => {
+                    client.decisions.children(decisions)
+                }
+                ServerMessage::SnapshotChildTasks { tasks } => {
+                    for task in tasks {
+                        client.transcript.child(task);
+                    }
+                }
+                ServerMessage::SnapshotSubmissions { entries } => {
+                    client.transcript.submissions(entries)
+                }
+                _ => bail!("无效的会话快照"),
+            }
+        }
+        client
+            .out
+            .send(Event::Attached(key, client.session.clone()))
+            .await?;
+        client
+            .out
+            .send(Event::Control(key, control.controller))
+            .await?;
+        client.flush().await?;
+        Ok(client)
+    }
+
+    async fn listen(
+        &mut self,
+        reader: &mut Reader,
+        writer: &mut Writer,
+        rx: &Receiver<Command>,
+    ) -> Result<()> {
+        let mut batch = 0;
+        let mut since = Instant::now();
+        loop {
+            self.publish_state().await?;
+            if batch >= 64 || since.elapsed() >= Duration::from_millis(2) {
+                tokio::task::yield_now().await;
+                since = Instant::now();
+                batch = 0;
+            }
+            batch += 1;
+            tokio::select! {
+                _ = e_runtime::wait_for_deadline(self.transcript.deadline) => self.flush().await?,
+                Ok(command) = rx.recv() => self.command(writer, command).await?,
+                message = receive(reader) => self.inbound(message?).await?,
+            }
+        }
+    }
+
+    async fn flush(&mut self) -> Result<()> {
+        let items = self.transcript.items(&self.decisions);
+        self.out
+            .send(Event::Transcript(
+                self.key,
+                items,
+                self.transcript.before.is_some(),
+                std::mem::replace(&mut self.transcript.origin, TranscriptOrigin::Live),
+            ))
+            .await?;
+        Ok(())
+    }
+
+    async fn publish_state(&mut self) -> Result<()> {
+        if self.decisions.changed {
+            let review = self.decisions.publish(self.control.controller);
+            self.out.send(Event::Decision(self.key, review)).await?;
+            self.transcript.dirty();
+        }
+        let status = if self.decisions.blocked()
+            || self.transcript.blocked()
+            || matches!(self.agent, AgentStatus::Waiting | AgentStatus::Error)
+        {
+            Status::Blocked
+        } else if self.agent != AgentStatus::Idle || self.barrier || self.transcript.busy() {
+            Status::Working
+        } else {
+            Status::Idle
+        };
+        if self.status.replace(status) != Some(status) {
+            self.out.send(Event::State(self.key, status)).await?;
+        }
+        Ok(())
+    }
+
+    async fn command(&mut self, writer: &mut Writer, command: Command) -> Result<()> {
+        if matches!(command, Command::Older(_)) {
+            if let Some(before) = self.transcript.before
+                && !self.loading
+            {
+                self.loading = true;
+                send(writer, ClientMessage::Older { before }).await?;
+            }
+            return Ok(());
+        }
+        let deciding = matches!(command, Command::Decide(..));
+        let blocked = if matches!(&command, Command::Send(_, text, _) if text.len() > MAX_TEXT_BYTES)
+        {
+            Some("消息超过服务允许的长度，未发送")
+        } else if !self.control.controller && !matches!(command, Command::TakeControl(_)) {
+            Some("当前只读，请先接管会话")
+        } else if self
+            .pending
+            .as_ref()
+            .is_some_and(|request| !request.recovering || !deciding)
+        {
+            Some("请等待上一个请求确认")
+        } else {
+            None
+        };
+        if let Some(reason) = blocked {
+            reject(&self.out, self.key, command, reason).await;
+            return Ok(());
+        }
+        let mut text = None;
+        let action = match command {
+            Command::Send(_, original, route) => {
+                text = Some(original.clone());
+                Some(Action::Submit {
+                    text: original,
+                    route,
+                    delivery: PromptDelivery::Asap,
+                })
+            }
+            Command::Interrupt(_) => Some(
+                cancellable_submission(&self.transcript.queue)
+                    .map_or(Action::Interrupt, |submission| Action::CancelQueuedPrompt {
+                        submission,
+                    }),
+            ),
+            Command::TakeControl(_) => None,
+            Command::Decide(_, nonce, allow) => {
+                let Some(action) = self.decisions.answer(nonce, allow) else {
+                    reject(&self.out, self.key, command, "此请求已失效").await;
+                    return Ok(());
+                };
+                if matches!(action, Action::ConfirmRecovery { .. }) {
+                    text = self.pending.take().and_then(|request| request.text);
+                    if !allow && let Some(original) = text.take() {
+                        self.out
+                            .send(Event::Rejected(
+                                self.key,
+                                original,
+                                "已取消恢复，未发送".into(),
+                            ))
+                            .await?;
+                    }
+                }
+                Some(action)
+            }
+            _ => unreachable!(),
+        };
+        self.next_id = self.next_id.checked_add(1).context("请求编号耗尽")?;
+        let id = self.next_id;
+        let generation = self.control.generation;
+        self.pending = Some(Request {
+            id,
+            text,
+            recovering: false,
+        });
+        let message = match action {
+            Some(action) => ClientMessage::Act {
+                generation,
+                id,
+                binding: self.binding,
+                action,
+            },
+            None => ClientMessage::TakeControl { generation, id },
+        };
+        send(writer, message).await
+    }
+
+    async fn inbound(&mut self, message: ServerMessage) -> Result<()> {
+        match message {
+            ServerMessage::History { before, entries } if self.loading => {
+                self.loading = false;
+                self.transcript.history(entries, before)?;
+            }
+            ServerMessage::Update { sequence, update } => {
+                ensure!(
+                    self.sequence.checked_add(1) == Some(sequence),
+                    "会话更新不连续，请重新打开"
+                );
+                self.sequence = sequence;
+                self.update(update).await?;
+            }
+            ServerMessage::RecoveryRequired { id } => {
+                let request = self
+                    .pending
+                    .as_mut()
+                    .filter(|request| request.id == id && !request.recovering)
+                    .context("无效的恢复请求")?;
+                self.decisions
+                    .recovery(id, request.text.as_deref().context("缺少待恢复输入")?);
+                request.recovering = true;
+            }
+            ServerMessage::Reply { id, error } => {
+                ensure!(
+                    self.pending
+                        .as_ref()
+                        .is_some_and(|request| request.id == id),
+                    "请求编号不匹配"
+                );
+                let request = self.pending.take().unwrap();
+                if let Some(error) = error {
+                    let event = match request.text {
+                        Some(text) => Event::Rejected(self.key, text, error),
+                        None => Event::Error(Some(self.key), error),
+                    };
+                    self.out.send(event).await?;
+                } else if request.text.is_some() {
+                    self.out.send(Event::Accepted(self.key)).await?;
+                }
+            }
+            _ => bail!("意外的会话消息"),
+        }
+        Ok(())
+    }
+
+    async fn update(&mut self, update: Update) -> Result<()> {
+        let key = self.key;
+        match update {
+            Update::Control(control) => {
+                if control.generation != self.control.generation {
+                    self.decisions.control_changed();
+                    if self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|request| request.recovering)
+                        && let Some(text) = self.pending.take().and_then(|request| request.text)
+                    {
+                        self.out
+                            .send(Event::Rejected(
+                                key,
+                                text,
+                                "控制权已转移，未恢复发送".into(),
+                            ))
+                            .await?;
+                    }
+                }
+                if control.controller != self.control.controller {
+                    self.out
+                        .send(Event::Control(key, control.controller))
+                        .await?;
+                }
+                self.control = control;
+            }
+            Update::Binding(binding) => {
+                if self.binding != binding {
+                    self.binding = binding;
+                    self.agent = AgentStatus::Idle;
+                    self.barrier = false;
+                    self.decisions.retire();
+                    self.transcript.retire();
+                }
+            }
+            Update::Route(route) => {
+                self.session.route = route.clone();
+                self.out.send(Event::Route(key, route)).await?;
+            }
+            Update::Workspace(cwd) => {
+                self.session.cwd = cwd;
+                self.out
+                    .send(Event::Attached(key, self.session.clone()))
+                    .await?;
+            }
+            Update::Agent(event) => self.agent_event(event).await?,
+            Update::SubmissionEcho { submission, record } => {
+                self.transcript.echo(submission, record)
+            }
+            Update::Submissions(entries) => self.transcript.submissions(entries),
+            Update::Notice(message) => self.transcript.notice(message),
+            Update::Failure(message) => self.failure(message).await?,
+            Update::ChildDecisions(decisions) => self.decisions.children(decisions),
+            Update::ChildTask(task) => self.transcript.child(task),
+            Update::ChildSettled {
+                task,
+                label,
+                succeeded,
+                first_line,
+            } => self.transcript.settle(task, label, succeeded, first_line),
+        }
+        Ok(())
+    }
+
+    async fn failure(&mut self, message: String) -> Result<()> {
+        self.transcript.notice(message.clone());
+        self.out.send(Event::Error(Some(self.key), message)).await?;
+        Ok(())
+    }
+
+    async fn agent_event(&mut self, event: AgentEvent) -> Result<()> {
+        match event {
+            AgentEvent::Session(SessionEvent::Attached(session)) => {
+                self.agent = session.status;
+                self.decisions.session = Some(session.id);
+            }
+            AgentEvent::Session(SessionEvent::Status(status)) => {
+                if status == AgentStatus::Idle {
+                    self.transcript.idle();
+                }
+                self.agent = status;
+            }
+            AgentEvent::Session(SessionEvent::ControlPending(pending)) => self.barrier = pending,
+            AgentEvent::Session(SessionEvent::ExtensionStatus { key, text }) => {
+                self.transcript.extension(key, text)
+            }
+            AgentEvent::Session(SessionEvent::Title(title)) => {
+                self.session.title = title;
+                self.out
+                    .send(Event::Attached(self.key, self.session.clone()))
+                    .await?;
+            }
+            AgentEvent::Timeline(TimelineEvent::Append(record)) => self.transcript.append(record),
+            AgentEvent::Catalog(CatalogEvent::Models { providers, .. }) => {
+                self.models
+                    .send((self.session.route.backend, providers))
+                    .await?;
+            }
+            AgentEvent::Interaction(InteractionEvent::Error { message, .. }) => {
+                self.failure(message).await?
+            }
+            AgentEvent::Interaction(InteractionEvent::CommandResult {
+                text: Some(text), ..
+            }) => self.transcript.notice(text),
+            AgentEvent::Interaction(event) => {
+                self.decisions
+                    .observe(event, self.binding, self.session.route.backend)?
+            }
+            // Native history and editor replacements do not own shared history or a private draft.
+            _ => {}
+        }
+        Ok(())
+    }
+}

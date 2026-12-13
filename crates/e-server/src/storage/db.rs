@@ -287,27 +287,35 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub(super) fn recent_for_picker(
+    pub(super) fn picker_page(
         &self,
-        workspace: &str,
+        workspace: Option<&str>,
         common_dir: Option<&str>,
-    ) -> Result<Vec<ResumePickerEntry>> {
+        before: Option<(i64, ConversationId)>,
+    ) -> Result<Vec<ResumeSummary>> {
         // Allow for activation and other records ahead of the first prompt without scanning a long transcript.
         const TITLE_HEAD_RECORDS: i64 = 128;
         let mut query = self.sql.prepare(
-            "SELECT id, title, workspace, nullif(activity_ms, 0)
-             FROM recoverable_conversations
-             WHERE delegated_task IS NULL AND (git_common_dir = ?1 OR (git_common_dir IS NULL AND workspace = ?2))
-             ORDER BY activity_ms DESC, id DESC LIMIT ?3",
+            "SELECT c.id, c.title, c.workspace, nullif(c.activity_ms, 0), b.agent_instance
+             FROM recoverable_conversations c LEFT JOIN bindings b ON b.conversation = c.id AND b.id = c.active_binding
+             WHERE c.delegated_task IS NULL
+               AND (?2 IS NULL OR c.git_common_dir = ?1 OR (c.git_common_dir IS NULL AND c.workspace = ?2))
+               AND (?3 IS NULL OR (c.activity_ms, c.id) < (?3, ?4))
+             ORDER BY c.activity_ms DESC, c.id DESC LIMIT ?5",
         )?;
-        let recent = query.query_map(params![common_dir, workspace, PAGE_SIZE as i64], |row| {
-            Ok(ResumePickerEntry {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                workspace: row.get(2)?,
-                activity_unix_ms: row.get(3)?,
-            })
-        })?;
+        let (activity, id) = before.unzip();
+        let recent = query.query_map(
+            params![common_dir, workspace, activity, id, PAGE_SIZE as i64],
+            |row| {
+                Ok(ResumeSummary {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    workspace: row.get(2)?,
+                    activity_unix_ms: row.get(3)?,
+                    last_bound_agent: row.get(4)?,
+                })
+            },
+        )?;
         let mut first_user = self.sql.prepare(
             "SELECT body FROM (
                 SELECT seq, body FROM records WHERE conversation = ? ORDER BY seq LIMIT ?

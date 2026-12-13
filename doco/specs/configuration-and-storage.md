@@ -21,6 +21,10 @@
 - The compaction override is a user-wide route shared by both adapters, persisted separately in `compaction-model.json` beside frontend config. The `e-runtime::CompactionModel` schema owns its version and fields; JSON `null` or a missing file means no override. Writes MUST atomically replace the file without overwriting unrelated settings, and failures MUST NOT report successful configuration.
 - DSH manual/automatic compaction and Pi manual compaction read the latest persisted route; Pi automatic compaction remains native. An active compaction keeps its captured selection. Invalid configuration or an unavailable route MUST NOT silently select a different model.
 
+## Desktop state
+
+The desktop reads shared model configuration and the service's model catalog. Its window layout, project folders, local display aliases, reduced-motion preference and tab Preview preferences are separate from `config.toml` and the transcript store. Normal shutdown saves `desktop-v1.json` in the frontend configuration directory, or under the explicitly supplied state directory. Both fixture modes use `desktop-demo-v1.json` instead. The optional `settled` map records conversation IDs as `Hidden` or `Watching`. Startup resumes watches for available conversations without opening tabs. Neither file stores draft input, conversation bodies or approval data. Invalid layout trees are not restored. The project index pages recoverable non-delegated sessions in descending activity and ID order and uses the same fallback title rules as the terminal picker.
+
 ## Key mappings and themes
 
 - The embedded default key mapping is the sole binding default source; frontends MUST NOT read workspace-local defaults at runtime. User `key_mapping.toml` lives beside shared `config.toml`. Omitted actions inherit defaults; a configured string or string array replaces the complete binding. `nop` or an empty array disables an action; `nop` MUST NOT be mixed with other keys.

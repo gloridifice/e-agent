@@ -192,7 +192,26 @@ impl Store {
     ) -> Result<Vec<ResumePickerEntry>> {
         let workspace = workspace_path(workspace)?;
         let common_dir = project.map(|p| workspace_path(&p.common_dir)).transpose()?;
-        self.request(move |db| db.recent_for_picker(&workspace, common_dir.as_deref()))
+        let page = self
+            .request(move |db| db.picker_page(Some(&workspace), common_dir.as_deref(), None))
+            .await?;
+        Ok(page
+            .into_iter()
+            .map(|row| ResumePickerEntry {
+                id: row.id,
+                title: row.title,
+                workspace: row.workspace,
+                activity_unix_ms: row.activity_unix_ms,
+            })
+            .collect())
+    }
+
+    /// Across all projects, ordered by descending activity and conversation ID.
+    pub async fn picker_page(
+        &self,
+        before: Option<(i64, ConversationId)>,
+    ) -> Result<Vec<ResumeSummary>> {
+        self.request(move |db| db.picker_page(None, None, before))
             .await
     }
 

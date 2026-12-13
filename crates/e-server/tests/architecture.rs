@@ -1137,7 +1137,7 @@ fn tui_production_modules_are_acyclic_and_keep_leaf_boundaries() {
 }
 
 #[test]
-fn workspace_has_two_product_bins_and_downward_production_dependencies() {
+fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependencies() {
     let output = Command::new(env!("CARGO"))
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .args([
@@ -1165,7 +1165,7 @@ fn workspace_has_two_product_bins_and_downward_production_dependencies() {
         .collect();
     assert_eq!(
         packages.keys().copied().collect::<Vec<_>>(),
-        ["e-agent", "e-runtime", "e-server", "e-tui"]
+        ["e-agent", "e-desktop", "e-runtime", "e-server", "e-tui"]
     );
 
     let mut bins = Vec::new();
@@ -1194,6 +1194,7 @@ fn workspace_has_two_product_bins_and_downward_production_dependencies() {
             .collect();
         let expected = match name {
             "e-agent" => BTreeSet::from(["e-runtime", "e-server", "e-tui"]),
+            "e-desktop" => BTreeSet::from(["e-runtime", "e-server"]),
             "e-runtime" => BTreeSet::new(),
             _ => BTreeSet::from(["e-runtime"]),
         };
@@ -1213,7 +1214,14 @@ fn workspace_has_two_product_bins_and_downward_production_dependencies() {
             );
         }
     }
-    assert_eq!(bins, [("e-agent", "e"), ("e-agent", "e-server")]);
+    assert_eq!(
+        bins,
+        [
+            ("e-agent", "e"),
+            ("e-agent", "e-server"),
+            ("e-desktop", "e-desktop")
+        ]
+    );
     assert_eq!(packages["e-agent"]["default_run"], "e");
     assert_eq!(
         metadata["workspace_default_members"].as_array().unwrap(),

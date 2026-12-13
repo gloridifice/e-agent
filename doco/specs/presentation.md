@@ -1,5 +1,21 @@
 # Presentation contracts
 
+## Native desktop workspace
+
+The GPUI workspace has one project tab and at most one open tab per conversation. A dock displays one selected tab. Dragging a tab moves that tab; dragging the curved handle at the dock’s top-right corner moves its group in order. Dropping on a tab strip inserts, the center merges, an edge splits, and a workspace edge wraps the root. Empty docks disappear. Only exposed docks can fold, with at least one remaining visible. Maximizing a dock does not discard the split tree.
+
+Each conversation owns its draft, scroll and Preview. The composer follows the transcript in the same scroll region. Preview is a second scroll region within that tab, never an independent dock. It adapts to the width of its own dock. Space-related collapse can reverse automatically; an explicit collapse persists until the user reopens Preview. A single tool click selects content, a double click can reveal it. Dock corners, splitters, folded docks and Preview use a shared handle interaction. Hover highlights the handle without resizing it. Holding it down adds thickness until release or cancellation, even when the pointer leaves the target. Short bars retain the full splitter hit area. Dragging tracks the pointer directly. Reduced motion skips interpolated transitions.
+
+Preview resizing follows the pointer across either pane, including a change of direction. While dragging, only a width below the Preview minimum folds it. Releasing a drag is not a click.
+
+New reply, thinking and tool text fades in by batch. Previously displayed text stays at full opacity. The fade does not pace incoming content or replay on history loads, tab switches or Preview updates.
+
+When a local send is accepted at the end of the conversation, its new bubble fades in and rises a short, fixed distance into place. It keeps its final shape and follows automatic scrolling. Manual scrolling, switching away or enabling reduced motion ends the transition. History, rejected sends and restored conversations do not trigger it.
+
+The project tree shows elapsed time only while a conversation is working. It counts work observed by this client in the current turn, excluding time blocked on input. Hovering a regular row replaces the time with the settle action in the same space. The title stays in place. Reduced motion skips the fade but keeps the clock running.
+
+See the [desktop style guide](../guides/desktop-style.md) for visual hierarchy, alignment, handle states and motion. The remaining sections describe terminal presentation, not the native desktop renderer.
+
 ## Event surfaces
 
 - Every visible normalized event MUST project through `ActivityRow`, `TranscriptBlock`, `ContentCard`, or `InputAccessory` before rendering.

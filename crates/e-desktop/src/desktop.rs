@@ -1,0 +1,895 @@
+use crate::{
+    layout::{Id, Layout, Rect},
+    motion::Transition,
+    port::{Command, Commands, Event, Events, Item, Key, Session, Status, TranscriptOrigin},
+    settings::{Preview, Saved, Settlement},
+    ui::{Drag, Menu},
+};
+use e_runtime::shared_session::Route;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use yummy_gpui::kit::{
+    component::input::{InputEvent, InputState, TextareaState},
+    *,
+};
+
+pub struct Chat {
+    pub info: Session,
+    pub status: Status,
+    pub settled: Option<Settlement>,
+    work_since: Instant,
+    work_elapsed: Duration,
+    pub selection: Option<Route>,
+    pub pending: Option<String>,
+    pub flight: Option<crate::content::SendFlight>,
+    pub last_chat_size: (f32, f32),
+    pub show_empty: bool,
+    pub editor: Option<Entity<TextareaState>>,
+    pub connected: bool,
+    pub controller: bool,
+    pub error: Option<String>,
+    pub decision: Option<(u64, String)>,
+    pub items: Vec<Item>,
+    pub older: bool,
+    pub scroll: ScrollHandle,
+    pub detail: ScrollHandle,
+    pub outgoing_offset: Point<Pixels>,
+    pub prefs: Preview,
+    pub auto_hidden: bool,
+    pub last_width: f32,
+    pub full: bool,
+    pub width: Option<Transition<f32>>,
+    pub history_pending: bool,
+}
+impl Chat {
+    fn new(info: Session, status: Status, prefs: Preview) -> Self {
+        Self {
+            info,
+            status,
+            settled: None,
+            work_since: Instant::now(),
+            work_elapsed: Duration::ZERO,
+            selection: None,
+            pending: None,
+            flight: None,
+            last_chat_size: (0., 0.),
+            show_empty: false,
+            editor: None,
+            connected: false,
+            controller: false,
+            error: None,
+            decision: None,
+            items: vec![],
+            older: false,
+            scroll: ScrollHandle::new(),
+            detail: ScrollHandle::new(),
+            outgoing_offset: Point::default(),
+            prefs,
+            auto_hidden: true,
+            last_width: 0.,
+            full: false,
+            width: None,
+            history_pending: true,
+        }
+    }
+    fn set_status(&mut self, status: Status) {
+        if self.status == status {
+            return;
+        }
+        if self.status == Status::Working {
+            self.work_elapsed += self.work_since.elapsed();
+        }
+        match status {
+            Status::Working => self.work_since = Instant::now(),
+            Status::Idle | Status::Unread => self.work_elapsed = Duration::ZERO,
+            Status::Blocked => {}
+        }
+        self.status = status;
+    }
+    pub fn working_seconds(&self) -> Option<u64> {
+        (self.status == Status::Working)
+            .then(|| (self.work_elapsed + self.work_since.elapsed()).as_secs())
+    }
+    pub fn route(&self) -> &Route {
+        self.selection.as_ref().unwrap_or(&self.info.route)
+    }
+    pub fn at_end(&self) -> bool {
+        self.scroll.max_offset().y + self.scroll.offset().y <= px(6.)
+    }
+    pub fn select(&mut self, idx: usize, force: bool) {
+        if self.prefs.selected != Some(idx) {
+            self.outgoing_offset = self.detail.offset();
+            self.detail = ScrollHandle::new();
+            self.prefs.source = false;
+        }
+        self.prefs.selected = Some(idx);
+        if force {
+            self.prefs.hidden = false;
+            self.auto_hidden = false;
+        }
+    }
+    pub fn toggle(&mut self) {
+        if self.full {
+            self.full = false;
+            return;
+        }
+        self.prefs.hidden = !(self.prefs.hidden
+            || self.auto_hidden
+            || (!self.show_empty && self.prefs.selected.is_none()));
+        self.show_empty = true;
+        if self.prefs.selected.is_none() {
+            self.prefs.selected = self.items.len().checked_sub(1);
+        }
+        self.auto_hidden = false;
+    }
+}
+
+pub struct Desktop {
+    pub demo: bool,
+    pub commands: Commands,
+    pub models: Vec<Route>,
+    pub efforts: Vec<(Route, Vec<String>)>,
+    pub layout: Layout,
+    pub chats: BTreeMap<Key, Chat>,
+    pub projects: Vec<PathBuf>,
+    pub collapsed: HashSet<PathBuf>,
+    pub aliases: HashMap<String, String>,
+    pub current: Key,
+    pub search: Entity<InputState>,
+    pub rename: Entity<InputState>,
+    pub menu: Option<(Menu, Point<Pixels>)>,
+    pub drag: Option<Drag>,
+    pub error: Option<String>,
+    pub clock: Instant,
+    pub elapsed_tick: Option<Task<()>>,
+    pub bounds: HashMap<Id, Transition<Rect>>,
+    pub tab_motion: crate::ui::TabMotion,
+    pub spacing: HashMap<Key, Transition<f32>>,
+    pub hint: Option<Transition<Rect>>,
+    pub heights: HashMap<PathBuf, Transition<f32>>,
+    pub tab_scroll: HashMap<Id, ScrollHandle>,
+    pub project_scroll: ScrollHandle,
+    pub viewport: Rect,
+    pub history: Vec<Key>,
+    pub position: usize,
+    pub opened_menu: Instant,
+    pub system_reduced: bool,
+    pub reduced: bool,
+    pub focus: FocusHandle,
+    default_dir: PathBuf,
+    next: Key,
+    initial: Option<Saved>,
+    loaded: bool,
+    statuses: HashMap<String, Status>,
+}
+
+pub struct Startup {
+    pub demo: bool,
+    pub commands: Commands,
+    pub events: Events,
+    pub statuses: HashMap<String, Status>,
+    pub cwd: PathBuf,
+    pub path: PathBuf,
+}
+
+impl Desktop {
+    pub fn new(start: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Startup {
+            demo,
+            commands,
+            events,
+            statuses,
+            cwd,
+            path,
+        } = start;
+        let initial = Saved::load(&path);
+        let system_reduced = cx.reduce_motion();
+        let reduced = initial.as_ref().is_some_and(|s| s.reduced);
+        cx.set_reduce_motion(system_reduced || reduced);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索会话"));
+        let rename = cx.new(|cx| InputState::new(window, cx).placeholder("会话名称"));
+        cx.subscribe_in(&search, window, |this, _, ev, w, cx| match ev {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => {
+                let q = this.search.read(cx).value();
+                let key = this.chats.keys().copied().find(|k| this.matches(*k, &q));
+                if let Some(k) = key {
+                    this.activate(k, None, w, cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
+        cx.subscribe_in(&rename, window, |this, _, ev, w, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.apply_name(w, cx);
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |s, w, cx| {
+            if !w.is_window_active() {
+                s.cancel();
+                s.menu = None;
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.on_release(move |s, _| {
+            if s.loaded
+                && let Err(e) = s.snapshot().save(&path)
+            {
+                eprintln!("无法保存桌面布局: {e}");
+            }
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.spawn_in(window, async move |view, cx| {
+            while let Ok(event) = events.recv().await {
+                if view
+                    .update_in(cx, |this, w, cx| {
+                        this.receive(event, w, cx);
+                        for _ in 0..24 {
+                            let Ok(event) = events.try_recv() else { break };
+                            this.receive(event, w, cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = view.update(cx, |this, cx| {
+                this.error
+                    .get_or_insert_with(|| "服务连接已关闭，请重新启动客户端".into());
+                cx.notify();
+            });
+        })
+        .detach();
+        let mut this = Self {
+            demo,
+            commands,
+            models: vec![],
+            efforts: vec![],
+            layout: Layout::new(vec![]),
+            chats: BTreeMap::new(),
+            projects: vec![],
+            collapsed: HashSet::new(),
+            aliases: HashMap::new(),
+            current: 0,
+            search,
+            rename,
+            menu: None,
+            drag: None,
+            error: None,
+            clock: Instant::now(),
+            elapsed_tick: None,
+            bounds: HashMap::new(),
+            tab_motion: Default::default(),
+            spacing: HashMap::new(),
+            hint: None,
+            heights: HashMap::new(),
+            tab_scroll: HashMap::new(),
+            project_scroll: ScrollHandle::new(),
+            viewport: Rect::default(),
+            history: vec![],
+            position: 0,
+            opened_menu: Instant::now(),
+            system_reduced,
+            reduced,
+            focus,
+            default_dir: cwd,
+            next: 1,
+            initial,
+            loaded: false,
+            statuses,
+        };
+        this.dispatch(Command::List);
+        this
+    }
+    fn snapshot(&self) -> Saved {
+        let mut layout = self.layout.clone();
+        let mut tabs = HashMap::new();
+        let mut preview = HashMap::new();
+        let mut settled = HashMap::new();
+        for (&key, c) in &self.chats {
+            if c.info.id.is_empty() {
+                layout.close(key);
+                continue;
+            }
+            if let Some(state) = c.settled {
+                settled.insert(c.info.id.clone(), state);
+            } else if c.editor.is_some() {
+                tabs.insert(key, c.info.id.clone());
+            }
+            if c.prefs != Preview::default() {
+                preview.insert(c.info.id.clone(), c.prefs);
+            }
+        }
+        Saved {
+            layout,
+            tabs,
+            settled,
+            preview,
+            projects: self.projects.clone(),
+            collapsed: self.collapsed.clone(),
+            aliases: self.aliases.clone(),
+            reduced: self.reduced,
+        }
+    }
+    pub fn title(&self, key: Key) -> String {
+        let Some(c) = self.chats.get(&key) else {
+            return "项目".into();
+        };
+        let t = self.aliases.get(&c.info.id).unwrap_or(&c.info.title);
+        if t.trim().is_empty() || t == e_server::storage::DEFAULT_CONVERSATION_TITLE {
+            "新会话".into()
+        } else {
+            t.lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(100)
+                .collect()
+        }
+    }
+    pub fn matches(&self, key: Key, q: &str) -> bool {
+        if q.trim().is_empty() {
+            return self.chats[&key].settled.is_none();
+        }
+        let hay = format!(
+            "{} {}",
+            self.title(key),
+            self.chats[&key].info.cwd.display()
+        )
+        .to_lowercase();
+        q.split_whitespace()
+            .all(|word| hay.contains(&word.to_lowercase()))
+    }
+    pub fn dispatch(&mut self, cmd: Command) -> bool {
+        if let Err(e) = self.commands.try_send(cmd) {
+            self.error = Some(format!("命令未发送：{e}"));
+            false
+        } else {
+            true
+        }
+    }
+    fn insert(&mut self, key: Key, info: Session, prefs: Preview) {
+        if !self.projects.contains(&info.cwd) {
+            self.projects.push(info.cwd.clone());
+        }
+        let status = self.statuses.get(&info.id).copied().unwrap_or_default();
+        self.chats.insert(key, Chat::new(info, status, prefs));
+    }
+    fn list(&mut self, rows: Vec<Session>, w: &mut Window, cx: &mut Context<Self>) {
+        let first = !self.loaded;
+        self.loaded = true;
+        let saved = self.initial.take();
+        if let Some(s) = &saved {
+            self.layout = s.layout.clone();
+            self.next = s.tabs.keys().max().copied().unwrap_or_default() + 1;
+            self.collapsed = s.collapsed.clone();
+            self.aliases = s.aliases.clone();
+            self.projects = s.projects.clone();
+        }
+        if !self.demo && !self.projects.contains(&self.default_dir) {
+            self.projects.insert(0, self.default_dir.clone());
+        }
+        let mut defaults = vec![];
+        let mut known: HashSet<_> = self.chats.values().map(|c| c.info.id.clone()).collect();
+        for info in rows {
+            if !known.insert(info.id.clone()) {
+                continue;
+            }
+            let key = saved
+                .as_ref()
+                .and_then(|s| {
+                    s.tabs
+                        .iter()
+                        .find(|(_, id)| **id == info.id)
+                        .map(|(&k, _)| k)
+                })
+                .unwrap_or_else(|| self.alloc());
+            let prefs = saved
+                .as_ref()
+                .and_then(|s| s.preview.get(&info.id))
+                .copied()
+                .unwrap_or_default();
+            let settlement = saved
+                .as_ref()
+                .and_then(|s| s.settled.get(&info.id))
+                .copied();
+            self.insert(key, info, prefs);
+            self.chats.get_mut(&key).unwrap().settled = settlement;
+            defaults.push(key);
+        }
+        if !first {
+            return;
+        }
+        if self.demo && saved.is_none() {
+            self.layout = Layout::new(defaults.into_iter().take(2).collect());
+        }
+        let keys: Vec<_> = self
+            .layout
+            .docks()
+            .iter()
+            .flat_map(|d| d.tabs.clone())
+            .filter(|k| *k != 0)
+            .collect();
+        for k in keys {
+            if self.chats.contains_key(&k) {
+                self.attach(k, w, cx);
+            } else {
+                self.layout.close(k);
+            }
+        }
+        let watches: Vec<_> = self
+            .chats
+            .iter()
+            .filter_map(|(&k, c)| (c.settled == Some(Settlement::Watching)).then_some(k))
+            .collect();
+        for k in watches {
+            if self.can_open() {
+                self.attach(k, w, cx);
+            } else {
+                self.reveal(k);
+            }
+        }
+        self.sync_current();
+        if self.current == 0 {
+            self.current = self
+                .layout
+                .docks()
+                .iter()
+                .flat_map(|d| d.tabs.iter())
+                .copied()
+                .find(|k| *k != 0)
+                .unwrap_or_default();
+        }
+        if self.current == 0 && saved.as_ref().is_none_or(|s| !s.tabs.is_empty()) {
+            self.create(self.default_dir.clone(), None, w, cx);
+        } else if self.current != 0 {
+            self.history.push(self.current);
+        }
+    }
+    fn alloc(&mut self) -> Key {
+        let key = self.next;
+        self.next += 1;
+        key
+    }
+    pub fn create(
+        &mut self,
+        cwd: PathBuf,
+        preferred: Option<Id>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(route) = self.models.first().cloned() else {
+            self.error = Some("模型目录尚未就绪，请刷新会话".into());
+            return;
+        };
+        self.create_with_route(cwd, preferred, route, w, cx);
+    }
+    pub fn create_with_route(
+        &mut self,
+        cwd: PathBuf,
+        preferred: Option<Id>,
+        route: Route,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_open() {
+            return;
+        }
+        self.collapsed.remove(&cwd);
+        let k = self.alloc();
+        self.insert(
+            k,
+            Session {
+                id: String::new(),
+                title: "新会话".into(),
+                cwd,
+                route,
+            },
+            Preview::default(),
+        );
+        self.activate(k, preferred, w, cx);
+    }
+    pub fn cwd(&self) -> PathBuf {
+        self.chats
+            .get(&self.current)
+            .map_or_else(|| self.default_dir.clone(), |c| c.info.cwd.clone())
+    }
+    fn can_open(&mut self) -> bool {
+        if !self.loaded {
+            self.error = Some("会话列表尚未就绪，请稍后刷新".into());
+            return false;
+        }
+        if self.chats.values().filter(|c| c.editor.is_some()).count()
+            >= crate::port::MAX_OPEN_SESSIONS
+        {
+            self.error = Some("打开的会话过多，请先关闭其他会话".into());
+            return false;
+        }
+        true
+    }
+    fn attach(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) {
+        let edit = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .auto_grow(1, 7)
+                .submit_on_enter(true)
+                .placeholder("输入消息，Enter 发送，Shift + Enter 换行")
+        });
+        cx.subscribe_in(&edit, w, move |this, _, event, w, cx| {
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => this.send(key, w, cx),
+                InputEvent::Change => {
+                    if let Some(c) = this.chats.get(&key)
+                        && c.at_end()
+                    {
+                        c.scroll.scroll_to_bottom();
+                    }
+                }
+                _ => return,
+            }
+            cx.notify();
+        })
+        .detach();
+        let c = self.chats.get_mut(&key).unwrap();
+        c.editor = Some(edit);
+        c.error = None;
+        let s = &c.info;
+        let cmd = Command::Attach {
+            key,
+            cwd: s.cwd.clone(),
+            route: s.route.clone(),
+            existing: (!s.id.is_empty()).then(|| s.id.clone()),
+        };
+        if !self.dispatch(cmd) {
+            let c = self.chats.get_mut(&key).unwrap();
+            if c.settled.is_some() {
+                c.editor = None;
+                c.settled = None;
+            }
+            c.error = Some("连接请求未发送，请重新打开会话".into());
+        }
+    }
+    pub fn activate(&mut self, key: Key, dock: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
+        let destination = dock.or_else(|| {
+            self.layout
+                .docks()
+                .into_iter()
+                .find(|d| d.active != 0 && d.active == self.current && d.folded.is_none())
+                .map(|d| d.id)
+        });
+        if key != 0 {
+            let Some(c) = self.chats.get(&key) else {
+                return;
+            };
+            let attach = c.editor.is_none();
+            let restore = c.settled.is_some();
+            if attach && !self.can_open() {
+                cx.notify();
+                return;
+            }
+            if restore {
+                self.reveal(key);
+            }
+            if attach {
+                self.attach(key, w, cx);
+            }
+            if attach || restore {
+                self.tab_motion.open(key);
+            }
+            if self.history.get(self.position) != Some(&key) {
+                self.history.truncate(self.position + 1);
+                self.history.push(key);
+                self.position = self.history.len() - 1;
+            }
+            self.current = key;
+        }
+        self.layout.open(key, destination);
+        if let Some(d) = self.layout.dock(self.layout.focused())
+            && let Some(i) = d.tabs.iter().position(|k| *k == key)
+        {
+            self.tab_scroll.entry(d.id).or_default().scroll_to_item(i);
+        }
+        if let Some(editor) = self.chats.get(&key).and_then(|c| c.editor.as_ref()) {
+            cx.focus_view(editor, w);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+        self.menu = None;
+        cx.notify();
+    }
+    pub fn sync_current(&mut self) {
+        if let Some(d) = self.layout.dock(self.layout.focused())
+            && d.active != 0
+        {
+            self.current = d.active;
+        }
+    }
+    fn reveal(&mut self, k: Key) {
+        let c = self.chats.get_mut(&k).unwrap();
+        c.settled = None;
+        self.collapsed.remove(&c.info.cwd);
+    }
+    pub fn settle(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.chats.get_mut(&k) else {
+            return;
+        };
+        if c.settled.is_some() {
+            return;
+        }
+        if c.editor.is_none() {
+            if c.status == Status::Working {
+                if self.can_open() {
+                    self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Watching);
+                    self.attach(k, w, cx);
+                }
+            } else {
+                c.settled = Some(Settlement::Hidden);
+            }
+        } else if c.status == Status::Working
+            || c.pending.is_some()
+            || (!c.connected && c.error.is_none())
+        {
+            c.settled = Some(Settlement::Watching);
+            self.remove_tab(k);
+        } else if self.dispatch(Command::Detach(k)) {
+            self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Hidden);
+            self.remove_tab(k);
+            self.retire(k);
+        }
+    }
+    pub fn close(&mut self, k: Key) {
+        if k == 0 || !self.dispatch(Command::Detach(k)) {
+            return;
+        }
+        self.remove_tab(k);
+        self.retire(k);
+    }
+    fn remove_tab(&mut self, k: Key) {
+        if let Some(dock) = self
+            .layout
+            .docks()
+            .into_iter()
+            .find(|d| d.tabs.len() > 1 && d.tabs.contains(&k))
+            && let Some(index) = dock.tabs.iter().position(|key| *key == k)
+            && let Some(bounds) = self
+                .tab_scroll
+                .get(&dock.id)
+                .and_then(|scroll| scroll.bounds_for_item(index))
+        {
+            self.tab_motion
+                .close(dock.id, index, self.title(k), bounds.size.width);
+        }
+        self.layout.close(k);
+        if let Some(c) = self.chats.get_mut(&k) {
+            c.flight = None;
+        }
+        self.spacing.remove(&k);
+        if self.current == k {
+            self.current = self
+                .layout
+                .docks()
+                .into_iter()
+                .find(|d| d.active != 0 && d.folded.is_none())
+                .map_or(0, |d| d.active);
+        }
+        self.sync_current();
+    }
+    fn retire(&mut self, k: Key) {
+        if let Some(mut c) = self.chats.remove(&k) {
+            if !c.info.id.is_empty() {
+                let next = self.alloc();
+                c.editor = None;
+                c.connected = false;
+                c.controller = false;
+                c.pending = None;
+                c.items.clear();
+                c.decision = None;
+                if c.status != Status::Blocked {
+                    c.set_status(Status::Idle);
+                }
+                self.chats.insert(next, c);
+                for key in &mut self.history {
+                    if *key == k {
+                        *key = next;
+                    }
+                }
+            } else {
+                self.history.retain(|v| *v != k);
+                self.position = self.position.min(self.history.len().saturating_sub(1));
+            }
+        }
+    }
+    pub fn send(&mut self, k: Key, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.chats.get(&k) else { return };
+        let Some(editor) = c.editor.clone() else {
+            return;
+        };
+        let text = editor.read(cx).value().to_string();
+        if text.trim().is_empty()
+            || !c.controller
+            || !c.connected
+            || c.decision.is_some()
+            || c.pending.is_some()
+        {
+            return;
+        }
+        let route = c.route().clone();
+        if self.dispatch(Command::Send(k, text.clone(), route)) {
+            let c = self.chats.get_mut(&k).unwrap();
+            c.error = None;
+            c.flight = (!cx.reduce_motion() && c.at_end())
+                .then(|| crate::content::SendFlight::new(&text, &c.items));
+            c.pending = Some(text);
+            c.scroll.scroll_to_bottom();
+        }
+    }
+    fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
+        use Event::*;
+        match e {
+            Sessions(rows) => self.list(rows, w, cx),
+            Models(m) => self.models = m,
+            Efforts(data) => self.efforts = data,
+            Error(None, msg) => self.error = Some(msg),
+            Attached(k, mut info) => {
+                if let Some(c) = self.chats.get_mut(&k) {
+                    if info.title.trim().is_empty()
+                        || info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE
+                    {
+                        info.title.clone_from(&c.info.title);
+                    }
+                    if !c.connected {
+                        c.flight = None;
+                    }
+                    c.info = info;
+                    c.connected = true;
+                    if !self.projects.contains(&c.info.cwd) {
+                        self.projects.push(c.info.cwd.clone());
+                    }
+                }
+            }
+            other => {
+                let k = match &other {
+                    Control(k, _)
+                    | State(k, _)
+                    | Transcript(k, ..)
+                    | Decision(k, _)
+                    | Route(k, _)
+                    | Disconnected(k, _)
+                    | Accepted(k)
+                    | Rejected(k, ..)
+                    | Error(Some(k), _) => *k,
+                    _ => unreachable!(),
+                };
+                let Some(c) = self.chats.get_mut(&k) else {
+                    return;
+                };
+                if c.at_end() && !matches!(other, Transcript(..)) {
+                    c.scroll.scroll_to_bottom();
+                }
+                let watching = c.settled == Some(Settlement::Watching);
+                let blocked = matches!(
+                    other,
+                    State(_, Status::Blocked) | Rejected(..) | Disconnected(..)
+                );
+                let finished =
+                    matches!(other, State(_, Status::Idle | Status::Unread)) && c.pending.is_none();
+                match other {
+                    Control(_, b) => c.controller = b,
+                    Route(_, route) => {
+                        if c.selection.as_ref() == Some(&route) {
+                            c.selection = None;
+                        }
+                        c.info.route = route;
+                    }
+                    State(_, s) => {
+                        c.set_status(if c.status == Status::Working && s == Status::Idle {
+                            Status::Unread
+                        } else {
+                            s
+                        });
+                    }
+                    Transcript(_, items, older, origin) => {
+                        if c.items.is_empty() || c.at_end() {
+                            c.scroll.scroll_to_bottom();
+                        }
+                        // A single UI update can drain both a snapshot and live changes.
+                        c.history_pending |= origin == TranscriptOrigin::History;
+                        if (c.info.title.is_empty()
+                            || c.info.title == "新会话"
+                            || c.info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE)
+                            && let Some(Item::User(text)) =
+                                items.iter().find(|i| matches!(i, Item::User(_)))
+                        {
+                            c.info.title = text
+                                .lines()
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(48)
+                                .collect();
+                        }
+                        if !c.items.is_empty()
+                            && c.older
+                            && let Some(index) = c.prefs.selected
+                            && let Some(old) = c.items.get(index)
+                        {
+                            let delta = items.len().saturating_sub(c.items.len());
+                            if delta > 0
+                                && items.get(index + delta).is_some_and(|new| {
+                                    crate::content::text(new) == crate::content::text(old)
+                                })
+                            {
+                                c.prefs.selected = Some(index + delta);
+                            }
+                        }
+                        if c.prefs.selected.is_none_or(|idx| idx >= items.len()) {
+                            let diff = items.iter().rposition(|i| {
+                                matches!(i, Item::Tool { detail, .. } if detail.starts_with("diff ") || detail.starts_with("--- "))
+                            });
+                            c.prefs.selected = diff.or_else(|| {
+                                items.iter().rposition(|i| matches!(i, Item::Tool { .. }))
+                            });
+                        }
+                        c.items = items;
+                        c.older = older;
+                    }
+                    Decision(_, d) => c.decision = d,
+                    Accepted(_) => {
+                        if let Some(text) = c.pending.take()
+                            && let Some(edit) = &c.editor
+                            && edit.read(cx).value().as_ref() == text
+                        {
+                            edit.update(cx, |e, cx| e.set_value("", w, cx));
+                        }
+                    }
+                    Rejected(_, text, err) => {
+                        c.flight = None;
+                        c.error = Some(err);
+                        if c.pending.as_ref() == Some(&text) {
+                            c.pending = None;
+                        }
+                    }
+                    Disconnected(_, err) => {
+                        c.flight = None;
+                        c.error = Some(err);
+                        c.pending = None;
+                        c.decision = None;
+                        c.controller = false;
+                        c.connected = false;
+                        c.set_status(Status::Blocked);
+                    }
+                    Error(_, msg) => c.error = Some(msg),
+                    _ => unreachable!(),
+                }
+                if watching && (blocked || finished) {
+                    if blocked {
+                        c.set_status(Status::Blocked);
+                        if let Some(error) = &c.error {
+                            self.error = Some(error.clone());
+                        }
+                    }
+                    if self.dispatch(Command::Detach(k)) {
+                        if blocked {
+                            self.reveal(k);
+                        } else {
+                            self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Hidden);
+                        }
+                        self.retire(k);
+                    } else {
+                        self.reveal(k);
+                        self.retire(k);
+                    }
+                }
+            }
+        }
+    }
+}

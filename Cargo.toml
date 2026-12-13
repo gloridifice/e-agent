@@ -6,10 +6,12 @@
 [workspace]
 members = [
     "crates/e-agent",
+    "crates/e-desktop",
     "crates/e-runtime",
     "crates/e-server",
     "crates/e-tui",
 ]
+exclude = ["vendor/yummy-gpui"]
 default-members = ["crates/e-agent"]
 resolver = "2"
 

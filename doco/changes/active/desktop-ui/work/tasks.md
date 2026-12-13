@@ -1,0 +1,66 @@
+# Execution tasks
+
+- [x] 1.1 Set up the private native executable and submodule.
+  - Acceptance: Cargo resolves the kit and the default package stays unchanged.
+- [x] 2.1 Implement service and fixture drivers.
+  - Dependencies: 1.1
+  - Acceptance: Isolated fixture mode, IPC subscription, history, commands, controller status and errors reach the UI without blocking render.
+- [x] 2.2 Implement native workspace and session presentation.
+  - Dependencies: 1.1
+  - Acceptance: Project and session actions, drag, split, layout recovery, per-tab previews, composer scrolling, title bar and motion match the approved interactions.
+- [x] 3.1 Verify delivery and update current documents.
+  - Dependencies: 2.1, 2.2
+  - Acceptance: Record scoped tests, Windows checks, formatting and lint; document build and runtime boundaries.
+
+- [x] 4.1 Refine desktop response chrome, selection feedback and the Windows app icon.
+  - Acceptance: Tighten project spacing, remove reply headings, retain only the Bark copy action, and use the e logo in Windows. Animate sidebar and tab selection, tab lifecycle, hover, tool underline, Preview changes, thinking disclosure, copy feedback, send/stop and status. Honor reduced motion and immediate input. Show a short, rounded Umber grip between docks and highlight just that grip on hover while keeping the full drag target.
+
+- [x] 4.2 Replace the group drag button with a rounded stroke along the dock’s top-right corner.
+  - Acceptance: The middle 70 degrees of the corner carry a subdued, centered, round-ended stroke that thickens symmetrically and highlights on hover and drag. Keep the menu accessible, group movement unchanged and reduced motion supported.
+
+- [x] 4.3 Refine menu typography and the group handle.
+  - Acceptance: Align actions on the left and monospace shortcuts on the right. Keep the 70-degree handle centered and soften the resting color without muting hover feedback.
+
+- [x] 4.4 Unify desktop handle feedback.
+  - Acceptance: Use a centered 64-degree arc and 48 px bars with subdued Umber at rest, color-only hover and symmetric thickening only while held. Preserve full drag targets, cancellation and reduced motion, including collapsed and expanded Preview.
+
+- [x] 4.5 Document the desktop visual language and align the project tree.
+  - Acceptance: A single desktop style guide covers visual priorities and handle conventions. The branch guide shares its disclosure icon’s centerline without shifting session rows or their selection marker.
+
+- [x] 4.6 Refine project and conversation spacing.
+  - Acceptance: Keep only the e mark in the project tab. Align dock actions with the project action column, tighten the search gap, balance the composer toolbar insets and leave space beside split Preview. Keep menus and drag handles independently usable.
+
+- [x] 4.7 Settle conversations from the project tree and show elapsed work.
+  - Acceptance: Hover replaces elapsed work with a minus action without shifting titles. Settling closes the tab and hides the row without deleting history or interrupting work. Search restores settled sessions, including after restart. A newly blocked background turn returns to the tree without stealing focus. Ordinary tab close stays separate.
+
+- [x] 4.8 Animate an accepted local message from the composer into the transcript.
+  - Acceptance: The bubble travels the full distance, narrows to its measured right-aligned size and eases to rest within 420 ms. Keep the composer in flow and follow scrolling. Do not replay on history, tab changes, rejection or reduced motion.
+
+- [x] 4.9 Replace the long send animation with a short rise and fade.
+  - Acceptance: Start 32 logical pixels below the final position at zero opacity. Reach full opacity and the final position together in 200 ms, without resizing or reshaping the bubble.
+
+- [x] 4.10 Keep Preview drags continuous across the content and fade live text batches.
+  - Acceptance: Reversing a drag or starting a rightward drag over Preview must not turn a resize into a click. Keep the 360 px chat minimum, fold below 160 px and retain click, cancel and responsive behavior. Fade newly arriving reply, thinking and tool text over 120 ms with roughly 30 Hz updates. Existing text, history, tab restoration, Preview and user bubbles must not replay the effect. Respect reduced motion.
+
+- [x] 4.11 Align the icon-only Settings button with the left dock edge.
+  - Acceptance: Keep Settings accessible by gear and shortcut, with the other title-bar menus intact.
+
+## Verification
+Verification: On Windows, `cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop` produced sibling executables with `CARGO_PROFILE_DEV_DEBUG=0`. Locked metadata retained `e-agent` as the sole default member. `git submodule status` reported yummy-gpui at f9264763.
+
+- `cargo test --locked -p e-desktop`: 10 passed, including dock invariants, patch projection, shared history, controller takeover, stale approvals and cursor reconnect. `cargo test --locked -p e-server --test architecture`: 12 passed. `cargo test --locked -p e-server --lib storage::tests`: 5 passed, including global and scoped history paging.
+- `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets` and `git diff --check` passed. Other crates still emit lint warnings. The [package verifier](../../../../../tools/verify-crate-packages.mjs) run with Node and `--allow-dirty` built the four publishable archives, installed the packaged CLI and ran both help commands. Cargo reported yanked versions in the lockfile.
+- Exercised `--mock` and `--fixture` in native windows at 200% DPI. Checked the leading Settings control, cross-project filtering and clearing, Enter submission, background unread and viewed state, approval controls, tab and group drag, split, fold, Preview collapse and pull-back, history scrolling past the composer, reduced motion and restoration from saved state. Inspected native captures against the HTML reference.
+- Used temporary state, config and Pi home with the installed Pi CLI and a loopback SSE provider. Observed real service requests, streamed replies, restoration after restart and an interrupted request. An invalid state path surfaced the underlying error without switching to fixtures.
+- 4.1: Rebuilt on Windows and repeated desktop tests, formatting and desktop all-target Clippy. Inspected both the extracted executable icon and the GPUI window class icon. Tested the mock UI with pointer and keyboard input, including tab changes, cross-project selection, thinking disclosure, tool and source switches, copy confirmation, sending, reduced motion and divider dragging. Captured the divider at rest and on hover: only the short grip changed color.
+- 4.2: Verified the centered 60-degree arc on Windows at rest, on hover, during a group drag and after Escape. Checked the menu separately from the drag target. Six layout tests, desktop formatting and scoped Clippy passed.
+- 4.3: Checked Windows captures of the View and Help menus, the search hint, and the 70-degree handle at rest and on hover. The desktop build, formatting and scoped Clippy passed.
+- 4.4: Checked native Windows captures of the corner, splitter, collapsed dock and both Preview states. At 200% DPI both straight handles measured 6 physical pixels on hover and 10 while held. Verified drag from outside the visible bar, fold and Preview restoration and Escape. Six layout tests, scoped Clippy and formatting passed.
+- 4.5: Checked all new guide links and anchors. On a 200% Windows display, all three fixture projects had matching chevron and guide centerlines. After folding, reopening and switching rows, the marker stayed at the session inset. The desktop build, formatting and scoped Clippy passed.
+- 4.6: Windows mock captures at 200% showed the dock menu, folder and new-session actions on one centerline. Checked search and composer spacing, the model menu, split Preview spacing during resize and full-width Preview. Opened the dock menu and separately exercised corner hover, group drag and Escape. Desktop build, formatting, scoped Clippy and six layout tests passed.
+- 4.7: On Windows, observed the fixture timer advance and measured matching title bounds before and during hover. Settled active and background tabs, restarted with no open tabs, recovered a hidden conversation through search, and changed a watched fixture to blocked across restart. The blocked row returned without replacing the selected conversation. Checked completion while hidden and reduced motion. All ten desktop tests, desktop build and scoped Clippy passed.
+- 4.8: Inspected timed Windows captures of Enter and send-button submissions, including a full-height first send, existing transcript, wrapped text, identical consecutive prompts, rejection, switching away and back, and reduced motion. A separate live run through the local service and Pi with a loopback SSE provider showed the moving bubble and streamed reply. All ten desktop tests, formatting and desktop all-target Clippy passed.
+- 4.9: Timed Windows fixture captures of first and subsequent sends showed the bubble rising and fading in with fixed horizontal bounds. The 216 ms and 280 ms samples matched at rest. Desktop formatting, all-target Clippy and ten tests passed.
+- 4.10: Reproduced a rightward drag over the occluding Preview being treated as a click. Windows captures verified reversal, a second rightward drag, release without an intervening move, folding across the 160 px threshold, restoration, Escape and click toggling. Timed Pi loopback captures showed appended reasoning, tool labels and Markdown fading while earlier text stayed steady. Checked reduced motion in the fixture. The build, formatting, scoped all-target Clippy and ten desktop tests passed, including history versus live transcript delivery.
+- 4.11: Clicked the leading gear in the Windows mock window and inspected the open Settings menu, left inset and remaining menu labels. The Ctrl+, binding is unchanged. All 27 scoped tests, workspace formatting and Clippy passed with existing warnings.
+- Not exercised: paid inference, end-to-end sessions with the other native agents, non-Windows desktop builds or hosted CI. Non-binary decisions still require terminal takeover.

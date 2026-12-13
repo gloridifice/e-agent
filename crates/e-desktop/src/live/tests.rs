@@ -1,0 +1,404 @@
+use super::*;
+use crate::port::Item;
+use e_runtime::{
+    ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope,
+    agent::{TimelineFact, TimelineRecord, ToolCapability},
+};
+use e_server::{
+    shared_session::Service,
+    storage::{self, BindingId, ConversationId, Record, RecordContent, RecordId},
+};
+
+async fn next(events: &Events) -> Event {
+    match timeout(Duration::from_secs(8), events.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        Event::Error(_, error) | Event::Disconnected(_, error) => panic!("{error}"),
+        event => event,
+    }
+}
+
+#[tokio::test]
+async fn shared_history_takeover_and_rejection_without_native_activation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("state");
+    let store = Store::open(Some(root.clone())).await?;
+    let id = ConversationId::random()?;
+    let conversation = store
+        .create(id.clone(), tmp.path().into(), "test".into())
+        .await?;
+    let binding = BindingId::random()?;
+    conversation
+        .add_binding(storage::Binding {
+            id: binding.clone(),
+            agent_instance: "codex".into(),
+            compatibility: "test".into(),
+            native: None,
+        })
+        .await?;
+    conversation
+        .activate(None, binding.clone(), RecordId::random()?)
+        .await?;
+    for i in 0..6 {
+        conversation
+            .append(Record {
+                id: RecordId::random()?,
+                binding: binding.clone(),
+                run: Some(storage::RunId::random()?),
+                native_item: None,
+                content: RecordContent::User {
+                    text: i.to_string(),
+                },
+                attachments: Vec::new(),
+            })
+            .await?;
+    }
+    drop(conversation);
+    let prefs = toml::from_str(
+        r#"
+        startup_model = { agent = "codex", provider = "provider", model = "desktop" }
+        [[runtime_models]]
+        backend = "codex"
+        model_default_efforts = [{ provider = "provider", model = "desktop", effort = "high" }]
+    "#,
+    )?;
+    store
+        .save_detached_model_catalog(
+            BackendId::Codex,
+            &[ModelProvider {
+                id: "provider".into(),
+                name: "Provider".into(),
+                models: vec![e_runtime::agent::ModelDescriptor {
+                    id: "desktop".into(),
+                    name: "Desktop".into(),
+                    context_window: None,
+                    description: None,
+                    reasoning: Some(e_runtime::agent::ModelReasoning {
+                        efforts: vec![e_runtime::agent::ReasoningEffort {
+                            id: "high".into(),
+                            name: "High".into(),
+                            description: None,
+                        }],
+                        default_effort: None,
+                    }),
+                }],
+            }],
+        )
+        .await?;
+    let service = Service::new(store);
+    let mut listener = Endpoint::new(&root)?.listen()?;
+    let server = service.clone();
+    let handlers = tokio::spawn(async move {
+        let mut tasks = JoinSet::new();
+        for _ in 0..2 {
+            let server = server.clone();
+            let incoming = listener.accept().await?;
+            tasks.spawn(async move { server.serve(incoming.negotiate().await?).await });
+        }
+        while let Some(task) = tasks.join_next().await {
+            task??;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    let (commands, inbox) = bounded(8);
+    let (out, events) = bounded(8);
+    let driver = tokio::spawn(run(root, prefs, inbox, out));
+    commands.send(Command::List).await?;
+    let Event::Models(routes) = next(&events).await else {
+        panic!("missing routes")
+    };
+    assert_eq!(routes[0].backend, BackendId::Codex);
+    let startup = routes[0].model.as_ref().unwrap();
+    assert_eq!(startup.model, "desktop");
+    assert_eq!(startup.reasoning_effort.as_deref(), Some("high"));
+    let Event::Efforts(choices) = next(&events).await else {
+        panic!("missing efforts")
+    };
+    assert_eq!(choices, vec![(routes[0].clone(), vec!["high".into()])]);
+    let Event::Sessions(rows) = next(&events).await else {
+        panic!("missing history")
+    };
+    assert_eq!(rows[0].id, id.as_str());
+    for key in [1, 2] {
+        commands
+            .send(Command::Attach {
+                key,
+                existing: Some(rows[0].id.clone()),
+                cwd: PathBuf::new(),
+                route: rows[0].route.clone(),
+            })
+            .await?;
+        let mut controller = None;
+        loop {
+            match next(&events).await {
+                Event::Control(k, role) if k == key => controller = Some(role),
+                Event::Transcript(k, items, older, TranscriptOrigin::History) if k == key => {
+                    assert!(older);
+                    assert!(matches!(items.last(), Some(Item::User(text)) if text == "5"));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(controller, Some(key == 1));
+    }
+    commands.send(Command::Older(1)).await?;
+    loop {
+        if let Event::Transcript(1, items, false, TranscriptOrigin::History) = next(&events).await {
+            let text: Vec<_> = items
+                .iter()
+                .filter_map(|item| {
+                    if let Item::User(text) = item {
+                        Some(text.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(text, ["0", "1", "2", "3", "4", "5"]);
+            break;
+        }
+    }
+    commands.send(Command::TakeControl(2)).await?;
+    let (mut lost, mut gained) = (false, false);
+    while !lost || !gained {
+        match next(&events).await {
+            Event::Control(1, false) => lost = true,
+            Event::Control(2, true) => gained = true,
+            _ => {}
+        }
+    }
+    commands.send(Command::Older(2)).await?;
+    while !matches!(
+        next(&events).await,
+        Event::Transcript(2, _, false, TranscriptOrigin::History)
+    ) {}
+    // The service refuses this cross-DSH route before any backend can start.
+    commands
+        .send(Command::Send(
+            2,
+            "private draft".into(),
+            Route {
+                backend: BackendId::Dsh,
+                model: None,
+            },
+        ))
+        .await?;
+    loop {
+        if let Event::Rejected(2, text, reason) = next(&events).await {
+            assert_eq!(text, "private draft");
+            assert!(reason.contains("DSH"), "{reason}");
+            break;
+        }
+    }
+    commands.send(Command::Detach(1)).await?;
+    commands.send(Command::Detach(2)).await?;
+    timeout(Duration::from_secs(5), handlers).await???;
+    drop(commands);
+    driver.await??;
+    service.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let endpoint = Endpoint::new(tmp.path().join("service"))?;
+    let mut listener = endpoint.listen()?;
+    let (commands, rx) = bounded(8);
+    let (out, events) = bounded(16);
+    let (models, _updates) = bounded(1);
+    let peer = tokio::spawn(async move {
+        let target = AttachTarget::Existing {
+            conversation: "test".into(),
+            cursor: None,
+        };
+        subscribe(&endpoint, target, 1, &rx, &out, models).await
+    });
+    let mut ipc = listener.accept().await?.negotiate().await?;
+    assert!(matches!(
+        ipc.recv().await?,
+        Some(ClientMessage::Attach { .. })
+    ));
+    let binding = Binding {
+        instance: 3,
+        epoch: 5,
+    };
+    ipc.send(&ServerMessage::Attached {
+        conversation: "test".into(),
+        backend: BackendId::Codex,
+        route: None,
+        cwd: tmp.path().into(),
+        title: "test".into(),
+        seed_draft: None,
+        stream: "test".into(),
+        mode: AttachMode::Snapshot {
+            durable_through: 0,
+            state_events: 0,
+        },
+        sequence: 0,
+        control: Control {
+            generation: 8,
+            controller: true,
+        },
+        binding: Some(binding),
+        before: None,
+        worktree_discovery_us: None,
+    })
+    .await?;
+    ipc.send(&ServerMessage::History {
+        before: None,
+        entries: vec![],
+    })
+    .await?;
+    let mut clicks = Vec::new();
+    for sequence in [1, 2] {
+        let key = ApprovalKey {
+            binding,
+            request_id: sequence.to_string(),
+        };
+        let review = ApprovalReview {
+            key,
+            action: ApprovalAction::Command,
+            scope: ApprovalScope::Once,
+            fields: vec![ApprovalField {
+                label: "command".into(),
+                value: format!("echo {sequence}"),
+            }],
+            reason: None,
+            child_task: None,
+        };
+        let ask = InteractionEvent::Approval {
+            id: sequence.to_string(),
+            capability: ToolCapability::Command,
+            label: "shell".into(),
+            reason: "check".into(),
+            review: Some(review),
+        };
+        ipc.send(&ServerMessage::Update {
+            sequence,
+            update: Update::Agent(AgentEvent::Interaction(ask)),
+        })
+        .await?;
+        loop {
+            if let Event::Decision(1, Some((nonce, text))) = next(&events).await {
+                assert!(text.contains(&format!("echo {sequence}")));
+                clicks.push(nonce);
+                break;
+            }
+        }
+    }
+    commands.send(Command::Decide(1, clicks[0], true)).await?;
+    commands.send(Command::Decide(1, clicks[1], false)).await?;
+    let Some(ClientMessage::Act {
+        generation: 8,
+        binding: Some(current),
+        action:
+            Action::DecideApproval {
+                key,
+                decision: ApprovalDecision::Deny,
+            },
+        ..
+    }) = timeout(Duration::from_secs(5), ipc.recv()).await??
+    else {
+        panic!("wrong approval or generation")
+    };
+    assert_eq!(current, binding);
+    assert_eq!(key.request_id, "2");
+    let facts = [
+        TimelineFact::AssistantChunk {
+            text: "partial".into(),
+            reasoning: "thinking".into(),
+            turn: Some(1),
+            step: Some(1),
+            usage: None,
+        },
+        TimelineFact::AssistantMessage {
+            text: "final".into(),
+            reasoning: String::new(),
+            content: vec![],
+            turn: Some(1),
+            step: Some(1),
+            usage: None,
+        },
+    ];
+    for (offset, fact) in facts.into_iter().enumerate() {
+        let record = TimelineRecord {
+            sequence: None,
+            time_ms: None,
+            surface: None,
+            source_sequences: vec![],
+            fact,
+        };
+        ipc.send(&ServerMessage::Update {
+            sequence: offset as u64 + 3,
+            update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
+        })
+        .await?;
+    }
+    loop {
+        if let Event::Transcript(1, items, _, TranscriptOrigin::Live) =
+            timeout(Duration::from_secs(5), events.recv()).await??
+            && matches!(items.last(), Some(Item::Answer(text)) if text == "final")
+        {
+            assert!(
+                matches!(items.as_slice(), [Item::Thinking(reason), Item::Answer(_)] if reason == "thinking")
+            );
+            break;
+        }
+    }
+    drop(ipc);
+    let mut resumed = timeout(Duration::from_secs(5), listener.accept())
+        .await??
+        .negotiate()
+        .await?;
+    let Some(ClientMessage::Attach {
+        target:
+            AttachTarget::Existing {
+                conversation,
+                cursor: Some(cursor),
+            },
+    }) = resumed.recv().await?
+    else {
+        panic!("lost subscription cursor")
+    };
+    assert_eq!(conversation, "test");
+    assert_eq!((cursor.stream.as_str(), cursor.sequence), ("test", 4));
+    resumed
+        .send(&ServerMessage::Attached {
+            conversation,
+            backend: BackendId::Codex,
+            route: None,
+            cwd: tmp.path().into(),
+            title: "test".into(),
+            seed_draft: None,
+            stream: cursor.stream,
+            mode: AttachMode::Resume,
+            sequence: 4,
+            control: Control {
+                generation: 10,
+                controller: true,
+            },
+            binding: None,
+            before: None,
+            worktree_discovery_us: None,
+        })
+        .await?;
+    while !matches!(
+        timeout(Duration::from_secs(5), events.recv()).await??,
+        Event::Control(1, true)
+    ) {}
+    commands.send(Command::Interrupt(1)).await?;
+    assert!(
+        matches!(timeout(Duration::from_secs(5),resumed.recv()).await??,Some(ClientMessage::Act{generation:10,binding:Some(b),action:Action::Interrupt,..}) if b==binding)
+    );
+    resumed
+        .send(&ServerMessage::Error {
+            message: "done".into(),
+        })
+        .await?;
+    assert!(timeout(Duration::from_secs(5), peer).await??.is_err());
+    Ok(())
+}

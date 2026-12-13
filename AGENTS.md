@@ -11,6 +11,7 @@ Project guidance for coding agents. Human-facing documentation starts at [README
 - `crates/e-runtime/` — headless runtime contracts and worker infrastructure.
 - `crates/e-server/` — product executable `e-server`, application storage, and the four native backend modules.
 - `crates/e-tui/` — runtime-neutral TUI frontend.
+- `crates/e-desktop/` — native GPUI frontend for the shared service, with isolated fixture mode. Initialize the `vendor/yummy-gpui` submodule before running Cargo in a new checkout.
 
 DSH uses JSON WebSocket; Pi uses JSONL over child-process stdio. The canonical DSH wire contract is [`bridge/protocol-contract.json`](bridge/protocol-contract.json); [`doco/specs/wire-protocol.md`](doco/specs/wire-protocol.md) is generated.
 
@@ -20,6 +21,7 @@ Start from [current architecture](doco/architecture.md). Before changing a subsy
 
 - Runtime, adapter, and lock discipline: [runtime and adapters](doco/specs/runtime-and-adapters.md).
 - Frontend surfaces, layout, reveal, Preview, and copy: [presentation](doco/specs/presentation.md).
+- Native desktop visual hierarchy, alignment, handles and motion: [desktop style guide](doco/guides/desktop-style.md).
 - Input, pages, queues, commands, and sessions: [interaction and sessions](doco/specs/interaction-and-sessions.md).
 - Config, themes, key mapping, and execution history: [configuration and storage](doco/specs/configuration-and-storage.md).
 - Bridge composition, lifecycle, framing, and trimming: [DSH bridge](doco/specs/dsh-bridge.md).

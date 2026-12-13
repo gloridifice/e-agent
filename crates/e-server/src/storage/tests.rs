@@ -414,5 +414,17 @@ async fn resume_picker_scopes_workspace_before_recent_limit() -> Result<()> {
     let rows = store.recent_for_picker(&plain, None).await?;
     let ids: Vec<_> = rows.into_iter().map(|row| row.id).collect();
     assert_eq!(ids, vec![id(4)]);
+
+    let first = store.picker_page(None).await?;
+    assert_eq!(first.len(), PAGE_SIZE);
+    let last = first.last().unwrap();
+    let next = store
+        .picker_page(Some((
+            last.activity_unix_ms.unwrap_or_default(),
+            last.id.clone(),
+        )))
+        .await?;
+    let ids: Vec<_> = first.into_iter().chain(next).map(|row| row.id).collect();
+    assert_eq!(ids, (1..6 + PAGE_SIZE).rev().map(id).collect::<Vec<_>>());
     Ok(())
 }

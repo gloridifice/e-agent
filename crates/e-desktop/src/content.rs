@@ -1,0 +1,366 @@
+mod code;
+mod controls;
+mod reveal;
+mod send;
+pub(crate) use reveal::Reveal;
+use send::BubbleFrame;
+pub(crate) use send::SendFlight;
+
+use std::{rc::Rc, sync::Arc};
+
+use yummy_gpui::kit::{
+    assets::IconName,
+    component::{Icon, Sizable, h_flex, tooltip::Tooltip, v_flex},
+    prelude::FluentBuilder,
+    *,
+};
+
+use crate::port::Item;
+
+type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
+pub(crate) const MONO: &str = "Consolas";
+const TEXT: u32 = 0xdedade;
+const MUTED: u32 = 0xa09aa5;
+const ACCENT: u32 = 0xffbc96;
+const BARK: u32 = 0x6f5d63;
+
+pub fn title(item: &Item) -> String {
+    match item {
+        Item::User(_) => "用户消息",
+        Item::Answer(_) => "助手回复",
+        Item::Thinking(_) => "思考过程",
+        Item::Notice(_) => "提示",
+        Item::Tool { label, .. } => &label[..label.floor_char_boundary(512)],
+    }
+    .to_owned()
+}
+
+pub fn text(item: &Item) -> &str {
+    match item {
+        Item::User(s) | Item::Answer(s) | Item::Thinking(s) | Item::Notice(s) => s,
+        Item::Tool { detail, .. } => detail,
+    }
+}
+
+fn shared_body(
+    id: impl Into<ElementId>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> SharedString {
+    let state = window.use_keyed_state(id, cx, |_, _| SharedString::from(text.to_owned()));
+    if state.read(cx).as_str() != text {
+        state.update(cx, |body, _| *body = text.to_owned().into());
+    }
+    state.read(cx).clone()
+}
+
+fn markdown(view: base::TextView, cx: &App) -> base::TextView {
+    let style = base::TextViewStyle::from_theme(&base::Theme::global(cx))
+        .with_foreground(rgb(TEXT).into())
+        .with_muted_foreground(rgb(MUTED).into())
+        .with_link(rgb(ACCENT).into())
+        .with_paragraph_gap(rems(0.55))
+        .with_code_background(rgb(0x1b1a1d).into())
+        .with_code_block(
+            StyleRefinement::default()
+                .rounded(px(9.))
+                .text_size(px(13.)),
+        )
+        .with_inline_code_style(
+            StyleRefinement::default()
+                .font_family(MONO)
+                .text_color(rgb(0xf6c4ac))
+                .bg(rgba(0xffffff0c))
+                .px(px(4.))
+                .rounded(px(4.)),
+        );
+    view.style(style)
+        .shared_code_block_highlighter(code::fences())
+        .scrollable(false)
+        .selectable(true)
+        .markdown_raw_html(false)
+        // A transcript must never load an agent-supplied file or URL on paint.
+        .image_source(|_| {
+            ImageSource::Custom(Arc::new(|_, _| {
+                Some(Err(ImageCacheError::Asset("未加载图片".into())))
+            }))
+        })
+        .on_link_click(|url, _, _, cx| {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                cx.open_url(url);
+            }
+        })
+        .w_full()
+        .text_size(px(15.))
+        .line_height(px(27.))
+}
+
+fn target(index: usize, preview: &Preview) -> Stateful<Div> {
+    let preview = preview.clone();
+    div()
+        .id(("inspect", index))
+        .cursor_pointer()
+        .on_click(move |ev, window, cx| preview(index, ev.click_count() >= 2, window, cx))
+}
+
+fn tool_parts(label: &str) -> (&str, &str) {
+    let label = label[..label.floor_char_boundary(512)]
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    label
+        .split_once(char::is_whitespace)
+        .map_or((label, ""), |(verb, arg)| (verb, arg.trim_start()))
+}
+
+fn tool_group(label: &str) -> &str {
+    match tool_parts(label).0 {
+        "读取" | "编辑" | "写入" | "read" | "edit" | "write" | "Read" | "Edit" | "Write"
+        | "read_file" | "edit_file" | "write_file" | "apply_patch" => "file",
+        other => other,
+    }
+}
+
+fn tools(
+    reveal: Reveal,
+    first: usize,
+    items: &[Item],
+    selected: Option<usize>,
+    preview: &Preview,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let mut row = h_flex()
+        .min_w_0()
+        .flex_wrap()
+        .text_size(px(13.))
+        .line_height(px(24.));
+    for (offset, item) in items.iter().enumerate() {
+        let Item::Tool { label, .. } = item else {
+            continue;
+        };
+        let index = first + offset;
+        let (verb, arg) = tool_parts(label);
+        let operand = if items.len() > 1 && tool_group(label) == "file" {
+            arg.rsplit(['/', '\\']).next().unwrap_or(arg)
+        } else {
+            arg
+        };
+        let tooltip = format!("{verb} {arg}");
+        row =
+            row.child(
+                target(index, preview)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .max_w_full()
+                    .h(px(25.))
+                    .gap(px(5.))
+                    .rounded(px(4.))
+                    .text_color(rgb(if selected == Some(index) {
+                        0xd1d1e0
+                    } else {
+                        0x948591
+                    }))
+                    .hover(|style| style.bg(rgba(0xffffff08)).text_color(rgb(TEXT)))
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .flex_none()
+                            .text_center()
+                            .text_color(rgb(BARK))
+                            .child(if offset == 0 { "•" } else { ";" }),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(rgb(0xa097a2))
+                            .child(reveal.label(
+                                ("verb", index),
+                                verb.to_owned(),
+                                true,
+                                window,
+                                cx,
+                            )),
+                    )
+                    .when(!operand.is_empty(), |this| {
+                        this.child(div().min_w_0().truncate().font_family(MONO).child(
+                            reveal.label(("operand", index), operand.to_owned(), true, window, cx),
+                        ))
+                    })
+                    .child(controls::underline(
+                        reveal.key,
+                        index,
+                        selected == Some(index),
+                        window,
+                        cx,
+                    )),
+            );
+    }
+    row
+}
+
+pub fn transcript(
+    reveal: Reveal,
+    items: &[Item],
+    selected: Option<usize>,
+    preview: Preview,
+    flight: Option<&BubbleFrame>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let key = reveal.key;
+    let mut stack = v_flex()
+        .id(("transcript", key))
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .text_size(px(15.))
+        .text_color(rgb(TEXT))
+        .line_height(px(27.));
+    let mut i = 0;
+    while i < items.len() {
+        let item = &items[i];
+        if matches!(item, Item::Thinking(s) if s.trim().is_empty()) {
+            i += 1;
+            continue;
+        }
+        match item {
+            Item::User(message) => {
+                let body = shared_body(format!("message:{key}:{i}"), message, window, cx);
+                let bubble = target(i, &preview)
+                    .max_w(relative(0.88))
+                    .min_w_0()
+                    .px(px(17.))
+                    .py(px(12.))
+                    .rounded(px(20.))
+                    .rounded_br(px(9.))
+                    .bg(rgb(0x373438))
+                    .border_1()
+                    .border_color(rgba(0xffffff06))
+                    .hover(|style| style.border_color(rgba(0xffffff18)))
+                    .text_color(rgb(0xf1edf0))
+                    .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
+                        el.relative()
+                            .top(px(32. * (1. - frame.progress)))
+                            .opacity(frame.progress)
+                    })
+                    .child(body);
+                stack = stack.child(
+                    h_flex()
+                        .justify_end()
+                        .when(i > 0, |this| this.mt(px(16.)))
+                        .when(i + 1 < items.len(), |this| this.mb(px(12.)))
+                        .child(bubble),
+                );
+            }
+            Item::Notice(notice) => {
+                stack = stack.child(
+                    div()
+                        .my(px(8.))
+                        .text_center()
+                        .text_size(px(13.))
+                        .text_color(rgb(MUTED))
+                        .child(notice.clone()),
+                );
+            }
+            Item::Thinking(body) => {
+                stack = stack.child(controls::thinking(
+                    reveal,
+                    i,
+                    body,
+                    selected == Some(i),
+                    &preview,
+                    window,
+                    cx,
+                ));
+            }
+            Item::Answer(answer) => {
+                let body = shared_body(format!("reply:{key}:{i}"), answer, window, cx);
+                let reply = reveal.reply(i, body.clone(), window, cx);
+                stack = stack.child(
+                    target(i, &preview)
+                        .w_full()
+                        .min_w_0()
+                        .child(markdown(reply, cx)),
+                );
+                if matches!(
+                    items.get(i + 1),
+                    None | Some(Item::User(_) | Item::Notice(_))
+                ) {
+                    stack = stack.child(controls::copy(key, i, body, window, cx));
+                }
+            }
+            Item::Tool { label, .. } => {
+                let group = tool_group(label);
+                let first = i;
+                while matches!(items.get(i + 1), Some(Item::Tool { label, .. }) if tool_group(label) == group)
+                {
+                    i += 1;
+                }
+                stack = stack.child(
+                    tools(
+                        reveal,
+                        first,
+                        &items[first..=i],
+                        selected,
+                        &preview,
+                        window,
+                        cx,
+                    )
+                    .when(
+                        first > 0 && matches!(items[first - 1], Item::Answer(_)),
+                        |s| s.mt(px(6.)),
+                    )
+                    .when(
+                        matches!(items.get(i + 1), Some(Item::Answer(_) | Item::Thinking(_))),
+                        |s| s.mb(px(8.)),
+                    ),
+                );
+            }
+        }
+        i += 1;
+    }
+    stack.into_any_element()
+}
+
+pub fn detail(
+    key: u64,
+    item: &Item,
+    source: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    if let Item::Tool { label, detail } = item {
+        return code::tool(key, label, detail, source, window, cx);
+    }
+    let body = shared_body(("preview-body", key), text(item), window, cx);
+    let container = div()
+        .id(("preview-text", key))
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .p(px(22.))
+        .text_size(px(15.))
+        .text_color(rgb(TEXT))
+        .line_height(px(27.));
+    if source {
+        container
+            .font_family(MONO)
+            .text_size(px(13.))
+            .line_height(px(24.))
+            .child(body)
+    } else if matches!(item, Item::Answer(_) | Item::Thinking(_)) {
+        container.child(markdown(
+            base::TextView::markdown(("detail-markdown", key), body),
+            cx,
+        ))
+    } else {
+        container.child(body)
+    }
+    .into_any_element()
+}

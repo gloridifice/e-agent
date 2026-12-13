@@ -1,0 +1,48 @@
+# Desktop style guide
+
+Use this guide when adding or reviewing a surface in `e-desktop`. The [workspace contract](../specs/presentation.md#native-desktop-workspace) describes how docks and conversations behave. This guide explains how to make them look and feel related.
+
+## What should stand out?
+
+Give the strongest contrast to the conversation, the draft and anything that needs an answer before work can continue. A user who looks away and comes back should be able to find the active tab, selected session and current Preview without rereading the transcript. Tool activity and secondary actions should be easy to find when needed, but quiet between uses.
+
+For example, after a run of file edits, the answer should be easier to spot than the list of files. Group related operations compactly, keep each one selectable and show the selected operation in Preview. Avoid repeating the agent name and logo above every reply. A subdued copy action is enough below the answer.
+
+## Ferra surfaces and color
+
+Let spacing separate surfaces. Use the dark workspace behind borderless, rounded docks. Give the composer, search field and menus a raised surface. Preview shares the conversation dock’s background and tab strip. Avoid framing each section inside another rounded panel.
+
+| Role | Ferra reference | Where to use it |
+| --- | --- | --- |
+| Workspace / dock / raised | `#1B1A1D` / `#232225` / `#302E32` | Depth and grouping |
+| Ink / dim | `#E8E5E9` / `#ABA5AF` | Primary text and secondary labels |
+| Bark / Umber | `#6F5D63` / `#4D424B` | Quiet controls, tool details and structural marks |
+| Peach | `#FFBC96` | Selection markers, primary actions and direct manipulation |
+
+Reserve status colors for meaning. Pair each with a distinct shape: a yellow ring for work in progress, a red alert for blocked work, a green check for an unseen result and a muted dot for idle or viewed sessions. Keep blocking instructions readable in the conversation even if the project tree is hidden.
+
+## Alignment and density
+
+Use a common inset for related controls. Leave more space between projects than between sessions in one project. Center the branch guide under the disclosure chevron. Anchor the selection marker to the session row instead: the guide shows ancestry, while the marker shows the current location.
+
+Use the interface font for labels and prose. Reserve monospace for code, terminal output and key names. In menus, align actions to the left and shortcuts to the right in a separate column. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
+
+Keep the composer in the reading flow. In a narrow split, let Preview yield space before squeezing the conversation. Judge the result at the width of the dock, not just the width of the window.
+
+## Handles
+
+A **handle** is a visible place to grab. Use a round-ended arc centered on the upper-right dock contour for moving a group. Use a short, centered bar along an edge for resizing or restoring a dock or Preview. A horizontal split gets a horizontal bar. Keep the whole divider draggable, but paint only the bar.
+
+| State | Color | Stroke |
+| --- | --- | --- |
+| Rest | Umber at 70% opacity | Normal |
+| Hover | Peach | Unchanged |
+| Held, including outside the hit area | Peach | Thicker on both sides of the same centerline |
+
+On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/ui/effects.rs) for new handles. Keep geometry and timing values in the implementation.
+
+## Motion and review
+
+Animate the part that changed. Fade in a batch of new text together, leaving earlier words steady. Avoid a typing effect or a flash across the whole transcript. Slide the selection marker between nearby rows, but fade it across project boundaries so it never sweeps through unrelated sessions. Crossfade tab backgrounds without animating the entire conversation. Let a new input redirect a transition immediately. Dragged content follows the pointer directly.
+
+Use the [desktop fixtures](development.md#native-desktop-windows) to check a busy session beside a quiet one. Try a narrow split, long labels and rapid selection changes. Drag a handle beyond its target, cancel, then repeat with reduced motion. The same selection, press and blocking cues should remain clear without animation.

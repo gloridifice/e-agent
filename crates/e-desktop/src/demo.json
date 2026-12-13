@@ -1,0 +1,17 @@
+[
+  {"id":"search","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"优化会话搜索","route":{"backend":"codex","model":{"provider":"openai","model":"gpt-5.5","reasoning_effort":"high"}},"items":[
+    {"User":"让会话搜索支持标题和项目路径，按空格分词，忽略大小写。"},
+    {"Thinking":"先检查项目路径和会话索引，再覆盖多个关键词的情况。"},
+    {"Answer":"我先看一下现有的搜索逻辑和测试，再调整匹配规则。"},
+    {"Tool":{"label":"读取 search.rs","detail":"pub fn search(sessions: &[Session], query: &str) -> Vec<&Session> {\n    sessions.iter().filter(|s| s.title.contains(query)).collect()\n}"}},
+    {"Tool":{"label":"读取 tests.rs","detail":"#[test]\nfn search_across_projects() {\n    assert_eq!(search(&sessions, \"e-agent 预览\").len(), 1);\n}"}},
+    {"Tool":{"label":"编辑 search.rs","detail":"diff --git a/src/session/search.rs b/src/session/search.rs\n--- a/src/session/search.rs\n+++ b/src/session/search.rs\n@@ -1,8 +1,17 @@\n use super::Session;\n \n pub fn search<'a>(\n     sessions: &'a [Session],\n     query: &str,\n ) -> Vec<&'a Session> {\n-    let q = query.to_lowercase();\n+    let terms: Vec<_> = query\n+        .split_whitespace()\n+        .map(str::to_lowercase)\n+        .collect();\n+\n     sessions.iter()\n-        .filter(|s| s.title.contains(&q))\n+        .filter(|s| matches(s, &terms))\n         .collect()\n }\n+\n+fn matches(s: &Session, terms: &[String]) -> bool {\n+    let title = s.title.to_lowercase();\n+    let path = s.path.to_lowercase();\n+    terms.iter().all(|t| title.contains(t) || path.contains(t))\n+}"}},
+    {"Tool":{"label":"运行 cargo test session::","detail":"running 8 tests\ntest session::search ... ok\ntest session::project_path ... ok\n\ntest result: ok. 8 passed; 0 failed"}},
+    {"Answer":"已更新搜索逻辑，支持跨项目查找会话。\n\n- 同时匹配会话标题和项目路径，忽略大小写。\n- 以空格分隔多个关键词，所有词都匹配才会显示结果。\n\n例如，输入 `e-agent 预览` 就能找到该项目下标题含「预览」的会话。\n\n✓ 8 项测试全部通过"}
+  ]},
+  {"id":"render","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"重构消息渲染管线","route":{"backend":"codex","model":null},"status":"Working","items":[{"User":"消息流式输出时，能不能只更新变化的行？"},{"Tool":{"label":"读取 render.rs","detail":"pub fn refresh(cache: &mut Cache) {\n    cache.reflow_from(cache.last_stable);\n}"}},{"Answer":"可以保留已经排版的前缀，从最后一个未完成的段落开始重排。窗口宽度变化时再清空缓存。"}]},
+  {"id":"scroll","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"修复预览栏滚动问题","route":{"backend":"pi","model":null},"status":"Blocked","items":[{"User":"滚轮事件应该发给哪个面板？"},{"Answer":"发给指针下方的面板，而不是持有键盘焦点的面板。"}]},
+  {"id":"docs","cwd":"D:/MyProjects/Rust/doco","title":"支持多文档库索引","route":{"backend":"pi","model":null},"status":"Unread","items":[{"Answer":"索引已更新，当前项目排在最前。"}]},
+  {"id":"link","cwd":"D:/MyProjects/Rust/doco","title":"检查链接完整性","route":{"backend":"pi","model":null},"items":[{"Answer":"所有文档链接均有效。"}]},
+  {"id":"theme","cwd":"D:/MyProjects/Rust/ferra-theme","title":"调整暗色主题对比度","route":{"backend":"pi","model":null},"items":[{"User":"稍微降低背景与 Dock 的对比度。"}]}
+]

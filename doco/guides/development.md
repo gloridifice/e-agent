@@ -22,6 +22,12 @@ npm install --global @earendil-works/pi-coding-agent
 
 See [prompt queues](../specs/interaction-and-sessions.md#prompt-queues) for the controls currently exposed by the session service.
 
+Initialize the pinned desktop dependency before resolving workspace packages, including in a new Git worktree:
+
+```powershell
+git submodule update --init --recursive
+```
+
 ## Install with Cargo
 
 `cargo install e-agent --locked` installs both `e` and `e-server` from crates.io. To install or upgrade both from a checkout, run `cargo dev` from the repository root. It is an alias for `cargo install --path crates/e-agent --locked`.
@@ -49,6 +55,25 @@ Use `e history list` to find application history IDs, `e history read <id>` to r
 
 In the TUI, use `/resume` to search recent e conversations in the current workspace and its Git worktrees, and subscribe to the selected conversation. From the shell, use `e resume` to list recent conversations and `e resume <e-id>` (also `--resume` or `-r`) to reopen one in its saved workspace. This restores only application data; a native session ID or file is not accepted. New and reopened panes do not start a backend until an eligible send. Use `e --help` for launch options and application maintenance commands.
 
+## Native desktop (Windows)
+
+For UI changes, follow the [desktop style guide](desktop-style.md) and check the result with the fixtures below.
+
+Build the client and a compatible sibling service from the same checkout. The default executable remains the terminal client. Desktop is not part of `cargo install e-agent` or the two-binary release archive.
+
+```powershell
+cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop
+.\target\debug\e-desktop.exe                   # live, shared local service
+.\target\debug\e-desktop.exe --mock            # bundled examples, no service
+.\target\debug\e-desktop.exe --fixture .\crates\e-desktop\src\demo.json
+```
+
+To try a scenario, copy the JSON file, edit its sessions and pass the new path to `--fixture`. IDs must be unique. Mock replies are local and last only for this process. A service error never selects mock mode. Use `--state-dir DIR` for a separate desktop layout and service store, and `--cwd DIR` for the default project directory. A separate state directory does not isolate native credentials or change the shared `config.toml` location.
+
+Live sends use the same [native launch permissions](../specs/runtime-and-adapters.md#interactive-launch-permissions) as the terminal. Review the project and selected agent before sending. Use the native CLI for sign-in. The desktop model picker reads the shared startup route, model marks and cached or attached agent catalogs. On a fresh install a backend's default route may be the only available choice. Non-binary agent questions require opening the conversation in `e -r` and taking control there.
+
+The composer’s file picker inserts quoted local paths, not file uploads. The Help menu lists desktop gestures. Use File to add a project or refresh the conversation list, and View to restore the default workspace. Run `cargo test --locked -p e-desktop` for layout, Preview and isolated service checks.
+
 ## Pi workflows
 
 Sign in and out using the native agent CLI (for Pi, run `pi` and use its `/login` or `/logout`). `e` uses the native agent's credentials without managing them. Reopening an e conversation is not a native fork or clone. See [interactive availability](../specs/interaction-and-sessions.md#interactive-availability) for the controls not exposed by the service.
@@ -60,13 +85,14 @@ Cargo uses the official crates.io registry. Add dependencies to the owning packa
 - Native backends and session service: `crates/e-server/Cargo.toml`
 - Application composition, effects, and executable targets: `crates/e-agent/Cargo.toml`
 - Headless contracts and worker infrastructure: `crates/e-runtime/Cargo.toml`
-- Frontend state or rendering: `crates/e-tui/Cargo.toml`
+- Terminal state or rendering: `crates/e-tui/Cargo.toml`
+- Native desktop, including the `vendor/yummy-gpui` path dependency: `crates/e-desktop/Cargo.toml`
 
 Commit the root workspace `Cargo.lock`. The legacy vendoring script (`tools/vendor-crates.mjs`) is retired; do not depend on it.
 
 ## Release
 
-The Rust packages inherit one workspace version and are released together with [`cargo-release`](https://github.com/crate-ci/cargo-release). Install the release tool once:
+All Rust packages inherit one workspace version. Only publishable crates are released together with [`cargo-release`](https://github.com/crate-ci/cargo-release). Install the release tool once:
 
 ```powershell
 cargo install cargo-release --locked
