@@ -45,16 +45,8 @@ pub(super) fn apply_terminal_route(
                 | TerminalRoute::Reading(key)
                 | TerminalRoute::History(key)
                 | TerminalRoute::Approval(key) => {
-                    let input = if matches!(menu.view, crate::mcp::McpView::Login)
-                        && matches!(
-                            ui.config
-                                .key_mapping
-                                .resolve(crate::key_mapping::Scope::Mcp, &key),
-                            Some(Action::OpenLink | Action::CopyLink)
-                        ) {
-                        ui.config
-                            .key_mapping
-                            .input(crate::key_mapping::Scope::Mcp, &key)
+                    let input = if matches!(menu.view, crate::mcp::McpView::Login) {
+                        crate::login::input(&ui.config.key_mapping, &key, menu.key_scope())
                     } else {
                         ui.config.key_mapping.input(menu.key_scope(), &key)
                     };
