@@ -416,6 +416,7 @@ pub struct TuiApp {
     pub pending_backend: Option<e_runtime::BackendId>,
     pub(crate) pending_model_route: Option<crate::model_picker::ModelRouteIntent>,
     pub starting_backend: bool,
+    pub sending_submission: bool,
     pub config: Config,
     pub session: SessionModel,
     pub shell: crate::shell::ShellState,
@@ -649,14 +650,29 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn response_indicator_visible(&self) -> bool {
-        !self.replaying
-            && !self.session.interrupt_pending
-            && self.session.new_conversation.is_none()
-            && self.session.active_compaction.is_none()
-            && self.reading.is_none()
-            && self.history_page.is_none()
-            && self.session.response_wait.is_visible()
+    pub(crate) fn working_indicator_active(&self) -> bool {
+        if let Some(draft) = &self.session.new_conversation {
+            return draft.pending_input.is_some();
+        }
+        self.starting_backend
+            || self.sending_submission
+            || self.session.working
+            || self.session.status == SessionStatus::Running
+    }
+
+    pub(crate) fn response_indicator_key(&self) -> Option<&'static str> {
+        if self.replaying
+            || self.session.interrupt_pending
+            || self.session.new_conversation.is_some()
+            || self.session.active_compaction.is_some()
+            || self.reading.is_some()
+            || self.history_page.is_some()
+        {
+            return None;
+        }
+        self.session
+            .response_wait
+            .indicator_key(self.sending_submission)
     }
 
     pub fn activity_spinner_frame(&self) -> &'static str {

@@ -100,6 +100,7 @@ struct Actor {
     dsh_settlement: bool,
     dsh_reply: Option<(u64, u64)>,
     dsh_cancellation: Option<DshCancellation>,
+    antigravity_cleanup_unconfirmed: bool,
     title: String,
     seed_draft: Option<String>,
     initial_history: Wire,
@@ -116,6 +117,8 @@ struct Actor {
     steering_available: bool,
     queue: Vec<Submission>,
     submission_id: u64,
+    restart: Restart,
+    recovery_request: Option<submissions::RecoveryRequest>,
     handoff_interrupt: Option<submissions::HandoffInterrupt>,
     route_control: Option<submissions::RouteControl>,
     native_control: Option<controls::PendingControl>,
@@ -141,6 +144,13 @@ struct Actor {
     replay_bytes: usize,
     live: LiveState,
     tasks: Tasks,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Restart {
+    Normal,
+    AwaitingSend,
+    Fresh,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,7 +267,7 @@ pub(super) async fn run(
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(delivery_deadline) => Event::Task(progress),
             _ = idle_changed(&mut actor.pi_idle) => Event::PiIdle,
-            event = receive(&mut actor.worker) => Event::Native(event),
+            event = receive(&mut actor.worker), if !actor.antigravity_cleanup_unconfirmed => Event::Native(event),
         };
         if !activity.begin() {
             break;
@@ -535,6 +545,15 @@ impl Actor {
                 draft,
             )
         };
+        let restart = match &lease {
+            Some(lease)
+                if backend != BackendId::Dsh && !lease.unsettled(None).await?.is_empty() =>
+            {
+                Restart::AwaitingSend
+            }
+            Some(lease) if lease.requires_fresh_binding().await? => Restart::Fresh,
+            _ => Restart::Normal,
+        };
         let (initial_history, initial_before) = page(lease.as_ref(), None).await?;
         Ok(Self {
             store,
@@ -557,6 +576,7 @@ impl Actor {
             dsh_settlement: false,
             dsh_reply: None,
             dsh_cancellation: None,
+            antigravity_cleanup_unconfirmed: false,
             title,
             seed_draft,
             initial_history,
@@ -573,6 +593,8 @@ impl Actor {
             steering_available: false,
             queue: Vec::new(),
             submission_id: 0,
+            restart,
+            recovery_request: None,
             handoff_interrupt: None,
             route_control: None,
             native_control: None,
@@ -762,6 +784,7 @@ impl Actor {
             .context("Control generations exhausted")?;
         let sequence = self.advance_sequence()?;
         self.controller = controller;
+        self.recovery_request = None;
         self.remember(Replay::Control, 128);
         let generation = self.generation;
         self.peers.retain(|id, peer| {
@@ -838,7 +861,7 @@ impl Actor {
                 binding,
                 action,
             } => {
-                let mut branch_reply = None;
+                let mut private_reply = None;
                 let result = async {
                     self.fence(client, id, generation)?;
                     ensure!(
@@ -846,6 +869,9 @@ impl Actor {
                         "Observer cannot modify this conversation"
                     );
                     ensure!(binding == self.binding(), "Stale native binding");
+                    if !matches!(action, Action::ConfirmRecovery { .. }) {
+                        self.recovery_request = None;
+                    }
                     if !matches!(
                         action,
                         Action::Submit { .. }
@@ -863,11 +889,14 @@ impl Actor {
                             route,
                             delivery,
                         } => {
-                            self.submit(text, route, delivery, None)?;
+                            private_reply = self.submit_ordinary(id, text, route, delivery).await?;
                             if self.backend == BackendId::Dsh {
                                 self.dsh_reply = Some((client, id));
                             }
                             Ok(())
+                        }
+                        Action::ConfirmRecovery { request, proceed } => {
+                            self.confirm_recovery(request, proceed).await
                         }
                         Action::SubmitRecord {
                             text,
@@ -891,11 +920,11 @@ impl Actor {
                             Ok(())
                         }
                         Action::BranchChoices => {
-                            branch_reply = Some(self.branch_choices(id).await?);
+                            private_reply = Some(self.branch_choices(id).await?);
                             Ok(())
                         }
                         Action::Branch { point } => {
-                            branch_reply = Some(self.branch(id, point).await?);
+                            private_reply = Some(self.branch(id, point).await?);
                             Ok(())
                         }
                         Action::SwitchWorkspace { selector } => {
@@ -906,7 +935,7 @@ impl Actor {
                     }
                 }
                 .await;
-                if let Some(reply) = branch_reply {
+                if let Some(reply) = private_reply {
                     self.direct(client, Arc::new(reply));
                 } else if result.is_err() || self.dsh_reply != Some((client, id)) {
                     self.reply(client, id, result.err().map(|error| error.to_string()));
@@ -983,6 +1012,7 @@ impl Actor {
 
     fn verified_idle(&self) -> bool {
         self.dsh_cancellation.is_none()
+            && !self.antigravity_work_unconfirmed()
             && self.status == AgentStatus::Idle
             && self.native_control.is_none()
             && self.mcp.is_none()
@@ -1070,6 +1100,10 @@ impl Actor {
         self.dsh.as_ref().is_some_and(dsh::Options::is_acp)
     }
 
+    fn antigravity_work_unconfirmed(&self) -> bool {
+        self.backend == BackendId::Antigravity && self.live.settlement_unconfirmed()
+    }
+
     async fn act(&mut self, action: Action) -> anyhow::Result<Option<OperationId>> {
         let supported = if self.backend == BackendId::Dsh {
             matches!(&action, Action::DismissTask { .. })
@@ -1100,6 +1134,7 @@ impl Actor {
                 | Action::Mcp { .. }
                 | Action::Submit { .. }
                 | Action::SubmitRecord { .. }
+                | Action::ConfirmRecovery { .. }
                 | Action::CancelQueuedPrompt { .. }
                 | Action::SwitchWorkspace { .. } => {
                     unreachable!("handled by the session owner")
@@ -1118,6 +1153,7 @@ impl Actor {
             | Action::Mcp { .. }
             | Action::Submit { .. }
             | Action::SubmitRecord { .. }
+            | Action::ConfirmRecovery { .. }
             | Action::CancelQueuedPrompt { .. }
             | Action::SwitchWorkspace { .. } => {
                 unreachable!("handled by the session owner")
@@ -1184,6 +1220,10 @@ impl Actor {
                     self.queue.is_empty(),
                     "Cancel queued prompts before interrupting"
                 );
+                if self.antigravity_work_unconfirmed() {
+                    self.stop_unsettled_antigravity().await?;
+                    return Ok(None);
+                }
                 ensure!(
                     self.status != AgentStatus::Idle,
                     "No active native work to interrupt"
@@ -1363,7 +1403,7 @@ impl Actor {
                 (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
             }),
             self.dsh.clone(),
-            false,
+            self.restart == Restart::Fresh,
         )
         .await?;
         self.pi_idle = plan.pi_idle();
@@ -1534,6 +1574,7 @@ impl Actor {
                             })?),
                         )
                         .await?;
+                    self.restart = Restart::Normal;
                     self.backend = starting.route.backend;
                     self.route = starting.route.model;
                     self.log = Some(log);
@@ -1609,6 +1650,22 @@ impl Actor {
                 );
                 self.steer = None;
                 self.defer_steering()?;
+            }
+            RuntimeEventKind::SteerSending => {
+                ensure!(
+                    self.backend == BackendId::Pi && operation.is_some() && self.steer == operation,
+                    "Unexpected steering handoff"
+                );
+                let cancelling = self
+                    .queue
+                    .first()
+                    .is_some_and(|head| head.phase == SubmissionPhase::CancellingSteer);
+                self.phase(SubmissionPhase::Dispatched)?;
+                if cancelling {
+                    self.broadcast(Update::Notice(
+                        "The ASAP submission reached Pi before it could be withdrawn.".into(),
+                    ))?;
+                }
             }
             RuntimeEventKind::SteerConsumed(record) => {
                 let steer = self
@@ -1886,7 +1943,7 @@ impl Actor {
                             if cancelled_without_admission {
                                 self.fail_submission("DSH ACP confirmed cancellation without confirming input admission; it was not replayed", false);
                             }
-                            self.retire_cancelled_dsh().await?;
+                            self.retire_cancelled_acp().await?;
                         }
                     }
                 }
@@ -2003,7 +2060,29 @@ impl Actor {
         self.tasks.aliases = None;
     }
 
-    async fn retire_cancelled_dsh(&mut self) -> anyhow::Result<()> {
+    async fn stop_unsettled_antigravity(&mut self) -> anyhow::Result<()> {
+        ensure!(
+            !self.antigravity_cleanup_unconfirmed,
+            "Local Antigravity worker cleanup could not be verified; this binding remains held"
+        );
+        let worker = self
+            .worker
+            .as_mut()
+            .context("No active Antigravity worker")?;
+        if let Err(error) = worker.shutdown().await {
+            self.antigravity_cleanup_unconfirmed = true;
+            return Err(error).context(
+                "Local Antigravity worker cleanup could not be verified; this binding remains held",
+            );
+        }
+        self.finish_task_delivery(false).await?;
+        self.retire_cancelled_acp().await?;
+        self.broadcast(Update::Notice(
+            "Stopped the local Antigravity worker. Native completion was not confirmed; the input was not replayed. If input is still held, use /new to continue in a separate conversation.".into(),
+        ))
+    }
+
+    async fn retire_cancelled_acp(&mut self) -> anyhow::Result<()> {
         self.prompt = None;
         self.withdraw_approval()?;
         self.retire_pending_task_results().await?;
@@ -2021,6 +2100,24 @@ impl Actor {
     }
 
     async fn retire(&mut self, error: &str) {
+        self.recovery_request = None;
+        if self.backend != BackendId::Dsh {
+            self.restart = Restart::AwaitingSend;
+            if self.native_record.is_none() && self.route_control.is_none() && self.model.is_some()
+            {
+                self.route.clone_from(&self.model);
+            }
+            if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
+                if let Err(error) = lease
+                    .retire_failed_binding(log.task_parent().0, false)
+                    .await
+                {
+                    let _ = self.broadcast(Update::Failure(format!(
+                        "Could not retire failed native binding: {error}"
+                    )));
+                }
+            }
+        }
         let _ = self.clear_mcp(Some(error));
         if let Some(record) = self.native_record.take() {
             self.fail_submission(
@@ -2038,7 +2135,9 @@ impl Actor {
         }
         self.fail_candidate("Source native binding retired before route confirmation");
         self.fail_route_control(error, true);
-        if self.prompt.take().is_some() || self.steer.take().is_some() {
+        let pending_prompt = self.prompt.take().is_some();
+        let pending_steer = self.steer.take().is_some();
+        if pending_prompt || pending_steer {
             self.fail_submission(
                 &format!("Native consumption is unknown; input was not retried: {error}"),
                 true,
@@ -2078,16 +2177,22 @@ impl Actor {
         self.status = AgentStatus::Idle;
         self.can_review = false;
         self.stop_worker().await;
+        if let Err(error) = self.stop_tasks().await {
+            let _ = self.broadcast(Update::Failure(format!(
+                "Could not reconcile shared tasks: {error}"
+            )));
+        }
         let _ = self.broadcast(Update::Binding(None));
         let _ = self.broadcast(Update::Route(Route {
             backend: self.backend,
             model: self.route.clone(),
         }));
         let _ = self.publish_queue();
-        if let Err(error) = self.stop_tasks().await {
-            let _ = self.broadcast(Update::Failure(format!(
-                "Could not reconcile shared tasks: {error}"
-            )));
+        if self.restart == Restart::AwaitingSend
+            && !self.native_children_unverified
+            && !self.antigravity_cleanup_unconfirmed
+        {
+            let _ = self.broadcast(Update::Notice("Send a new message to continue with this history in a fresh native session. Queued work is paused.".into()));
         }
     }
 }

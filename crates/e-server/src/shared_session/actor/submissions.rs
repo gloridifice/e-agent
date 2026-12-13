@@ -16,14 +16,95 @@ pub(super) struct HandoffInterrupt {
     pub(super) deadline: Option<Instant>,
 }
 
+pub(super) struct RecoveryRequest {
+    id: u64,
+    entry: Submission,
+    binding: Option<crate::storage::BindingId>,
+}
+
 impl Actor {
-    pub(super) fn submit(
+    pub(super) async fn submit_ordinary(
         &mut self,
+        id: u64,
+        text: String,
+        route: Route,
+        delivery: PromptDelivery,
+    ) -> anyhow::Result<Option<ServerMessage>> {
+        let entry = self.prepare_submission(text, route, delivery, None)?;
+        if self.restart == Restart::AwaitingSend {
+            ensure!(
+                self.worker.is_none(),
+                "The previous worker is still attached"
+            );
+            ensure!(
+                !self.native_children_unverified && !self.antigravity_cleanup_unconfirmed,
+                "Cannot verify that the previous native work stopped"
+            );
+            ensure!(
+                !self
+                    .queue
+                    .iter()
+                    .any(|item| item.record.is_some() && item.display.is_none()),
+                "Cancel queued commands tied to the previous binding before continuing"
+            );
+            let binding = match &self.lease {
+                Some(lease) => lease
+                    .unsettled(None)
+                    .await?
+                    .first()
+                    .map(|d| d.binding.clone()),
+                None => None,
+            };
+            if binding.is_some()
+                || self
+                    .queue
+                    .first()
+                    .is_some_and(|item| item.phase == SubmissionPhase::Uncertain)
+            {
+                self.recovery_request = Some(RecoveryRequest { id, entry, binding });
+                return Ok(Some(ServerMessage::RecoveryRequired { id }));
+            }
+        }
+        self.enqueue_submission(entry)?;
+        Ok(None)
+    }
+
+    pub(super) async fn confirm_recovery(
+        &mut self,
+        request: u64,
+        proceed: bool,
+    ) -> anyhow::Result<()> {
+        let pending = self
+            .recovery_request
+            .take()
+            .filter(|pending| {
+                pending.id == request
+                    && self.restart == Restart::AwaitingSend
+                    && self.worker.is_none()
+            })
+            .context("This recovery request is no longer active")?;
+        if !proceed {
+            return Ok(());
+        }
+        self.require_no_local_shell()?;
+        if let Some(binding) = pending.binding {
+            self.lease
+                .as_ref()
+                .context("Missing recovery lease")?
+                .retire_failed_binding(binding, true)
+                .await?;
+        }
+        self.enqueue_submission(pending.entry)?;
+        self.broadcast(Update::Notice("Continuing with a fresh native session. Previous work was not retried; its outcome remains unknown.".into()))
+    }
+
+    pub(super) fn prepare_submission(
+        &self,
         text: String,
         route: Route,
         mut delivery: PromptDelivery,
         record: Option<e_runtime::shared_session::SubmittedRecord>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Submission> {
         if record.is_some() {
             records::validate(&text)?;
         } else {
@@ -79,14 +160,14 @@ impl Actor {
             delivery = PromptDelivery::AfterTurn;
         }
         ensure!(
-            self.queue.len() < MAX_QUEUED_PROMPTS,
+            self.queue.len() - usize::from(self.failed_restart_head()) < MAX_QUEUED_PROMPTS,
             "The submission queue is full"
         );
         let id = self
             .submission_id
             .checked_add(1)
             .context("Submission IDs exhausted")?;
-        let entry = Submission {
+        Ok(Submission {
             id,
             route,
             delivery,
@@ -95,8 +176,23 @@ impl Actor {
             phase: SubmissionPhase::Queued,
             agent_transition: false,
             display: None,
-        };
-        let insertion = if delivery == PromptDelivery::Asap {
+        })
+    }
+
+    fn failed_restart_head(&self) -> bool {
+        self.restart == Restart::AwaitingSend
+            && self.queue.first().is_some_and(|head| {
+                matches!(
+                    head.phase,
+                    SubmissionPhase::Failed | SubmissionPhase::Uncertain
+                )
+            })
+    }
+
+    pub(super) fn enqueue_submission(&mut self, entry: Submission) -> anyhow::Result<()> {
+        let failed = self.failed_restart_head().then(|| self.queue.remove(0));
+        let id = entry.id;
+        let insertion = if entry.delivery == PromptDelivery::Asap {
             self.queue
                 .iter()
                 .position(|entry| {
@@ -113,7 +209,13 @@ impl Actor {
         self.queue.insert(insertion, entry);
         if let Err(error) = self.publish_queue() {
             self.queue.remove(insertion);
+            if let Some(head) = failed {
+                self.queue.insert(0, head);
+            }
             return Err(error);
+        }
+        if self.restart == Restart::AwaitingSend {
+            self.restart = Restart::Fresh;
         }
         self.submission_id = id;
         Ok(())
@@ -255,6 +357,19 @@ impl Actor {
             .position(|entry| entry.id == id)
             .expect("matched submission");
         if index == 0 {
+            if self.queue[0].phase == SubmissionPhase::Steering {
+                let operation = self.steer.context("Missing staged steering operation")?;
+                self.worker
+                    .as_ref()
+                    .context("No active worker")?
+                    .command_sender()
+                    .try_send(CommandEnvelope {
+                        operation,
+                        command: RuntimeCommand::CancelSteer,
+                    })
+                    .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?;
+                return self.phase(SubmissionPhase::CancellingSteer);
+            }
             ensure!(
                 !self.uses_dsh_acp() || self.starting.is_none(),
                 "Wait for DSH ACP startup before cancelling its prompt"
@@ -327,6 +442,9 @@ impl Actor {
     }
 
     pub(super) async fn dispatch_queued(&mut self) -> anyhow::Result<()> {
+        if self.restart == Restart::AwaitingSend {
+            return Ok(());
+        }
         if self.handoff_interrupt.is_some() && self.verified_idle() {
             self.handoff_interrupt = None;
         }
@@ -366,6 +484,9 @@ impl Actor {
                     .queue
                     .first()
                     .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched);
+            if self.worker.is_none() && self.backend != BackendId::Dsh {
+                self.restart = Restart::AwaitingSend;
+            }
             self.fail_submission(&format!("Submission was not retried: {error}"), uncertain);
         }
         Ok(())
@@ -373,6 +494,10 @@ impl Actor {
 
     pub(super) fn defer_steering(&mut self) -> anyhow::Result<()> {
         let head = self.queue.first().context("Missing deferred submission")?;
+        if head.phase == SubmissionPhase::CancellingSteer {
+            self.queue.remove(0);
+            return self.publish_queue();
+        }
         self.deferred_steer = Some(head.id);
         self.phase(SubmissionPhase::Waiting)
     }
@@ -413,7 +538,10 @@ impl Actor {
         let busy = self.binding().is_some() && !idle;
         if busy {
             if head.delivery == PromptDelivery::Asap && self.status == AgentStatus::Running {
-                if cross_agent && self.log.as_ref().is_some_and(LiveTranscript::admitted) {
+                if cross_agent
+                    && !self.antigravity_work_unconfirmed()
+                    && self.log.as_ref().is_some_and(LiveTranscript::admitted)
+                {
                     ensure!(
                         worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
                         "Saved workspace is unavailable or changed"
@@ -473,7 +601,11 @@ impl Actor {
         let operation = self.dispatch(request).await?;
         if steer {
             self.steer = Some(operation);
-            return self.phase(SubmissionPhase::Dispatched);
+            return self.phase(if self.backend == BackendId::Pi {
+                SubmissionPhase::Steering
+            } else {
+                SubmissionPhase::Dispatched
+            });
         }
         self.deferred_steer = None;
         self.prompt = Some(operation);

@@ -111,7 +111,7 @@ impl Actor {
             restore_route,
             binding: self.binding().unwrap(),
         };
-        self.submit(
+        let entry = self.prepare_submission(
             text,
             Route {
                 backend: BackendId::Pi,
@@ -119,7 +119,8 @@ impl Actor {
             },
             delivery,
             Some(record),
-        )
+        )?;
+        self.enqueue_submission(entry)
     }
 
     pub(super) async fn start_record(&mut self, head: &Submission) -> anyhow::Result<()> {

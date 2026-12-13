@@ -90,6 +90,8 @@ pub enum SubmissionPhase {
     Interrupting,
     Preparing,
     Configuring,
+    Steering,
+    CancellingSteer,
     Dispatched,
     Failed,
     Uncertain,

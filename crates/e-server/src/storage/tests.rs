@@ -243,7 +243,8 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     // Legacy v11 had delegated history but no shared-route column.
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
     sql.execute_batch(
-        "ALTER TABLE conversations DROP COLUMN shared_route; PRAGMA user_version = 11;",
+        "DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
+         ALTER TABLE conversations DROP COLUMN shared_route; PRAGMA user_version = 11;",
     )?;
     let tasks = Store::inspect_tasks(Some(state.clone()), parent_id.clone(), None).await?;
     assert_eq!(tasks[0].child_conversation.as_ref(), Some(&child_id));
@@ -287,7 +288,8 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     drop(store);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
     sql.execute_batch(
-        "DROP INDEX delegated_conversation_by_task;
+        "DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
+        DROP INDEX delegated_conversation_by_task;
         ALTER TABLE conversations DROP COLUMN delegated_task; PRAGMA user_version = 11;",
     )?;
     assert!(Store::inspect_tasks(Some(state.clone()), id.clone(), None)
@@ -304,7 +306,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        12
+        13
     );
     Ok(())
 }

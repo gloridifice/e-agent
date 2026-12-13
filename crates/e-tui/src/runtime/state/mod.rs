@@ -772,6 +772,20 @@ impl RuntimeState {
 }
 
 impl RuntimeState {
+    pub fn retire_binding_projection(&mut self) {
+        self.settle_turn(wall_time_ms(), false);
+        self.stop_retry_activities();
+        self.session.session_id = None;
+        self.session.status = AgentStatus::Idle;
+        self.session.response_wait = Default::default();
+        self.session.interrupt_pending = false;
+        self.session.active_compaction = None;
+        self.session.active_commands = 0;
+        self.session.activity_epoch = None;
+        self.sending_submission = false;
+        self.extension_statuses.clear();
+    }
+
     /// Drop the whole transcript (used when attaching to another session).
     pub fn reset_transcript(&mut self) {
         self.render.tips = Default::default();
@@ -858,12 +872,14 @@ fn legacy_file_action(label: &str) -> FileAction {
 pub use animation::{animation_active, tick_spinners};
 
 fn host_event_time(event: &TimelineRecord) -> u64 {
-    event.time_ms.unwrap_or_else(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_millis() as u64)
-            .unwrap_or(0)
-    })
+    event.time_ms.unwrap_or_else(wall_time_ms)
+}
+
+fn wall_time_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Rewrite path-bearing primaries to their workspace-relative display form.

@@ -62,6 +62,7 @@ fn queue_acknowledgment_preserves_a_newer_composer() {
         id: 1,
         prompt: Some(PromptInput::text("accepted text")),
         draft_unchanged: true,
+        confirming_recovery: false,
         dismissed_task: None,
         shell: None,
     };
@@ -74,6 +75,72 @@ fn queue_acknowledgment_preserves_a_newer_composer() {
     pending.prompt = Some(PromptInput::text("new draft\nsecond line"));
     pending.acknowledge_prompt(&mut interaction);
     assert!(interaction.input.buf.is_empty());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn shared_send_animates_until_admission_or_failure_without_claiming_a_run() {
+    let mut client = Client::detached(
+        ConversationId::random().unwrap(),
+        BackendId::Pi,
+        PathBuf::from("."),
+        None,
+        Config::default(),
+        Vec::new(),
+    );
+    let mut entry = Submission {
+        id: 1,
+        text: "hello".into(),
+        route: Route {
+            backend: BackendId::Pi,
+            model: None,
+        },
+        delivery: PromptDelivery::Asap,
+        record: None,
+        phase: SubmissionPhase::Queued,
+        agent_transition: false,
+        display: None,
+    };
+    let check = |client: &mut Client, entries, active| {
+        client.install_submissions(entries);
+        let state = client.state.lock().unwrap();
+        assert!(state.is_agent_idle());
+        assert_eq!(animation_active(&state, Instant::now()), active);
+    };
+    check(&mut client, vec![entry.clone()], false);
+    entry.phase = SubmissionPhase::Preparing;
+    entry.display = Some(e_runtime::shared_session::SubmissionDisplay {
+        progress: SubmissionProgress::Starting,
+        notice: None,
+        failure: None,
+    });
+    check(&mut client, vec![entry.clone()], true);
+    client.binding = Some(Binding {
+        instance: 1,
+        epoch: 1,
+    });
+    entry.display.as_mut().unwrap().progress = SubmissionProgress::Sending;
+    check(&mut client, vec![entry.clone()], true);
+    entry.phase = SubmissionPhase::Dispatched;
+    check(&mut client, vec![entry.clone()], true);
+    check(&mut client, vec![], false);
+    entry.id = 2;
+    check(&mut client, vec![entry.clone()], true);
+    entry.phase = SubmissionPhase::Uncertain;
+    entry.display.as_mut().unwrap().failure = Some("lost connection".into());
+    check(&mut client, vec![entry], false);
+    client.project(AgentEvent::Session(e_runtime::agent::SessionEvent::Status(
+        e_runtime::agent::AgentStatus::Running,
+    )));
+    client
+        .inbound(ServerMessage::Update {
+            sequence: 1,
+            update: Update::Binding(None),
+        })
+        .await
+        .unwrap();
+    let state = client.state.lock().unwrap();
+    assert!(state.is_agent_idle() && !animation_active(&state, Instant::now()));
 }
 
 #[cfg(test)]
@@ -700,6 +767,7 @@ struct Pending {
     id: u64,
     prompt: Option<PromptInput>,
     draft_unchanged: bool,
+    confirming_recovery: bool,
     dismissed_task: Option<String>,
     shell: Option<PendingShell>,
 }
@@ -1089,7 +1157,11 @@ impl Client {
                     .is_some_and(|head| head.record.is_some())
                 {
                     self.request(Some(Action::Interrupt), None).await?;
-                } else {
+                } else if !self
+                    .queued
+                    .first()
+                    .is_some_and(|head| head.phase == SubmissionPhase::CancellingSteer)
+                {
                     self.error("No queued submission can be cancelled before native settlement");
                 }
                 return Ok(false);
@@ -1337,6 +1409,17 @@ impl Client {
                     }));
                 }
             }
+            ServerMessage::RecoveryRequired { id } => {
+                let pending = self
+                    .pending
+                    .as_mut()
+                    .filter(|pending| {
+                        pending.id == id && pending.prompt.is_some() && !pending.confirming_recovery
+                    })
+                    .context("Unexpected recovery request")?;
+                pending.confirming_recovery = true;
+                self.state.lock().unwrap().starting_backend = false;
+            }
             ServerMessage::Reply { id, error } => {
                 if let Some(local_id) = self.mcp_replies.remove(&id) {
                     if let Some(error) = error {
@@ -1391,6 +1474,9 @@ impl Client {
                             self.notice(message);
                         }
                         if self.control.generation != control.generation {
+                            if self.confirming_recovery() {
+                                self.pending = None;
+                            }
                             self.mcp_summaries.clear();
                             self.state.lock().unwrap().mcp = None;
                         }
@@ -1416,8 +1502,13 @@ impl Client {
                     Update::Binding(binding) => {
                         let mut state = self.state.lock().unwrap();
                         if self.binding != binding {
+                            self.mcp_summaries.clear();
                             state.mcp = None;
                             state.mcp_reload_required = false;
+                            if binding.is_none() {
+                                state.catalogs = Default::default();
+                                state.retire_binding_projection();
+                            }
                         }
                         self.binding = binding;
                         state.pending_backend = binding.is_none().then_some(self.backend);
@@ -1539,6 +1630,12 @@ impl Client {
                 state.set_routed_submission_notice(entry.id, true, failure);
             }
         }
+        state.sending_submission = entries.first().is_some_and(|entry| {
+            entry.record.is_none()
+                && entry.display.as_ref().is_some_and(|display| {
+                    display.progress == SubmissionProgress::Sending && display.failure.is_none()
+                })
+        });
         if self.backend != BackendId::Dsh {
             state.starting_backend = self.binding.is_none()
                 && entries.iter().any(|entry| {
@@ -1680,6 +1777,24 @@ impl Client {
         self.request(Some(action), Some(prompt)).await
     }
 
+    fn confirming_recovery(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.confirming_recovery)
+    }
+
+    async fn confirm_recovery(&mut self, proceed: bool) -> anyhow::Result<()> {
+        let pending = self.pending.take().context("No pending recovery")?;
+        let action = Action::ConfirmRecovery {
+            request: pending.id,
+            proceed,
+        };
+        self.request(Some(action), pending.prompt.filter(|_| proceed))
+            .await?;
+        if let Some(next) = &mut self.pending {
+            next.draft_unchanged = pending.draft_unchanged;
+        }
+        Ok(())
+    }
+
     async fn request(
         &mut self,
         action: Option<Action>,
@@ -1737,6 +1852,7 @@ impl Client {
             id,
             prompt,
             draft_unchanged: true,
+            confirming_recovery: false,
             dismissed_task,
             shell,
         });

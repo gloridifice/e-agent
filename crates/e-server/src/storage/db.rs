@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 pub(super) struct Database {
     pub(super) sql: Connection,
@@ -114,6 +114,19 @@ impl Database {
                              WHERE delegated_task IS NOT NULL;",
                     )?;
                 }
+            }
+            if version < 13 {
+                tx.execute_batch(
+                    "CREATE TABLE retired_bindings (
+                        conversation TEXT NOT NULL,
+                        binding TEXT NOT NULL,
+                        PRIMARY KEY (conversation, binding),
+                        FOREIGN KEY (conversation, binding) REFERENCES bindings(conversation, id) ON DELETE CASCADE
+                     ) STRICT;
+                     CREATE VIEW unresolved_deliveries AS SELECT d.* FROM deliveries d
+                        WHERE d.state < 4 AND NOT EXISTS (SELECT 1 FROM retired_bindings r
+                        WHERE r.conversation = d.conversation AND r.binding = d.binding);",
+                )?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -333,8 +346,10 @@ impl Database {
 
     pub(super) fn bindings(&self, id: &ConversationId) -> Result<Vec<Binding>> {
         let mut query = self.sql.prepare(
-            "SELECT id, agent_instance, compatibility, resume_ref, source_id
-            FROM bindings WHERE conversation = ? ORDER BY rowid DESC LIMIT ?",
+            "SELECT b.id, b.agent_instance, b.compatibility,
+                    CASE WHEN r.binding IS NULL THEN b.resume_ref END, b.source_id
+            FROM bindings b LEFT JOIN retired_bindings r ON r.conversation = b.conversation AND r.binding = b.id
+            WHERE b.conversation = ? ORDER BY b.rowid DESC LIMIT ?",
         )?;
         let rows = query.query_map(params![id, MAX_BINDINGS as i64 + 1], |row| {
             Ok(Binding {
@@ -413,10 +428,10 @@ impl Database {
         let (before, editor) = match point {
             BranchPoint::SettledHead => {
                 let before: Option<i64> = tx.query_row(
-                    "SELECT min(r.seq) FROM records r JOIN deliveries d
+                    "SELECT min(r.seq) FROM records r JOIN unresolved_deliveries d
                      ON d.conversation = r.conversation AND d.binding = r.binding AND d.run = r.run
-                     WHERE r.conversation = ? AND d.state < ?",
-                    params![source, DeliveryState::Settled as i64],
+                     WHERE r.conversation = ?",
+                    [source],
                     |row| row.get(0),
                 )?;
                 (before, None)
@@ -733,10 +748,13 @@ impl Database {
         id: &ConversationId,
         after: Option<OperationId>,
     ) -> Result<Vec<Delivery>> {
-        let mut query = self.sql.prepare(
+        let mut query = self.sql.prepare(if schema_version(&self.sql)? >= 13 {
+            "SELECT operation, binding, run, handoff, state FROM unresolved_deliveries
+             WHERE conversation = ? AND operation > ? ORDER BY operation LIMIT ?"
+        } else {
             "SELECT operation, binding, run, handoff, state FROM deliveries
-            WHERE conversation = ? AND operation > ? AND state < 4 ORDER BY operation LIMIT ?",
-        )?;
+             WHERE conversation = ? AND operation > ? AND state < 4 ORDER BY operation LIMIT ?"
+        })?;
         let rows = query.query_map(
             params![
                 id,

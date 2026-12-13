@@ -4,21 +4,59 @@ use e_agent::storage::Store;
 use e_runtime::{BackendId, RuntimeErrorKind};
 use e_server::{composition::pi, delegation::NativeLaunch};
 use e_tui::model_picker::ModelDiscovery;
-use tokio::task::JoinSet;
+use tokio::{sync::mpsc, task::JoinSet};
+
+const BACKENDS: [BackendId; 3] = [BackendId::Pi, BackendId::Codex, BackendId::Antigravity];
+pub(super) type Updates = mpsc::Receiver<(BackendId, ModelDiscovery)>;
 
 pub(super) fn probe(
     root: PathBuf,
     cwd: PathBuf,
     executable: Option<(BackendId, PathBuf)>,
-) -> JoinSet<(BackendId, ModelDiscovery)> {
+) -> Updates {
+    let (updates, receiver) = mpsc::channel(BACKENDS.len() * 2);
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = updates.closed() => {},
+            _ = discover(root, cwd, executable, &updates) => {},
+        }
+    });
+    receiver
+}
+
+async fn discover(
+    root: PathBuf,
+    cwd: PathBuf,
+    executable: Option<(BackendId, PathBuf)>,
+    updates: &mpsc::Sender<(BackendId, ModelDiscovery)>,
+) {
+    let store = Store::open(Some(root)).await.ok();
+    let mut catalogs = match &store {
+        Some(store) => store.detached_model_catalogs().await.unwrap_or_default(),
+        None => Vec::new(),
+    };
     let mut probes = JoinSet::new();
-    for backend in [BackendId::Pi, BackendId::Codex, BackendId::Antigravity] {
-        let root = root.clone();
+    for backend in BACKENDS {
+        let cached = catalogs
+            .iter()
+            .position(|(agent, providers)| *agent == backend && !providers.is_empty())
+            .map(|index| catalogs.swap_remove(index).1);
+        if let Some(providers) = &cached {
+            let status = ModelDiscovery::Cached {
+                providers: providers.clone(),
+                refresh_error: None,
+            };
+            if updates.send((backend, status)).await.is_err() {
+                return;
+            }
+        }
+        let store = store.clone();
         let cwd = cwd.clone();
         let executable = executable
             .as_ref()
             .filter(|(owner, _)| *owner == backend)
             .map(|(_, path)| path.clone());
+        let updates = updates.clone();
         probes.spawn(async move {
             let result = if backend == BackendId::Pi {
                 let mut options = pi::process::PiLaunchOptions::for_cwd(cwd);
@@ -34,39 +72,35 @@ pub(super) fn probe(
                 launch.discover_models().await
             };
             let status = match result {
-                Ok(providers) => ModelDiscovery::Available {
-                    note: providers
-                        .is_empty()
-                        .then(|| "No detached model catalog; use the backend default".into()),
-                    providers,
-                },
-                Err(error) => {
-                    let cached = match Store::open(Some(root)).await {
-                        Ok(store) => store.detached_model_catalogs().await.unwrap_or_default(),
-                        Err(_) => Vec::new(),
-                    };
-                    match cached
-                        .into_iter()
-                        .find(|(agent, providers)| *agent == backend && !providers.is_empty())
-                    {
-                        Some((_, providers)) => ModelDiscovery::Cached {
-                            providers,
-                            refresh_error: Some(error.message),
-                        },
-                        None if error.kind == RuntimeErrorKind::Unsupported => {
-                            ModelDiscovery::Available {
-                                providers: Vec::new(),
-                                note: Some(error.message),
-                            }
-                        }
-                        None => ModelDiscovery::Unavailable {
-                            reason: error.message,
-                        },
+                Ok(providers) => {
+                    if let Some(store) = &store {
+                        let _ = store.save_detached_model_catalog(backend, &providers).await;
+                    }
+                    ModelDiscovery::Available {
+                        note: providers
+                            .is_empty()
+                            .then(|| "No detached model catalog; use the backend default".into()),
+                        providers,
                     }
                 }
+                Err(error) => match cached {
+                    Some(providers) => ModelDiscovery::Cached {
+                        providers,
+                        refresh_error: Some(error.message),
+                    },
+                    None if error.kind == RuntimeErrorKind::Unsupported => {
+                        ModelDiscovery::Available {
+                            providers: Vec::new(),
+                            note: Some(error.message),
+                        }
+                    }
+                    None => ModelDiscovery::Unavailable {
+                        reason: error.message,
+                    },
+                },
             };
-            (backend, status)
+            let _ = updates.send((backend, status)).await;
         });
     }
-    probes
+    while probes.join_next().await.is_some() {}
 }

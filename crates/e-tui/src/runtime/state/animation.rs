@@ -1,8 +1,8 @@
 //! Spinner, settle, and reveal-adjacent animation state helpers.
 
-use super::{AgentStatus, DisplayItem, RuntimeState, TranscriptFormat, ACTIVITY_SPINNER_FRAMES};
 #[cfg(test)]
-use super::{Msg, ThinkState, ToolState, SETTLE_TRANSITION_MS};
+use super::{AgentStatus, Msg, ThinkState, ToolState, SETTLE_TRANSITION_MS};
+use super::{DisplayItem, RuntimeState, TranscriptFormat, ACTIVITY_SPINNER_FRAMES};
 #[cfg(test)]
 use ratatui::style::Color;
 
@@ -31,9 +31,8 @@ pub fn animation_active(state: &RuntimeState, _now: std::time::Instant) -> bool 
     if state.transcript.is_empty() && !state.msgs.is_empty() {
         return legacy_animation_active(state);
     }
-    state.session.working
-        || state.session.status == AgentStatus::Running
-        || (state.interaction.scroll.follow && state.response_indicator_visible())
+    state.working_indicator_active()
+        || (state.interaction.scroll.follow && state.response_indicator_key().is_some())
         || state
             .transcript
             .nodes()
@@ -60,9 +59,8 @@ pub fn tick_spinners(state: &mut RuntimeState, now: std::time::Instant) -> bool 
     }
 
     let mut any_pending = state.side_session_opening
-        || state.session.working
-        || state.session.status == AgentStatus::Running
-        || (state.interaction.scroll.follow && state.response_indicator_visible());
+        || state.working_indicator_active()
+        || (state.interaction.scroll.follow && state.response_indicator_key().is_some());
     let mut dirty = Vec::new();
     let mut retry_pending = false;
     for (index, node) in state.transcript.nodes().iter().enumerate() {

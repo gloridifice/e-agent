@@ -492,6 +492,40 @@ impl Conversation {
         }).await
     }
 
+    pub(crate) async fn retire_failed_binding(
+        &self,
+        binding: BindingId,
+        confirmed: bool,
+    ) -> Result<()> {
+        self.request(move |db, id| {
+            let changed = db.sql.execute(
+                "INSERT INTO retired_bindings (conversation, binding)
+                 SELECT c.id, b.id FROM conversations c JOIN bindings b
+                 ON b.conversation = c.id AND b.id = c.active_binding
+                 WHERE c.id = ?1 AND b.id = ?2 AND b.agent_instance IN ('pi', 'codex', 'antigravity')
+                 AND NOT EXISTS (SELECT 1 FROM unresolved_deliveries
+                    WHERE conversation = ?1 AND (binding <> ?2 OR NOT ?3))",
+                params![id, binding, confirmed],
+            )?;
+            if confirmed && changed != 1 {
+                return Err(Error::Conflict("Recovery no longer matches the failed native binding"));
+            }
+            Ok(())
+        }).await
+    }
+
+    pub(crate) async fn requires_fresh_binding(&self) -> Result<bool> {
+        self.request(|db, id| {
+            Ok(db.sql.query_row(
+                "SELECT EXISTS(SELECT 1 FROM retired_bindings r JOIN conversations c
+                 ON c.id = r.conversation AND c.active_binding = r.binding WHERE c.id = ?)",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     pub async fn bindings(&self) -> Result<Vec<Binding>> {
         self.request(|db, id| db.bindings(id)).await
     }

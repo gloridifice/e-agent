@@ -172,6 +172,7 @@ pub struct PiProcess {
     outbound: mpsc::Sender<RpcCommand>,
     inbound: mpsc::Receiver<PiProcessEvent>,
     stderr_tail: Arc<Mutex<VecDeque<u8>>>,
+    stderr_task: tokio::task::JoinHandle<()>,
     guidance_dir: Option<tempfile::TempDir>,
 }
 
@@ -270,13 +271,14 @@ impl PiProcess {
 
         tokio::spawn(write_loop(stdin, outbound_rx, inbound_tx.clone()));
         tokio::spawn(read_loop(stdout, inbound_tx));
-        tokio::spawn(stderr_loop(stderr, Arc::clone(&stderr_tail)));
+        let stderr_task = tokio::spawn(stderr_loop(stderr, Arc::clone(&stderr_tail)));
 
         Ok(Self {
             child: Some(child),
             outbound,
             inbound,
             stderr_tail,
+            stderr_task,
             guidance_dir,
         })
     }
@@ -309,6 +311,38 @@ impl PiProcess {
 
     pub fn try_exit(&mut self) -> Result<Option<std::process::ExitStatus>, std::io::Error> {
         self.child.as_mut().map_or(Ok(None), Child::try_wait)
+    }
+
+    pub(super) async fn exit_error(&mut self) -> String {
+        // Stdout EOF can beat both launcher exit and the last stderr read.
+        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            if let Some(child) = &mut self.child {
+                let _ = child.wait().await;
+            }
+            let _ = (&mut self.stderr_task).await;
+        })
+        .await;
+        let summary = match self.try_exit() {
+            Ok(Some(status)) => format!("Pi RPC exited ({status})"),
+            _ => "Pi RPC stdout closed before exit was confirmed".to_owned(),
+        };
+        let stderr = self.stderr_tail();
+        let diagnostics = stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("Warning: "));
+        if let Some(error) = diagnostics.clone().rev().find(|line| {
+            line.split_once(':')
+                .is_some_and(|(kind, _)| kind.ends_with("Error") || kind.contains("Error ["))
+        }) {
+            return format!("{summary}: {error}");
+        }
+        let detail = diagnostics.collect::<Vec<_>>().join("\n");
+        if detail.is_empty() {
+            summary
+        } else {
+            format!("{summary}: {detail}")
+        }
     }
 
     pub async fn shutdown(&mut self) {
@@ -591,7 +625,7 @@ mod tests {
             let path = temp.path().join("fake-pi.cmd");
             std::fs::write(
                 &path,
-                "@echo off\r\nset /p line=\r\necho {\"type\":\"response\",\"id\":\"p1\",\"command\":\"prompt\",\"success\":true}\r\necho diagnostic 1>&2\r\n",
+                "@echo off\r\nset /p line=\r\necho {\"type\":\"response\",\"id\":\"p1\",\"command\":\"prompt\",\"success\":true}\r\necho Warning: Extension package conflict 1>&2\r\necho node:events:505 1>&2\r\necho Error: write EOF 1>&2\r\necho     at WriteWrap 1>&2\r\nexit /b 1\r\n",
             )
             .unwrap();
             path
@@ -602,7 +636,7 @@ mod tests {
             let path = temp.path().join("fake-pi.sh");
             std::fs::write(
                 &path,
-                "#!/bin/sh\nread line\nprintf diagnostic >&2\nprintf '%s\\n' '{\"type\":\"response\",\"id\":\"p1\",\"command\":\"prompt\",\"success\":true}'\n",
+                "#!/bin/sh\nread line\nprintf '%s\\n' '{\"type\":\"response\",\"id\":\"p1\",\"command\":\"prompt\",\"success\":true}'\nprintf '%s\\n' 'Warning: Extension package conflict' 'node:events:505' 'Error: write EOF' '    at WriteWrap' >&2\nexit 1\n",
             )
             .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -629,8 +663,16 @@ mod tests {
             ),
             "unexpected child event: {event:?}"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(process.stderr_tail().contains("diagnostic"));
+        let eof = tokio::time::timeout(Duration::from_secs(5), process.recv())
+            .await
+            .unwrap();
+        assert!(matches!(eof, Some(PiProcessEvent::Eof)));
+        let error = process.exit_error().await;
+        assert!(error.ends_with(": Error: write EOF"), "{error}");
+        assert!(
+            error.starts_with("Pi RPC exited (") && !error.contains("Warning:"),
+            "{error}"
+        );
         process.shutdown().await;
     }
 }

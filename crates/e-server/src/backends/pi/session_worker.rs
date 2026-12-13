@@ -601,9 +601,7 @@ async fn run(
                     Some(PiProcessEvent::Record(record)) => record,
                     Some(PiProcessEvent::Fatal(error)) => return Err(error),
                     Some(PiProcessEvent::Eof) | None => {
-                        let status = runtime.process.try_exit().ok().flatten().map(|status| status.to_string()).unwrap_or_else(|| "unknown status".into());
-                        let stderr = runtime.process.stderr_tail();
-                        return Err(if stderr.trim().is_empty() { format!("Pi RPC exited ({status})") } else { format!("Pi RPC exited ({status}): {}", stderr.trim()) });
+                        return Err(runtime.process.exit_error().await);
                     }
                 };
                 if runtime.adapter.shared_extension_ui && super::side::is_chooser(&record) {
@@ -671,6 +669,10 @@ async fn run(
             request = requests.recv(), if initialized => {
                 switch_idle.send_replace(false);
                 let Some(request) = request else { return Ok(()); };
+                if runtime.adapter.shared_extension_ui && matches!(request.command, RuntimeCommand::CancelSteer) {
+                    steering.cancel(request.operation, &rpc).await?;
+                    continue;
+                }
                 if let RuntimeCommand::PrepareBranch { directory, before_user } = request.command {
                     let before = before_user.as_deref().and_then(|anchor| anchor.strip_prefix("pi:")).and_then(|time| time.parse::<u64>().ok());
                     if !runtime.adapter.side_sessions_available() || (before_user.is_some() && before.is_none()) {

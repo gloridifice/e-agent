@@ -57,15 +57,8 @@ pub(super) fn render_composer_header(
     let dim = status::dim(theme);
     // The italic frontend label carries a left-to-right sine wave while the
     // agent is working and stays dim while idle.
-    let drafting = state.session.new_conversation.is_some();
     let indicator_text = format!("e·{}", state.frontend.label());
-    let indicator = if state
-        .session
-        .new_conversation
-        .as_ref()
-        .is_some_and(|draft| draft.pending_input.is_some())
-        || (!drafting && (state.session.status == AgentStatus::Running || state.session.working))
-    {
+    let indicator = if state.working_indicator_active() {
         working_indicator_spans(state.frontend.label(), theme, state.breath_phase())
     } else {
         vec![Span::styled(

@@ -184,6 +184,7 @@ pub(crate) fn markdown(config: &crate::Config) -> String {
         "help.agent",
         "help.app_tasks",
         "help.e_resume",
+        "help.recovery",
         "help.config",
     ] {
         output.push_str("- ");

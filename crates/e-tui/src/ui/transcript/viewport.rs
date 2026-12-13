@@ -154,11 +154,10 @@ pub(super) fn render_transcript_impl(
             .min(screen_height)
     };
     let content_height = bottom_y.saturating_sub(attached_rows);
-    let show_response_indicator = allow_response_indicator
-        && follow
-        && content_height > 0
-        && width > ACTIVITY_RIGHT_PAD + 2
-        && state.response_indicator_visible();
+    let indicator = state.response_indicator_key().filter(|_| {
+        allow_response_indicator && follow && content_height > 0 && width > ACTIVITY_RIGHT_PAD + 2
+    });
+    let show_response_indicator = indicator.is_some();
     // Consecutive activities share no separator. Omit only the cached tail gap
     // from this live viewport; scrollback and message provenance still own it.
     let join_activity = show_response_indicator
@@ -261,10 +260,10 @@ pub(super) fn render_transcript_impl(
     // In combined mode the bottom stack owns the rows below `bottom_y`, so the
     // transcript/hint paragraph must never paint into that area.
     display.truncate(transcript_height);
-    if show_response_indicator {
+    if let Some(key) = indicator {
         let row = ActivityRow::root(
             crate::display::DisplayId::correlated("presentation", "responding"),
-            crate::i18n::tr(state.config.language, "transcript.responding"),
+            crate::i18n::tr(state.config.language, key),
         );
         state
             .render

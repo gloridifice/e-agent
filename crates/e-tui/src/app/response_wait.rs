@@ -135,10 +135,15 @@ impl ResponseWait {
         }
     }
 
-    pub(crate) fn is_visible(&self) -> bool {
-        self.phase == Phase::Waiting
-            && self.preparing_by_tool.is_empty()
-            && self.progress.is_empty()
-            && !self.waiting_for_input
+    pub(crate) fn indicator_key(&self, sending: bool) -> Option<&'static str> {
+        if self.waiting_for_input || !self.preparing_by_tool.is_empty() || !self.progress.is_empty()
+        {
+            return None;
+        }
+        match self.phase {
+            Phase::Inactive if sending => Some("transcript.sending"),
+            Phase::Waiting => Some("transcript.responding"),
+            _ => None,
+        }
     }
 }

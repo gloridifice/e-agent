@@ -120,6 +120,15 @@ impl LiveState {
         self.compaction.is_some()
     }
 
+    pub(super) fn settlement_unconfirmed(&self) -> bool {
+        matches!(
+            self.settlement.as_deref(),
+            Some(ServerMessage::SnapshotEvent {
+                event: AgentEvent::Session(SessionEvent::ExtensionStatus { text: Some(_), .. }),
+            })
+        )
+    }
+
     fn clear_turn(&mut self) {
         self.turn = None;
         self.retry = None;

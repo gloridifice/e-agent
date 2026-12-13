@@ -27,7 +27,6 @@ use crate::{
     projection::TranscriptNode,
     settings::SettingsState,
     transcript_layout::{truncate_activity_line, wrap_line, wrapped_rows, ProvenanceLayoutRow},
-    SessionStatus as AgentStatus,
 };
 mod accessories;
 pub mod component;

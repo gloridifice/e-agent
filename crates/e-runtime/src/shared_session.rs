@@ -122,6 +122,10 @@ pub enum Action {
         route: Route,
         delivery: PromptDelivery,
     },
+    ConfirmRecovery {
+        request: u64,
+        proceed: bool,
+    },
     CancelQueuedPrompt {
         submission: u64,
     },
@@ -236,6 +240,12 @@ pub struct SwitchNotice {
 pub use crate::prompt_queue::SubmissionPhase;
 
 pub fn cancellable_submission(entries: &[Submission]) -> Option<u64> {
+    if entries
+        .first()
+        .is_some_and(|entry| entry.phase == SubmissionPhase::CancellingSteer)
+    {
+        return None;
+    }
     let eligible = |entry: &&Submission| {
         !matches!(
             entry.phase,
@@ -342,6 +352,9 @@ pub enum ServerMessage {
         conversation: String,
         editor: Option<String>,
         continuation: BranchContinuation,
+    },
+    RecoveryRequired {
+        id: u64,
     },
     Reply {
         id: u64,

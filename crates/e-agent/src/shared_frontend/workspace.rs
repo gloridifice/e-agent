@@ -15,7 +15,6 @@ use ratatui::{
     layout::Rect,
     widgets::{Block, Borders, Clear, Paragraph},
 };
-use tokio::task::JoinSet;
 
 use super::*;
 
@@ -32,7 +31,7 @@ struct Pane<'a> {
     uncertain: Option<String>,
     reopening: Option<Attaching<'a>>,
     picker: Option<Picker>,
-    models: JoinSet<(BackendId, ModelDiscovery)>,
+    models: Option<models::Updates>,
     spinner: Option<Instant>,
 }
 
@@ -67,7 +66,7 @@ impl<'a> Pane<'a> {
             uncertain: None,
             reopening: None,
             picker: None,
-            models: JoinSet::new(),
+            models: None,
             spinner: None,
         }
     }
@@ -160,11 +159,11 @@ impl<'a> Pane<'a> {
     }
 
     fn probe(&mut self, endpoint: &Endpoint, executable: Option<(BackendId, PathBuf)>) {
-        self.models = models::probe(
+        self.models = Some(models::probe(
             endpoint.state_dir().to_owned(),
             self.client.cwd.clone(),
             executable,
-        );
+        ));
     }
 
     async fn next(&mut self) -> PaneEvent {
@@ -175,7 +174,7 @@ impl<'a> Pane<'a> {
             result = wait_attachment(&mut self.reopening) => PaneEvent::Reopened(result),
             result = self.client.shell.runner.next() => PaneEvent::Shell(result),
             result = self.client.file_opener.finish() => PaneEvent::File(result),
-            result = self.models.join_next(), if !self.models.is_empty() => PaneEvent::Models(result.and_then(Result::ok)),
+            result = async { self.models.as_mut().unwrap().recv().await }, if self.models.is_some() => PaneEvent::Models(result),
             (generation, update) = Picker::next(&mut self.picker) => PaneEvent::Picker(generation, update),
         }
     }
@@ -287,7 +286,8 @@ impl<'a> Pane<'a> {
             }
             PaneEvent::Shell(result) => client.complete_local_shell(result).await,
             PaneEvent::File(Err(error)) => client.error(error),
-            PaneEvent::File(Ok(())) | PaneEvent::Models(None) => {}
+            PaneEvent::File(Ok(())) => {}
+            PaneEvent::Models(None) => self.models = None,
             PaneEvent::Models(Some((backend, result))) => client
                 .state
                 .lock()
@@ -466,6 +466,9 @@ impl<'a> Workspace<'a> {
     }
 
     fn modal(&mut self) -> bool {
+        if self.focused().client.confirming_recovery() {
+            return true;
+        }
         let state = self.focused().client.state.lock().unwrap();
         state.interaction.help_visible
             || state.mcp.is_some()
@@ -700,10 +703,20 @@ impl<'a> Workspace<'a> {
                 main.as_ref().and_then(|output| output.cursor)
             };
             let chooser_focused = self.draw_fork(frame);
-            if self.confirming {
+            if self.confirming || self.focused().client.confirming_recovery() {
                 let area = frame.area();
-                let width = area.width.min(56);
-                let height = area.height.min(3);
+                let (message, width, height) = if self.confirming {
+                    (
+                        "Detach from this busy conversation? [y/N]".to_owned(),
+                        56,
+                        3,
+                    )
+                } else {
+                    let language = self.focused().client.config.language;
+                    (e_tui::i18n::tr(language, "recovery.confirm"), 72, 7)
+                };
+                let width = area.width.min(width);
+                let height = area.height.min(height);
                 let rect = Rect::new(
                     area.x + (area.width - width) / 2,
                     area.y + (area.height - height) / 2,
@@ -713,7 +726,8 @@ impl<'a> Workspace<'a> {
                 e_tui::ui::suppress_graphics(rect);
                 frame.render_widget(Clear, rect);
                 frame.render_widget(
-                    Paragraph::new("Detach from this busy conversation? [y/N]")
+                    Paragraph::new(message)
+                        .wrap(ratatui::widgets::Wrap { trim: true })
                         .block(Block::default().borders(Borders::ALL)),
                     rect,
                 );
@@ -1174,6 +1188,19 @@ async fn drive<'a>(
                             workspace.confirming = false;
                             if matches!(key.code, KeyCode::Char('y' | 'Y')) {
                                 workspace.close_focused(drafts, private_inputs).await;
+                            }
+                        }
+                    }
+                } else if workspace.focused().client.confirming_recovery() {
+                    if let Event::Key(key) = event {
+                        if key.kind == KeyEventKind::Press && (key.modifiers - KeyModifiers::SHIFT).is_empty() {
+                            let proceed = match key.code {
+                                KeyCode::Char('y' | 'Y') => Some(true),
+                                KeyCode::Char('n' | 'N') | KeyCode::Esc => Some(false),
+                                _ => None,
+                            };
+                            if let Some(proceed) = proceed {
+                                workspace.focused().client.confirm_recovery(proceed).await?;
                             }
                         }
                     }

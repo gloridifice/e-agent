@@ -39,6 +39,7 @@ fn routed_notice_centers_below_its_message_then_replaces_or_disappears() {
     use crate::runtime::RuntimeState;
 
     let mut state = RuntimeState::default();
+    state.config.language = crate::Language::English;
     let theme = state.theme();
     let mut terminal = Terminal::new(TestBackend::new(88, 20)).unwrap();
     let mut draw = |state: &mut RuntimeState| {
@@ -50,7 +51,7 @@ fn routed_notice_centers_below_its_message_then_replaces_or_disappears() {
                     state,
                     &mut ScrollState::default(),
                     &theme,
-                    false,
+                    true,
                 );
             })
             .unwrap();
@@ -73,7 +74,12 @@ fn routed_notice_centers_below_its_message_then_replaces_or_disappears() {
     let starting = draw(&mut state);
     center(&starting, "first prompt", "Starting codex...");
     state.set_routed_submission_notice(1, false, None);
+    state.sending_submission = true;
     let ready = draw(&mut state);
+    assert!(find_text(&ready, "Sending...").is_some());
+    assert!(find_text(&ready, "Responding...").is_none());
+    state.sending_submission = false;
+    assert!(find_text(&draw(&mut state), "Sending...").is_none());
     assert!(find_text(&ready, "Starting codex...").is_none());
     assert_eq!(
         find_text(&ready, "next message").unwrap().1 + 2,

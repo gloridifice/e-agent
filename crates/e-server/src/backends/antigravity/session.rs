@@ -675,6 +675,12 @@ impl Session {
         let op = Some(operation);
         let command = match envelope.command {
             RuntimeCommand::Agent(command) => command,
+            RuntimeCommand::CancelSteer => {
+                return Err(error(
+                    RuntimeErrorKind::Unsupported,
+                    "Antigravity does not expose native steering",
+                ))
+            }
             RuntimeCommand::PrepareBranch { .. } => {
                 return Err(error(
                     RuntimeErrorKind::Unsupported,
@@ -1213,6 +1219,7 @@ impl Session {
         endpoint: &RuntimeEndpoint,
         operation: Option<OperationId>,
     ) -> Result<(), RuntimeError> {
+        debug_assert!(self.prompt.is_none());
         send(
             endpoint,
             operation,
@@ -1423,7 +1430,9 @@ impl Session {
             })?;
         if (operation.is_none() || update["rawInput"]["IsDaemon"] == true) && !self.uncertain {
             self.uncertain = true;
-            self.publish_uncertainty(endpoint, None).await?;
+            if operation.is_none() {
+                self.publish_uncertainty(endpoint, None).await?;
+            }
         }
         let status = update.get("status").and_then(Value::as_str);
         let terminal = match status {

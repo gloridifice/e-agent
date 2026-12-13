@@ -22,6 +22,9 @@ impl Client {
         if self.writer.is_none() {
             return Status::Unknown;
         }
+        if self.confirming_recovery() {
+            return Status::Blocked("Waiting for recovery confirmation");
+        }
         let state = self.state.lock().unwrap();
         if state.interaction.approval.is_some() {
             return Status::Blocked("Waiting for approval");

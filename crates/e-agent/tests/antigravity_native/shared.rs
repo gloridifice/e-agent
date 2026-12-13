@@ -351,6 +351,53 @@ pub(super) async fn sharing() {
         }
     }
     assert!(open_tool && uncertain, "snapshot hid unresolved ACP work");
+    act(
+        &mut c,
+        control.generation,
+        1,
+        Some(binding),
+        Action::Submit {
+            text: "do not send".into(),
+            route: e_runtime::shared_session::Route {
+                backend: BackendId::Codex,
+                model: None,
+            },
+            delivery: e_runtime::prompt_queue::PromptDelivery::Asap,
+        },
+    )
+    .await;
+    act(
+        &mut c,
+        control.generation,
+        2,
+        Some(binding),
+        Action::DelegateCodex {
+            brief: "unsupported".into(),
+        },
+    )
+    .await;
+    let mut waiting = None;
+    loop {
+        match next(&mut c).await {
+            ServerMessage::Update {
+                update: Update::Submissions(entries),
+                ..
+            } => {
+                waiting = entries.iter().find_map(|entry| {
+                    (entry.text == "do not send"
+                        && entry.phase == e_runtime::shared_session::SubmissionPhase::Waiting)
+                        .then_some(entry.id)
+                });
+            }
+            ServerMessage::Reply { id: 1, error } => assert_eq!(error, None),
+            ServerMessage::Reply { id: 2, error } => {
+                assert!(error.is_some_and(|error| error.contains("unsupported")));
+                break;
+            }
+            _ => {}
+        }
+    }
+    let queued = waiting.expect("unsettled ACP work must block an automatic handoff");
     fs::write(cwd.join("tool-closed"), []).unwrap();
     loop {
         if let ServerMessage::Update {
@@ -364,50 +411,53 @@ pub(super) async fn sharing() {
             }
         }
     }
-    act(
-        &mut c,
-        control.generation,
-        1,
-        Some(binding),
-        submission("do not send"),
-    )
-    .await;
-    act(
-        &mut c,
-        control.generation,
-        2,
-        Some(binding),
-        Action::DelegateCodex {
-            brief: "unsupported".into(),
-        },
-    )
-    .await;
-    let mut waiting = false;
-    loop {
-        match next(&mut c).await {
-            ServerMessage::Update {
-                update: Update::Submissions(entries),
-                ..
-            } => {
-                waiting |= entries.iter().any(|entry| {
-                    entry.text == "do not send"
-                        && entry.phase == e_runtime::shared_session::SubmissionPhase::Waiting
-                });
+    for (id, action) in [
+        (3, Action::CancelQueuedPrompt { submission: queued }),
+        (4, Action::Interrupt),
+    ] {
+        act(&mut c, control.generation, id, Some(binding), action).await;
+        let mut detached = false;
+        let mut idle = false;
+        loop {
+            match next(&mut c).await {
+                ServerMessage::Update {
+                    update: Update::Binding(None),
+                    ..
+                } => detached = true,
+                ServerMessage::Update {
+                    update:
+                        Update::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle))),
+                    ..
+                } => idle = true,
+                ServerMessage::Update {
+                    update:
+                        Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                            confirmed: true,
+                            ..
+                        })),
+                    ..
+                } => panic!("Stopping the worker cannot confirm native prompt settlement"),
+                ServerMessage::Reply { id: reply, error } => {
+                    assert_eq!(reply, id);
+                    assert_eq!(error, None);
+                    break;
+                }
+                _ => {}
             }
-            ServerMessage::Reply { id: 1, error } => assert_eq!(error, None),
-            ServerMessage::Reply { id: 2, error } => {
-                assert!(error.is_some_and(|error| error.contains("unsupported")));
-                break;
-            }
-            _ => {}
         }
+        assert_eq!((detached, idle), (id == 4, id == 4));
     }
-    assert!(waiting, "unsettled ACP work must block dispatch");
     assert_eq!(
         fs::read_to_string(cwd.join("wire")).unwrap(),
         "initialize\nsession/new\nsession/prompt\n"
     );
-    server.kill().await.unwrap();
+    c.send(&ClientMessage::Detach).await.unwrap();
+    d.send(&ClientMessage::Detach).await.unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(8), server.wait())
+        .await
+        .expect("retired ACP work kept the detached service alive")
+        .unwrap();
+    assert!(status.success());
     let store = Store::open(Some(endpoint.state_dir().to_owned()))
         .await
         .unwrap();
