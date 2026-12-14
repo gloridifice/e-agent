@@ -20,6 +20,17 @@
     ]
   },
   {
+    "id": "demo-memory",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "内存用量",
+    "route": {"backend":"codex","model":{"provider":"openai","model":"gpt-5.5","reasoning_effort":"high"}},
+    "context": "36%/272k",
+    "items": [
+      {"User":"看看过去一小时的内存走势，再对比一下各应用现在的占用。"},
+      {"Answer":"当前使用 **22.1 GB**，约占 31.7 GB 的 **70%**。以下是模拟数据。\n\n```echart\n{\n  \"title\": \"内存用量（GB）\",\n  \"mark\": \"line\",\n  \"data\": {\"values\": [\n    {\"time\":\"14:00\",\"gb\":16.2}, {\"time\":\"14:05\",\"gb\":16.5}, {\"time\":\"14:10\",\"gb\":16.1},\n    {\"time\":\"14:15\",\"gb\":18.4}, {\"time\":\"14:20\",\"gb\":19.2}, {\"time\":\"14:25\",\"gb\":18.7},\n    {\"time\":\"14:30\",\"gb\":21.8}, {\"time\":\"14:35\",\"gb\":24.0}, {\"time\":\"14:40\",\"gb\":23.6},\n    {\"time\":\"14:45\",\"gb\":21.6}, {\"time\":\"14:50\",\"gb\":21.9}, {\"time\":\"14:55\",\"gb\":21.7},\n    {\"time\":\"15:00\",\"gb\":22.1}\n  ]},\n  \"encoding\": {\"x\":{\"field\":\"time\"},\"y\":{\"field\":\"gb\"}}\n}\n```\n\n```echart\n{\n  \"title\": \"各应用当前占用（GB）\",\n  \"mark\": \"bar\",\n  \"data\": {\"values\": [\n    {\"app\":\"浏览器\",\"gb\":8}, {\"app\":\"编辑器\",\"gb\":5.3}, {\"app\":\"容器\",\"gb\":3.7},\n    {\"app\":\"数据库\",\"gb\":2.4}, {\"app\":\"终端\",\"gb\":1.6}, {\"app\":\"其他\",\"gb\":1.1}\n  ]},\n  \"encoding\": {\"x\":{\"field\":\"app\"},\"y\":{\"field\":\"gb\"}}\n}\n```"}
+    ]
+  },
+  {
     "id": "demo-build-breakdown",
     "cwd": "D:/MyProjects/Rust/e-agent-tui",
     "title": "构建耗时分布",

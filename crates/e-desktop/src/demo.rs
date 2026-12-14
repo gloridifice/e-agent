@@ -15,6 +15,7 @@ struct Fixture {
     items: Vec<Item>,
     #[serde(default)]
     status: Status,
+    context: Option<String>,
 }
 
 struct Demo {
@@ -238,6 +239,7 @@ impl Demo {
                         },
                         items: vec![],
                         status: Status::Idle,
+                        context: None,
                     });
                     self.rows.len() - 1
                 };
@@ -246,6 +248,7 @@ impl Demo {
                 batch.extend([
                     Event::Attached(key, r.info.clone()),
                     Event::Control(key, true),
+                    Event::ContextUsage(key, r.context.clone()),
                     directory(key),
                     Event::LastAnswer(
                         key,

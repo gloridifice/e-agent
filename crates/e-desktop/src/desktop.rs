@@ -47,6 +47,7 @@ pub struct Chat {
     pub return_to_bottom: Option<Transition<f32>>,
     pub show_empty: bool,
     pub editor: Option<Entity<TextareaState>>,
+    pub composer_hint: SharedString,
     pub connected: bool,
     pub controller: bool,
     pub error: Option<String>,
@@ -90,6 +91,7 @@ impl Chat {
             return_to_bottom: None,
             show_empty: false,
             editor: None,
+            composer_hint: SharedString::default(),
             connected: false,
             controller: false,
             error: None,
@@ -559,7 +561,7 @@ impl Desktop {
         self.key_filter.update(cx, |field, cx| {
             field.set_placeholder(tr("搜索操作或快捷键", "Find an action or shortcut"), w, cx)
         });
-        self.refresh_key_hints(w, cx);
+        self.refresh_key_hints();
         cx.notify();
     }
     pub fn set_typography(&mut self, next: crate::typography::Typography, cx: &mut Context<Self>) {
@@ -891,10 +893,6 @@ impl Desktop {
             TextareaState::new(w, cx)
                 .auto_grow(1, 7)
                 .submit_on_enter(true)
-                .placeholder(
-                    self.shortcuts
-                        .composer_hint(self.chats[&key].status == Status::Working),
-                )
         });
         let mut selection = 0..0;
         cx.observe_in(&edit, w, move |this, editor, w, cx| {
@@ -916,6 +914,10 @@ impl Desktop {
         .detach();
         let c = self.chats.get_mut(&key).unwrap();
         c.editor = Some(edit);
+        c.composer_hint = self
+            .shortcuts
+            .composer_hint(c.status == Status::Working)
+            .into();
         c.error = None;
         let s = &c.info;
         let cmd = Command::Attach {
@@ -1275,11 +1277,9 @@ impl Desktop {
                         c.info.route = route;
                     }
                     State(_, s) => {
-                        if (s == Status::Working) != (c.status == Status::Working)
-                            && let Some(editor) = &c.editor
-                        {
-                            let hint = self.shortcuts.composer_hint(s == Status::Working);
-                            editor.update(cx, |e, cx| e.set_placeholder(hint, w, cx));
+                        if (s == Status::Working) != (c.status == Status::Working) {
+                            c.composer_hint =
+                                self.shortcuts.composer_hint(s == Status::Working).into();
                         }
                         c.set_status(if c.status == Status::Working && s == Status::Idle {
                             Status::Unread

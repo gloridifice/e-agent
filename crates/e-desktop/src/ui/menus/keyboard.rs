@@ -74,12 +74,12 @@ impl Chat {
 }
 
 impl Desktop {
-    pub(crate) fn refresh_key_hints(&mut self, w: &mut Window, cx: &mut Cx) {
-        for chat in self.chats.values() {
-            if let Some(editor) = &chat.editor {
-                let hint = self.shortcuts.composer_hint(chat.status == Status::Working);
-                editor.update(cx, |e, cx| e.set_placeholder(hint, w, cx));
-            }
+    pub(crate) fn refresh_key_hints(&mut self) {
+        for chat in self.chats.values_mut().filter(|c| c.editor.is_some()) {
+            chat.composer_hint = self
+                .shortcuts
+                .composer_hint(chat.status == Status::Working)
+                .into();
         }
     }
 

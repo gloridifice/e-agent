@@ -1,6 +1,7 @@
 use super::*;
 use crate::i18n::tr;
 use crate::{content, desktop::Chat};
+use yummy_gpui::kit::component::{Size as InputSize, StyleSized};
 
 mod queue;
 
@@ -559,6 +560,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     let hovered = c.attachments.hover;
+    let editor = c.editor.as_ref().unwrap();
     let busy = c.status == Status::Working && c.controller;
     let sendable = c.connected && c.controller && c.decision.is_none() && c.pending.is_none();
     let route = c.route();
@@ -620,16 +622,16 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
             .child(glyph(g, 18.))
     };
     tools = tools
-        .child(div().flex_1())
         .when_some(c.context.clone(), |tools, label| {
             tools.child(
                 div()
                     .flex_shrink_0()
-                    .mr(px(6.))
+                    .ml(px(6.))
                     .text_size(type_size(12.))
                     .child(label),
             )
         })
+        .child(div().flex_1())
         .child(
             send.relative()
                 .cursor_pointer()
@@ -682,8 +684,25 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                         }
                     }),
                 )
+                .relative()
+                .when(editor.read(cx).text().len() == 0, |field| {
+                    let size = InputSize::default();
+                    field.child(
+                        div()
+                            .absolute()
+                            .top(size.input_py())
+                            .left(size.input_px() + px(5.))
+                            .right(size.input_px() + px(5.))
+                            .input_text_size(size)
+                            .line_height(rems(1.25))
+                            .text_color(rgb(colors.activity_detail))
+                            .truncate()
+                            .child(c.composer_hint.clone()),
+                    )
+                })
                 .child(
-                    Textarea::new(c.editor.as_ref().unwrap())
+                    Textarea::new(editor)
+                        .aria_label(c.composer_hint.clone())
                         .context_menu(menus::text_context(cx))
                         .on_token_hover(cx.listener(
                             move |s, event: &base::input::InlineTokenHoverEvent, _, cx| {

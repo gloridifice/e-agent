@@ -31,12 +31,12 @@ impl Desktop {
                 .background_executor()
                 .spawn(async move { request.save() })
                 .await;
-            let _ = view.update_in(cx, |s, w, cx| {
+            let _ = view.update_in(cx, |s, _, cx| {
                 s.shortcuts.busy = false;
                 match result {
                     Ok(()) => {
                         s.shortcuts.published();
-                        s.refresh_key_hints(w, cx);
+                        s.refresh_key_hints();
                     }
                     Err(e) => {
                         s.shortcuts.error = Some(e.to_string());
@@ -336,9 +336,9 @@ impl Desktop {
                             Glyph::RefreshCw,
                             tr("重新加载", "Reload"),
                         )
-                        .on_click(click(cx, |s, w, cx| {
+                        .on_click(click(cx, |s, _, _| {
                             match s.shortcuts.reload() {
-                                Ok(()) => s.refresh_key_hints(w, cx),
+                                Ok(()) => s.refresh_key_hints(),
                                 Err(e) => s.shortcuts.error = Some(e.to_string()),
                             }
                         })),
