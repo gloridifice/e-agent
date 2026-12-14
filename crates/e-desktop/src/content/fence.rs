@@ -1,4 +1,4 @@
-use std::{sync::LazyLock, time::Duration};
+use std::sync::LazyLock;
 
 use syntect::{
     easy::HighlightLines,
@@ -6,8 +6,7 @@ use syntect::{
     parsing::SyntaxSet,
 };
 use yummy_gpui::kit::{
-    assets::IconName,
-    component::{Icon, Sizable, h_flex, tooltip::Tooltip, v_flex},
+    component::{h_flex, v_flex},
     *,
 };
 
@@ -96,7 +95,6 @@ struct Fence {
     display: SharedString,
     spans: code::Spans,
     parse: Option<Task<()>>,
-    reset: Option<Task<()>>,
 }
 
 pub(super) fn fence(
@@ -121,7 +119,6 @@ pub(super) fn fence(
             }
             state.language = language.to_owned().into();
             state.display = display.clone();
-            state.reset = None;
             let language = state.language.clone();
             state.parse = (display.len() <= code::MAX_BYTES).then(|| {
                 cx.spawn(async move |view, cx| {
@@ -141,13 +138,8 @@ pub(super) fn fence(
 }
 
 impl Render for Fence {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (icon, color) = if self.reset.is_some() {
-            (IconName::Check, 0xb1cf99)
-        } else {
-            (IconName::Copy, MUTED)
-        };
-        v_flex()
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let block = v_flex()
             .w_full()
             .min_w_0()
             .flex_none()
@@ -155,50 +147,19 @@ impl Render for Fence {
             .rounded(px(9.))
             .bg(rgb(0x1b1a1d))
             .child(
-                h_flex()
-                    .w_full()
-                    .pl(px(14.))
-                    .pr(px(6.))
-                    .h(px(34.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(if self.language.is_empty() {
-                                "代码".into()
-                            } else {
-                                self.language.clone()
-                            }),
-                    )
-                    .child(
-                        base::Button::new("copy-code")
-                            .size(px(26.))
-                            .flex_none()
-                            .cursor_pointer()
-                            .accessibility_label("复制代码")
-                            .tooltip(|window, cx| Tooltip::new("复制代码").build(window, cx))
-                            .hover(|style| style.bg(rgba(0xffffff0c)))
-                            .child(Icon::new(icon).with_size(px(14.)).text_color(rgb(color)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    this.raw.to_string(),
-                                ));
-                                this.reset = Some(cx.spawn(async |view, cx| {
-                                    cx.background_executor()
-                                        .timer(Duration::from_millis(950))
-                                        .await;
-                                    let _ = view.update(cx, |state, cx| {
-                                        state.reset = None;
-                                        cx.notify();
-                                    });
-                                }));
-                                cx.notify();
-                            })),
-                    ),
+                h_flex().w_full().pl(px(14.)).pr(px(6.)).h(px(34.)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(if self.language.is_empty() {
+                            "代码".into()
+                        } else {
+                            self.language.clone()
+                        }),
+                ),
             )
             .child(
                 div()
@@ -214,6 +175,11 @@ impl Render for Fence {
                         base::SelectableText::new("code", self.display.clone())
                             .highlights(self.spans.iter().cloned()),
                     ),
-            )
+            );
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .child(block)
+            .child(super::controls::block_copy("复制代码", self.raw.clone()))
     }
 }

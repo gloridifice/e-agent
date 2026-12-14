@@ -77,6 +77,27 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
         .with_muted_foreground(rgb(MUTED).into())
         .with_link(rgb(ACCENT).into())
         .with_paragraph_gap(rems(0.55))
+        .with_border(rgba(0x6f5d634d).into())
+        .with_table(
+            StyleRefinement::default()
+                .border_0()
+                .bg(transparent_black())
+                .rounded(px(8.)),
+        )
+        .with_table_head(
+            StyleRefinement::default()
+                .bg(rgb(0x302e32))
+                .rounded(px(8.))
+                .border_b_0()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .with_table_cell(
+            StyleRefinement::default()
+                .border_color(transparent_black())
+                .px(px(12.))
+                .py(px(5.)),
+        )
+        .with_table_row_hover(rgba(0xffbc960a).into())
         .with_code_background(rgb(0x1b1a1d).into())
         .with_code_block(
             StyleRefinement::default()
@@ -94,6 +115,9 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
     view.style(style)
         .markdown_extensions(rich::extensions())
         .link_tooltip(links::tooltip)
+        .table_actions(|table, _, _| {
+            controls::block_copy("复制表格", table.markdown.clone().into())
+        })
         .shared_code_block_highlighter(code::fences())
         .scrollable(false)
         .selectable(true)

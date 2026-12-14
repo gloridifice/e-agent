@@ -50,7 +50,10 @@ impl Desktop {
             .top(px(rect.y) - BLEED)
             .w(ACTION_INSET + BLEED)
             .h(px(28.) + BLEED)
-            .cursor(if held {
+            .cursor(if cfg!(windows) {
+                // GPUI's Windows backend maps OpenHand and ClosedHand to the arrow.
+                CursorStyle::PointingHand
+            } else if held {
                 CursorStyle::ClosedHand
             } else {
                 CursorStyle::OpenHand

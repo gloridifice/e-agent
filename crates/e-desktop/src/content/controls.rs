@@ -20,7 +20,9 @@ fn local_view<T: Render>(
     })
 }
 
-struct CopyReply {
+struct CopyButton {
+    label: &'static str,
+    color: u32,
     body: SharedString,
     hovered: bool,
     highlight: Transition<f32>,
@@ -35,23 +37,53 @@ pub(super) fn copy(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let view = local_view(key, index, window, cx, || CopyReply {
-        body: body.clone(),
-        hovered: false,
-        highlight: Transition::new(0.),
-        reset: None,
-        progress: Transition::new(0.),
-    });
-    view.update(cx, |state, _| {
-        if state.reset.is_some() && state.body != body {
-            state.reset = None;
-        }
-        state.body = body;
-    });
-    view
+    let view = local_view(key, index, window, cx, || CopyButton::new("复制回复", BARK));
+    CopyButton::bind(view, body, cx)
 }
 
-impl Render for CopyReply {
+pub(super) fn block_copy(label: &'static str, body: SharedString) -> impl IntoElement {
+    BlockCopy { label, body }
+}
+
+#[derive(IntoElement)]
+struct BlockCopy {
+    label: &'static str,
+    body: SharedString,
+}
+
+impl RenderOnce for BlockCopy {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let view = window.use_keyed_state("block-copy", cx, |_, _| {
+            CopyButton::new(self.label, crate::ui::UMBER)
+        });
+        CopyButton::bind(view, self.body, cx)
+    }
+}
+
+impl CopyButton {
+    fn new(label: &'static str, color: u32) -> Self {
+        Self {
+            label,
+            color,
+            body: SharedString::default(),
+            hovered: false,
+            highlight: Transition::new(0.),
+            reset: None,
+            progress: Transition::new(0.),
+        }
+    }
+    fn bind(view: Entity<Self>, body: SharedString, cx: &mut App) -> Entity<Self> {
+        if view.read(cx).body != body {
+            view.update(cx, |state, _| {
+                state.reset = None;
+                state.body = body;
+            });
+        }
+        view
+    }
+}
+
+impl Render for CopyButton {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.progress.sample(
             if self.reset.is_some() { 1. } else { 0. },
@@ -62,13 +94,14 @@ impl Render for CopyReply {
         let highlight =
             self.highlight
                 .sample(f32::from(self.hovered), 100., !cx.reduce_motion(), window);
+        let label = self.label;
         base::Button::new("copy")
             .self_start()
             .mt(px(4.))
             .size(px(24.))
             .cursor_pointer()
-            .accessibility_label("复制回复")
-            .tooltip(|window, cx| Tooltip::new("复制回复").build(window, cx))
+            .accessibility_label(label)
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hovered = *hovered;
                 cx.notify();
@@ -91,7 +124,7 @@ impl Render for CopyReply {
                 button.child(
                     Icon::new(IconName::Copy)
                         .with_size(px(14.))
-                        .text_color(rgb(BARK).blend(rgb(0xb29ca4).opacity(highlight)))
+                        .text_color(rgb(self.color).blend(rgb(0xb29ca4).opacity(highlight)))
                         .opacity(1. - t),
                 )
             })

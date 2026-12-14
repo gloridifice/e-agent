@@ -34,7 +34,7 @@ const DOCK_RADIUS: Pixels = px(16.);
 const CHAT_MIN: f32 = 360.;
 const PREVIEW_MIN: f32 = 160.;
 const ACTION_INSET: Pixels = px(16.);
-const UMBER: u32 = 0x4d424b;
+pub(crate) const UMBER: u32 = 0x4d424b;
 const RAISED: u32 = 0x302e32;
 const INK: u32 = 0xe8e5e9;
 const DIM: u32 = 0xaba5af;
@@ -672,6 +672,7 @@ impl Render for Desktop {
             .retain(|id, _| self.layout.dock(*id).is_some());
         self.bounds
             .retain(|id, _| geo.docks.iter().any(|(i, _)| i == id));
+        let mut corners = Vec::with_capacity(geo.docks.len());
         for (id, goal) in geo.docks {
             let d = self.layout.dock(id).unwrap().clone();
             let rect = self
@@ -683,6 +684,7 @@ impl Render for Desktop {
                 root = root.child(self.folded(id, edge, goal, w, cx));
                 continue;
             }
+            corners.push((id, rect));
             let key = d.active;
             let head = self.header(&d, angle, w, cx);
             let body = if key == 0 {
@@ -708,11 +710,13 @@ impl Render for Desktop {
                         }
                     })),
             );
-            // Paint outside the dock clip so the stroke straddles the rounded edge.
-            root = root.child(self.corner_handle(id, rect, w, cx));
         }
         for grip in geo.grips {
             root = root.child(self.split_bar(grip, w, cx));
+        }
+        // The arc overlaps the splitter by a few pixels and owns that hit area.
+        for (id, rect) in corners {
+            root = root.child(self.corner_handle(id, rect, w, cx));
         }
         root = self.paint_drag(root, w, !cx.reduce_motion());
         if let Some(msg) = self.error.clone() {

@@ -12,7 +12,7 @@ Consecutive read and edit operations can share a line and wrap between calls. Wr
 
 The transcript follows new output at the bottom and pauses while the reader scrolls back. The working indicator eases between positions during live updates. Model and effort menus open above the left edge of their controls unless the window lacks space.
 
-Markdown supports inline and display formulas, full link destinations on hover and syntax-colored code blocks. The block action copies code without its fence or language label; the reply action still copies the original Markdown.
+Markdown supports inline and display formulas, full link destinations on hover and syntax-colored code blocks. The copy action below a table copies that table as Markdown with column alignment. Below a code block it copies code without its fence or language label. The reply action still copies the original Markdown.
 
 Preview resizing follows the pointer across either pane, including a change of direction. While dragging, only a width below the Preview minimum folds it. Releasing a drag is not a click.
 
