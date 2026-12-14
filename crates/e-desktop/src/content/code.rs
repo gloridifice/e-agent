@@ -129,7 +129,14 @@ struct Line {
 }
 
 impl Line {
-    fn render(&self, source: bool, colors: crate::theme::Colors, light: bool, cx: &App) -> Div {
+    fn render(
+        &self,
+        index: usize,
+        source: bool,
+        colors: crate::theme::Colors,
+        light: bool,
+        cx: &App,
+    ) -> Div {
         let highlights = styled(&self.spans, light && !self.terminal).map(|(range, mut style)| {
             if self.terminal && style.color.is_some() {
                 style.color = Some(rgb(colors.activity_detail).into());
@@ -150,7 +157,7 @@ impl Line {
             .flex_none()
             .bg(rgb(fg).opacity(opacity))
             .pr(px(14.))
-            .hover(|s| s.bg(rgb(colors.hover)))
+            .cursor_text()
             .when(numbered, |row| {
                 row.child(
                     div()
@@ -178,7 +185,11 @@ impl Line {
                     .flex_1()
                     .when(!diff, |s| s.pl(px(16.)))
                     .when(self.terminal, |s| s.text_color(rgb(colors.activity)))
-                    .child(StyledText::new(self.body.clone()).with_highlights(highlights)),
+                    .child(
+                        base::SelectableText::new(("line", index), self.body.clone())
+                            .document_order(index as u64)
+                            .highlights(highlights),
+                    ),
             )
     }
 }
@@ -478,7 +489,8 @@ pub(super) fn tool(listing: &Listing, source: bool, cx: &App) -> AnyElement {
         .children(
             listing
                 .visible(source)
-                .map(|line| line.render(source, colors, light, cx)),
+                .enumerate()
+                .map(|(index, line)| line.render(index, source, colors, light, cx)),
         )
         .when(listing.clipped, |s| {
             s.child(

@@ -80,6 +80,9 @@ fn main() -> anyhow::Result<()> {
     application().with_assets(assets::Assets).run(move |cx| {
         kit::init(cx);
         component::set_locale("zh-CN");
+        if let Err(error) = typography::register_fonts(cx) {
+            eprintln!("Could not register JetBrains Mono: {error:#}");
+        }
         let mut fonts = cx.text_system().all_font_names();
         let defaults = typography::Typography::default();
         fonts.extend([defaults.regular, defaults.mono]);

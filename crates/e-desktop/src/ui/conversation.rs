@@ -178,6 +178,7 @@ fn chat(
         !std::mem::take(&mut c.manual_scroll) && !c.history_pending && !cx.reduce_motion();
     let reveal = content::Reveal::new(
         k,
+        c.prefs.selected,
         std::mem::take(&mut c.history_pending),
         std::mem::replace(&mut c.previous_len, c.items.len()),
         w,
@@ -195,6 +196,9 @@ fn chat(
     };
     let container = column()
         .id(("chat", k))
+        .relative()
+        .overflow_hidden()
+        .child(frame.reveal.activity_layer(cx))
         .text_size(type_size(13.))
         .on_drop(cx.listener(move |s, paths: &ExternalPaths, w, cx| {
             cx.stop_propagation();
@@ -590,10 +594,10 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     zone!("Preview.Render");
-    let item = c.prefs.selected.and_then(|idx| c.items.get(idx));
-    let path = item
-        .filter(|_| c.manual_preview != c.prefs.selected)
-        .and_then(|i| content::restored_read(i, &c.info.cwd));
+    let frame = content::preview_frame(k, c, w, cx);
+    let displayed = frame.index;
+    let item = displayed.and_then(|idx| c.items.get(idx));
+    let path = frame.path.as_ref();
     let mut head = row()
         .mx(px(12.))
         .mt(px(9.))
@@ -620,7 +624,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
                     .map(|item| content::title(item, cx)),
             ),
     );
-    if let Some(path) = path.as_ref() {
+    if let Some(path) = path {
         let path = path.clone();
         head = head.child(
             tool(w, cx, ("copy", k), Glyph::Copy, tr("复制路径", "Copy path"))
@@ -639,7 +643,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
             )
             .on_click(click(cx, move |s, _, cx| {
                 let c = &s.chats[&k];
-                if let Some(i) = c.prefs.selected.and_then(|i| c.items.get(i)) {
+                if let Some(i) = displayed.and_then(|i| c.items.get(i)) {
                     content::copy(i, cx);
                 }
             })),
@@ -685,64 +689,36 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
                 .font(mono_font(cx))
                 .text_size(mono(cx, 13.))
                 .line_height(relative(1.25))
-                .child(path),
+                .cursor_text()
+                .child(base::SelectableText::new("path", path.clone())),
         );
     }
     if let Some(i) = item {
-        let ((prev, source), t) = effects::switch(
-            ("preview-change", k),
-            (c.prefs.selected, c.prefs.source),
-            120.,
-            w,
-            cx,
-        );
-        let mut layers = div().relative().flex_1().min_h_0().overflow_hidden();
-        if t < 1.
-            && let Some(previous) = prev.and_then(|idx| c.items.get(idx))
-            && content::previewable(previous)
-            && content::restored_read(previous, &c.info.cwd).is_none()
-        {
-            let old = w.with_element_namespace("outgoing-preview", |w| {
-                content::detail(k, previous, source, w, cx)
-            });
-            layers = layers.child(
-                div()
-                    .id(("old-detail", k))
-                    .absolute()
-                    .top(c.outgoing_offset.y)
-                    .left(c.outgoing_offset.x)
-                    .w_full()
-                    .opacity(1. - t)
-                    .child(old),
-            );
-        }
         panel = panel
             .child(
-                layers.child(
-                    div()
-                        .id(("detail", k))
-                        .absolute()
-                        .inset_0()
-                        .opacity(t)
-                        .occlude()
-                        .overflow_scroll()
-                        .track_scroll(&c.detail)
-                        .child(content::detail(k, i, c.prefs.source, w, cx)),
-                ),
+                div()
+                    .id(("detail", k))
+                    .flex_1()
+                    .min_h_0()
+                    .occlude()
+                    .overflow_scroll()
+                    .track_scroll(&frame.scroll)
+                    .child(content::detail(k, i, &frame, w, cx)),
             )
             .child(
                 row().px(px(12.)).py(px(7.)).flex_shrink_0().child(
                     button(w, cx, ("source", k))
                         .text_color(rgb(colors.accent))
-                        .child(if c.prefs.source {
+                        .child(if frame.source {
                             tr("查看预览", "Show preview")
                         } else {
                             tr("查看源码", "Show source")
                         })
                         .on_click(click(cx, move |s, _, _| {
                             let c = s.chats.get_mut(&k).unwrap();
-                            c.outgoing_offset = c.detail.offset();
-                            c.prefs.source = !c.prefs.source;
+                            if c.prefs.selected == displayed {
+                                c.prefs.source = !c.prefs.source;
+                            }
                         })),
                 ),
             );

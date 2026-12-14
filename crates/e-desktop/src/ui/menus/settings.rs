@@ -113,13 +113,20 @@ impl Desktop {
             tr("输入", "Input"),
             tr("键盘快捷键", "Keyboard Shortcuts"),
         ];
+        let highlights = crate::motion::SlidingHighlights::new("settings-nav", Some(page), w);
         let mut nav = column()
+            .relative()
             .w(relative(0.29))
             .h_full()
             .bg(rgb(colors.panel))
             .rounded_l(px(radius.xl.into()))
             .p(px(12.))
             .gap(px(5.))
+            .child(highlights.layer(
+                rgb(colors.hover).opacity(NAV_HOVER),
+                rgb(colors.activity),
+                px(radius.sm.into()),
+            ))
             .child(
                 div()
                     .p(px(10.))
@@ -128,13 +135,27 @@ impl Desktop {
                     .child(tr("设置", "Settings")),
             );
         for (i, label) in pages.iter().enumerate() {
+            let over = effects::fade(
+                ("settings-hover", i),
+                highlights.hovered() == Some(i),
+                150.,
+                w,
+                cx,
+            );
+            let active = effects::fade(("settings-active", i), i == page, 150., w, cx);
+            let ink = mix(colors.text_secondary, colors.text, over)
+                .blend(rgb(colors.accent).opacity(active));
             nav = nav.child(
-                button(w, cx, ("settings-page", i))
+                highlights
+                    .item(i, row().id(("settings-page", i)))
+                    .cursor_pointer()
+                    .flex_shrink_0()
                     .min_h(px(34.))
+                    .px(px(8.))
+                    .text_size(type_size(13.))
+                    .line_height(relative(1.22))
+                    .text_color(ink)
                     .child(*label)
-                    .when(i == page, |b| {
-                        b.bg(rgb(colors.activity)).text_color(rgb(colors.accent))
-                    })
                     .on_click(click(cx, move |s, w, cx| {
                         w.focus(&s.focus, cx);
                         s.shortcuts.capture = None;

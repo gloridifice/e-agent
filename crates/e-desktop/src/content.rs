@@ -38,7 +38,7 @@ pub fn auto_preview(item: &Item) -> bool {
 }
 
 pub fn previewable(item: &Item) -> bool {
-    matches!(item, Item::User(_) | Item::Skill { .. }) || auto_preview(item)
+    matches!(item, Item::Skill { .. }) || auto_preview(item)
 }
 
 pub fn title(item: &Item, cx: &App) -> AnyElement {
@@ -113,7 +113,7 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
                 .pr(px(30.))
                 .py(px(5.)),
         )
-        .with_table_row_hover(rgb(colors.accent).opacity(0.04).into())
+        .with_table_row_hover(transparent_black())
         .with_code_background(rgb(colors.background).into())
         .with_code_block(
             StyleRefinement::default()
@@ -233,59 +233,53 @@ fn activity_row(
         } else {
             format!("{verb} {arg}")
         };
+        let emphasis = if selected == Some(index) {
+            1.
+        } else {
+            reveal.ink(index)
+        };
+        let ink = |base, bright| rgb(base).blend(rgb(bright).opacity(emphasis));
         row = row.child(
-            target(index, preview)
-                .relative()
+            reveal
+                .activity
+                .item(index, target(index, preview))
                 .flex()
                 .items_center()
                 .min_w_0()
                 .max_w_full()
                 .min_h(mono(cx, 23.))
-                .group("activity")
-                .gap(px(4.))
                 .rounded(px(radius.sm.into()))
-                .pr(px(5.))
-                .child(controls::selection(
-                    reveal.key,
-                    index,
-                    selected == Some(index),
-                    window,
-                    cx,
-                ))
-                .text_color(rgb(if selected == Some(index) {
-                    colors.message
-                } else {
-                    colors.activity
-                }))
-                .hover(|style| style.bg(rgb(colors.hover)).text_color(rgb(colors.message)))
+                .px(px(5.))
+                .text_color(ink(colors.activity, colors.message))
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                .child(
-                    div()
-                        .w(mono(cx, 14.))
-                        .flex_none()
-                        .text_center()
-                        .child(if offset == 0 { "•" } else { ";" }),
-                )
+                .when(offset == 0, |this| {
+                    this.child(
+                        div()
+                            .w(mono(cx, 14.))
+                            .mr(px(4.))
+                            .flex_none()
+                            .text_center()
+                            .child("•"),
+                    )
+                })
                 .child(
                     div()
                         .flex_none()
                         .max_w_full()
                         .truncate()
-                        .text_color(rgb(if selected == Some(index) {
-                            colors.message_secondary
-                        } else {
-                            colors.activity_detail
-                        }))
-                        .group_hover("activity", |s| s.text_color(rgb(colors.message_secondary)))
+                        .text_color(ink(colors.activity_detail, colors.message_secondary))
                         .child(reveal.label(("verb", index), verb.to_owned(), window, cx)),
                 )
                 .when(!operand.is_empty(), |this| {
-                    this.child(div().min_w_0().truncate().child(reveal.label(
+                    this.child(div().ml(px(4.)).min_w_0().truncate().child(reveal.label(
                         ("operand", index),
                         operand.to_owned(),
                         window,
                         cx,
                     )))
+                })
+                .when(offset + 1 < items.len(), |this| {
+                    this.child(div().flex_none().child(";"))
                 }),
         );
     }
@@ -364,7 +358,8 @@ pub fn transcript(
                 };
                 let message = files.map_or(message.as_str(), |(body, _)| body);
                 let body = shared_body(format!("message:{key}:{i}"), message, window, cx);
-                let bubble = target(i, &preview)
+                let bubble = div()
+                    .id(("bubble", i))
                     .max_w(relative(0.88))
                     .min_w_0()
                     .px(px(17.))
@@ -374,7 +369,6 @@ pub fn transcript(
                     .bg(rgb(colors.message_user))
                     .border_1()
                     .border_color(rgb(colors.border).opacity(0.25))
-                    .hover(|style| style.border_color(rgb(colors.border)))
                     .text_color(rgb(colors.message_user_text))
                     .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
                         el.relative()
@@ -388,7 +382,7 @@ pub fn transcript(
                         },
                         |el, name| {
                             el.child(
-                                div()
+                                target(i, &preview)
                                     .text_size(type_size(13.))
                                     .text_color(rgb(colors.message_secondary))
                                     .child(format!("[skill] {name}")),
@@ -398,7 +392,11 @@ pub fn transcript(
                     .when_some(files, |el, (_, cards)| {
                         el.child(crate::ui::sent_cards(cards, thumbnails, cx))
                     })
-                    .when(!message.is_empty(), |el| el.child(body));
+                    .when(!message.is_empty(), |el| {
+                        el.child(div().cursor_text().child(
+                            base::SelectableText::new("message", body).document_order(i as u64),
+                        ))
+                    });
                 stack = stack.child(
                     h_flex()
                         .justify_end()
@@ -488,19 +486,40 @@ pub fn restored_read(item: &Item, cwd: &std::path::Path) -> Option<String> {
     Some(cwd.join(path).display().to_string())
 }
 
-pub fn detail(
+#[derive(Clone)]
+pub(crate) struct PreviewFrame {
+    pub index: Option<usize>,
+    pub path: Option<String>,
+    pub source: bool,
+    pub scroll: ScrollHandle,
+    listing: Option<Rc<code::Listing>>,
+}
+
+pub(crate) fn preview_frame(
     key: u64,
-    item: &Item,
-    source: bool,
+    chat: &crate::desktop::Chat,
     window: &mut Window,
     cx: &mut App,
-) -> AnyElement {
-    let colors = crate::theme::colors(cx);
-    if let Item::Tool {
-        label,
-        detail,
-        snapshot,
-    } = item
+) -> PreviewFrame {
+    let index = chat.prefs.selected;
+    let item = index.and_then(|i| chat.items.get(i));
+    let path = item
+        .filter(|_| chat.manual_preview != index)
+        .and_then(|i| restored_read(i, &chat.info.cwd));
+    let mut next = PreviewFrame {
+        index,
+        path,
+        source: chat.prefs.source,
+        scroll: chat.detail.clone(),
+        listing: None,
+    };
+    let mut pending = false;
+    if next.path.is_none()
+        && let Some(Item::Tool {
+            label,
+            detail,
+            snapshot,
+        }) = item
     {
         let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
             SnapshotBody::start(label, detail, snapshot, window, cx)
@@ -510,7 +529,36 @@ pub fn detail(
                 *state = SnapshotBody::start(label, detail, snapshot, window, cx);
             });
         }
-        return code::tool(&state.read(cx).body, source, cx);
+        next.listing = state.read(cx).body.clone();
+        pending = next.listing.is_none();
+    }
+    window.with_global_id(("displayed-preview", key).into(), |id, window| {
+        window.with_element_state(id, |previous: Option<PreviewFrame>, _| {
+            if pending
+                && let Some(old) = previous
+                && old.index.is_some_and(|i| i < chat.items.len())
+            {
+                return (old.clone(), old);
+            }
+            (next.clone(), next)
+        })
+    })
+}
+
+pub(crate) fn detail(
+    key: u64,
+    item: &Item,
+    frame: &PreviewFrame,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let colors = crate::theme::colors(cx);
+    let source = frame.source;
+    if let Some(listing) = &frame.listing {
+        return code::tool(listing, source, cx);
+    }
+    if matches!(item, Item::Tool { .. }) {
+        return div().into_any_element();
     }
     let body = match item {
         Item::Skill { name, message, .. } if !source => format!("[skill] {name}\n{message}").into(),
@@ -518,6 +566,7 @@ pub fn detail(
     };
     let container = div()
         .id(("preview-text", key))
+        .cursor_text()
         .w_full()
         .min_w_0()
         .flex_none()
@@ -530,7 +579,7 @@ pub fn detail(
             .font(mono_font(cx))
             .text_size(mono(cx, 13.))
             .line_height(mono(cx, 24.))
-            .child(body)
+            .child(base::SelectableText::new("source", body))
     } else if matches!(item, Item::Thinking(_)) {
         let prose = rich::prose(body, ("preview-tex", key), window, cx);
         container.child(markdown(
@@ -538,7 +587,7 @@ pub fn detail(
             cx,
         ))
     } else {
-        container.child(body)
+        container.child(base::SelectableText::new("body", body))
     }
     .into_any_element()
 }
@@ -584,7 +633,7 @@ impl PreviewRequest {
 // Only the visible Preview owns a job and its bounded, styled rows.
 struct SnapshotBody {
     request: Arc<PreviewRequest>,
-    body: code::Listing,
+    body: Option<Rc<code::Listing>>,
     _task: Task<()>,
 }
 
@@ -616,7 +665,7 @@ impl SnapshotBody {
             let current = this.update(cx, |state, _| {
                 let current = Arc::ptr_eq(&state.request, &wanted);
                 if current {
-                    state.body = body;
+                    state.body = Some(Rc::new(body));
                 }
                 current
             });
@@ -626,7 +675,7 @@ impl SnapshotBody {
         });
         Self {
             request,
-            body: code::Listing::default(),
+            body: None,
             _task: task,
         }
     }

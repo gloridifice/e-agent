@@ -50,7 +50,6 @@ pub struct Chat {
     pub older: bool,
     pub scroll: ScrollHandle,
     pub detail: ScrollHandle,
-    pub outgoing_offset: Point<Pixels>,
     pub prefs: Preview,
     pub auto_hidden: bool,
     pub last_width: f32,
@@ -90,7 +89,6 @@ impl Chat {
             older: false,
             scroll: ScrollHandle::new(),
             detail: ScrollHandle::new(),
-            outgoing_offset: Point::default(),
             prefs,
             auto_hidden: true,
             last_width: 0.,
@@ -221,7 +219,6 @@ impl Chat {
     pub fn select(&mut self, idx: usize, force: bool) {
         if self.prefs.selected != Some(idx) {
             self.manual_preview = None;
-            self.outgoing_offset = self.detail.offset();
             self.detail = ScrollHandle::new();
             self.prefs.source = false;
         }

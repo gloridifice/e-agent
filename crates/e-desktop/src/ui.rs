@@ -41,6 +41,7 @@ pub use gestures::Drag;
 pub use menus::Menu;
 pub(crate) use menus::{FontPicker, ModelPicker};
 
+const NAV_HOVER: f32 = 0.6;
 const CHAT_MIN: f32 = 360.;
 const PREVIEW_MIN: f32 = 160.;
 fn action_inset(radius: crate::theme::Radius) -> Pixels {
@@ -405,7 +406,7 @@ impl Desktop {
                         colors.text_secondary
                     };
                     let bg = mix(colors.panel, colors.active, a)
-                        .blend(rgb(colors.hover).opacity(over * (1. - a)));
+                        .blend(rgb(colors.hover).opacity(NAV_HOVER * over * (1. - a)));
                     let elapsed = c.working_seconds();
                     let action_opacity = if c.settled.is_none() { over } else { 0. };
                     let mut action = row()
@@ -529,6 +530,8 @@ impl Desktop {
         let id = d.id;
         let key = d.active;
         let handle = self.tab_scroll.entry(id).or_default().clone();
+        let selected = (key != 0 || d.tabs.len() > 1).then_some(key);
+        let highlights = crate::motion::SlidingHighlights::new(("tab-highlights", id), selected, w);
         let mut list = row()
             .id(("tabs", id))
             .min_w_0()
@@ -548,14 +551,8 @@ impl Desktop {
                 .entry(k)
                 .or_insert_with(|| Transition::new(0.))
                 .sample(if opening { 12. } else { 0. }, 130., !cx.reduce_motion(), w);
-            let alpha = effects::fade(("selected-tab", k), k == key, 160., w, cx);
-            let (tab, over) = interactive(("tab", k), w, cx);
-            let fill = if k == 0 && d.tabs.len() == 1 {
-                0.
-            } else {
-                alpha
-            };
-            let mut tab = tab
+            let mut tab = highlights
+                .item(k, row().id(("tab", k)))
                 .ml(px(gap))
                 .cursor(CursorStyle::Arrow)
                 .flex_shrink_0()
@@ -564,8 +561,11 @@ impl Desktop {
                 .gap(px(7.))
                 .pl(px(10.))
                 .pr(px(6.))
-                .bg(mix(colors.panel, colors.hover, over).blend(rgb(colors.active).opacity(fill)))
-                .text_color(mix(colors.text_secondary, colors.text, alpha));
+                .text_color(rgb(if k == key {
+                    colors.text
+                } else {
+                    colors.text_secondary
+                }));
             if k == 0 {
                 tab = tab.px(px(10.)).child(
                     div()
@@ -613,6 +613,14 @@ impl Desktop {
             list = list.child(self.tab_motion.slot(d, index, tab, cx));
         }
         let mut bar = row()
+            .relative()
+            .child(highlights.paint(
+                rgb(colors.hover).opacity(NAV_HOVER),
+                rgb(colors.active),
+                px(radius.md.into()),
+                Some(handle),
+                self.drag.is_none() && !self.tab_motion.opening(key),
+            ))
             .h(px(51.))
             .pl(px(12.))
             .pr(action_inset(radius))

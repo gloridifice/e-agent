@@ -16,16 +16,21 @@ pub struct Typography {
     pub code_block: u16,
 }
 
+const DEFAULT_FAMILY: &str = "JetBrains Mono";
+
+pub fn register_fonts(cx: &App) -> anyhow::Result<()> {
+    use std::borrow::Cow;
+    cx.text_system().add_fonts(vec![
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
+    ])
+}
+
 impl Default for Typography {
     fn default() -> Self {
         Self {
-            regular: if cfg!(windows) {
-                "Microsoft YaHei UI"
-            } else {
-                ".SystemUIFont"
-            }
-            .into(),
-            mono: "Consolas".into(),
+            regular: DEFAULT_FAMILY.into(),
+            mono: DEFAULT_FAMILY.into(),
             regular_fallback: None,
             mono_fallback: None,
             regular_px: 15,

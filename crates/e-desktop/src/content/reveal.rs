@@ -1,4 +1,5 @@
 use super::*;
+use crate::motion::SlidingHighlights;
 use std::{
     ops::Range,
     time::{Duration, Instant},
@@ -17,21 +18,69 @@ fn opacity(t: f32) -> f32 {
 type Reply = (SharedString, Entity<base::TextViewState>);
 type Replies = Rc<std::cell::RefCell<std::collections::VecDeque<(usize, Reply)>>>;
 
+struct InkFade {
+    index: usize,
+    progress: crate::motion::Transition<f32>,
+    amount: f32,
+}
+
 pub(crate) struct Reveal {
     replies: Replies,
     pub key: u64,
+    pub(super) activity: SlidingHighlights<usize>,
+    ink: Rc<std::cell::RefCell<Vec<InkFade>>>,
     live: bool,
     previous_len: usize,
 }
 
 impl Reveal {
+    pub fn activity_layer(&self, cx: &App) -> impl IntoElement + use<> {
+        const SELECTED_ALPHA: f32 = 0.32;
+        let colors = crate::theme::colors(cx);
+        self.activity.layer(
+            rgb(colors.activity).opacity(SELECTED_ALPHA * 0.6),
+            rgb(colors.panel).blend(rgb(colors.activity).opacity(SELECTED_ALPHA)),
+            px(crate::theme::radius(cx).sm.into()),
+        )
+    }
+
     pub fn new(
         key: u64,
+        selected: Option<usize>,
         history: bool,
         previous_len: usize,
         window: &mut Window,
         cx: &App,
     ) -> Self {
+        let activity = SlidingHighlights::new(("activity-highlights", key), selected, window);
+        let hovered = activity.hovered();
+        let ink = window.with_global_id(("activity-ink", key).into(), |id, window| {
+            window.with_element_state(
+                id,
+                |state: Option<Rc<std::cell::RefCell<Vec<InkFade>>>>, window| {
+                    let state = state.unwrap_or_default();
+                    let mut fades = state.borrow_mut();
+                    if let Some(index) = hovered
+                        && !fades.iter().any(|f| f.index == index)
+                    {
+                        fades.push(InkFade {
+                            index,
+                            progress: crate::motion::Transition::new(0.),
+                            amount: 0.,
+                        });
+                    }
+                    fades.retain_mut(|f| {
+                        let over = hovered == Some(f.index);
+                        f.amount =
+                            f.progress
+                                .sample(f32::from(over), 150., !cx.reduce_motion(), window);
+                        over || f.amount > 0.
+                    });
+                    drop(fades);
+                    (state.clone(), state)
+                },
+            )
+        });
         window.with_global_id(("visible-chat", key).into(), |id, window| {
             window.with_element_state(id, |previous: Option<Replies>, _| {
                 let live = previous.is_some() && !history && !cx.reduce_motion();
@@ -39,6 +88,8 @@ impl Reveal {
                 (
                     Self {
                         key,
+                        activity,
+                        ink,
                         live,
                         previous_len,
                         replies: replies.clone(),
@@ -47,6 +98,14 @@ impl Reveal {
                 )
             })
         })
+    }
+
+    pub(super) fn ink(&self, index: usize) -> f32 {
+        self.ink
+            .borrow()
+            .iter()
+            .find(|f| f.index == index)
+            .map_or(0., |f| 0.5 * f.amount)
     }
 
     pub(super) fn reply(

@@ -27,7 +27,7 @@ Reserve status colors for meaning. Pair each with a distinct shape: a yellow rin
 
 Use a common inset for related controls. Leave more space between projects than between sessions in one project. Center the branch guide under the disclosure chevron. Anchor the selection marker to the session row instead: the guide shows ancestry, while the marker shows the current location.
 
-Use the interface font for labels and prose. Use the configured monospace font for code, terminal output, key names and the entire tool or thinking row. At rest use `activity_detail` (Bark) for the verb and `activity` (Umber) for operands and separators. Increase contrast on hover and selection. Tool Preview uses the monospace base size with 1.25 line spacing. Apply [desktop zoom](../specs/configuration-and-storage.md#desktop-theme) to text and line metrics together. Keep project names at regular weight and use a quiet rounded fill for atomic composer labels.
+Use the interface font for labels and prose. Use the configured monospace font for code, terminal output, key names and the entire tool or thinking row. At rest use `activity_detail` (Bark) for the verb and `activity` (Umber) for operands and separators. Increase contrast on hover and selection. Keep each semicolon flush against the preceding call inside its symmetrically padded target. Slide and resize a shared hover fill between targets, including across wrapped rows, independently of the persistent Preview selection. Fade it in on entry and out in place on exit. Tool Preview uses the monospace base size with 1.25 line spacing. Apply [desktop zoom](../specs/configuration-and-storage.md#desktop-theme) to text and line metrics together. Keep project names at regular weight and use a quiet rounded fill for atomic composer labels.
 
 Use the shared `OptionsPopup` for menus, pickers and completion. Align icons, left-aligned names and right-aligned monospace shortcuts across the entire list. Omit a column when no item uses it. Reserve icons for prominent actions, checked choices and destructive items. Mark destructive choices in red. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
 
@@ -47,6 +47,16 @@ Show an open hand over a dock arc and close it on press. Tabs keep the default a
 
 ## Motion and review
 
-Animate the part that changed. Fade in a batch of new text together, leaving earlier words steady. Avoid a typing effect or a flash across the whole transcript. Slide the selection marker between nearby rows, but fade it across project boundaries so it never sweeps through unrelated sessions. Crossfade tab backgrounds without animating the entire conversation. Let a new input redirect a transition immediately. Dragged content follows the pointer directly.
+Animate the part that changed. Fade in a batch of new text together, leaving earlier words steady. Avoid a typing effect or a flash across the whole transcript. In the project tree, fade session hover in place at 60% strength. Slide the selection marker between nearby rows, but fade it across project boundaries so it never sweeps through unrelated sessions. Dragged content follows the pointer directly.
+
+### Independent hover and selection
+
+Use [SlidingHighlights](../../crates/e-desktop/src/motion/highlights.rs) for Settings navigation, conversation tabs and tool activity. Give each group a stable identity and each item a stable key. Paint one pair of backgrounds behind the group. Measure the actual targets; never move labels, icons or hit areas to animate a highlight.
+
+- **Hover** follows the pointer without changing the active item. Fade in on entry, slide between items and fade out in place on exit. Keep tracking underneath the opaque selection so crossing it never darkens it or restarts hover.
+- **Selection** follows the active item, whether changed by click or keyboard. In Settings, use the activity fill with accent text for the active page. Use 60% of normal hover strength in Settings and tabs. For tools, use 60% of the selection opacity for hover and ease text halfway toward its selected colors over 150 ms, retaining the contrast between verb and operand.
+- **Motion** redirects from the current position immediately. Move the whole fill together over 150 ms between Settings rows or wrapped tool rows. For horizontal tab and tool transitions, start the leading edge first and delay the trailing edge by 50 ms. Both edges ease out over 200 ms. With reduced motion, show the same final states immediately.
+
+To review Settings, hover Appearance, choose Keyboard Shortcuts with the keyboard and leave the pointer still. Both cues should remain visible. Move across the selected row and reverse direction mid-slide. Leaving the list should clear only hover.
 
 Use the [desktop fixtures](development.md#native-desktop-windows) to check a busy session beside a quiet one. Try a narrow split, long labels and rapid selection changes. Drag a handle beyond its target, cancel, then repeat with reduced motion. The same selection, press and blocking cues should remain clear without animation.
