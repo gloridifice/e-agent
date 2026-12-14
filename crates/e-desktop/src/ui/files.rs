@@ -174,18 +174,22 @@ fn name(file: &File) -> String {
         .into_owned()
 }
 
-fn badge(id: u64) -> Div {
+fn badge(id: u64, cx: &Cx) -> Div {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     div()
         .px(px(5.))
-        .rounded(px(5.))
-        .bg(rgba(0x232225e0))
+        .rounded(px(radius.sm.into()))
+        .bg(rgb(colors.panel).opacity(0.88))
         .text_size(px(12.))
         .line_height(px(19.))
-        .text_color(rgb(PEACH))
+        .text_color(rgb(colors.accent))
         .child(format!("#{id}"))
 }
 
 pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoElement {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     let mut list = row()
         .id(("draft-files", k))
         .max_h(px(144.))
@@ -201,14 +205,14 @@ pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoEle
             .w(px(156.))
             .flex_shrink_0()
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(px(radius.md.into()))
             .border_1()
             .border_color(if c.attachments.hover == Some(id) {
-                rgb(PEACH)
+                rgb(colors.accent)
             } else {
-                rgb(UMBER)
+                rgb(colors.activity)
             })
-            .bg(rgb(PANEL))
+            .bg(rgb(colors.panel))
             .text_size(px(12.))
             .cursor_pointer()
             .on_hover(cx.listener(move |s, over: &bool, _, cx| s.hover_file(k, id, *over, cx)))
@@ -231,7 +235,7 @@ pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoEle
                         .child(div().truncate().child(name(file)))
                         .child(
                             div()
-                                .text_color(rgb(DIM))
+                                .text_color(rgb(colors.text_secondary))
                                 .truncate()
                                 .child(file_summary(file)),
                         ),
@@ -245,8 +249,8 @@ pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoEle
                         .bottom(px(3.))
                         .right(px(3.))
                         .id("view-image")
-                        .rounded(px(5.))
-                        .bg(rgba(0x232225e0))
+                        .rounded(px(radius.sm.into()))
+                        .bg(rgb(colors.panel).opacity(0.88))
                         .size(px(21.))
                         .justify_center()
                         .aria_label(tr("查看原图", "View image"))
@@ -261,10 +265,10 @@ pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoEle
                     .right(px(3.))
                     .id("remove-file")
                     .rounded_full()
-                    .bg(rgba(0x232225e0))
+                    .bg(rgb(colors.panel).opacity(0.88))
                     .size(px(19.))
                     .justify_center()
-                    .hover(|b| b.text_color(rgb(RED)))
+                    .hover(|b| b.text_color(rgb(colors.error)))
                     .aria_label(tr("移除附件", "Remove attachment"))
                     .child(glyph(Glyph::Close, 12.))
                     .on_click(click(cx, move |s, w, cx| s.remove_attachment(k, id, w, cx))),
@@ -275,12 +279,14 @@ pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoEle
                 .items_center()
                 .child(tr("正在添加…", "Importing…"));
         }
-        list = list.child(card.child(badge(id).absolute().top(px(3.)).left(px(4.))));
+        list = list.child(card.child(badge(id, cx).absolute().top(px(3.)).left(px(4.))));
     }
     list
 }
 
 pub(crate) fn sent_cards(cards: &[attachments::Card], thumbnails: bool, cx: &Cx) -> Div {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     let mut list = row()
         .flex_wrap()
         .gap(px(6.))
@@ -289,18 +295,18 @@ pub(crate) fn sent_cards(cards: &[attachments::Card], thumbnails: bool, cx: &Cx)
     for card in cards {
         let mut item = row()
             .id(("sent-file", card.id))
-            .rounded(px(8.))
+            .rounded(px(radius.md.into()))
             .max_w_full()
-            .bg(rgb(PANEL))
+            .bg(rgb(colors.panel))
             .gap(px(5.))
             .p(px(4.))
-            .child(badge(card.id));
+            .child(badge(card.id, cx));
         if let Some(file) = &card.file {
             if file.image {
                 let path = file.path.clone();
                 item = item
                     .cursor_pointer()
-                    .hover(|b| b.bg(rgb(UMBER)))
+                    .hover(|b| b.bg(rgb(colors.activity)))
                     .on_click(click(cx, move |s, w, cx| s.open_image(path.clone(), w, cx)));
             }
             if file.image && thumbnails {
@@ -308,7 +314,7 @@ pub(crate) fn sent_cards(cards: &[attachments::Card], thumbnails: bool, cx: &Cx)
                     div()
                         .w(px(72.))
                         .h(px(48.))
-                        .rounded(px(5.))
+                        .rounded(px(radius.sm.into()))
                         .overflow_hidden()
                         .child(images::thumbnail(&file.path)),
                 );
@@ -321,7 +327,7 @@ pub(crate) fn sent_cards(cards: &[attachments::Card], thumbnails: bool, cx: &Cx)
                 div()
                     .max_w(px(190.))
                     .truncate()
-                    .text_color(rgb(DIM))
+                    .text_color(rgb(colors.text_secondary))
                     .child(format!("{} · {name}", tr("文件不可用", "Unavailable"))),
             );
         }

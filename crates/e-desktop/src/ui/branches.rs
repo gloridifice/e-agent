@@ -115,7 +115,8 @@ impl Branches {
         }));
     }
 
-    pub(super) fn label(&self, path: &Path, over: f32) -> Div {
+    pub(super) fn label(&self, path: &Path, over: f32, cx: &App) -> Div {
+        let colors = crate::theme::colors(cx);
         // Match the smaller label's baseline to the 13 px project title.
         let mut label = row()
             .relative()
@@ -126,12 +127,12 @@ impl Branches {
             .gap(px(4.))
             .opacity(1. - over)
             .text_size(px(11.))
-            .text_color(rgb(FAINT));
+            .text_color(rgb(colors.text_muted));
         if let Some(branch) = self.values.get(path) {
             label = label.child(div().min_w_0().truncate().child(branch.name.clone()));
             for (count, icon, color) in [
-                (branch.behind, Glyph::ArrowDown, 0xe7868e),
-                (branch.ahead, Glyph::ArrowUp, 0x69c6c7),
+                (branch.behind, Glyph::ArrowDown, colors.error),
+                (branch.ahead, Glyph::ArrowUp, colors.success),
             ] {
                 if count > 0 {
                     label = label.child(

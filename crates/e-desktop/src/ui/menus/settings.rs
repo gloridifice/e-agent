@@ -21,6 +21,8 @@ impl Desktop {
     }
 
     pub(super) fn settings_modal(&self, w: &mut Window, cx: &Cx) -> Div {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
         let page = if self.text_menu.is_some() {
             2
         } else {
@@ -34,8 +36,8 @@ impl Desktop {
         let mut nav = column()
             .w(relative(0.29))
             .h_full()
-            .bg(rgb(PANEL))
-            .rounded_l(px(16.))
+            .bg(rgb(colors.panel))
+            .rounded_l(px(radius.xl.into()))
             .p(px(12.))
             .gap(px(5.))
             .child(
@@ -50,7 +52,9 @@ impl Desktop {
                 button(w, cx, ("settings-page", i))
                     .h(px(34.))
                     .child(*label)
-                    .when(i == page, |b| b.bg(rgb(UMBER)).text_color(rgb(PEACH)))
+                    .when(i == page, |b| {
+                        b.bg(rgb(colors.activity)).text_color(rgb(colors.accent))
+                    })
                     .on_click(click(cx, move |s, w, cx| {
                         w.focus(&s.focus, cx);
                         s.menu_index = i;
@@ -77,7 +81,7 @@ impl Desktop {
                         .h(px(32.))
                         .gap(px(8.))
                         .when(lang == self.language, |b| {
-                            b.bg(rgb(UMBER)).text_color(rgb(PEACH))
+                            b.bg(rgb(colors.activity)).text_color(rgb(colors.accent))
                         })
                         .child(
                             div()
@@ -94,7 +98,7 @@ impl Desktop {
                         .gap(px(9.))
                         .child(tr("界面语言", "Display language"))
                         .child(languages)
-                        .child(div().text_color(rgb(DIM)).child(tr(
+                        .child(div().text_color(rgb(colors.text_secondary)).child(tr(
                             "仅影响桌面端，不改变终端语言。",
                             "Applies to the desktop only, not the terminal.",
                         ))),
@@ -103,7 +107,7 @@ impl Desktop {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(colors.text_muted))
                         .child(if self.demo {
                             tr(
                                 "Ferra  ·  模拟数据，不连接 e-server",
@@ -126,8 +130,8 @@ impl Desktop {
                         .child(
                             button(w, cx, "settings-motion")
                                 .when(active, |b| {
-                                    b.bg(rgb(UMBER))
-                                        .text_color(rgb(PEACH))
+                                    b.bg(rgb(colors.activity))
+                                        .text_color(rgb(colors.accent))
                                         .child(glyph(Glyph::Check, 14.))
                                 })
                                 .child(if self.system_reduced {
@@ -148,7 +152,7 @@ impl Desktop {
                 .child(
                     row().child(
                         button(w, cx, "settings-reset")
-                            .bg(rgb(PANEL))
+                            .bg(rgb(colors.panel))
                             .child(tr("恢复默认布局", "Reset layout"))
                             .on_click(click(cx, |s, w, cx| s.execute(Op::Reset, w, cx))),
                     ),
@@ -166,25 +170,25 @@ impl Desktop {
                     .child(row().gap(px(8.))
                         .child(div().w(px(200.)).child(editor))
                         .child(button(w, cx, "settings-paste-apply")
-                            .bg(rgb(PANEL))
+                            .bg(rgb(colors.panel))
                             .child(tr("应用", "Apply"))
                             .on_click(click(cx, |s, _, cx| s.apply_paste_limit(cx)))))
-                    .child(div().text_color(rgb(DIM)).child(tr(
+                    .child(div().text_color(rgb(colors.text_secondary)).child(tr(
                         "超过此 UTF-8 字节数的粘贴内容会保存为临时文本文件。0 表示关闭。",
                         "Pastes above this UTF-8 byte count become temporary text files. Set to 0 to disable.",
                     )))
-                    .child(div().text_color(rgb(DIM)).child(format!("{current}: {}", self.paste_file_bytes))))
+                    .child(div().text_color(rgb(colors.text_secondary)).child(format!("{current}: {}", self.paste_file_bytes))))
                 .child(row().justify_between()
                     .child(tr("显示图片缩略图（仅桌面端）", "Image thumbnails (desktop only)"))
                     .child(button(w, cx, "settings-thumbnails")
-                        .when(self.thumbnails, |b| b.bg(rgb(UMBER)).text_color(rgb(PEACH)).child(glyph(Glyph::Check, 14.)))
+                        .when(self.thumbnails, |b| b.bg(rgb(colors.activity)).text_color(rgb(colors.accent)).child(glyph(Glyph::Check, 14.)))
                         .child(if self.thumbnails { tr("开启", "On") } else { tr("关闭", "Off") })
                         .on_click(click(cx, |s, _, _| s.thumbnails = !s.thumbnails))));
         }
         if page == 2
             && let Some(error) = &self.error
         {
-            body = body.child(div().text_color(rgb(RED)).child(error.clone()));
+            body = body.child(div().text_color(rgb(colors.error)).child(error.clone()));
         }
         let view = w.viewport_size();
         row()
@@ -209,10 +213,10 @@ impl Desktop {
                 row()
                     .w(px(620.).min(view.width - px(24.)))
                     .h(px(346.).min(view.height - px(24.)))
-                    .rounded(px(16.))
+                    .rounded(px(radius.xl.into()))
                     .shadow_lg()
                     .overflow_hidden()
-                    .bg(rgb(RAISED))
+                    .bg(rgb(colors.surface))
                     .occlude()
                     .child(nav)
                     .child(body.h_full().id("settings-content").overflow_y_scroll()),

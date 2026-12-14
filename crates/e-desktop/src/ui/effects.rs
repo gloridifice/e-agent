@@ -61,6 +61,7 @@ pub(super) struct Handle {
 
 impl Handle {
     pub fn new(id: impl Into<ElementId>, hit: Div, held: bool, w: &mut Window, cx: &App) -> Self {
+        let colors = crate::theme::colors(cx);
         let id = id.into();
         let (over, change) = hover_state(&id, w);
         let highlight = fade(id.clone(), over || held, 140., w, cx);
@@ -68,7 +69,7 @@ impl Handle {
             w.with_element_namespace("handle-press", |w| fade(id.clone(), held, 100., w, cx));
         Self {
             hit: hit.id(id).on_hover(change),
-            color: mix(UMBER, PEACH, highlight).opacity(0.7 + 0.3 * highlight),
+            color: mix(colors.activity, colors.accent, highlight).opacity(0.7 + 0.3 * highlight),
             growth: 2. * press,
         }
     }
@@ -190,7 +191,9 @@ impl TabMotion {
         }
     }
     // One scroll child per live tab, even while a neighbour is shrinking away.
-    pub(super) fn slot(&self, dock: &Dock, index: usize, tab: Stateful<Div>) -> Div {
+    pub(super) fn slot(&self, dock: &Dock, index: usize, tab: Stateful<Div>, cx: &App) -> Div {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
         let mut slot = row().flex_shrink_0();
         let ghost = |exit: &Exit| {
             let a = remaining(exit.started);
@@ -198,9 +201,9 @@ impl TabMotion {
                 row()
                     .w(exit.width)
                     .h(px(33.))
-                    .rounded(px(10.))
+                    .rounded(px(radius.md.into()))
                     .pl(px(31.))
-                    .bg(rgba(0xffffff0c))
+                    .bg(rgb(colors.hover).opacity(0.55))
                     .child(div().truncate().child(exit.title.clone())),
             )
         };
@@ -240,6 +243,7 @@ pub(super) fn marker(
     w: &mut Window,
     cx: &App,
 ) -> Div {
+    let colors = crate::theme::colors(cx);
     let (old, progress) = switch(("marker", project), active, 200., w, cx);
     let bar = |index: f32, alpha: f32| {
         div()
@@ -249,7 +253,7 @@ pub(super) fn marker(
             .w(px(3.))
             .h(px(16.))
             .rounded_full()
-            .bg(rgb(PEACH).opacity(alpha))
+            .bg(rgb(colors.accent).opacity(alpha))
     };
     if let Some(b) = active {
         let nearby = old.is_some_and(|a| a.abs_diff(b) <= 3);
@@ -278,7 +282,7 @@ pub(super) fn marker(
 pub(super) fn status(id: impl Into<ElementId>, state: Status, w: &mut Window, cx: &App) -> Div {
     let (old, t) = switch(id, state, 140., w, cx);
     let layer = |state, alpha| {
-        super::status_icon(state)
+        super::status_icon(state, cx)
             .absolute()
             .inset_0()
             .opacity(alpha)

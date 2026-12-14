@@ -10,7 +10,7 @@ use yummy_gpui::kit::{
     *,
 };
 
-use super::{MONO, MUTED, TEXT, fence, file_tool, tool_parts};
+use super::{MONO, fence, file_tool, tool_parts};
 use crate::port::{Section, ToolDetail};
 
 mod terminal;
@@ -21,8 +21,6 @@ const LEADING: f32 = FONT * 1.25;
 
 pub(super) const MAX_BYTES: usize = 64 * 1024;
 const MAX_ROWS: usize = 512;
-const ADDED: u32 = 0xaed2a2;
-const REMOVED: u32 = 0xef949b;
 
 pub(super) type Spans = Vec<(Range<usize>, HighlightStyle)>;
 type Highlighter = Arc<dyn Fn(&CodeBlock) -> Spans + Send + Sync>;
@@ -110,22 +108,22 @@ struct Line {
 }
 
 impl Line {
-    fn render(&self, source: bool) -> Div {
+    fn render(&self, source: bool, colors: crate::theme::Colors) -> Div {
         let diff = self.diff && !source;
         let numbered = self.number.is_some() || self.diff;
-        let (bg, fg) = match self.sign {
-            "+" => (0x91c48618, ADDED),
-            "−" => (0xe06b7519, REMOVED),
-            _ => (0, MUTED),
+        let (opacity, fg) = match self.sign {
+            "+" => (0.095, colors.diff_added),
+            "−" => (0.10, colors.diff_removed),
+            _ => (0., colors.message_secondary),
         };
         h_flex()
             .items_start()
             .min_h(px(LEADING))
             .min_w_0()
             .flex_none()
-            .bg(rgba(bg))
+            .bg(rgb(fg).opacity(opacity))
             .pr(px(14.))
-            .hover(|s| s.bg(rgba(0xffffff0b)))
+            .hover(|s| s.bg(rgb(colors.hover)))
             .when(numbered, |row| {
                 row.child(
                     div()
@@ -438,7 +436,7 @@ impl Listing {
     }
 }
 
-pub(super) fn tool(listing: &Listing, source: bool) -> AnyElement {
+pub(super) fn tool(listing: &Listing, source: bool, colors: crate::theme::Colors) -> AnyElement {
     v_flex()
         .w_full()
         .min_w_0()
@@ -447,13 +445,17 @@ pub(super) fn tool(listing: &Listing, source: bool) -> AnyElement {
         .font_family(MONO)
         .text_size(px(FONT))
         .line_height(px(LEADING))
-        .text_color(rgb(TEXT))
-        .children(listing.visible(source).map(|line| line.render(source)))
+        .text_color(rgb(colors.message))
+        .children(
+            listing
+                .visible(source)
+                .map(|line| line.render(source, colors)),
+        )
         .when(listing.clipped, |s| {
             s.child(
                 div()
                     .p(px(16.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.message_secondary))
                     .child(crate::i18n::tr(
                         "预览已截断，复制可获取完整原文",
                         "Preview truncated. Copy to get the full text.",

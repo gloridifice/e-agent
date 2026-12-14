@@ -42,14 +42,17 @@ impl Desktop {
         cx: &Cx,
     ) -> Stateful<Div> {
         const BLEED: Pixels = px(3.);
+        let radius = crate::theme::radius(cx);
+        let r = px(radius.xl.into());
+        let hit_width = action_inset(radius);
         let held = matches!(self.drag, Some(Drag::Tabs { from, tab: None, .. }) if from == id);
         let effects::Handle { hit, color, growth } =
             effects::Handle::new(("dock-corner", id), div(), held, w, cx);
         hit.absolute()
-            .left(px(rect.x + rect.w) - ACTION_INSET)
+            .left(px(rect.x + rect.w) - hit_width)
             .top(px(rect.y) - BLEED)
-            .w(ACTION_INSET + BLEED)
-            .h(px(28.) + BLEED)
+            .w(hit_width + BLEED)
+            .h(px(28.).max(r) + BLEED)
             .cursor(CursorStyle::OpenHand)
             .child(grab::corner())
             .on_mouse_down(
@@ -61,7 +64,6 @@ impl Desktop {
                     |_, _, _| (),
                     move |bounds, _, w, _| {
                         let line_width = 4. + growth;
-                        let r = DOCK_RADIUS;
                         let x = bounds.right() - BLEED - r;
                         let y = bounds.top() + BLEED + r;
                         let inset = (90_f32 - 64.) / 2.;
@@ -72,14 +74,21 @@ impl Desktop {
                                 line_cap: LineCap::Round,
                                 ..Default::default()
                             }));
-                        path.move_to(point(x + r * sin, y - r * cos));
-                        path.arc_to(
-                            point(r, r),
-                            px(0.),
-                            false,
-                            true,
-                            point(x + r * cos, y - r * sin),
-                        );
+                        if r < px(8.) {
+                            let corner = point(x + r, y - r);
+                            path.move_to(point(corner.x - px(10.), corner.y));
+                            path.line_to(corner);
+                            path.line_to(point(corner.x, corner.y + px(10.)));
+                        } else {
+                            path.move_to(point(x + r * sin, y - r * cos));
+                            path.arc_to(
+                                point(r, r),
+                                px(0.),
+                                false,
+                                true,
+                                point(x + r * cos, y - r * sin),
+                            );
+                        }
                         if let Ok(path) = path.build() {
                             w.paint_path(path, color);
                         }
@@ -384,7 +393,10 @@ impl Desktop {
         mut root: Stateful<Div>,
         w: &mut Window,
         animate: bool,
+        cx: &App,
     ) -> Stateful<Div> {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
         if !matches!(
             self.drag,
             Some(Drag::Tabs {
@@ -409,14 +421,10 @@ impl Desktop {
                             .get_or_insert_with(|| Transition::new(dest.hint))
                             .sample(dest.hint, 110., animate && dest.hint.w > 3., w),
                     )
-                    .rounded(px(12.))
-                    .bg(rgba(if dest.hint.w == 3. {
-                        0xffbc96ff
-                    } else {
-                        0xffbc9626
-                    }))
+                    .rounded(px(radius.lg.into()))
+                    .bg(rgb(colors.accent).opacity(if dest.hint.w == 3. { 1. } else { 0.15 }))
                     .border_1()
-                    .border_color(rgba(0xffbc9699)),
+                    .border_color(rgb(colors.accent).opacity(0.6)),
                 );
             }
             let name = tab.map_or_else(
@@ -434,8 +442,8 @@ impl Desktop {
                     .top(p.y + px(10.))
                     .px(px(12.))
                     .py(px(8.))
-                    .rounded(px(9.))
-                    .bg(rgb(0x423b41))
+                    .rounded(px(radius.md.into()))
+                    .bg(rgb(colors.active))
                     .child(name),
             );
         }

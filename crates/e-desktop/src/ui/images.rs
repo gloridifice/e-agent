@@ -108,12 +108,13 @@ impl Picture {
         Self::Loading { _task: load }
     }
 
-    fn placeholder(&self) -> Div {
+    fn placeholder(&self, cx: &App) -> Div {
+        let colors = crate::theme::colors(cx);
         row()
             .size_full()
             .justify_center()
             .text_size(px(12.))
-            .text_color(rgb(DIM))
+            .text_color(rgb(colors.text_secondary))
             .child(if matches!(self, Self::Loading { .. }) {
                 tr("加载中…", "Loading…")
             } else {
@@ -131,10 +132,11 @@ impl Global for ThumbnailCount {}
 
 impl RenderOnce for Thumbnail {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = crate::theme::colors(cx);
         let count = &mut cx.default_global::<ThumbnailCount>().0;
         if *count >= 128 {
             return div()
-                .text_color(rgb(DIM))
+                .text_color(rgb(colors.text_secondary))
                 .child(tr("预览受限", "Preview limit"))
                 .into_any_element();
         }
@@ -151,7 +153,7 @@ impl RenderOnce for Thumbnail {
                 .size_full()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
-            _ => picture.placeholder().into_any_element(),
+            _ => picture.placeholder(cx).into_any_element(),
         }
     }
 }
@@ -194,6 +196,7 @@ impl Desktop {
     }
 
     pub(super) fn image_overlay(&self, w: &mut Window, cx: &Cx) -> Div {
+        let colors = crate::theme::colors(cx);
         let viewer = self.viewer.as_ref().unwrap();
         let picture = viewer.picture.read(cx);
         let mut bar = row()
@@ -201,9 +204,9 @@ impl Desktop {
             .flex_shrink_0()
             .px(px(10.))
             .gap(px(4.))
-            .bg(rgb(PANEL))
+            .bg(rgb(colors.panel))
             .text_size(px(13.))
-            .text_color(rgb(INK))
+            .text_color(rgb(colors.text))
             .child(
                 div()
                     .min_w_0()
@@ -236,7 +239,7 @@ impl Desktop {
                     row()
                         .justify_center()
                         .w(px(52.))
-                        .text_color(rgb(DIM))
+                        .text_color(rgb(colors.text_secondary))
                         .child(format!("{:.0}%", zoom * 100.)),
                 )
                 .child(
@@ -277,7 +280,7 @@ impl Desktop {
                 )
                 .into_any_element()
         } else {
-            picture.placeholder().flex_1().into_any_element()
+            picture.placeholder(cx).flex_1().into_any_element()
         };
         bar = bar.child(
             button(w, cx, "image-close")
@@ -288,7 +291,7 @@ impl Desktop {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgb(BG))
+            .bg(rgb(colors.background))
             .child(bar)
             .child(body)
     }

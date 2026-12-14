@@ -27,6 +27,23 @@ The live desktop reads the service's model catalog and shares `config.toml` star
 
 Project deletion targets e history rooted in the confirmed execution directory, not every checkout in a Git project. It includes same-directory delegated history, conversation attachments and tool snapshots. It never removes working files or native agent history. Storage must lock the entire set and reject unresolved tasks or deliveries, nonempty shared drafts, private composer checkpoints (even empty ones), unsafe file paths and delegation across directories before marking any history deleted. A single transaction marks the set deleted before file cleanup. An interrupted cleanup can be retried without reopening partial histories.
 
+### Desktop theme
+
+At startup, live and fixture desktops read the optional `desktop-theme.toml` beside `config.toml`, independent of `--state-dir` and terminal themes. An absolute `EAGENT_CONFIG_DIR` overrides the configuration directory. Restart to apply edits. The file is read-only to the application.
+
+Use any subset of the keys in [Ferra](../../crates/e-desktop/assets/themes/ferra.toml). `[colors]` accepts quoted `#RRGGBB` values (case-insensitive); `[radius]` accepts integers from 0 through 32 in logical pixels. Missing keys inherit Ferra. A missing file selects Ferra silently. Read errors, invalid TOML, unknown sections or keys, and invalid values reject the entire override and report a diagnostic on stderr.
+
+```toml
+[colors]
+accent = "#89B4FA"
+
+[radius]
+xl = 0
+xxl = 12
+```
+
+Radii apply to desktop surfaces and configurable component corners, not circular indicators or fixed geometry inside shared components such as `OptionsPopup`. Syntax, ANSI and diagram palettes are independent of these overrides.
+
 ## Key mappings and themes
 
 - The embedded default key mapping is the sole binding default source; frontends MUST NOT read workspace-local defaults at runtime. User `key_mapping.toml` lives beside shared `config.toml`. Omitted actions inherit defaults; a configured string or string array replaces the complete binding. `nop` or an empty array disables an action; `nop` MUST NOT be mixed with other keys.

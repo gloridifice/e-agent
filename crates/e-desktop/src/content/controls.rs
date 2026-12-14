@@ -119,6 +119,7 @@ impl CopyButton {
 
 impl Render for CopyButton {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = crate::theme::colors(cx);
         let t = self.progress.sample(
             if self.reset.is_some() { 1. } else { 0. },
             130.,
@@ -129,7 +130,11 @@ impl Render for CopyButton {
             self.highlight
                 .sample(f32::from(self.hovered), 100., !cx.reduce_motion(), window);
         let label = (self.label)();
-        let color = if self.block { crate::ui::UMBER } else { BARK };
+        let color = if self.block {
+            colors.activity
+        } else {
+            colors.activity_detail
+        };
         let opacity =
             self.opacity
                 .sample(f32::from(self.visible), 100., !cx.reduce_motion(), window);
@@ -163,7 +168,9 @@ impl Render for CopyButton {
                 button.child(
                     Icon::new(IconName::Copy)
                         .with_size(px(14.))
-                        .text_color(rgb(color).blend(rgb(0xb29ca4).opacity(highlight)))
+                        .text_color(
+                            rgb(color).blend(rgb(colors.message_secondary).opacity(highlight)),
+                        )
                         .opacity(1. - t),
                 )
             })
@@ -172,7 +179,7 @@ impl Render for CopyButton {
                     Icon::new(IconName::Check)
                         .absolute()
                         .with_size(px(11. + 5. * t))
-                        .text_color(rgb(0xb1cf99))
+                        .text_color(rgb(colors.success))
                         .opacity(t),
                 )
             })
@@ -203,6 +210,8 @@ pub(super) fn selection(
 
 impl Render for SelectionFill {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
         let t = self.progress.sample(
             if self.selected { 1. } else { 0. },
             160.,
@@ -212,8 +221,8 @@ impl Render for SelectionFill {
         div()
             .absolute()
             .inset_0()
-            .rounded(px(6.))
+            .rounded(px(radius.sm.into()))
             .opacity(t)
-            .bg(rgb(crate::ui::UMBER).opacity(0.32))
+            .bg(rgb(colors.activity).opacity(0.32))
     }
 }

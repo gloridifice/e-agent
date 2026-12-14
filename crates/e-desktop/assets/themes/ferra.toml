@@ -1,0 +1,30 @@
+[colors]
+background = "#1B1A1D"
+panel = "#232225"
+surface = "#302E32"
+border = "#49444A"
+text = "#E8E5E9"
+text_secondary = "#ABA5AF"
+text_muted = "#827B86"
+accent = "#FFBC96"
+hover = "#3E393F"
+active = "#484248"
+success = "#B1CF99"
+warning = "#F5D76E"
+error = "#F28088"
+message = "#DEDADE"
+message_secondary = "#A09AA5"
+message_user = "#373438"
+message_user_text = "#F1EDF0"
+activity = "#4D424B"
+activity_detail = "#6F5D63"
+diff_added = "#AED2A2"
+diff_removed = "#EF949B"
+
+[radius]
+xs = 4
+sm = 6
+md = 9
+lg = 11
+xl = 16
+xxl = 20

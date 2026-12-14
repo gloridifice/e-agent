@@ -25,10 +25,6 @@ use crate::port::{Item, Section, Snapshot, ToolDetail};
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 pub(crate) const MONO: &str = "Consolas";
-const TEXT: u32 = 0xdedade;
-const MUTED: u32 = 0xa09aa5;
-const ACCENT: u32 = 0xffbc96;
-const BARK: u32 = 0x6f5d63;
 
 pub fn auto_preview(item: &Item) -> bool {
     match item {
@@ -78,22 +74,24 @@ fn shared_body(
 }
 
 fn markdown(view: base::TextView, cx: &App) -> base::TextView {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     let style = base::TextViewStyle::from_theme(&base::Theme::global(cx))
-        .with_foreground(rgb(TEXT).into())
-        .with_muted_foreground(rgb(MUTED).into())
-        .with_link(rgb(ACCENT).into())
+        .with_foreground(rgb(colors.message).into())
+        .with_muted_foreground(rgb(colors.message_secondary).into())
+        .with_link(rgb(colors.accent).into())
         .with_paragraph_gap(rems(0.55))
-        .with_border(rgba(0x6f5d634d).into())
+        .with_border(rgb(colors.activity_detail).opacity(0.30).into())
         .with_table(
             StyleRefinement::default()
                 .border_0()
                 .bg(transparent_black())
-                .rounded(px(8.)),
+                .rounded(px(radius.md.into())),
         )
         .with_table_head(
             StyleRefinement::default()
-                .bg(rgb(0x302e32))
-                .rounded(px(8.))
+                .bg(rgb(colors.surface))
+                .rounded(px(radius.md.into()))
                 .border_b_0()
                 .font_weight(FontWeight::SEMIBOLD),
         )
@@ -104,20 +102,20 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
                 .pr(px(30.))
                 .py(px(5.)),
         )
-        .with_table_row_hover(rgba(0xffbc960a).into())
-        .with_code_background(rgb(0x1b1a1d).into())
+        .with_table_row_hover(rgb(colors.accent).opacity(0.04).into())
+        .with_code_background(rgb(colors.background).into())
         .with_code_block(
             StyleRefinement::default()
-                .rounded(px(9.))
+                .rounded(px(radius.md.into()))
                 .text_size(px(13.)),
         )
         .with_inline_code_style(
             StyleRefinement::default()
                 .font_family(MONO)
-                .text_color(rgb(0xf6c4ac))
-                .bg(rgba(0xffffff0c))
+                .text_color(rgb(colors.accent))
+                .bg(rgb(colors.hover).opacity(0.55))
                 .px(px(4.))
-                .rounded(px(4.)),
+                .rounded(px(radius.xs.into())),
         );
     view.style(style)
         .markdown_extensions(rich::extensions())
@@ -196,6 +194,8 @@ fn activity_row(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     let mut row = h_flex()
         .min_w_0()
         .flex_wrap()
@@ -228,7 +228,7 @@ fn activity_row(
                     .max_w_full()
                     .h(px(23.))
                     .gap(px(4.))
-                    .rounded(px(6.))
+                    .rounded(px(radius.sm.into()))
                     .pr(px(5.))
                     .child(controls::selection(
                         reveal.key,
@@ -238,18 +238,18 @@ fn activity_row(
                         cx,
                     ))
                     .text_color(rgb(if selected == Some(index) {
-                        0xd1d1e0
+                        colors.message
                     } else {
-                        0x948591
+                        colors.message_secondary
                     }))
-                    .hover(|style| style.bg(rgba(0xffffff08)).text_color(rgb(TEXT)))
+                    .hover(|style| style.bg(rgb(colors.hover)).text_color(rgb(colors.message)))
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                     .child(
                         div()
                             .w(px(14.))
                             .flex_none()
                             .text_center()
-                            .text_color(rgb(BARK))
+                            .text_color(rgb(colors.activity_detail))
                             .child(if offset == 0 { "•" } else { ";" }),
                     )
                     .child(
@@ -257,7 +257,7 @@ fn activity_row(
                             .flex_none()
                             .max_w_full()
                             .truncate()
-                            .text_color(rgb(0xa097a2))
+                            .text_color(rgb(colors.message_secondary))
                             .child(reveal.label(("verb", index), verb.to_owned(), window, cx)),
                     )
                     .when(!operand.is_empty(), |this| {
@@ -301,6 +301,8 @@ pub fn transcript(
     window: &mut Window,
     cx: &mut Context<crate::desktop::Desktop>,
 ) -> AnyElement {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     zone!("Content.Transcript");
     let items = &chat.items;
     let selected = chat.prefs.selected;
@@ -321,7 +323,7 @@ pub fn transcript(
         .min_w_0()
         .flex_none()
         .text_size(px(15.))
-        .text_color(rgb(TEXT))
+        .text_color(rgb(colors.message))
         .line_height(px(27.));
     for range in rows {
         let i = range.start;
@@ -342,13 +344,13 @@ pub fn transcript(
                     .min_w_0()
                     .px(px(17.))
                     .py(px(12.))
-                    .rounded(px(20.))
-                    .rounded_br(px(9.))
-                    .bg(rgb(0x373438))
+                    .rounded(px(radius.xxl.into()))
+                    .rounded_br(px(radius.md.into()))
+                    .bg(rgb(colors.message_user))
                     .border_1()
-                    .border_color(rgba(0xffffff06))
-                    .hover(|style| style.border_color(rgba(0xffffff18)))
-                    .text_color(rgb(0xf1edf0))
+                    .border_color(rgb(colors.border).opacity(0.25))
+                    .hover(|style| style.border_color(rgb(colors.border)))
+                    .text_color(rgb(colors.message_user_text))
                     .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
                         el.relative()
                             .top(px(32. * (1. - frame.progress)))
@@ -363,7 +365,7 @@ pub fn transcript(
                             el.child(
                                 div()
                                     .text_size(px(13.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors.message_secondary))
                                     .child(format!("[skill] {name}")),
                             )
                         },
@@ -386,7 +388,7 @@ pub fn transcript(
                         .my(px(8.))
                         .text_center()
                         .text_size(px(13.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors.message_secondary))
                         .child(notice.clone()),
                 );
             }
@@ -466,6 +468,7 @@ pub fn detail(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let colors = crate::theme::colors(cx);
     if let Item::Tool {
         label,
         detail,
@@ -480,7 +483,7 @@ pub fn detail(
                 *state = SnapshotBody::start(label, detail, snapshot, window, cx);
             });
         }
-        return code::tool(&state.read(cx).body, source);
+        return code::tool(&state.read(cx).body, source, colors);
     }
     let body = match item {
         Item::Skill { name, message, .. } if !source => format!("[skill] {name}\n{message}").into(),
@@ -493,7 +496,7 @@ pub fn detail(
         .flex_none()
         .p(px(22.))
         .text_size(px(15.))
-        .text_color(rgb(TEXT))
+        .text_color(rgb(colors.message))
         .line_height(px(27.));
     if source {
         container

@@ -27,6 +27,8 @@ struct Hover {
 impl Global for Hover {}
 
 pub(crate) fn overlay(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     let motion = !cx.reduce_motion();
     let state = cx.default_global::<Hover>();
     let alpha = state
@@ -62,9 +64,9 @@ pub(crate) fn overlay(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(
                     div()
                         .max_w((window.viewport_size().width - px(16.)).clamp(px(1.), px(580.)))
-                        .rounded(px(8.))
-                        .bg(rgb(0x38353a))
-                        .text_color(rgb(TEXT))
+                        .rounded(px(radius.md.into()))
+                        .bg(rgb(colors.surface))
+                        .text_color(rgb(colors.message))
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .px(px(10.))

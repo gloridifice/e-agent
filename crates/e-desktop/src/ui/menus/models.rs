@@ -218,6 +218,8 @@ impl Desktop {
         w: &mut Window,
         cx: &Cx,
     ) -> Div {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
         let p = &self.picker;
         let current = self.chats.get(&k).map(|c| c.route());
         let mut providers = column()
@@ -229,7 +231,7 @@ impl Desktop {
             providers = providers.child(
                 div()
                     .p(px(9.))
-                    .text_color(rgb(DIM))
+                    .text_color(rgb(colors.text_secondary))
                     .child(tr("暂无可用选项", "No options available")),
             );
         }
@@ -243,7 +245,7 @@ impl Desktop {
                         .px(px(9.))
                         .py(px(6.))
                         .text_size(px(11.))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(colors.text_muted))
                         .child(route.backend.name().to_ascii_uppercase()),
                 );
                 previous = Some(route.backend);
@@ -254,14 +256,18 @@ impl Desktop {
                     row()
                         .id(("provider", i))
                         .h(px(30.))
-                        .rounded(px(7.))
+                        .rounded(px(radius.sm.into()))
                         .px(px(9.))
                         .cursor_pointer()
                         .when(i == p.provider, |b| {
-                            b.bg(rgb(if p.in_models { PANEL } else { UMBER }))
-                                .text_color(rgb(PEACH))
+                            b.bg(rgb(if p.in_models {
+                                colors.panel
+                            } else {
+                                colors.activity
+                            }))
+                            .text_color(rgb(colors.accent))
                         })
-                        .hover(|b| b.bg(rgba(0xffffff14)))
+                        .hover(|b| b.bg(rgb(colors.hover)))
                         .child(div().truncate().child(label))
                         .on_click(click(cx, move |s, _, _| {
                             if !s.picker.capture && i < s.picker.groups.len() {
@@ -295,15 +301,17 @@ impl Desktop {
                 .h(px(32.))
                 .gap(px(6.))
                 .px(px(5.))
-                .rounded(px(7.))
+                .rounded(px(radius.sm.into()))
                 .cursor_pointer()
-                .when(p.in_models && j == p.model, |b| b.bg(rgb(UMBER)))
-                .hover(|b| b.bg(rgba(0xffffff14)))
+                .when(p.in_models && j == p.model, |b| b.bg(rgb(colors.activity)))
+                .hover(|b| b.bg(rgb(colors.hover)))
                 .child(div().w(px(15.)).flex_shrink_0().when(checked, |b| {
-                    b.child(glyph(Glyph::Check, 14.).text_color(rgb(PEACH)))
+                    b.child(glyph(Glyph::Check, 14.).text_color(rgb(colors.accent)))
                 }))
                 .child(div().flex_1().min_w_0().truncate().child(label))
-                .when(new_chat, |b| b.child(note(tr("新会话", "New chat"), DIM)))
+                .when(new_chat, |b| {
+                    b.child(note(tr("新会话", "New chat"), colors.text_secondary))
+                })
                 .on_click(click(cx, move |s, w, cx| {
                     if !s.picker.capture
                         && let Some(r) = s.models.iter().find(|r| same_model(r, &route))
@@ -312,16 +320,16 @@ impl Desktop {
                     }
                 }));
             if capture {
-                line = line.child(note(tr("按下 a–z", "Press a–z"), PEACH));
+                line = line.child(note(tr("按下 a–z", "Press a–z"), colors.accent));
             } else if r.model.is_some() {
                 if let Some(effort) = r.model.as_ref().and_then(|m| m.reasoning_effort.as_ref()) {
-                    line = line.child(note(effort.clone(), DIM));
+                    line = line.child(note(effort.clone(), colors.text_secondary));
                 }
                 if self.startup.as_ref().is_some_and(|s| same_model(s, r)) {
-                    line = line.child(note(tr("默认", "Default"), PEACH));
+                    line = line.child(note(tr("默认", "Default"), colors.accent));
                 }
                 if let Some(letter) = self.mark_for(r) {
-                    line = line.child(note(format!("[{letter}]"), INK).font_family(MONO));
+                    line = line.child(note(format!("[{letter}]"), colors.text).font_family(MONO));
                 }
                 let target = r.clone();
                 line = line.child(
@@ -329,10 +337,10 @@ impl Desktop {
                         .id(("model-more", j))
                         .size(px(24.))
                         .justify_center()
-                        .rounded(px(6.))
-                        .text_color(rgb(DIM))
+                        .rounded(px(radius.sm.into()))
+                        .text_color(rgb(colors.text_secondary))
                         .aria_label(tr("模型选项", "Model options"))
-                        .hover(|b| b.bg(rgb(PANEL)).text_color(rgb(INK)))
+                        .hover(|b| b.bg(rgb(colors.panel)).text_color(rgb(colors.text)))
                         .child(glyph(Glyph::Ellipsis, 16.))
                         .on_click(click(cx, move |s, w, _| {
                             let p = &mut s.picker;
@@ -356,7 +364,7 @@ impl Desktop {
                 .flex_shrink_0()
                 .h(px(29.))
                 .px(px(9.))
-                .text_color(rgb(DIM))
+                .text_color(rgb(colors.text_secondary))
                 .child(label)
         };
         let columns = row()
@@ -371,7 +379,7 @@ impl Desktop {
                     .child(header(tr("供应商", "Providers")))
                     .child(providers),
             )
-            .child(div().h_full().w(px(1.)).bg(rgba(0xffffff14)))
+            .child(div().h_full().w(px(1.)).bg(rgb(colors.hover)))
             .child(
                 column()
                     .h_full()
@@ -384,7 +392,7 @@ impl Desktop {
                 .mt(px(7.))
                 .px(px(9.))
                 .text_size(px(12.))
-                .text_color(rgb(DIM))
+                .text_color(rgb(colors.text_secondary))
                 .truncate()
                 .child(if p.capture {
                     tr(

@@ -36,7 +36,7 @@ impl RenderOnce for Graphic {
                     .into_any_element()
             }
             None => div()
-                .text_color(rgb(super::TEXT))
+                .text_color(rgb(crate::theme::colors(cx).message))
                 .text_size(px(15.))
                 .child(source.clone())
                 .into_any_element(),
@@ -114,9 +114,10 @@ impl Asset for Graphic {
     type Source = Self;
     type Output = Option<(Arc<RenderImage>, f32)>;
 
-    fn load(source: Self, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+    fn load(source: Self, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        let foreground = crate::theme::colors(cx).message;
         let render = move || match source {
-            Self::Formula { source, display } => raster(source.trim(), display),
+            Self::Formula { source, display } => raster(source.trim(), display, foreground),
             Self::Mermaid(source) => {
                 super::mermaid::raster(source.trim(), SCALE).map(|image| (image, 0.))
             }
@@ -125,7 +126,7 @@ impl Asset for Graphic {
     }
 }
 
-fn raster(source: &str, display: bool) -> Option<(Arc<RenderImage>, f32)> {
+fn raster(source: &str, display: bool, foreground: u32) -> Option<(Arc<RenderImage>, f32)> {
     if source.is_empty() || !admit(source) {
         return None;
     }
@@ -138,7 +139,7 @@ fn raster(source: &str, display: bool) -> Option<(Arc<RenderImage>, f32)> {
             } else {
                 MathStyle::Text
             },
-            color: Color::from_hex(&format!("{:06x}", super::TEXT))?,
+            color: Color::from_hex(&format!("{foreground:06x}"))?,
             ..Default::default()
         },
     );
@@ -242,6 +243,6 @@ L_e(x,\omega_o) + \int_{\Omega^+(n)} f_r(x,\omega_i,\omega_o)\, L_i(x,\omega_i)\
             display,
             format!("渲染方程：\n\n$$\n{tex}\n$$\n\n- $x$：表面上的点")
         );
-        assert!(super::raster(tex, true).is_some());
+        assert!(super::raster(tex, true, 0xffffff).is_some());
     }
 }
