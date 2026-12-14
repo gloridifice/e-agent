@@ -23,6 +23,7 @@ mod conversation;
 mod effects;
 use effects::{ROW_HEIGHT, hover, interactive, marker, mix, status};
 mod gestures;
+mod grab;
 mod menus;
 pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
@@ -483,6 +484,8 @@ impl Desktop {
             let mut tab = tab
                 .ml(px(gap))
                 .cursor(CursorStyle::OpenHand)
+                .relative()
+                .child(grab::target(true))
                 .flex_shrink_0()
                 .h(px(33.))
                 .rounded(px(10.))
@@ -519,6 +522,8 @@ impl Desktop {
                             .cursor_pointer()
                             .text_color(mix(FAINT, INK, t))
                             .bg(rgba(0xffffff14).opacity(t))
+                            .relative()
+                            .child(grab::target(false))
                             .child(glyph(Glyph::Close, 12.))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(click(cx, move |s, _, _| s.close(k))),
@@ -742,5 +747,9 @@ impl Render for Desktop {
             root = root.child(self.overlay(menu, point, w, cx));
         }
         root.child(crate::content::links::overlay(w, cx))
+            .child(grab::cursor(
+                matches!(self.drag, Some(Drag::Tabs { .. })),
+                self.drag.is_none() && self.menu.is_none(),
+            ))
     }
 }

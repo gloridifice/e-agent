@@ -55,6 +55,9 @@
 - [x] 4.15 Match Markdown tables to Ferra, put Umber copy actions below tables and code, and give the dock corner a hand cursor.
   - Acceptance: Keep the block actions left-aligned and separate from whole-reply copy. The corner takes precedence over the adjacent splitter where they overlap.
 
+- [x] 4.16 Use open and closed hand cursors on tabs and dock arcs.
+  - Acceptance: Press closes the hand before movement. Dragging beyond the source preserves the closed hand. Release and Escape restore the cursor at the pointer. Exclude tab close buttons and resize grips.
+
 ## Verification
 Verification: On Windows, `cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop` produced sibling executables with `CARGO_PROFILE_DEV_DEBUG=0`. Locked metadata retained `e-agent` as the sole default member. `git submodule status` reported yummy-gpui at f9264763.
 
@@ -75,4 +78,5 @@ Verification: On Windows, `cargo build --locked -p e-agent -p e-desktop --bin e-
 - 4.11: Clicked the leading gear in the Windows mock window and inspected the open Settings menu, left inset and remaining menu labels. The Ctrl+, binding is unchanged. All 27 scoped tests, workspace formatting and Clippy passed with existing warnings.
 - 4.12–4.14: Windows captures of a 50-paragraph Pi loopback response showed the working row following output, a stable reading position after scrolling up and resumed following at the bottom. Preview advanced from thinking to a file read and retained it through answer completion. Restoring a saved answer selection fell back to the last tool; clicking answer text and whitespace left Preview unchanged. Checked both picker anchors, rounded tool selection, syntax colors, block copy feedback, the link destination and inline and display math. Eleven desktop and twelve architecture tests passed, along with formatting and Clippy (existing warnings outside the desktop).
 - 4.15: Windows fixture captures showed the rounded table header, row hover, left-aligned actions and corner hover. Clipboard checks passed for code and table Markdown in both chat and Preview. The Windows session kept the system pointer stationary, so the OS cursor shape was not visually verified.
+- 4.16: Queried the native Windows cursor during fixture interactions. The arc, session tab and project tab shared one open hand and a distinct closed hand on press and after moving away. Escape over content restored the arrow; releasing over the project tab restored the open hand. Tab close kept the system pointer.
 - Not exercised: paid inference, end-to-end sessions with the other native agents, non-Windows desktop builds or hosted CI. Non-binary decisions still require terminal takeover.

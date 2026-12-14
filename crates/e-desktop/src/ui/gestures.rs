@@ -50,14 +50,8 @@ impl Desktop {
             .top(px(rect.y) - BLEED)
             .w(ACTION_INSET + BLEED)
             .h(px(28.) + BLEED)
-            .cursor(if cfg!(windows) {
-                // GPUI's Windows backend maps OpenHand and ClosedHand to the arrow.
-                CursorStyle::PointingHand
-            } else if held {
-                CursorStyle::ClosedHand
-            } else {
-                CursorStyle::OpenHand
-            })
+            .cursor(CursorStyle::OpenHand)
+            .child(grab::target(true))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e, _, cx| s.begin_tabs(id, None, e, cx)),
@@ -439,7 +433,6 @@ impl Desktop {
                     .absolute()
                     .left(p.x + px(12.))
                     .top(p.y + px(10.))
-                    .cursor(CursorStyle::ClosedHand)
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(9.))

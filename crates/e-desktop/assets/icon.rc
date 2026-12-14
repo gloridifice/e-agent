@@ -1,2 +1,4 @@
 // gpui-pre-windows loads icon 1 from the executable for its window class.
 1 ICON "assets/e.ico"
+2 CURSOR "assets/grab.cur"
+3 CURSOR "assets/grabbing.cur"

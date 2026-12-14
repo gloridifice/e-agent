@@ -39,7 +39,7 @@ A **handle** is a visible place to grab. Use a round-ended arc centered on the u
 | Hover | Peach | Unchanged |
 | Held, including outside the hit area | Peach | Thicker on both sides of the same centerline |
 
-On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/ui/effects.rs) for new handles. Keep geometry and timing values in the implementation.
+Show an open hand over a tab or dock arc, except over the tab’s close button. Close the hand on press and keep it closed across the window until release or cancellation. Splitters and Preview dividers keep their resize cursors. On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/ui/effects.rs) for new handles. Keep geometry and timing values in the implementation.
 
 ## Motion and review
 
