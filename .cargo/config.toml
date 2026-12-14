@@ -1,2 +1,6 @@
+# A MinGW-hosted libclang otherwise generates unsigned enums for MSVC.
+[env]
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc = "--target=x86_64-pc-windows-msvc"
+
 [alias]
 dev = "install --path crates/e-agent --locked"

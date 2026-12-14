@@ -22,7 +22,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { buildToolNames, trimToolResultEvent } from './trim.js'
 import {
   dshHome,
@@ -327,6 +327,7 @@ function apply(ctx, config = {}) {
 
   wss.on('connection', (ws) => {
     const dispatcher = createClientDispatcher({
+      BlockAssembler,
       ws,
       token,
       ctx,

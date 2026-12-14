@@ -40,22 +40,23 @@ export default function registerBtw(pi) {
   pi.registerCommand("__pie_btw_v1", {
     description: "Internal pie one-shot question",
     handler: async (args, ctx) => {
-      const { id, sessionId, question } = JSON.parse(args);
+      const { id, sessionId, question, instruction, maxTokens } = JSON.parse(args);
+      const isolated = typeof instruction === "string" && Number.isInteger(maxTokens) && maxTokens > 0 && maxTokens <= 2048;
       if (typeof id !== "string" || !/^pie-btw-\d+$/.test(id) || sessionId !== ctx.sessionManager.getSessionId()) return;
       const publish = (ok, text) => ctx.ui.setStatus("pie-btw-v1", JSON.stringify({ id, sessionId, ok, text }));
       if (!ctx.model || typeof ctx.modelRegistry.streamSimple !== "function") return publish(false, "Side questions require a selected model and Pi model registry streaming support.");
       if (typeof question !== "string" || !question.trim() || Buffer.byteLength(question) > 65536 || active.size >= 3) return publish(false, "Invalid or busy side question request.");
       const controller = new AbortController();
       active.add(controller);
-      const timer = setTimeout(() => controller.abort(), 5 * 60_000);
+      const timer = setTimeout(() => controller.abort(), isolated ? 10_000 : 5 * 60_000);
       try {
-        const messages = snapshot(ctx.sessionManager);
+        const messages = isolated ? [] : snapshot(ctx.sessionManager);
         messages.push({ role: "user", content: question, timestamp: Date.now() });
-        const thinking = pi.getThinkingLevel();
+        const thinking = isolated ? "off" : pi.getThinkingLevel();
         const stream = ctx.modelRegistry.streamSimple(ctx.model, {
-          systemPrompt: `${ctx.getSystemPrompt()}\n\nAnswer only the final side question using the preceding conversation as context. Do not continue its task. You have no tools.`,
+          systemPrompt: isolated ? instruction : `${ctx.getSystemPrompt()}\n\nAnswer only the final side question using the preceding conversation as context. Do not continue its task. You have no tools.`,
           messages, tools: [],
-        }, { reasoning: thinking === "off" ? undefined : thinking, sessionId: randomUUID(), cacheRetention: "none", signal: controller.signal });
+        }, { ...(isolated ? { maxTokens } : {}), reasoning: thinking === "off" ? undefined : thinking, sessionId: randomUUID(), cacheRetention: "none", signal: controller.signal });
         // A custom provider may ignore cancellation. Do not hold the command
         // (or a concurrency slot) waiting for it after timeout or shutdown.
         const result = await Promise.race([stream.result(), new Promise((_, reject) => {
@@ -64,7 +65,7 @@ export default function registerBtw(pi) {
         })]);
         if (!active.has(controller)) return;
         if (controller.signal.aborted) return publish(false, "The side question timed out.");
-        if (result.stopReason === "error" || result.stopReason === "aborted") return publish(false, "The model could not answer the side question.");
+        if ((isolated && result.stopReason !== "stop") || result.stopReason === "error" || result.stopReason === "aborted") return publish(false, "The model could not answer the side question.");
         const text = result.content.filter(part => part.type === "text").map(part => part.text).join("\n");
         if (!text.trim()) return publish(false, "The model returned no answer text.");
         if (Buffer.byteLength(text) > 256 * 1024) return publish(false, "The side answer exceeded the display limit (256 KiB).");

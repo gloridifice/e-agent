@@ -29,6 +29,8 @@ pub struct QueueEdit {
 
 pub struct Chat {
     pub info: Session,
+    pub old_title: Option<(String, Instant)>,
+    pub voice_preview: Option<String>,
     pub status: Status,
     pub settled: Option<Settlement>,
     work_since: Instant,
@@ -75,6 +77,8 @@ impl Chat {
             info,
             status,
             settled: None,
+            old_title: None,
+            voice_preview: None,
             work_since: Instant::now(),
             work_elapsed: Duration::ZERO,
             selection: None,
@@ -262,6 +266,7 @@ impl Chat {
 }
 
 pub struct Desktop {
+    pub voice: crate::ui::Dictation,
     pub demo: bool,
     pub commands: Commands,
     pub models: Vec<Route>,
@@ -408,6 +413,7 @@ impl Desktop {
                 s.branches.invalidate();
             } else {
                 s.cancel();
+                s.cancel_voice();
                 s.pressed.clear();
                 s.shortcuts.capture = None;
                 s.shortcut_menu = None;
@@ -472,6 +478,15 @@ impl Desktop {
             picker: Default::default(),
             startup: None,
             marks: vec![],
+            voice: crate::ui::Dictation::new(
+                initial
+                    .as_ref()
+                    .map(|s| s.voice.clone())
+                    .unwrap_or_default(),
+                path.with_file_name("voice-models"),
+                window,
+                cx,
+            ),
             settings_path: path,
             paste_file_bytes: 4096,
             thumbnails,
@@ -621,6 +636,7 @@ impl Desktop {
             projects: self.projects.clone(),
             hidden_projects: self.hidden_projects.clone(),
             collapsed: self.collapsed.clone(),
+            voice: self.voice.settings(cx),
             aliases: self.aliases.clone(),
             reduced: self.reduced,
             language: self.language,
@@ -906,7 +922,12 @@ impl Desktop {
         cx.subscribe_in(&edit, w, move |this, editor, event, w, cx| {
             match event {
                 InputEvent::Change => this.refresh_completion(key, editor, w, cx),
-                InputEvent::Blur => this.dismiss_completion(key, cx),
+                InputEvent::Blur => {
+                    if this.voice.active() == Some(key) {
+                        this.cancel_voice();
+                    }
+                    this.dismiss_completion(key, cx);
+                }
                 _ => return,
             }
             cx.notify();
@@ -1134,6 +1155,9 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.voice.active() == Some(k) {
+            return;
+        }
         let Some(c) = self.chats.get(&k) else { return };
         let Some(editor) = c.editor.clone() else {
             return;
@@ -1199,6 +1223,17 @@ impl Desktop {
         use Event::*;
         match e {
             Sessions(rows) => self.list(rows, w, cx),
+            Title(k, title) => {
+                let old = self.title(k);
+                if let Some(chat) = self.chats.get_mut(&k) {
+                    self.aliases.remove(&chat.info.id);
+                    if old != title && !self.reduced && !self.system_reduced {
+                        chat.old_title = Some((old, Instant::now()));
+                    }
+                    chat.info.title = title;
+                }
+            }
+            Refined(k, request, text) => self.refined(k, request, text, w, cx),
             PasteLimit(limit) => {
                 self.paste_file_bytes = limit;
                 self.paste_limit

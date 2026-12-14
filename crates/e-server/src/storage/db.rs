@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 pub(super) const BLOCKING_TASK: &str = "dismissed_unix_ms IS NULL AND delivery_state <> 'Consumed'";
 
 pub(super) struct Database {
@@ -131,6 +131,9 @@ impl Database {
             }
             if version < 14 {
                 tx.execute_batch("ALTER TABLE records ADD COLUMN tool_preview TEXT;")?;
+            }
+            if version < 15 {
+                tx.execute_batch("ALTER TABLE conversations ADD COLUMN manual_title INTEGER NOT NULL DEFAULT 0 CHECK (manual_title IN (0,1));")?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;

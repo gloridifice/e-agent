@@ -276,6 +276,8 @@ pub enum InteractionEvent {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum AgentEvent {
+    GeneratedText { id: u64, text: Option<String> },
+    Compacted { summary: String },
     Mcp(crate::mcp::McpEvent),
     Session(SessionEvent),
     Timeline(TimelineEvent),

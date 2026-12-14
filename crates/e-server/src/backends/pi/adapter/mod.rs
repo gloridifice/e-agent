@@ -128,6 +128,7 @@ pub struct PiAdapter {
     side_available: bool,
     btw_available: bool,
     pending_btw: HashMap<String, String>,
+    pending_text: HashMap<String, u64>,
     pending_reload: Option<PendingReload>,
     mcp: mcp::McpAdapter,
     pending_compaction: Option<compaction::Pending>,
@@ -233,6 +234,7 @@ impl PiAdapter {
             side_available: false,
             btw_available: false,
             pending_btw: HashMap::new(),
+            pending_text: HashMap::new(),
             pending_reload: None,
             mcp: mcp::McpAdapter::default(),
             pending_compaction: None,
@@ -507,6 +509,11 @@ impl PiAdapter {
                     .active_compaction_automatic
                     .take()
                     .unwrap_or_else(|| compaction::is_automatic(record.string("reason")));
+                let summary = record
+                    .field("result")
+                    .and_then(|v| v.get("summary"))
+                    .and_then(Value::as_str)
+                    .filter(|_| error.is_none());
                 let mut output = if automatic {
                     self.timeline(TimelineFact::AutoCompactionFinished { id, error })
                 } else {
@@ -516,6 +523,11 @@ impl PiAdapter {
                         error,
                     })
                 };
+                if let Some(summary) = summary {
+                    output.events.push(AgentEvent::Compacted {
+                        summary: summary.chars().take(3000).collect(),
+                    });
+                }
                 output.merge(session::refresh_stats(self));
                 output
             }

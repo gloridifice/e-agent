@@ -26,6 +26,7 @@ pub enum DeadlineEvent {
 
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
+    Private,
     Mcp(crate::mcp::types::McpEvent),
     Session(SessionEvent),
     Timeline(TimelineEvent),
@@ -39,6 +40,8 @@ pub enum AgentEvent {
 impl From<e_runtime::AgentEvent> for AgentEvent {
     fn from(event: e_runtime::AgentEvent) -> Self {
         match event {
+            e_runtime::AgentEvent::GeneratedText { .. }
+            | e_runtime::AgentEvent::Compacted { .. } => Self::Private,
             e_runtime::AgentEvent::Mcp(value) => Self::Mcp(value),
             e_runtime::AgentEvent::Session(value) => Self::Session(value),
             e_runtime::AgentEvent::Timeline(value) => Self::Timeline(value),

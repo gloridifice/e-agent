@@ -100,6 +100,13 @@ pub struct Route {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Rename {
+        title: Option<String>,
+    },
+    Refine {
+        request: u64,
+        text: String,
+    },
     Mcp {
         request: crate::mcp::McpRequest,
     },
@@ -320,6 +327,10 @@ pub enum ChildReview {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServerMessage {
+    Refined {
+        request: u64,
+        text: Option<String>,
+    },
     Attached {
         conversation: String,
         backend: BackendId,
@@ -432,6 +443,7 @@ pub struct ChildTaskStatus {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Update {
+    Title(String),
     Workspace(PathBuf),
     Control(Control),
     Binding(Option<Binding>),

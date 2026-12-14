@@ -1,6 +1,32 @@
 use super::*;
 
 #[tokio::test]
+async fn manual_title_and_auto_restore_survive_reopening_without_writing_history() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::open(Some(tmp.path().join("state"))).await?;
+    let id = ConversationId::random()?;
+    let chat = store
+        .create(
+            id.clone(),
+            tmp.path().to_owned(),
+            DEFAULT_CONVERSATION_TITLE.into(),
+        )
+        .await?;
+    let before = chat.watermark().await?;
+    chat.save_title("语音输入".into(), true).await?;
+    drop(chat);
+    let chat = store.acquire(id.clone()).await?;
+    assert_eq!(chat.title_state().await?, (true, false));
+    assert_eq!(store.recent().await?[0].title, "语音输入");
+    chat.save_title("语音输入".into(), false).await?;
+    drop(chat);
+    let chat = store.acquire(id).await?;
+    assert_eq!(chat.title_state().await?, (false, false));
+    assert_eq!(chat.watermark().await?, before);
+    Ok(())
+}
+
+#[tokio::test]
 async fn project_delete_preflights_every_lease_and_only_removes_exact_workspace_history(
 ) -> Result<()> {
     let tmp = tempfile::tempdir()?;

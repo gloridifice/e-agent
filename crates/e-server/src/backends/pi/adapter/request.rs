@@ -141,6 +141,12 @@ fn route_request(
 ) -> AdapterOutput {
     match request {
         AgentRequest::Record { .. } => adapter.protocol_error("Nested Record submission".into()),
+        AgentRequest::GenerateText {
+            id,
+            instruction,
+            text,
+            max_tokens,
+        } => super::btw::generate(adapter, id, instruction, text, max_tokens),
         AgentRequest::Btw {
             session_id,
             question,

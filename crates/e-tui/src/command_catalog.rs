@@ -31,6 +31,7 @@ pub enum CommandAction {
     Settings,
     New,
     Resume,
+    Rename,
     Model,
     Compact,
     Effort,
@@ -140,6 +141,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         NewMode,
         New
     ),
+    command!("rename", "command.rename.description", None, None, Rename),
     command!(
         "resume",
         "command.resume.description",

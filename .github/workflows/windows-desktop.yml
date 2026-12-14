@@ -52,6 +52,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           $mode = if ($env:RELEASE_TAG) { 'stable' } else { 'manual' }
           ./tools/windows/package.ps1 -Compiler "$env:RUNNER_TEMP\iscc\ISCC.exe" -Mode $mode
           $out = "target/windows-pack/$mode"

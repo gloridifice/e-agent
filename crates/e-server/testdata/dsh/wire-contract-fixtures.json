@@ -1,6 +1,6 @@
 {
   "generatedFrom": "bridge/protocol-contract.json",
-  "protocolVersion": 11,
+  "protocolVersion": 12,
   "hostEventExtensions": {
     "compaction/start": {
       "minimal": {
@@ -32,12 +32,12 @@
       "minimal": {
         "type": "hello",
         "token": "contract-token",
-        "protocolVersion": 11
+        "protocolVersion": 12
       },
       "full": {
         "type": "hello",
         "token": "contract-token",
-        "protocolVersion": 11,
+        "protocolVersion": 12,
         "resumeSessionId": "session-1",
         "cwd": "C:\\workspace",
         "mode": "standard"
@@ -256,6 +256,22 @@
         "id": "id-1"
       }
     },
+    "generate-text": {
+      "minimal": {
+        "type": "generate-text",
+        "id": 1,
+        "instruction": "instruction-sample",
+        "text": "sample text",
+        "maxTokens": 1
+      },
+      "full": {
+        "type": "generate-text",
+        "id": 1,
+        "instruction": "instruction-sample",
+        "text": "sample text",
+        "maxTokens": 1
+      }
+    },
     "model-get": {
       "minimal": {
         "type": "model-get"
@@ -297,7 +313,7 @@
         "type": "welcome",
         "sessionId": "session-1",
         "status": "idle",
-        "protocolVersion": 11,
+        "protocolVersion": 12,
         "maxFrameBytes": 16777216,
         "inputAdmission": true,
         "inputSettlement": true,
@@ -661,6 +677,17 @@
         "type": "command-result",
         "commandId": "commandId-sample",
         "kind": "success",
+        "text": "sample text"
+      }
+    },
+    "generated-text": {
+      "minimal": {
+        "type": "generated-text",
+        "id": 1
+      },
+      "full": {
+        "type": "generated-text",
+        "id": 1,
         "text": "sample text"
       }
     },

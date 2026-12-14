@@ -290,7 +290,11 @@ pub(super) fn render_title(
     // from the previous frame behind (especially after CJK wide cells).
     let shown_width = UnicodeWidthStr::width(shown.as_str());
     let padded = format!("{shown}{}", " ".repeat(width.saturating_sub(shown_width)));
-    let left = Line::from(Span::styled(padded, style));
+    let title_color = state
+        .render
+        .status_flashes
+        .title_color(theme, theme.input.status_hint.fg);
+    let left = Line::from(Span::styled(padded, style.fg(title_color)));
     buffer.set_line(area.x, area.y, &left, area.width);
 
     // Right-aligned workspace path (the session's header cwd), positioned by

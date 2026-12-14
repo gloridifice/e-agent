@@ -228,13 +228,17 @@ async fn evidence_limited(admission: Option<bool>) {
                 json!({"type":"skills","skills":[]}),
                 json!({"type":"presets","presets":[]}),
                 json!({"type":"asap-queue","sessionId":"one-dsh-session","prompts":[]}),
-                json!({"type":"model","providers":[]}),
+                json!({"type":"model","providers":[],"current":{"provider":"fixture","model":"small"}}),
             ] { send(&mut ws, frame).await; }
             let input = recv(&mut ws).await;
             assert_eq!(input, json!({"type":"shared-input", "sessionId":"one-dsh-session", "requestId":1, "text":INPUT}));
             if admission {
                 evidence(&mut ws, "input-admitted", "one-dsh-session", 1, "native-1").await;
             }
+            let title=recv(&mut ws).await;
+            assert_eq!(title["type"],"generate-text");
+            assert_eq!(title["text"],INPUT);
+            send(&mut ws,json!({"type":"generated-text","id":title["id"],"text":"Shared conversation"})).await;
             send(&mut ws, json!({"type":"status","status":"running"})).await;
             event(&mut ws, 1, "turn/start", json!({})).await;
             event(&mut ws, 2, "user/message", json!({"source":{"kind":"user"}, "content":[{"type":"text", "text": INPUT}]})).await;
@@ -286,7 +290,8 @@ async fn evidence_limited(admission: Option<bool>) {
         chunk(&mut a, START).await;
 
         let mut b = join(&endpoint, &conversation).await;
-        let ServerMessage::Attached { control, binding: Some(binding), mode: AttachMode::Snapshot { state_events, .. }, .. } = next(&mut b).await else { panic!("no shared DSH binding") };
+        let ServerMessage::Attached { title, control, binding: Some(binding), mode: AttachMode::Snapshot { state_events, .. }, .. } = next(&mut b).await else { panic!("no shared DSH binding") };
+        assert_eq!(title,"Shared conversation");
         assert!(!control.controller);
         assert!(matches!(next(&mut b).await, ServerMessage::History { entries, .. } if entries.iter().any(|entry| matches!(&entry.fact, HistoryFact::User(text) if text == INPUT))));
         let mut mid_turn = false;

@@ -80,6 +80,7 @@ pub enum Action {
     NewConversation,
     CloseTab,
     ToggleSidebar,
+    ToggleVoice,
     ZoomIn,
     ZoomOut,
     ResetZoom,

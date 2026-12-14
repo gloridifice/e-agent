@@ -357,6 +357,15 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
     }
     {
         let mut app = context.state.lock().unwrap();
+        if name == "rename" {
+            if app.application_conversation && app.session.new_conversation.is_none() {
+                forward(line, &mut outcome, false);
+            } else {
+                app.push_error_message("Rename requires an attached e conversation");
+                outcome.restore_input = true;
+            }
+            return outcome;
+        }
         if app.application_conversation && name == "resume" {
             if raw_input.trim().is_empty() {
                 *context.input_page = Some(InputPageSession::application_resume());
@@ -944,6 +953,7 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                 return outcome;
             }
         }
+        CommandAction::Rename => unreachable!("handled locally before backend dispatch"),
         CommandAction::Resume => {
             let session_id = raw_input.trim();
             if session_id.is_empty() {

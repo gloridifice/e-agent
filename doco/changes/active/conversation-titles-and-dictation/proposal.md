@@ -1,0 +1,13 @@
+<!-- doco:lifecycle v=1 created-at=2026-12-14T15:48:46Z completed-at=- archived-at=- -->
+# conversation-titles-and-dictation
+
+## Purpose
+Make conversations recognizable as their subject evolves. Let Desktop users dictate editable prompts without changing the agent conversation.
+
+## Scope and acceptance
+Generate a short application title on first send and each successful compaction from bounded text using the current backend, without tools, replay or blocking normal work. Preserve the title on failure. Persist manual overrides until restored. Synchronize Desktop, terminal and history and animate title changes. Never rename native sessions.
+
+Desktop supports optional hold Space, configurable window shortcut and mic button. Guide unconfigured users to local model downloads or an OpenAI-compatible service. Offer vocabulary and opt-in current-model cleanup. Insert at the cursor, never submit automatically or save recordings. No terminal dictation or global shortcut.
+
+## Result
+Pending — not completed.

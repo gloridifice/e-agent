@@ -8,7 +8,7 @@ Do not edit capacities, rosters, or payload fields here by hand.
 
 | Field | Value |
 |---|---:|
-| Protocol version | 11 |
+| Protocol version | 12 |
 | Snapshot surface events | 600 |
 | History page events | 2000 |
 | Maximum normal frame | 16777216 bytes |
@@ -33,6 +33,7 @@ Do not edit capacities, rosters, or payload fields here by hand.
 - `login-set-api-key`
 - `login-proxy-create`
 - `login-proxy-delete`
+- `generate-text`
 - `model-get`
 - `model-set`
 - `ping`
@@ -155,6 +156,15 @@ Do not edit capacities, rosters, or payload fields here by hand.
 |---|---|---|
 | required | `id` | `string` |
 
+### `generate-text`
+
+| Presence | Field | Type |
+|---|---|---|
+| required | `id` | `integer` |
+| required | `instruction` | `string` |
+| required | `text` | `string` |
+| required | `maxTokens` | `integer` |
+
 ### `model-get`
 
 | Presence | Field | Type |
@@ -195,6 +205,7 @@ Do not edit capacities, rosters, or payload fields here by hand.
 - `question-resolved`
 - `commands`
 - `command-result`
+- `generated-text`
 - `model`
 - `error`
 - `pong`
@@ -335,6 +346,13 @@ Do not edit capacities, rosters, or payload fields here by hand.
 |---|---|---|
 | required | `commandId` | `string` |
 | required | `kind` | `string` |
+| optional | `text` | `string` |
+
+### `generated-text`
+
+| Presence | Field | Type |
+|---|---|---|
+| required | `id` | `integer` |
 | optional | `text` | `string` |
 
 ### `model`

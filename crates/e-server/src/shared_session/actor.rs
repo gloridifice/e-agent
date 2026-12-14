@@ -46,6 +46,7 @@ mod routes;
 mod snapshot;
 mod submissions;
 mod tasks;
+mod text;
 mod tool_preview;
 use snapshot::LiveState;
 use tasks::Tasks;
@@ -105,6 +106,7 @@ struct Actor {
     dsh_cancellation: Option<DshCancellation>,
     antigravity_cleanup_unconfirmed: bool,
     title: String,
+    text: text::Jobs,
     seed_draft: Option<String>,
     initial_history: Wire,
     initial_before: Option<Watermark>,
@@ -168,6 +170,7 @@ enum Event {
     RouteControlDeadline,
     NativeControlDeadline,
     McpDeadline,
+    TextDeadline,
     RecordDeadline,
     HandoffDeadline,
     Candidate(Option<RuntimeEvent>),
@@ -264,6 +267,7 @@ pub(super) async fn run(
             _ = until(switch_deadline) => Event::SwitchDeadline,
             _ = until(route_control_deadline) => Event::RouteControlDeadline,
             _ = until(native_control_deadline) => Event::NativeControlDeadline,
+            _ = until(actor.text.deadline()) => Event::TextDeadline,
             _ = until(mcp_deadline) => Event::McpDeadline,
             _ = until(record_deadline) => Event::RecordDeadline,
             _ = until(handoff_deadline) => Event::HandoffDeadline,
@@ -294,6 +298,7 @@ pub(super) async fn run(
                     actor.retire(&error.to_string()).await;
                 }
             }
+            Event::TextDeadline => actor.expire_text(),
             Event::McpDeadline => {
                 actor
                     .retire("Native MCP settlement timed out; the operation was not replayed")
@@ -376,6 +381,7 @@ pub(super) async fn run(
         }
         if let Err(error) = async {
             actor.settle_control()?;
+            actor.maybe_summarize();
             actor.advance_mcp().await?;
             actor.advance_record().await?;
             actor.offer_task_result().await?;
@@ -586,6 +592,7 @@ impl Actor {
             owned_scratch,
             pi_approval,
             operation: 0,
+            text: text::Jobs::load(lease.as_ref()).await?,
             lease,
             backend,
             cwd,
@@ -919,6 +926,11 @@ impl Actor {
                         );
                     }
                     match action {
+                        Action::Rename { title } => self.rename(title).await,
+                        Action::Refine { request, text } => {
+                            self.refine(client, request, text);
+                            Ok(())
+                        }
                         Action::Submit {
                             text,
                             route,
@@ -1168,7 +1180,9 @@ impl Actor {
                     self.backend == BackendId::Pi
                 }
                 Action::Interrupt | Action::DismissTask { .. } => true,
-                Action::AcquireLocalShell
+                Action::Rename { .. }
+                | Action::Refine { .. }
+                | Action::AcquireLocalShell
                 | Action::Branch { .. }
                 | Action::BranchChoices
                 | Action::Mcp { .. }
@@ -1188,7 +1202,9 @@ impl Actor {
             self.backend.name()
         );
         let request = match action {
-            Action::AcquireLocalShell
+            Action::Rename { .. }
+            | Action::Refine { .. }
+            | Action::AcquireLocalShell
             | Action::Branch { .. }
             | Action::BranchChoices
             | Action::Mcp { .. }
@@ -1419,6 +1435,11 @@ impl Actor {
                     self.previous_workspace.as_deref(),
                 )
                 .await?;
+            if self.text.manual || self.title != DEFAULT_CONVERSATION_TITLE {
+                lease
+                    .save_title(self.title.clone(), self.text.manual)
+                    .await?;
+            }
             self.lease = Some(lease);
         }
         let binding = self.allocate_binding()?;
@@ -1519,6 +1540,18 @@ impl Actor {
             .is_none_or(|worker| worker.binding() != event.binding)
         {
             return Ok(());
+        }
+        match &event.kind {
+            RuntimeEventKind::Agent(AgentEvent::GeneratedText { id, text }) => {
+                self.finish_text(*id, text.clone()).await;
+                return Ok(());
+            }
+            RuntimeEventKind::Agent(AgentEvent::Compacted { summary }) => {
+                self.text.compacted(summary);
+                return Ok(());
+            }
+            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Title(_))) => return Ok(()),
+            _ => {}
         }
         if self.backend == BackendId::Codex {
             self.native_children_unverified |= routes::observed_collaboration(&event.kind);
@@ -1740,6 +1773,9 @@ impl Actor {
                     return Ok(());
                 }
                 if self.backend == BackendId::Dsh && !self.uses_dsh_acp() {
+                    if let AgentEvent::Timeline(TimelineEvent::Append(record)) = &event {
+                        self.text.observe_compaction(&record.fact);
+                    }
                     match &event {
                         AgentEvent::Interaction(
                             InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },
@@ -2095,6 +2131,7 @@ impl Actor {
     }
 
     async fn stop_worker(&mut self) {
+        self.text.reset_binding();
         self.tasks.bridge = None;
         self.steering_available = false;
         self.pi_mcp_available = false;

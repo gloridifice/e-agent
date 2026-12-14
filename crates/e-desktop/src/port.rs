@@ -330,6 +330,8 @@ impl Queued {
 }
 
 pub enum Command {
+    Rename(Key, Option<String>),
+    Refine(Key, u64, String),
     List,
     Preference(Route, Option<char>),
     PasteLimit(usize),
@@ -363,6 +365,8 @@ pub struct ChildRow {
 }
 
 pub enum Event {
+    Title(Key, String),
+    Refined(Key, u64, Option<String>),
     Sessions(Vec<Session>),
     ProjectDeleted(PathBuf, Result<(), String>),
     Models(Vec<Route>),

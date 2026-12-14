@@ -36,6 +36,8 @@ pub struct Saved {
     pub tabs: HashMap<Key, String>,
     pub preview: HashMap<String, Preview>,
     pub aliases: HashMap<String, String>,
+    #[serde(default)]
+    pub voice: crate::voice::Config,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub attachment_receipts: crate::attachments::Receipts,
     #[serde(default)]

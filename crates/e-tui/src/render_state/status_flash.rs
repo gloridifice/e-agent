@@ -70,6 +70,7 @@ pub(crate) struct StatusFlashes {
     observed: Option<Selection>,
     model: Option<Flash>,
     effort: Option<Flash>,
+    title: Option<Flash>,
 }
 
 impl StatusFlashes {
@@ -97,7 +98,7 @@ impl StatusFlashes {
     }
 
     pub(crate) fn next_due(&self) -> Option<Instant> {
-        [&self.model, &self.effort]
+        [&self.model, &self.effort, &self.title]
             .into_iter()
             .filter_map(|flash| flash.as_ref().map(|flash| flash.next_due))
             .min()
@@ -105,21 +106,35 @@ impl StatusFlashes {
 
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
         let mut changed = false;
-        for slot in [&mut self.model, &mut self.effort] {
+        for (slot, duration) in [
+            (&mut self.model, DURATION),
+            (&mut self.effort, DURATION),
+            (&mut self.title, Duration::from_millis(240)),
+        ] {
             let Some(flash) = slot else { continue };
             if now < flash.next_due {
                 continue;
             }
             changed = true;
             let elapsed = now.saturating_duration_since(flash.started);
-            if elapsed >= DURATION {
+            if elapsed >= duration {
                 *slot = None;
             } else {
-                flash.progress = elapsed.as_secs_f64() / DURATION.as_secs_f64();
+                flash.progress = elapsed.as_secs_f64() / duration.as_secs_f64();
                 flash.next_due = now + FRAME_INTERVAL;
             }
         }
         changed
+    }
+
+    pub(crate) fn title_changed(&mut self, now: Instant) {
+        self.title = Some(Flash::new(Accent::Mist, now));
+    }
+
+    pub(crate) fn title_color(&self, theme: &Theme, normal: Color) -> Color {
+        self.title
+            .as_ref()
+            .map_or(normal, |flash| flash.color(theme, normal))
     }
 
     pub(crate) fn model_color(&self, theme: &Theme, normal: Color) -> Color {

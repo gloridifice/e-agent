@@ -259,7 +259,9 @@ async fn run(
                 }
                 continue;
             }
-            Command::TakeControl(key)
+            Command::Rename(key, _)
+            | Command::Refine(key, ..)
+            | Command::TakeControl(key)
             | Command::Older(key)
             | Command::Edit(key, ..)
             | Command::Interrupt(key)
@@ -299,6 +301,7 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
         Command::Send(_, text, ..) | Command::Native(_, text, ..) => {
             Event::Rejected(key, text, reason.into())
         }
+        Command::Refine(_, id, _) => Event::Refined(key, id, None),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
         _ => Event::Error(Some(key), reason.into()),
     };
@@ -834,6 +837,8 @@ impl Client {
                         submission,
                     }),
             ),
+            Command::Rename(_, title) => Some(Action::Rename { title }),
+            Command::Refine(_, request, text) => Some(Action::Refine { request, text }),
             Command::TakeControl(_) => None,
             Command::Decide(_, nonce, allow) => {
                 let Some(action) = self.decisions.answer(nonce, allow) else {
@@ -888,6 +893,11 @@ impl Client {
 
     async fn inbound(&mut self, message: ServerMessage) -> Result<()> {
         match message {
+            ServerMessage::Refined { request, text } => {
+                self.out
+                    .send(Event::Refined(self.key, request, text))
+                    .await?
+            }
             ServerMessage::History { before, entries } if self.loading => {
                 self.loading = false;
                 self.transcript.history(entries, before)?;
@@ -1005,6 +1015,10 @@ impl Client {
                     self.publish_directory().await?;
                 }
                 self.out.send(Event::Route(key, route)).await?;
+            }
+            Update::Title(title) => {
+                self.session.title.clone_from(&title);
+                self.out.send(Event::Title(key, title)).await?;
             }
             Update::Workspace(cwd) => {
                 self.session.cwd = cwd;

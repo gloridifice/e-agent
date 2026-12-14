@@ -235,6 +235,9 @@ impl Actor {
         })
         .await?;
         self.prompt = Some(operation);
+        if !text.trim_start().starts_with('/') || text.trim_start().starts_with("/skill:") {
+            self.first_title(&text);
+        }
         self.submission_echo = Some((operation, head_id, text));
         self.phase(SubmissionPhase::Dispatched)
     }

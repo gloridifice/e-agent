@@ -90,6 +90,12 @@ impl PromptInput {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum AgentRequest {
+    GenerateText {
+        id: u64,
+        instruction: String,
+        text: String,
+        max_tokens: u32,
+    },
     Record {
         record_id: u64,
         request: Box<AgentRequest>,
@@ -172,6 +178,7 @@ impl std::fmt::Debug for AgentRequest {
             Self::Input { prompt } => formatter.debug_tuple("Input").field(prompt).finish(),
             Self::Steer { prompt } => formatter.debug_tuple("Steer").field(prompt).finish(),
             Self::ClearAsap => formatter.write_str("ClearAsap"),
+            Self::GenerateText { .. } => formatter.write_str("GenerateText"),
             Self::Btw { .. } => formatter.write_str("Btw"),
             Self::NewInput { mode, prompt } => formatter
                 .debug_struct("NewInput")

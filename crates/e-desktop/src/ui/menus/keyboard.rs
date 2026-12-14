@@ -85,6 +85,16 @@ impl Desktop {
 
     pub(crate) fn shortcut_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Cx) {
         // Interceptors have no is_held bit. Keep the latch through changes of input owner.
+        if event.keystroke.key != "space" && self.voice.space_pending() {
+            self.voice_space_up(w, cx);
+        }
+        if event.keystroke.key == "escape" && self.voice.active().is_some() {
+            self.cancel_voice();
+            w.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let held = !self.pressed.insert(event.keystroke.key.clone());
         if self.route_key(event, held, w, cx) {
             w.prevent_default();
@@ -212,6 +222,7 @@ impl Desktop {
             NewConversation => self.execute(Op::New, w, cx),
             CloseTab if k != 0 => self.execute(Op::Close(k), w, cx),
             Search => self.execute(Op::Search, w, cx),
+            ToggleVoice if chat.is_some() => self.toggle_voice(k, false, w, cx),
             ToggleSidebar => self.execute(Op::Side, w, cx),
             TogglePreview if chat.is_some() => self.execute(Op::Preview(k), w, cx),
             OpenSettings => self.popup(Menu::Settings, w, cx),

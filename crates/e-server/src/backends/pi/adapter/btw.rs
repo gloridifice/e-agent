@@ -55,7 +55,37 @@ pub(super) fn request(adapter: &mut PiAdapter, session: String, question: String
     output
 }
 
+pub(super) fn generate(
+    adapter: &mut PiAdapter,
+    job: u64,
+    instruction: String,
+    text: String,
+    max_tokens: u32,
+) -> AdapterOutput {
+    if !adapter.btw_available || adapter.pending_reload.is_some() || adapter.pending_text.len() >= 3
+    {
+        return AdapterOutput::event(AgentEvent::GeneratedText {
+            id: job,
+            text: None,
+        });
+    }
+    let id = adapter.request_id("btw");
+    let payload = serde_json::json!({"id": id, "sessionId": adapter.session_id, "question":text, "instruction":instruction, "maxTokens":max_tokens});
+    adapter.pending_text.insert(id.clone(), job);
+    AdapterOutput::command(RpcCommand::Prompt {
+        id: Some(id),
+        message: format!("/{COMMAND} {payload}"),
+        streaming_behavior: None,
+    })
+}
+
 fn finish(adapter: &mut PiAdapter, id: &str, result: Result<String, String>) -> AdapterOutput {
+    if let Some(job) = adapter.pending_text.remove(id) {
+        return AdapterOutput::event(AgentEvent::GeneratedText {
+            id: job,
+            text: result.ok(),
+        });
+    }
     adapter
         .pending_btw
         .remove(id)

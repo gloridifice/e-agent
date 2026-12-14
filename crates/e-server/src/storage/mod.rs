@@ -438,6 +438,25 @@ impl Conversation {
         &self.id
     }
 
+    pub(crate) async fn title_state(&self) -> Result<(bool, bool)> {
+        self.request(|db, id| Ok(db.sql.query_row(
+            "SELECT manual_title, EXISTS(SELECT 1 FROM records WHERE conversation = ?1 AND CASE WHEN json_valid(body) THEN json_extract(body, '$.kind') END = 'user') FROM conversations WHERE id = ?1",
+            [id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)).await
+    }
+
+    pub(crate) async fn save_title(&self, title: String, manual: bool) -> Result<()> {
+        label(&title, 512)?;
+        self.request(move |db, id| {
+            db.sql.execute(
+                "UPDATE conversations SET title = ?2, manual_title = ?3 WHERE id = ?1",
+                params![id.as_str(), title, manual],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn is_recoverable(&self) -> Result<bool> {
         self.request(|db, id| db.is_recoverable(id)).await
     }

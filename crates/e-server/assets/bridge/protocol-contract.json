@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 11,
+  "protocolVersion": 12,
   "limits": {
     "snapshotEvents": 600,
     "historyEvents": 2000,
@@ -57,6 +57,7 @@
     "login-set-api-key",
     "login-proxy-create",
     "login-proxy-delete",
+    "generate-text",
     "model-get",
     "model-set",
     "ping"
@@ -80,6 +81,7 @@
     "question-resolved",
     "commands",
     "command-result",
+    "generated-text",
     "model",
     "error",
     "pong"
@@ -363,6 +365,10 @@
         },
         "optional": {}
       },
+      "generate-text": {
+        "required": { "id": "integer", "instruction": "string", "text": "string", "maxTokens": "integer" },
+        "optional": {}
+      },
       "model-get": {
         "required": {},
         "optional": {}
@@ -518,6 +524,10 @@
         "optional": {
           "text": "string"
         }
+      },
+      "generated-text": {
+        "required": { "id": "integer" },
+        "optional": { "text": "string" }
       },
       "model": {
         "required": {},

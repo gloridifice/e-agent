@@ -1,6 +1,7 @@
 use super::*;
 use crate::{i18n::Language, theme};
 mod shortcuts;
+mod voice;
 pub(crate) use shortcuts::ShortcutMenu;
 
 pub(super) fn section(label: &'static str, cx: &App) -> Div {
@@ -19,7 +20,13 @@ pub(super) fn section(label: &'static str, cx: &App) -> Div {
         )
 }
 
-fn toggle(id: &'static str, label: &'static str, enabled: bool, cx: &App) -> Stateful<Div> {
+fn toggle(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    _w: &mut Window,
+    cx: &App,
+) -> Stateful<Div> {
     let c = theme::colors(cx);
     row()
         .id(id)
@@ -165,6 +172,7 @@ impl Desktop {
             "settings-motion",
             label,
             self.system_reduced || self.reduced,
+            w,
             cx,
         )
         .when(self.system_reduced, |b| b.cursor_default().opacity(0.6))
@@ -283,7 +291,7 @@ impl Desktop {
             .when_some(self.error.clone(), |r, error| r.child(div().text_color(rgb(c.error)).child(error)))
             .child(section(tr("图片", "Images"),cx).mt(px(10.)))
             .child(row().justify_between().gap(px(8.)).child(div().flex_1().child(label))
-                .child(toggle("settings-thumbnails",label,self.thumbnails,cx).on_click(click(cx, |s,_,_| s.thumbnails = !s.thumbnails))))
+                .child(toggle("settings-thumbnails",label,self.thumbnails,w,cx).on_click(click(cx, |s,_,_| s.thumbnails = !s.thumbnails))))
     }
 
     pub(super) fn settings_modal(&self, w: &mut Window, cx: &Cx) -> Div {
@@ -299,6 +307,7 @@ impl Desktop {
             (Glyph::Palette, tr("外观", "Appearance")),
             (Glyph::TextCursor, tr("输入", "Input")),
             (Glyph::Keyboard, tr("键盘快捷键", "Keyboard Shortcuts")),
+            (Glyph::Mic, tr("语音输入", "Voice Input")),
         ];
         let view = w.viewport_size();
         let width = px(900.).min(view.width - px(24.));
@@ -404,6 +413,7 @@ impl Desktop {
             let contents = match page {
                 0 => self.general_settings(w, cx),
                 1 => self.appearance(content_width < w.rem_size() * 35., w, cx),
+                4 => self.voice_settings(w, cx),
                 _ => self.input_settings(w, cx),
             };
             body = body.child(

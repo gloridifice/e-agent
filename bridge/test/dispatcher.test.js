@@ -29,7 +29,8 @@ function harness(options = {}) {
     ws,
     token: 'secret',
     ctx: {},
-    host: { agents: () => ({ get: () => undefined }), commands: () => options.commands },
+    host: { agents: () => ({ get: () => undefined }), commands: () => options.commands, llm: () => options.llm },
+    BlockAssembler: options.BlockAssembler,
     send: (_ws, frame) => frames.push(frame),
     conns,
     attach: () => conn,
@@ -58,6 +59,37 @@ function harness(options = {}) {
   })
   return { dispatcher, frames, closes, followups, steerings, cancellations, conn, conns, modelSelections }
 }
+
+test('private text samples use only the selected model and supplied text and discard stale replies', async () => {
+  const calls = []
+  const h = harness({
+    modelSelections: new Map([['a1', { current: { provider: 'p', model: 'm' } }]]),
+    llm: { async *stream(options) { calls.push(options); yield 'New title' } },
+    BlockAssembler: class {
+      finish = { kind: 'stop' }
+      push(text) { this.text = text }
+      blocks() { return [{ type: 'text', text: this.text }] }
+    },
+  })
+  const send = msg => h.dispatcher.handle(Buffer.from(JSON.stringify(msg)))
+  send({ type: 'hello', token: 'secret' })
+  await new Promise(resolve => setImmediate(resolve))
+  const request = { type: 'generate-text', id: 1, instruction: 'Label', text: 'Topic', maxTokens: 48 }
+  send(request)
+  await new Promise(resolve => setImmediate(resolve))
+  const [call] = calls
+  assert.equal(call.model, 'm')
+  assert.equal(call.provider, 'p')
+  assert.equal(call.system, 'Label')
+  assert.deepEqual(call.messages.map(m => m.content), [[{ type: 'text', text: 'Topic' }]])
+  assert.equal(call.tools, undefined)
+  assert.equal(call.maxTokens, 48)
+  send({ ...request, id: 2 })
+  h.conns.delete(h.conn)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(h.frames.filter(f => f.type === 'generated-text'), [{ type: 'generated-text', id: 1, text: 'New title' }])
+  assert.deepEqual(h.followups, [])
+})
 
 test('first new-input skill is invoked on the materialized session, not sent literally', async () => {
   for (const prompt of ['', '检查  code\n  next line  ']) {

@@ -642,6 +642,7 @@ impl Actor {
         self.deferred_steer = None;
         self.prompt = Some(operation);
         self.submission_echo = Some((operation, head.id, head.text.clone()));
+        self.first_title(&head.text);
         self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
         if self.backend == BackendId::Dsh && !self.dsh_admission {
             self.dsh_delivery_status(Some(dsh::UNCONFIRMED))?;

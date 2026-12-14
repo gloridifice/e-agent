@@ -19,6 +19,7 @@ new_conversation = "osmain-n"
 close_tab = "osmain-w"
 search = "osmain-k"
 toggle_sidebar = "osmain-b"
+toggle_voice = "ctrl-shift-m"
 toggle_preview = "osmain-."
 zoom_in = ["osmain-=", "osmain-+", "osmain-shift-=", "osmain-shift-+"]
 zoom_out = "osmain-minus"

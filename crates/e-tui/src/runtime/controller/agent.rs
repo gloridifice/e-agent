@@ -195,7 +195,7 @@ pub(super) fn apply_agent(
                 .into_iter()
                 .collect()
         }
-        AgentEvent::Deadline(_) => Vec::new(),
+        AgentEvent::Deadline(_) | AgentEvent::Private => Vec::new(),
     }
 }
 
@@ -280,7 +280,9 @@ pub(super) fn apply_session(
                 if let Some(execution) = app.session.macro_execution.as_mut() {
                     execution.session_id = Some(attached.id.clone());
                 }
-                app.session.session_title = attached.title;
+                if !app.application_conversation {
+                    app.session.session_title = attached.title;
+                }
                 app.session.session_cwd = attached.workspace;
                 if attached.status == crate::agent::AgentStatus::Idle {
                     app.session.interrupt_pending = false;
@@ -373,7 +375,11 @@ pub(super) fn apply_session(
             Vec::new()
         }
         SessionEvent::Title(title) => {
-            state.lock().unwrap().session.session_title = Some(title);
+            let mut app = state.lock().unwrap();
+            if app.session.session_title.as_ref() != Some(&title) {
+                app.render.status_flashes.title_changed(Instant::now());
+                app.session.session_title = Some(title);
+            }
             Vec::new()
         }
         SessionEvent::Cost { session_id, usd } => {

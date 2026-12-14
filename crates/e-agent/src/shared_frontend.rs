@@ -1436,6 +1436,7 @@ impl Client {
             | ServerMessage::SnapshotSubmissions { .. } => {
                 bail!("Unexpected shared session attachment state")
             }
+            ServerMessage::Refined { .. } => bail!("Unexpected desktop dictation reply"),
             ServerMessage::Error { message } => bail!("e-server: {message}"),
             ServerMessage::History { before, entries } => self.history(before, entries)?,
             ServerMessage::Mcp { binding, event } => {
@@ -1549,6 +1550,12 @@ impl Client {
                             self.state.lock().unwrap().mcp = None;
                         }
                         self.control = control;
+                    }
+                    Update::Title(title) => {
+                        let actions = self.project(AgentEvent::Session(
+                            e_runtime::agent::SessionEvent::Title(title),
+                        ));
+                        return self.effects(actions).await;
                     }
                     Update::Workspace(cwd) => {
                         self.mcp_summaries.clear();
@@ -2042,6 +2049,14 @@ impl Client {
                 return Ok(());
             }
             AgentRequest::ModelGet => return Ok(()),
+            AgentRequest::Command { line, images }
+                if images.is_empty() && line.split_whitespace().next() == Some("/rename") =>
+            {
+                let title = line.trim_start()["/rename".len()..].trim();
+                Action::Rename {
+                    title: (!title.is_empty()).then(|| title.to_owned()),
+                }
+            }
             AgentRequest::Command { line, images } => {
                 use e_runtime::shared_session::NativeControl;
                 if self.backend != BackendId::Pi || !images.is_empty() {

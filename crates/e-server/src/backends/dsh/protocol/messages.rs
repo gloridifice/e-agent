@@ -117,6 +117,12 @@ pub enum ClientMessage {
     },
     /// Request the provider/model catalog (for the `/model` picker).
     ModelGet,
+    GenerateText {
+        id: u64,
+        instruction: String,
+        text: String,
+        max_tokens: u32,
+    },
     /// Select the provider/model (and optional reasoning effort) for the
     /// attached session.
     ModelSet {
@@ -327,6 +333,11 @@ pub enum ServerMessage {
         command_id: String,
         kind: String,
         #[serde(default)]
+        text: Option<String>,
+    },
+    GeneratedText {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
     /// The provider/model catalog (for the `/model` picker) plus the current

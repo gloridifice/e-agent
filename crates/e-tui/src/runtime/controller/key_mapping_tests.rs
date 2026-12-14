@@ -209,6 +209,14 @@ fn shared_native_commands_wait_for_server_ownership() {
         state.frontend = crate::FrontendKind::Pi;
         state.session.session_id = Some("attached".into());
     }
+    for line in ["/rename 语音输入", "/rename"] {
+        h.interaction.input.restore_text(line.into());
+        let actions = h.press(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(actions
+            .iter()
+            .any(|a| matches!(a,UiAction::Agent(AgentRequest::Command{line:cmd,..}) if cmd==line)));
+        assert!(h.state.lock().unwrap().is_fully_idle());
+    }
     h.interaction
         .input
         .restore_text("/compact keep decisions".into());

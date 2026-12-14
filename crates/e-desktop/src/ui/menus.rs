@@ -42,6 +42,7 @@ enum Op {
     New,
     Refresh,
     Rename(Key),
+    AutoName(Key),
     Copy(Key),
     Close(Key),
     Search,
@@ -326,15 +327,10 @@ impl Desktop {
     pub(crate) fn apply_name(&mut self, w: &mut Window, cx: &mut Cx) {
         if let Some((Menu::Rename(k), _)) = self.menu {
             let name = self.rename.read(cx).value().trim().to_owned();
-            if !name.is_empty()
-                && let Some(chat) = self.chats.get_mut(&k)
-            {
-                if chat.info.id.is_empty() {
-                    chat.info.title = name;
-                } else {
-                    self.aliases.insert(chat.info.id.clone(), name);
-                }
+            if name.is_empty() {
+                return;
             }
+            self.dispatch(Command::Rename(k, Some(name)));
             self.menu = None;
             w.focus(&self.focus, cx);
             cx.notify();
@@ -433,7 +429,15 @@ impl Desktop {
             Op::Refresh => {
                 self.dispatch(Command::List);
             }
-            Op::Rename(k) => self.popup(Menu::Rename(k), w, cx),
+            Op::Rename(k) => {
+                if self.chats.get(&k).is_some_and(|chat| !chat.connected) {
+                    self.activate(k, None, w, cx);
+                }
+                self.popup(Menu::Rename(k), w, cx);
+            }
+            Op::AutoName(k) => {
+                self.dispatch(Command::Rename(k, None));
+            }
             Op::Copy(k) => {
                 let text = self.chats[&k]
                     .items
@@ -524,6 +528,16 @@ impl Desktop {
         } else if self.active_menu() == Some(Menu::Settings) && self.shortcut_menu.is_some() {
             self.shortcut_menu_key(e);
         } else if self.active_menu() == Some(Menu::Settings) {
+            if self.menu_index == 4
+                && key != "escape"
+                && self
+                    .voice
+                    .fields
+                    .iter()
+                    .any(|field| field.read(cx).focus_handle(cx).is_focused(w))
+            {
+                return;
+            }
             if self.menu_index == 3
                 && self.key_filter.read(cx).focus_handle(cx).is_focused(w)
                 && key != "escape"
@@ -548,7 +562,7 @@ impl Desktop {
                     w.focus(&self.focus, cx);
                     self.shortcuts.capture = None;
                     self.menu_index =
-                        (self.menu_index + if key == "up" || m.shift { 3 } else { 1 }) % 4;
+                        (self.menu_index + if key == "up" || m.shift { 4 } else { 1 }) % 5;
                 }
                 "enter" if self.menu_index == 2 && !e.is_held && !m.modified() => {
                     self.apply_paste_limit(cx)
@@ -663,7 +677,13 @@ impl Desktop {
                 add(tr("取消", "Cancel"), Op::Cancel);
                 add(tr("永久删除历史", "Delete history permanently"), Op::Delete);
             }
-            Menu::Rename(_) => add(tr("保存本地名称", "Save local name"), Op::Apply),
+            Menu::Rename(k) => {
+                add(tr("保存会话标题", "Save conversation title"), Op::Apply);
+                add(
+                    tr("恢复自动命名", "Resume automatic naming"),
+                    Op::AutoName(k),
+                );
+            }
             Menu::Dock(id) => {
                 if let Some(d) = self.layout.dock(id) {
                     let k = d.active;

@@ -10,6 +10,16 @@ All live interactive entry points use `e-server`. The desktop fixture driver is 
 - Ordinary text, local PNG paths and automatic long-paste paths are supported. An attached Pi binding also accepts explicit skills, native extension commands, temporary model marks and native prompt-macro bodies, including model/effort overrides. These submissions are binding-local and server-owned; macros and model marks use temporary Records. They do not activate a detached conversation or enable native session replacement. Commands and skills remain discoverable after startup, handoff and reconnect. Rich native input and legacy file-chip Preview/submission are not carried over IPC. Legacy paste files remain recoverable through offline `e history`.
 - Saved transcript and task history are distinct from the old `/history` execution-trace view, which is not wired to the server frontend. Local link opening still works; the Herdr editor chooser, managed pane close and prewarm are not wired. Configure `file_opener.preferred_editor` and run `/reload` before opening text files that use the Herdr fallback.
 
+## Conversation names
+
+E names the application conversation, never the native session. First send and successful compactions with a summary can refresh an automatic title. Desktop Rename and terminal `/rename <title>` persist a manual override; Resume automatic naming or bare `/rename` allows future refreshes. Failure keeps the previous title. Attached clients receive title changes and history reads the persisted name.
+
+## Desktop dictation
+
+Use the microphone, the configurable window shortcut (Ctrl+Shift+M by default), or hold Space in the composer. Short taps type spaces. Disable hold in Voice settings. First use without a configured recognizer opens settings. Stop to insert editable text at the cursor, not to submit. Escape cancels. Recordings use the default input device for up to two minutes and are not saved.
+
+Select and download a multilingual Whisper model for local CPU recognition, or configure a full OpenAI-compatible transcription URL, model and API key environment variable (optional for loopback). Cloud recognition sends audio and vocabulary to that endpoint on stop. Optional refinement sends recognized text to the connected model even after local recognition; it defaults off and falls back to the transcript on failure.
+
 ## Desktop sessions
 
 The desktop `/new` command starts a fresh conversation in the same workspace with the selected agent, model and effort. It replaces the idle tab in place and hides the old conversation from the unfiltered project tree without deleting its searchable history. If the tab is working, needs attention or still has an unresolved send or queue edit, keep it open and create another tab. Menu and shortcut actions for new conversations always open a separate tab.

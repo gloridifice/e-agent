@@ -34,6 +34,7 @@ pub fn action_name(action: e_frontend::key_mapping::Action) -> &'static str {
         NewConversation => tr("新建会话", "New conversation"),
         CloseTab => tr("关闭标签页", "Close tab"),
         Search => tr("搜索会话", "Search conversations"),
+        ToggleVoice => tr("开始或停止听写", "Start or stop dictation"),
         ToggleSidebar => tr("切换项目栏", "Toggle projects"),
         TogglePreview => tr("切换预览", "Toggle preview"),
         OpenSettings => tr("打开设置", "Open Settings"),

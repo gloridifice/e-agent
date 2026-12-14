@@ -105,6 +105,9 @@ impl Demo {
     fn command(&mut self, command: Command) -> Vec<Event> {
         let mut batch = Vec::new();
         match command {
+            Command::Rename(key, Some(title)) => batch.push(Event::Title(key, title)),
+            Command::Rename(_, None) => {}
+            Command::Refine(key, request, _) => batch.push(Event::Refined(key, request, None)),
             Command::DeleteProject(path) => {
                 if self.rows.iter().enumerate().any(|(i, row)| {
                     row.info.cwd == path

@@ -30,6 +30,8 @@ mod completion;
 pub(crate) use completion::Completion;
 mod commands;
 mod conversation;
+mod dictation;
+pub(crate) use dictation::Dictation;
 mod effects;
 use effects::{hover, interactive, marker, mix, status};
 mod gestures;
@@ -176,6 +178,42 @@ fn status_icon(state: Status, cx: &App) -> Div {
         })
 }
 impl Desktop {
+    fn animated_title(&self, key: Key, w: &Window) -> Div {
+        let title = self.title(key);
+        if !self.reduced
+            && !self.system_reduced
+            && let Some((old, at)) = self.chats.get(&key).and_then(|c| c.old_title.as_ref())
+        {
+            let t = at.elapsed().as_secs_f32() / 0.24;
+            if t < 1. {
+                w.request_animation_frame();
+                let p = t * t * (3. - 2. * t);
+                return div()
+                    .relative()
+                    .overflow_hidden()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .relative()
+                            .top(px(5. * (1. - p)))
+                            .opacity(p)
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(-5. * p))
+                            .opacity(1. - p)
+                            .truncate()
+                            .child(old.clone()),
+                    );
+            }
+        }
+        div().min_w_0().truncate().child(title)
+    }
     fn titlebar(&self, w: &mut Window, cx: &Cx) -> Div {
         let colors = crate::theme::colors(cx);
         let mut bar = row()
@@ -506,7 +544,13 @@ impl Desktop {
                                 )
                             })
                             .child(status(("tree-status", key), c.status, w, cx))
-                            .child(div().flex_1().min_w_0().truncate().child(self.title(key)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(self.animated_title(key, w)),
+                            )
                             .child(action)
                             .on_click(click(cx, move |s, w, cx| s.activate(key, None, w, cx))),
                     );
@@ -603,7 +647,12 @@ impl Desktop {
                 let (close, t) = interactive(("close-tab", k), w, cx);
                 tab = tab
                     .child(status(("tab-status", k), self.chats[&k].status, w, cx))
-                    .child(div().max_w(px(170.)).truncate().child(self.title(k)))
+                    .child(
+                        div()
+                            .max_w(px(170.))
+                            .truncate()
+                            .child(self.animated_title(k, w)),
+                    )
                     .child(
                         close
                             .size(px(19.))
@@ -767,12 +816,21 @@ impl Render for Desktop {
             .font(typography::regular_font(cx))
             .text_size(type_size(13.))
             .child(self.titlebar(w, cx))
-            .capture_key_up(cx.listener(|s, e: &KeyUpEvent, _, _| {
+            .capture_key_up(cx.listener(|s, e: &KeyUpEvent, w, cx| {
+                if e.keystroke.key == "space" {
+                    s.voice_space_up(w, cx);
+                }
                 s.pressed.remove(&e.keystroke.key);
             }))
             .capture_key_down(cx.listener(|s, e, w, cx| {
                 if !w.default_prevented() {
-                    s.key_down(e, w, cx);
+                    if s.voice_key(e, w, cx) {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else {
+                        s.key_down(e, w, cx);
+                    }
                 }
             }))
             // An occluding Preview can hide the root hitbox mid-drag.

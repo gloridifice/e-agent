@@ -14,6 +14,7 @@ mod shortcuts;
 mod theme;
 mod typography;
 mod ui;
+mod voice;
 
 use anyhow::{Context as _, bail};
 use desktop::{Desktop, Startup};

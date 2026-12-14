@@ -111,6 +111,50 @@ fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
 }
 
 #[gpui::test]
+fn unconfigured_dictation_preserves_spaces_and_opens_voice_settings_without_sending(
+    cx: &mut TestAppContext,
+) {
+    let OpenDesktop {
+        _dir,
+        handle,
+        view,
+        tx: _tx,
+        rx,
+        k,
+    } = open_desktop(cx);
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            s.demo = false;
+            let editor = s.chats[&k].editor.clone().unwrap();
+            editor.update(cx, |e, cx| {
+                e.set_value("ab", w, cx);
+                e.set_selected_range(1..1, cx);
+                e.focus(w, cx);
+            });
+        })
+    })
+    .unwrap();
+    press(handle, cx, "space", false);
+    press(handle, cx, "ctrl-shift-m", true);
+    cx.update(|cx| {
+        let s = view.read(cx);
+        assert_eq!(
+            s.chats[&k]
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value()
+                .as_ref(),
+            "a b"
+        );
+        assert!(matches!(s.menu, Some((Menu::Settings, _))));
+        assert_eq!(s.menu_index, 4);
+        assert!(rx.is_empty());
+    });
+}
+
+#[gpui::test]
 fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppContext) {
     let OpenDesktop {
         _dir,
@@ -241,6 +285,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     tx.try_send(Event::Accepted(k)).unwrap();
     cx.run_until_parked();
     press(handle, cx, "ctrl-,", false);
+    press(handle, cx, "shift-tab", false);
     press(handle, cx, "shift-tab", false);
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| {

@@ -135,6 +135,7 @@ pub fn normalize_server_message(message: ServerMessage) -> Option<AgentEvent> {
             text,
         }),
         ServerMessage::Login { .. } => return None,
+        ServerMessage::GeneratedText { id, text } => AgentEvent::GeneratedText { id, text },
         ServerMessage::Model { providers, current } => AgentEvent::Catalog(CatalogEvent::Models {
             providers: providers
                 .into_iter()
@@ -287,6 +288,17 @@ pub fn agent_request_to_client(request: AgentRequest) -> Result<ClientMessage, S
         } => ClientMessage::History {
             before_seq: before_sequence,
             limit,
+        },
+        AgentRequest::GenerateText {
+            id,
+            instruction,
+            text,
+            max_tokens,
+        } => ClientMessage::GenerateText {
+            id,
+            instruction,
+            text,
+            max_tokens,
         },
         AgentRequest::Btw { .. } => return Err("Side questions are not available from DSH".into()),
         AgentRequest::Mcp(_) => {

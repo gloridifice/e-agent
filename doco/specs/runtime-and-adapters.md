@@ -103,6 +103,10 @@
 - DSH frames and Pi JSONL records MUST be bounded before untrusted payloads reach reducers. Pi JSONL accepts LF records, tolerates CRLF, fails closed on invalid UTF-8/JSON or oversized records, and rejects an unterminated final record.
 - Terminal frames MUST be submitted atomically. A selectable screen snapshot becomes current only after successful submission and MUST NOT enter semantic caches.
 
+## Isolated text generation
+
+The shared actor correlates bounded title and dictation requests outside the submission queue, operation log and transcript. Pi's companion and the DSH WebSocket bridge use the current authenticated model with no tools or conversation history. Other routes must not substitute a normal prompt. Late or superseded titles cannot override a manual rename. Only the requesting client receives a refinement result.
+
 ## Shared session IPC
 
 Desktop advertises [inline chart support](presentation.md#native-desktop-charts) with `attach_with_charts` on initial attach and reconnect. Ordinary `attach` does not advertise it. At parent worker launch or replacement the service uses the current controller's capability to include concise chart guidance in Codex, Pi, Antigravity and DSH ACP instructions. Observer changes do not restart a worker. The WebSocket DSH bridge has no instruction channel; its ordinary input stays unchanged. Chart guidance is not user input, an application history record or a child-task instruction.

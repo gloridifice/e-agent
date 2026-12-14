@@ -178,8 +178,21 @@ async fn run() {
         .unwrap();
     let mut binding = None;
     let mut running = false;
-    loop {
+    let mut titled = false;
+    let mut idle = false;
+    while !titled || !idle {
         match next(&mut client).await {
+            ServerMessage::Update {
+                update: Update::Title(title),
+                ..
+            } => {
+                assert_eq!(title, "First topic");
+                titled = true;
+            }
+            ServerMessage::Update {
+                update: Update::Agent(AgentEvent::GeneratedText { .. }),
+                ..
+            } => panic!("private result leaked"),
             ServerMessage::Update {
                 update: Update::Binding(value),
                 ..
@@ -197,7 +210,7 @@ async fn run() {
                         e_runtime::agent::AgentStatus::Idle,
                     ))),
                 ..
-            } if running => break,
+            } if running => idle = true,
             _ => (),
         }
     }
@@ -318,8 +331,17 @@ async fn run() {
     fs::write(cwd.join("release-compact"), []).unwrap();
     let mut released = false;
     let mut echo = false;
-    loop {
+    let mut retitled = false;
+    let mut idle = false;
+    while !retitled || !idle {
         match next(&mut client).await {
+            ServerMessage::Update {
+                update: Update::Title(title),
+                ..
+            } => {
+                assert_eq!(title, "Next topic");
+                retitled = true;
+            }
             ServerMessage::Update {
                 update: Update::Agent(AgentEvent::Session(SessionEvent::ControlPending(false))),
                 ..
@@ -341,7 +363,7 @@ async fn run() {
                         e_runtime::agent::AgentStatus::Idle,
                     ))),
                 ..
-            } if echo => break,
+            } if echo => idle = true,
             _ => (),
         }
     }
@@ -1172,6 +1194,7 @@ pub(super) fn native(session: &Path) {
             "get_commands" => {
                 let mut commands = json!([
                     {"name":"__pie_reload_v1","source":"extension"},
+                    {"name":"__pie_btw_v1","source":"extension"},
                     {"name":"inspect","source":"extension"},
                     {"name":"skill:review","source":"skill"},
                     {"name":"login","source":"extension"},
@@ -1227,7 +1250,9 @@ pub(super) fn native(session: &Path) {
                 std::thread::spawn(move || {
                     emit(json!({"type":"compaction_start","reason":"manual"}));
                     wait_for_file("release-compact");
-                    emit(json!({"type":"compaction_end","reason":"manual"}));
+                    emit(
+                        json!({"type":"compaction_end","reason":"manual","result":{"summary":"decisions"}}),
+                    );
                     busy.store(false, Ordering::SeqCst);
                     emit(
                         json!({"id":request["id"],"type":"response","command":"compact","success":true,"data":{}}),
@@ -1251,6 +1276,33 @@ pub(super) fn native(session: &Path) {
                 let status = json!({"protocol":1,"id":args["id"],"sessionId":"fixture-id","kind":"get","success":true,"snapshot":{"revision":"fixture-revision","trusted":true,"errors":[],"exposures":[],"servers":[{"name":"fixture","enabled":true,"exposure":"direct","source":"user","writable":true,"transport":"stdio","description":"","overrides":0,"toolCount":0,"tools":[]}]}});
                 emit(
                     json!({"type":"extension_ui_request","method":"setStatus","statusKey":"pie-mcp-v1","statusText":status.to_string()}),
+                );
+                reply(json!({"disposition":"handled"}));
+            }
+            "prompt"
+                if request["message"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("/__pie_btw_v1 ")) =>
+            {
+                let args: Value = serde_json::from_str(
+                    request["message"]
+                        .as_str()
+                        .unwrap()
+                        .split_once(' ')
+                        .unwrap()
+                        .1,
+                )
+                .unwrap();
+                assert_eq!(current["id"], "fixture-model");
+                let title = match args["question"].as_str().unwrap() {
+                    "initial" => "First topic",
+                    "decisions" => "Next topic",
+                    other => panic!("unexpected title input: {other}"),
+                };
+                let status =
+                    json!({"id":args["id"],"sessionId":"fixture-id","ok":true,"text":title});
+                emit(
+                    json!({"type":"extension_ui_request","id":"result-status","method":"setStatus","statusKey":"pie-btw-v1","statusText":status.to_string()}),
                 );
                 reply(json!({"disposition":"handled"}));
             }

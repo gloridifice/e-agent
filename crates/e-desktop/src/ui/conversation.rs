@@ -632,6 +632,23 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         })
         .child(div().flex_1())
         .child(
+            button(w, cx, ("dictate", k))
+                .aria_label(tr("语音输入", "Voice input"))
+                .child(glyph(
+                    if c.voice_preview.is_some() {
+                        Glyph::Square
+                    } else {
+                        Glyph::Mic
+                    },
+                    16.,
+                ))
+                .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(click(cx, move |s, w, cx| s.toggle_voice(k, false, w, cx))),
+        )
+        .child(
             send.relative()
                 .cursor_pointer()
                 .flex_shrink_0()
@@ -660,6 +677,19 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         .inset_stroke(cx)
         .p(px(10.))
         .gap(px(12.))
+        .when_some(c.voice_preview.clone(), |el, label| {
+            el.child(
+                row()
+                    .gap(px(8.))
+                    .text_color(rgb(colors.text_secondary))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(
+                        button(w, cx, ("cancel-voice", k))
+                            .child(tr("取消", "Cancel"))
+                            .on_click(click(cx, |s, _, _| s.cancel_voice())),
+                    ),
+            )
+        })
         .when(!c.attachments.files.is_empty(), |el| {
             el.child(files::strip(k, c, thumbnails, cx))
         })

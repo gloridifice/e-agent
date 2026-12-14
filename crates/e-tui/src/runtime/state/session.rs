@@ -391,7 +391,9 @@ impl RuntimeState {
                     self.render.transcript_cache.invalidate();
                 }
                 ProjectionEffect::PageState(PageStateEffect::Title(title)) => {
-                    self.session.session_title = title;
+                    if !self.application_conversation {
+                        self.session.session_title = title;
+                    }
                 }
                 ProjectionEffect::AccessoryState(AccessoryStateEffect::Todo(todos)) => {
                     self.todos = todos;

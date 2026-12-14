@@ -31,12 +31,44 @@ export function createClientDispatcher({
   reloadResources,
   createUserMessage,
   submitSharedInput,
+  BlockAssembler,
 }) {
   let conn = null
   let helloStarted = false
   let clientProtocol = 0
   let modelUpdates = null
   const promptQueue = pendingPrompts ?? createPendingPrompts({ send, isCurrent: (current) => conns.isCurrent(current, conn) })
+
+  const samples = new Set()
+  async function generate(current, { id, instruction, text, maxTokens }) {
+    if (!current || !Number.isSafeInteger(id) || id < 1 || samples.has(id)) return
+    const result = { type: 'generated-text', id }
+    const publish = () => { if (conns.isCurrent(current, conn)) send(ws, result) }
+    if (samples.size >= 3 || typeof instruction !== 'string' || instruction.length > 1024 ||
+        typeof text !== 'string' || text.length > 8192 || !Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 2048) return publish()
+    samples.add(id)
+    try {
+      const { agent, abort } = current
+      const { provider, model } = modelSelections.get(agent.id)?.current ?? agent.options
+      if (!provider || !model) return
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10000)])
+      const messages = [createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'plugin', plugin: 'dsh-tui-bridge' } })]
+      const assembler = new BlockAssembler()
+      for await (const chunk of host.llm().stream({ provider, model, system: instruction, messages, maxTokens, signal })) {
+        signal.throwIfAborted()
+        assembler.push(chunk)
+      }
+      const blocks = assembler.blocks()
+      if (signal.aborted || assembler.finish?.kind !== 'stop' || blocks.some(b => b.type === 'tool-call')) return
+      const output = blocks.filter(b => b.type === 'text').map(b => b.text).join('').trim()
+      if (output && Buffer.byteLength(output) <= 16384) result.text = output
+    } catch {
+      // Do not expose a provider error or echo private input into session traffic.
+    } finally {
+      samples.delete(id)
+      publish()
+    }
+  }
 
   async function hello(msg) {
     if (msg.token !== token) {
@@ -479,6 +511,7 @@ export function createClientDispatcher({
         break
       case 'login-proxy-create': if (conn && typeof msg.baseUrl === 'string') void saveProxy(msg); break
       case 'login-proxy-delete': if (conn && typeof msg.id === 'string') void removeProxy(msg); break
+      case 'generate-text': void generate(conn, msg); break
       case 'model-get':
         if (conn) {
           const current = conn
