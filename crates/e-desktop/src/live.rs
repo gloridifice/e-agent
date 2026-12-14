@@ -295,7 +295,7 @@ async fn run(
 
 async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
     let event = match command {
-        Command::Send(_, text, _) | Command::Native(_, text, _) => {
+        Command::Send(_, text, ..) | Command::Native(_, text, ..) => {
             Event::Rejected(key, text, reason.into())
         }
         _ => Event::Error(Some(key), reason.into()),
@@ -683,13 +683,13 @@ impl Client {
             return Ok(());
         }
         let deciding = matches!(command, Command::Decide(..));
-        let blocked = if matches!(&command, Command::Send(_, text, _) | Command::Native(_, text, _) if text.len() > MAX_TEXT_BYTES)
+        let blocked = if matches!(&command, Command::Send(_, text, ..) | Command::Native(_, text, ..) if text.len() > MAX_TEXT_BYTES)
         {
             Some(tr(
                 "消息超过服务允许的长度，未发送",
                 "Message exceeds server length limit. Not sent.",
             ))
-        } else if matches!(&command, Command::Native(_, _, directory) if !self.native_available() || !Arc::ptr_eq(directory, &self.directory))
+        } else if matches!(&command, Command::Native(_, _, directory, _) if !self.native_available() || !Arc::ptr_eq(directory, &self.directory))
         {
             Some(tr(
                 "命令目录或会话已切换，请重新确认",
@@ -717,14 +717,16 @@ impl Client {
             return Ok(());
         }
         let mut text = None;
-        let delivery = if self.transcript.compacting() {
-            PromptDelivery::AfterTurn
-        } else {
-            PromptDelivery::Asap
+        let delivery = |requested| {
+            if self.transcript.compacting() {
+                PromptDelivery::AfterTurn
+            } else {
+                requested
+            }
         };
         let action = match command {
-            Command::Native(_, original, directory) => {
-                let action = match directory.action(&original, delivery) {
+            Command::Native(_, original, directory, requested) => {
+                let action = match directory.action(&original, delivery(requested)) {
                     Ok(action) => action,
                     Err(reason) => {
                         self.out
@@ -736,12 +738,12 @@ impl Client {
                 text = Some(original);
                 Some(action)
             }
-            Command::Send(_, original, route) => {
+            Command::Send(_, original, route, requested) => {
                 text = Some(original.clone());
                 Some(Action::Submit {
                     text: original,
                     route,
-                    delivery,
+                    delivery: delivery(requested),
                 })
             }
             Command::Interrupt(_) => Some(

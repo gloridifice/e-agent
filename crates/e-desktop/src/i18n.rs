@@ -27,9 +27,43 @@ pub fn tr(zh: &'static str, en: &'static str) -> &'static str {
     }
 }
 
-pub fn composer_hint() -> &'static str {
-    tr(
-        "输入消息，Enter 发送，Shift + Enter 换行",
-        "Message · Enter to send, Shift + Enter for a new line",
-    )
+pub fn action_name(action: e_frontend::key_mapping::Action) -> &'static str {
+    use e_frontend::key_mapping::Action::*;
+    match action {
+        PrintHelp => tr("快捷键帮助", "Shortcut help"),
+        NewConversation => tr("新建会话", "New conversation"),
+        CloseTab => tr("关闭标签页", "Close tab"),
+        Search => tr("搜索会话", "Search conversations"),
+        ToggleSidebar => tr("切换项目栏", "Toggle projects"),
+        TogglePreview => tr("切换预览", "Toggle preview"),
+        OpenSettings => tr("打开设置", "Open Settings"),
+        ZoomIn => tr("放大", "Zoom in"),
+        ZoomOut => tr("缩小", "Zoom out"),
+        ResetZoom => tr("重置缩放", "Reset zoom"),
+        Previous => tr("后退", "Go back"),
+        Next => tr("前进", "Go forward"),
+        ChooseModel => tr("选择模型", "Choose model"),
+        ChooseEffort => tr("选择推理强度", "Choose effort"),
+        PageUp => tr("向上翻页", "Page up"),
+        PageDown => tr("向下翻页", "Page down"),
+        MoveStart => tr("跳到顶部", "Go to top"),
+        MoveEnd => tr("跳到底部", "Go to bottom"),
+        NewLine => tr("换行", "New line"),
+        CancelOrInterrupt => tr("取消排队或中断", "Cancel queued message or interrupt"),
+        Send => tr("发送", "Send"),
+        SendAsap => tr("尽快发送", "Send ASAP"),
+        SendAfterTurn => tr("本轮结束后发送", "Send after turn"),
+        _ => unreachable!("not a desktop action"),
+    }
+}
+
+pub fn scope_name(scope: e_frontend::key_mapping::Scope) -> &'static str {
+    use e_frontend::key_mapping::Scope::*;
+    match scope {
+        Global => tr("全局", "Global"),
+        Message => tr("会话", "Conversation"),
+        MessageIdle => tr("空闲时", "Idle"),
+        MessageWorking => tr("处理时", "Working"),
+        _ => scope.name(),
+    }
 }

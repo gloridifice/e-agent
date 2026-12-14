@@ -5,7 +5,7 @@ use crate::{
     settings::{Preview, Saved, Settlement},
     ui::{Drag, Menu},
 };
-use e_runtime::shared_session::Route;
+use e_runtime::{prompt_queue::PromptDelivery, shared_session::Route};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
@@ -18,7 +18,7 @@ use yummy_gpui::kit::{
 
 mod projects;
 use crate::attachments;
-use crate::i18n::{Language, composer_hint, tr};
+use crate::i18n::{Language, tr};
 
 pub struct Chat {
     pub info: Session,
@@ -148,7 +148,7 @@ impl Chat {
         self.return_to_bottom = None;
         self.manual_scroll = true;
     }
-    fn update_rows(&mut self, items: &[Item], history: bool) {
+    fn update_rows(&mut self, items: &[Item], history: bool, viewport_height: Pixels) {
         if history && !self.expanded.is_empty() {
             let delta = items.len().saturating_sub(self.items.len());
             self.expanded = self
@@ -183,7 +183,9 @@ impl Chat {
                 list.remeasure_items(first..count + 1);
             }
         } else {
-            let list = ListState::new(count + 1, ListAlignment::Bottom, px(120.));
+            // Pixel paging needs one measured page above the viewport. Unmeasured rows
+            // have zero height, so a larger upward seek could skip the entire history.
+            let list = ListState::new(count + 1, ListAlignment::Bottom, viewport_height);
             list.set_follow_mode(FollowMode::Tail);
             if old != 0 && !self.at_end() {
                 list.scroll_to(ListOffset {
@@ -255,6 +257,11 @@ pub struct Desktop {
     pub language: Language,
     pub paste_file_bytes: usize,
     pub paste_limit: Entity<InputState>,
+    pub shortcuts: crate::shortcuts::Shortcuts,
+    pub key_filter: Entity<InputState>,
+    pub pressed: HashSet<String>,
+    _keys: Subscription,
+    pub preview_focus: Option<Key>,
     pub fonts: [Entity<crate::ui::FontPicker>; 4],
     pub zoom_delta: f32,
     pub thumbnails: bool,
@@ -336,6 +343,22 @@ impl Desktop {
         let paste_limit = cx.new(|cx| InputState::new(window, cx).default_value("4096"));
         let language = initial.as_ref().map(|s| s.language).unwrap_or_default();
         language.activate();
+        let key_path = if demo {
+            Some(path.with_file_name("desktop-demo-key_mapping.toml"))
+        } else {
+            crate::settings::config_dir().map(|dir| dir.join("key_mapping.toml"))
+        };
+        let shortcuts = crate::shortcuts::Shortcuts::new(key_path);
+        let key_filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("搜索操作或快捷键", "Find an action or shortcut"))
+        });
+        cx.subscribe(&key_filter, |_, _, ev, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify()
+            }
+        })
+        .detach();
         if demo {
             window.set_window_title(tr("e Desktop · 模拟数据", "e Desktop · Demo"));
         }
@@ -370,6 +393,8 @@ impl Desktop {
                 s.branches.invalidate();
             } else {
                 s.cancel();
+                s.pressed.clear();
+                s.shortcuts.capture = None;
                 s.menu = None;
                 s.text_menu = None;
             }
@@ -391,6 +416,9 @@ impl Desktop {
         cx.bind_keys(
             ["tab", "shift-tab"].map(|key| KeyBinding::new(key, NoAction, Some("DesktopPicker"))),
         );
+        // Bound textarea actions run before GPUI's key-down capture phase.
+        let listener = cx.listener(Self::shortcut_key);
+        let keys = cx.intercept_keystrokes(listener);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.spawn_in(window, async move |view, cx| {
@@ -432,6 +460,11 @@ impl Desktop {
             paste_file_bytes: 4096,
             thumbnails,
             paste_limit,
+            key_filter,
+            pressed: Default::default(),
+            _keys: keys,
+            preview_focus: None,
+            shortcuts,
             fonts: Self::font_pickers(fonts, window, cx),
             zoom_delta: 0.,
             receipts,
@@ -477,6 +510,7 @@ impl Desktop {
             loaded: false,
             statuses,
         };
+        this.error = this.shortcuts.error.clone();
         this.dispatch(Command::List);
         this
     }
@@ -507,9 +541,10 @@ impl Desktop {
         self.rename.update(cx, |e, cx| {
             e.set_placeholder(tr("会话名称", "Conversation name"), w, cx)
         });
-        for editor in self.chats.values().filter_map(|c| c.editor.as_ref()) {
-            editor.update(cx, |e, cx| e.set_placeholder(composer_hint(), w, cx));
-        }
+        self.key_filter.update(cx, |field, cx| {
+            field.set_placeholder(tr("搜索操作或快捷键", "Find an action or shortcut"), w, cx)
+        });
+        self.refresh_key_hints(w, cx);
         cx.notify();
     }
     pub fn set_typography(&mut self, next: crate::typography::Typography, cx: &mut Context<Self>) {
@@ -805,7 +840,10 @@ impl Desktop {
             TextareaState::new(w, cx)
                 .auto_grow(1, 7)
                 .submit_on_enter(true)
-                .placeholder(composer_hint())
+                .placeholder(
+                    self.shortcuts
+                        .composer_hint(self.chats[&key].status == Status::Working),
+                )
         });
         let mut selection = 0..0;
         cx.observe_in(&edit, w, move |this, editor, w, cx| {
@@ -818,9 +856,6 @@ impl Desktop {
         .detach();
         cx.subscribe_in(&edit, w, move |this, editor, event, w, cx| {
             match event {
-                InputEvent::PressEnter { shift: false, .. } => {
-                    this.composer_enter(key, editor, w, cx)
-                }
                 InputEvent::Change => this.refresh_completion(key, editor, w, cx),
                 InputEvent::Blur => this.dismiss_completion(key, cx),
                 _ => return,
@@ -1020,7 +1055,13 @@ impl Desktop {
             }
         }
     }
-    pub fn send(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn send(
+        &mut self,
+        k: Key,
+        delivery: PromptDelivery,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(c) = self.chats.get(&k) else { return };
         let Some(editor) = c.editor.clone() else {
             return;
@@ -1068,9 +1109,9 @@ impl Desktop {
                 );
                 return;
             };
-            Command::Native(k, text.clone(), directory)
+            Command::Native(k, text.clone(), directory, delivery)
         } else {
-            Command::Send(k, text.clone(), c.route().clone())
+            Command::Send(k, text.clone(), c.route().clone(), delivery)
         };
         if self.dispatch(command) {
             let c = self.chats.get_mut(&k).unwrap();
@@ -1158,6 +1199,12 @@ impl Desktop {
                         c.info.route = route;
                     }
                     State(_, s) => {
+                        if (s == Status::Working) != (c.status == Status::Working)
+                            && let Some(editor) = &c.editor
+                        {
+                            let hint = self.shortcuts.composer_hint(s == Status::Working);
+                            editor.update(cx, |e, cx| e.set_placeholder(hint, w, cx));
+                        }
                         c.set_status(if c.status == Status::Working && s == Status::Idle {
                             Status::Unread
                         } else {
@@ -1261,7 +1308,11 @@ impl Desktop {
                             })
                             .detach();
                         }
-                        c.update_rows(&items, origin == TranscriptOrigin::History);
+                        c.update_rows(
+                            &items,
+                            origin == TranscriptOrigin::History,
+                            w.viewport_size().height,
+                        );
                         c.items = items;
                         c.older = older;
                     }

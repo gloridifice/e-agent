@@ -16,7 +16,6 @@ pub(crate) struct Completion {
     active: Option<Session>,
     serial: u64,
     requests: async_channel::Sender<paths::Request>,
-    _keys: Subscription,
 }
 
 struct Session {
@@ -64,13 +63,10 @@ impl Completion {
             }
         })
         .detach();
-        // GPUI resolves bound textarea actions before capture_key_down.
-        let listener = cx.listener(Desktop::completion_key);
         Self {
             active: None,
             serial: 0,
             requests,
-            _keys: cx.intercept_keystrokes(listener),
         }
     }
 }
@@ -94,33 +90,6 @@ fn composing(editor: &Entity<TextareaState>, w: &mut Window, cx: &mut Cx) -> boo
 }
 
 impl Desktop {
-    pub(crate) fn composer_enter(
-        &mut self,
-        key: Key,
-        editor: &Entity<TextareaState>,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        if composing(editor, w, cx) {
-            return;
-        }
-        if let Some(session) = self
-            .completion
-            .active
-            .as_ref()
-            .filter(|s| s.editor == editor.entity_id())
-        {
-            if session.pending {
-                return;
-            }
-            if !session.rows.is_empty() {
-                self.accept_completion(session.selected, w, cx);
-                return;
-            }
-        }
-        self.send(key, w, cx);
-    }
-
     pub(crate) fn dismiss_completion(&mut self, key: Key, cx: &mut Cx) {
         if self
             .completion
@@ -200,20 +169,27 @@ impl Desktop {
         .then(|| editor.clone())
     }
 
-    fn completion_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn completion_key(
+        &mut self,
+        event: &KeystrokeEvent,
+        held: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Option<bool> {
+        self.completion_editor(w, cx)?;
+        let session = self.completion.active.as_mut()?;
+        let count = session.rows.len();
+        if count == 0 && !session.pending {
+            return None;
+        }
         let key = event.keystroke.key.as_str();
         if event.keystroke.modifiers != Modifiers::default()
             || !matches!(key, "up" | "down" | "escape" | "enter" | "tab")
         {
-            return;
+            return Some(false);
         }
-        let Some(editor) = self.completion_editor(w, cx) else {
-            return;
-        };
-        let session = self.completion.active.as_mut().unwrap();
-        let count = session.rows.len();
-        if (count == 0 && !session.pending) || composing(&editor, w, cx) {
-            return;
+        if held && !matches!(key, "up" | "down") {
+            return Some(true);
         }
         match key {
             "escape" => self.completion.active = None,
@@ -225,9 +201,7 @@ impl Desktop {
             }
             _ => {}
         }
-        w.prevent_default();
-        cx.stop_propagation();
-        cx.notify();
+        Some(true)
     }
 
     fn accept_completion(&mut self, index: usize, w: &mut Window, cx: &mut Cx) {

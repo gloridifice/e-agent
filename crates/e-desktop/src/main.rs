@@ -10,6 +10,7 @@ mod live;
 mod motion;
 mod port;
 mod settings;
+mod shortcuts;
 mod theme;
 mod typography;
 mod ui;
@@ -91,7 +92,7 @@ fn main() -> anyhow::Result<()> {
             .map(|s| s.typography.clone())
             .unwrap_or_default()
             .install(&fonts, cx);
-        theme::install(preset, cx);
+        theme::install(preset, settings::config_dir().as_deref(), cx);
         #[cfg(target_os = "windows")]
         yummy_gpui::sync_system_preference(cx);
         cx.on_window_closed(|cx, _| {

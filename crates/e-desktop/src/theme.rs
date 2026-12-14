@@ -162,8 +162,8 @@ fn load(path: &Path) -> Themes {
     })
 }
 
-pub fn install(preset: Preset, cx: &mut App) {
-    let themes = crate::settings::config_dir().map_or_else(
+pub fn install(preset: Preset, config_dir: Option<&Path>, cx: &mut App) {
+    let themes = config_dir.map_or_else(
         || Themes::new("").expect("embedded desktop themes"),
         |dir| load(&dir.join("desktop-theme.toml")),
     );

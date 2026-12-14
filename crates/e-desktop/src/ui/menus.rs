@@ -1,6 +1,7 @@
 use super::*;
 use crate::port::same_model;
 mod fonts;
+mod keyboard;
 mod models;
 mod settings;
 use e_runtime::{BackendId, shared_session::Route};
@@ -78,7 +79,7 @@ impl Op {
     fn row(&self, label: String, s: &Desktop, cx: &App) -> PopupOption {
         let colors = crate::theme::colors(cx);
         let mut item = PopupOption::new(label);
-        if let Some(keys) = self.shortcut() {
+        if let Some(keys) = self.shortcut(s) {
             item = item.shortcut(keys);
         }
         if self.checked(s) {
@@ -96,16 +97,18 @@ impl Op {
             _ => item,
         }
     }
-    fn shortcut(&self) -> Option<&'static str> {
-        match self {
-            Self::Text(keys, _) => Some(keys),
-            Self::New => Some("Ctrl+N"),
-            Self::Close(_) => Some("Ctrl+W"),
-            Self::Search => Some("Ctrl+K"),
-            Self::Side => Some("Ctrl+B"),
-            Self::Preview(_) => Some("Ctrl+."),
-            _ => None,
-        }
+    fn shortcut(&self, s: &Desktop) -> Option<String> {
+        use e_frontend::key_mapping::Action as A;
+        let action = match self {
+            Self::Text(keys, _) => return Some((*keys).into()),
+            Self::New => A::NewConversation,
+            Self::Close(_) => A::CloseTab,
+            Self::Search => A::Search,
+            Self::Side => A::ToggleSidebar,
+            Self::Preview(_) => A::TogglePreview,
+            _ => return None,
+        };
+        Some(s.shortcuts.hint(action))
     }
 }
 
@@ -129,7 +132,7 @@ pub(super) fn text_context(
     }
 }
 
-fn menu_label(text: String, shortcut: Option<&'static str>, cx: &App) -> Div {
+fn menu_label(text: String, shortcut: Option<String>, cx: &App) -> Div {
     row()
         .flex_1()
         .min_w_0()
@@ -286,6 +289,7 @@ impl Desktop {
             _ => None,
         };
         if m == Menu::Settings {
+            self.shortcuts.capture = None;
             self.paste_limit.update(cx, |field, cx| {
                 field.set_value(self.paste_file_bytes.to_string(), w, cx)
             });
@@ -372,6 +376,7 @@ impl Desktop {
         }
     }
     fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.shortcuts.capture = None;
         if let Some((target, _)) = self.text_menu.take() {
             self.menu_index = if matches!(self.menu, Some((Menu::Settings, _))) {
                 2
@@ -506,22 +511,22 @@ impl Desktop {
     pub(crate) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
-        if m.control && !m.alt && matches!(key, "+" | "=" | "-" | "0") {
-            self.zoom(
-                match key {
-                    "0" => 0,
-                    "-" => -1,
-                    _ => 1,
-                },
-                cx,
-            );
-        } else if self.viewer.is_some() {
-            if key == "escape" {
-                self.close_image(w, cx);
+        if self.viewer.is_some() {
+            if key != "escape" || m.modified() || e.is_held {
+                return;
             }
+            self.close_image(w, cx);
         } else if let Some(Menu::Models(k)) = self.active_menu() {
             self.model_key(k, e, w, cx);
         } else if self.active_menu() == Some(Menu::Settings) {
+            if self.menu_index == 3
+                && self.key_filter.read(cx).focus_handle(cx).is_focused(w)
+                && key != "escape"
+                && key != "tab"
+            {
+                return;
+            }
+
             if self.menu_index == 1
                 && !self.focus.is_focused(w)
                 && (key != "escape"
@@ -533,39 +538,24 @@ impl Desktop {
                 return;
             }
             match key {
-                "escape" => self.dismiss_menu(w, cx),
+                "escape" if !e.is_held && !m.modified() => self.dismiss_menu(w, cx),
                 "tab" | "up" | "down" => {
                     w.focus(&self.focus, cx);
+                    self.shortcuts.capture = None;
                     self.menu_index =
-                        (self.menu_index + if key == "up" || m.shift { 2 } else { 1 }) % 3;
+                        (self.menu_index + if key == "up" || m.shift { 3 } else { 1 }) % 4;
                 }
-                "enter" if self.menu_index == 2 => self.apply_paste_limit(cx),
-                _ if self.menu_index == 2
-                    && self.paste_limit.read(cx).focus_handle(cx).is_focused(w) =>
-                {
-                    return;
+                "enter" if self.menu_index == 2 && !e.is_held && !m.modified() => {
+                    self.apply_paste_limit(cx)
                 }
-                _ => {}
+                _ => return,
             }
-        } else if key == "escape" {
-            if self.drag.is_some() {
-                self.cancel();
-            } else if self.text_menu.is_some() || self.menu.is_some() {
+        } else if key == "escape" && !m.modified() && self.active_menu().is_some() {
+            if !e.is_held {
                 self.dismiss_menu(w, cx);
-            } else if self.search.read(cx).focus_handle(cx).is_focused(w) {
-                self.search.update(cx, |e, cx| e.set_value("", w, cx));
-                w.focus(&self.focus, cx);
-            } else if let Some(c) = self.chats.get_mut(&self.current)
-                && c.full
-            {
-                c.full = false;
-            } else if let Some(id) = self.layout.maximized() {
-                self.layout.toggle_max(id);
-            } else {
-                return;
             }
         } else if let Some(menu) = self.active_menu() {
-            if matches!(menu, Menu::Rename(_)) {
+            if matches!(menu, Menu::Rename(_)) || m.modified() {
                 return;
             }
             let rows = self.options(menu, cx);
@@ -579,28 +569,6 @@ impl Desktop {
                 "down" => self.menu_index = (self.menu_index + 1) % n,
                 "enter" if !e.is_held => self.execute(rows[self.menu_index].1.clone(), w, cx),
                 _ => return,
-            }
-        } else if self.drag.is_some() {
-            return;
-        } else if m.control || m.platform {
-            match key {
-                "k" => self.execute(Op::Search, w, cx),
-                "b" => self.sidebar(w, cx),
-                "." => self.execute(Op::Preview(self.current), w, cx),
-                "n" => self.execute(Op::New, w, cx),
-                "w" => self.close(self.current),
-                "," => self.popup(Menu::Settings, w, cx),
-                _ => return,
-            }
-        } else if m.alt && matches!(key, "left" | "right") {
-            let i = if key == "left" {
-                self.position.saturating_sub(1)
-            } else {
-                self.position + 1
-            };
-            if let Some(&k) = self.history.get(i) {
-                self.position = i;
-                self.activate(k, None, w, cx);
             }
         } else {
             return;
@@ -780,28 +748,25 @@ impl Desktop {
             _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),
         };
         if m == Menu::Help {
-            let keys = [
-                (
-                    tr("搜索会话", "Search conversations"),
-                    Op::Search.shortcut(),
-                ),
-                (tr("切换历史", "Navigate history"), Some("Alt+← / →")),
-                (tr("项目栏", "Projects"), Op::Side.shortcut()),
-                (
-                    tr("切换预览", "Toggle preview"),
-                    Op::Preview(self.current).shortcut(),
-                ),
-                (tr("全局缩放", "Global zoom"), Some("Ctrl + / - / 0")),
-                (tr("滚轮缩放", "Wheel zoom"), Some("Ctrl + Scroll")),
-                (tr("取消", "Cancel"), Some("Esc")),
-                (tr("发送", "Send"), Some("Enter")),
-                (tr("换行", "New line"), Some("Shift+Enter")),
-                (tr("命令和技能", "Commands and skills"), Some("/")),
-                (tr("项目路径", "Project paths"), Some("@")),
-                (tr("接受补全", "Accept completion"), Some("Tab / Enter")),
-            ];
-            list = list.header(column().text_size(type_size(13.)).p(px(10.)).line_height(type_size(25.)).child(tr("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。", "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand."))
-                .children(keys.into_iter().map(|(label, shortcut)|row().h(type_size(25.)).flex_shrink_0().child(menu_label(label.into(),shortcut,cx)))), size(w.rem_size()*25., w.rem_size()*29.));
+            let keys = self
+                .shortcuts
+                .active
+                .entries()
+                .map(|(scope, action)| {
+                    (
+                        crate::i18n::action_name(action),
+                        self.shortcuts.active.label(scope, action),
+                    )
+                })
+                .chain([
+                    (tr("滚轮缩放", "Wheel zoom"), "Ctrl + Scroll".into()),
+                    (tr("命令和技能", "Commands and skills"), "/".into()),
+                    (tr("项目路径", "Project paths"), "@".into()),
+                    (tr("接受补全", "Accept completion"), "Tab / Enter".into()),
+                ]);
+            let height = (w.rem_size() * 29.).min(w.viewport_size().height * 0.75);
+            list = list.header(column().id("shortcut-help").h(height).overflow_y_scroll().text_size(type_size(13.)).p(px(10.)).line_height(type_size(25.)).child(div().flex_none().child(tr("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。", "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand.")))
+                .children(keys.map(|(label, shortcut)|row().h(type_size(25.)).flex_shrink_0().child(menu_label(label.into(),Some(shortcut),cx)))), size((w.rem_size()*32.).min(w.viewport_size().width*0.9),height));
         }
         if matches!(m, Menu::Rename(_)) {
             list = list.header(

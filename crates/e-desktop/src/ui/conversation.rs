@@ -62,7 +62,12 @@ impl Desktop {
             );
         }
         if width > 1. {
-            let preview = detail(k, c, width, full, w, cx);
+            let preview = detail(k, c, width, full, w, cx).capture_any_mouse_down(cx.listener(
+                move |s, _, w, cx| {
+                    s.preview_focus = Some(k);
+                    w.focus(&s.focus, cx);
+                },
+            ));
             let ty = typography::current(cx);
             body = body.child(ty.pane(ty.preview, preview));
         }
@@ -509,7 +514,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                 if busy {
                     s.dispatch(Command::Interrupt(k));
                 } else {
-                    s.send(k, w, cx);
+                    s.send(k, e_runtime::prompt_queue::PromptDelivery::Asap, w, cx);
                 }
             })),
     );
@@ -672,6 +677,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         return panel.child(
             div()
                 .id(("read-path", k))
+                .track_scroll(&c.detail)
                 .flex_1()
                 .min_h_0()
                 .overflow_scroll()

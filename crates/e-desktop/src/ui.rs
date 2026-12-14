@@ -69,7 +69,7 @@ fn tool(
     cx: &App,
     id: impl Into<ElementId>,
     g: Glyph,
-    name: &'static str,
+    name: impl Into<SharedString>,
 ) -> IconButton {
     let colors = crate::theme::colors(cx);
     let id = id.into();
@@ -80,7 +80,8 @@ fn tool(
         .hover(bg.into())
         .active(rgb(colors.active).into())
         .foreground(mix(colors.text_secondary, colors.text, t).into());
-    IconButton::new(id, g, name)
+    let name = name.into();
+    IconButton::new(id, g, name.clone())
         .icon_only(true)
         .motion(yummy_gpui::IconMotion::None)
         .map_button(|b| {
@@ -253,7 +254,7 @@ impl Desktop {
                         .text_size(mono(cx, 10.))
                         .text_color(rgb(colors.text_muted))
                         .font(mono_font(cx))
-                        .child("Ctrl+K"),
+                        .child(self.shortcuts.hint(e_frontend::key_mapping::Action::Search)),
                 )
             });
         let head = row()
@@ -663,7 +664,12 @@ impl Desktop {
                     cx,
                     ("preview", id),
                     Glyph::PanelRight,
-                    tr("切换预览  Ctrl+.", "Toggle preview  Ctrl+."),
+                    format!(
+                        "{}  {}",
+                        tr("切换预览", "Toggle preview"),
+                        self.shortcuts
+                            .hint(e_frontend::key_mapping::Action::TogglePreview)
+                    ),
                 )
                 .on_click(click(cx, move |s, _, _| {
                     s.chats.get_mut(&key).unwrap().toggle()
@@ -729,6 +735,9 @@ impl Render for Desktop {
             .font(typography::regular_font(cx))
             .text_size(type_size(13.))
             .child(self.titlebar(w, cx))
+            .capture_key_up(cx.listener(|s, e: &KeyUpEvent, _, _| {
+                s.pressed.remove(&e.keystroke.key);
+            }))
             .capture_key_down(cx.listener(|s, e, w, cx| {
                 if !w.default_prevented() {
                     s.key_down(e, w, cx);
@@ -805,8 +814,10 @@ impl Render for Desktop {
                     .overflow_hidden()
                     .child(head)
                     .child(body)
-                    .capture_any_mouse_down(cx.listener(move |s, _, _, cx| {
+                    .capture_any_mouse_down(cx.listener(move |s, _, w, cx| {
+                        s.preview_focus = None;
                         if s.layout.focused() != id {
+                            w.focus(&s.focus, cx);
                             s.layout.focus(id);
                             s.sync_current();
                             cx.notify();

@@ -2,7 +2,6 @@ use crate::{i18n::tr, live::Preferences, port::*};
 use e_runtime::{
     BackendId,
     agent::{CommandDescriptor, ModelSelection, Skill},
-    prompt_queue::PromptDelivery,
     shared_session::{Action, Route},
 };
 use serde::Deserialize;
@@ -274,7 +273,7 @@ impl Demo {
             Command::Detach(key) => {
                 self.active.remove(&key);
             }
-            Command::Native(key, text, catalog) => {
+            Command::Native(key, text, catalog, delivery) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
                 };
@@ -290,10 +289,10 @@ impl Demo {
                         .into(),
                     )];
                 }
-                match catalog.action(&text, PromptDelivery::Asap) {
+                match catalog.action(&text, delivery) {
                     Ok(Action::SubmitRecord { text, .. }) => {
                         let route = r.info.route.clone();
-                        return self.command(Command::Send(key, text, route));
+                        return self.command(Command::Send(key, text, route, delivery));
                     }
                     Ok(Action::NativeControl { .. }) => {
                         r.items.push(Item::Notice(format!(
@@ -310,7 +309,7 @@ impl Demo {
                     _ => unreachable!(),
                 }
             }
-            Command::Send(key, text, route) => {
+            Command::Send(key, text, route, _) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
                 };

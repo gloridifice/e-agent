@@ -245,6 +245,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                 backend: BackendId::Dsh,
                 model: None,
             },
+            PromptDelivery::Asap,
         ))
         .await?;
     loop {
@@ -334,9 +335,40 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         }
     }
     let catalog = catalog.expect("Pi catalog");
+    for delivery in [PromptDelivery::Asap, PromptDelivery::AfterTurn] {
+        commands
+            .send(Command::Send(
+                1,
+                "draft".into(),
+                Route {
+                    backend: BackendId::Pi,
+                    model: None,
+                },
+                delivery,
+            ))
+            .await?;
+        let Some(ClientMessage::Act {
+            id,
+            action: Action::Submit {
+                delivery: received, ..
+            },
+            ..
+        }) = timeout(Duration::from_secs(5), ipc.recv()).await??
+        else {
+            panic!("expected submission")
+        };
+        assert_eq!(received, delivery);
+        ipc.send(&ServerMessage::Reply { id, error: None }).await?;
+        assert!(matches!(next(&events).await, Event::Accepted(1)));
+    }
     for input in ["/unknown", "/skill:missing"] {
         commands
-            .send(Command::Native(1, input.into(), catalog.clone()))
+            .send(Command::Native(
+                1,
+                input.into(),
+                catalog.clone(),
+                PromptDelivery::Asap,
+            ))
             .await?;
         assert!(matches!(next(&events).await, Event::Rejected(1, text, _) if text == input));
     }
@@ -346,7 +378,12 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         "/reload",
     ] {
         commands
-            .send(Command::Native(1, input.into(), catalog.clone()))
+            .send(Command::Native(
+                1,
+                input.into(),
+                catalog.clone(),
+                PromptDelivery::AfterTurn,
+            ))
             .await?;
         let Some(ClientMessage::Act {
             id,
@@ -375,7 +412,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             );
         } else {
             assert!(
-                matches!(action, Action::SubmitRecord { text, restore_route: false, .. } if text == input)
+                matches!(action, Action::SubmitRecord { text, delivery:PromptDelivery::AfterTurn, restore_route: false, .. } if text == input)
             );
             ipc.send(&ServerMessage::Reply { id, error: None }).await?;
             assert!(matches!(next(&events).await, Event::Accepted(1)));
@@ -394,7 +431,12 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
     };
     assert!(replacement.skills.is_empty());
     commands
-        .send(Command::Native(1, "/reload".into(), catalog))
+        .send(Command::Native(
+            1,
+            "/reload".into(),
+            catalog,
+            PromptDelivery::Asap,
+        ))
         .await?;
     loop {
         tokio::select! {

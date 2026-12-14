@@ -9,13 +9,13 @@
 - [x] 2.1 Extract the action registry and mapping engine, migrate TUI and define common and per-client configuration.
   - Dependencies: 1.1
   - Acceptance: Existing TUI maps, inheritance, disabled actions, conflicts, reload behavior and effective help remain correct. Verify client precedence and compatibility with both namespaces present.
-- [ ] 2.2 Route desktop application shortcuts and hints through the resolved mapping.
+- [x] 2.2 Route desktop application shortcuts and hints through the resolved mapping.
   - Dependencies: 2.1
   - Acceptance: Existing shortcuts and menu defaults remain usable, exact modifiers and focus ownership work, and help and hints reflect overrides.
-- [ ] 2.3 Implement the desktop core conversation actions.
+- [x] 2.3 Implement the desktop core conversation actions.
   - Dependencies: 2.2
   - Acceptance: Test one-shot Esc, paging/follow in both list modes, top/end, normal and after-turn sends, pickers and help; native editing and modals keep priority.
-- [ ] 2.4 Deliver editable desktop keyboard settings.
+- [x] 2.4 Deliver editable desktop keyboard settings.
   - Dependencies: 2.2
   - Acceptance: Find, capture, replace, disable, reset and persist bindings. Verify a conflict is rejected, successful edits apply live and reload, failures preserve file and active mapping, and common and terminal entries survive.
 - [ ] 3.1 Verify integration and synchronize current documents.
@@ -25,3 +25,4 @@
 ## Verification
 - 1.1: `cargo tree -i e-frontend --workspace --depth 1`, `cargo tree -p e-frontend` and `cargo check -p e-desktop -p e-tui`: both clients resolve the independent library and compile.
 - 1.2 / 2.1: `cargo test -p e-frontend --lib` (2), `cargo test -p e-tui --lib -- syntax:: ui::component::command ui::component::ansi ui::region::preview key_mapping model_marks quick_links help::` (69), `cargo test -p e-desktop -- content::code` (5) passed. Covered extended ANSI backgrounds, source-preserving Unicode/JSON/commands, syntax fallback, profiles, TUI inheritance, reload and routing.
+- 2.2–2.4: `cargo test --locked -p e-desktop -- shortcuts content::code live::tests ui::completion` passed (15). An isolated GPUI test window drove actual key events through Settings, conflicting capture, save, old/new Help keys, model and effort pickers, repeated Esc, a decision, newline, idle and working sends and paging 24/90 rows. Temporary-file tests covered restart, disable, reset, stale writes and invalid reload. A local IPC peer checked ASAP and AfterTurn on the wire. No physical keyboard, OS IME or visible-window inspection.

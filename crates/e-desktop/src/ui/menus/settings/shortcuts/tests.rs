@@ -1,0 +1,227 @@
+use super::{BackendId, Command, Desktop, Menu, Route, Status, typography};
+use crate::{
+    desktop::Startup,
+    port::{Event, Item, Session, TranscriptOrigin},
+};
+use e_frontend::key_mapping::{Action as AppKey, Scope};
+use e_runtime::{agent::ModelSelection, prompt_queue::PromptDelivery};
+use gpui::{
+    AnyWindowHandle, AppContext, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput,
+    TestAppContext, WindowBounds, WindowOptions, px, size,
+};
+use yummy_gpui::kit;
+
+fn press(handle: AnyWindowHandle, cx: &mut TestAppContext, key: &'static str, repeat: bool) {
+    cx.update_window(handle, |_, w, cx| {
+        let keystroke = Keystroke::parse(key).unwrap();
+        w.dispatch_keystroke(keystroke.clone(), cx);
+        if repeat {
+            w.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        }
+        w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (commands, rx) = async_channel::unbounded();
+    let (tx, events) = async_channel::unbounded();
+    let cwd = dir.path().to_path_buf();
+    let start = Startup {
+        demo: true,
+        initial: None,
+        commands,
+        events,
+        statuses: Default::default(),
+        path: cwd.join("layout.json"),
+        cwd: cwd.clone(),
+    };
+    let (handle, view) = cx.update(|cx| {
+        kit::init(cx);
+        typography::Typography::default().install(&[], cx);
+        crate::theme::install(Default::default(), Some(&cwd), cx);
+        kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(800.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |w, cx| cx.new(|cx| Desktop::new(start, vec![], w, cx)),
+        )
+        .unwrap()
+    });
+    let route = Route {
+        backend: BackendId::Pi,
+        model: Some(ModelSelection {
+            provider: "local".into(),
+            model: "test".into(),
+            reasoning_effort: None,
+        }),
+    };
+    let session = Session {
+        id: "test".into(),
+        cwd,
+        title: "Example".into(),
+        route: route.clone(),
+    };
+    tx.try_send(Event::Sessions(vec![session.clone()])).unwrap();
+    cx.run_until_parked();
+    assert!(matches!(rx.try_recv(), Ok(Command::List)));
+    let Command::Attach { key: k, .. } = rx.try_recv().unwrap() else {
+        panic!("expected attach")
+    };
+    for event in [
+        Event::Attached(k, session),
+        Event::Control(k, true),
+        Event::Models(vec![route]),
+        Event::State(k, Status::Working),
+    ] {
+        tx.try_send(event).unwrap();
+    }
+    cx.run_until_parked();
+    let editor = cx.update(|cx| view.read(cx).chats[&k].editor.clone().unwrap());
+    cx.update_window(handle, |_, w, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_value("draft", w, cx);
+            e.focus(w, cx);
+        })
+    })
+    .unwrap();
+    press(handle, cx, "ctrl-shift-l", false);
+    cx.update(|cx| assert!(view.read(cx).menu.is_none()));
+    for (key, menu) in [
+        ("ctrl-l", Menu::Models(k)),
+        ("ctrl-e", Menu::Effort(k)),
+        ("f1", Menu::Help),
+    ] {
+        press(handle, cx, key, false);
+        cx.update(|cx| assert!(view.read(cx).menu.is_some_and(|(m, _)| m == menu), "{key}"));
+        press(handle, cx, "escape", true);
+        cx.update(|cx| assert!(view.read(cx).menu.is_none()));
+        assert!(rx.is_empty());
+    }
+    press(handle, cx, "escape", true);
+    assert!(matches!(rx.try_recv(),Ok(Command::Interrupt(key)) if key==k));
+    assert!(rx.is_empty());
+    cx.update_window(handle, |_, w, cx| editor.update(cx, |e, cx| e.focus(w, cx)))
+        .unwrap();
+    press(handle, cx, "ctrl-enter", true);
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::Send(key,text,_,PromptDelivery::AfterTurn)) if key==k && text=="draft")
+    );
+    assert!(rx.is_empty());
+    tx.try_send(Event::Accepted(k)).unwrap();
+    tx.try_send(Event::State(k, Status::Idle)).unwrap();
+    cx.run_until_parked();
+    tx.try_send(Event::Decision(k, Some((7, "Confirm?".into()))))
+        .unwrap();
+    cx.run_until_parked();
+    press(handle, cx, "escape", false);
+    press(handle, cx, "enter", false);
+    assert!(rx.is_empty());
+    tx.try_send(Event::Decision(k, None)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        editor.update(cx, |e, cx| {
+            e.focus(w, cx);
+            e.set_value("a", w, cx);
+            e.set_selected_range(1..1, cx);
+        })
+    })
+    .unwrap();
+    press(handle, cx, "shift-enter", false);
+    press(handle, cx, "escape", false);
+    cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "a\n"));
+    assert!(rx.is_empty());
+    press(handle, cx, "ctrl-enter", false);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Command::Send(_, _, _, PromptDelivery::Asap))
+    ));
+    tx.try_send(Event::Accepted(k)).unwrap();
+    cx.run_until_parked();
+    press(handle, cx, "ctrl-,", false);
+    press(handle, cx, "shift-tab", false);
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            assert!(s.menu.is_some_and(|(m, _)| m == Menu::Settings));
+            assert_eq!(s.menu_index, 3);
+            s.key_filter
+                .update(cx, |e, cx| e.set_value("print_help", w, cx));
+            s.record_key((Scope::Global, AppKey::PrintHelp), Some(0), w, cx);
+        })
+    })
+    .unwrap();
+    press(handle, cx, "ctrl-n", false);
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            assert!(s.shortcuts.error.is_some() && !s.shortcuts.dirty());
+            assert!(s.menu.is_some_and(|(m, _)| m == Menu::Settings));
+            s.record_key((Scope::Global, AppKey::PrintHelp), Some(0), w, cx);
+        })
+    })
+    .unwrap();
+    press(handle, cx, "f2", false);
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| s.save_shortcuts(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    press(handle, cx, "escape", false);
+    press(handle, cx, "f1", false);
+    cx.update(|cx| assert!(view.read(cx).menu.is_none()));
+    press(handle, cx, "f2", false);
+    cx.update(|cx| assert!(view.read(cx).menu.is_some_and(|(m, _)| m == Menu::Help)));
+    press(handle, cx, "escape", false);
+    for count in [24, 90] {
+        let rows = (0..count)
+            .map(|i| Item::User(format!("Row {i}\nwith some additional text")))
+            .collect();
+        tx.try_send(Event::Transcript(k, rows, false, TranscriptOrigin::History))
+            .unwrap();
+        cx.run_until_parked();
+        press(handle, cx, "pageup", false);
+        cx.update(|cx| {
+            let chat = &view.read(cx).chats[&k];
+            assert!(!chat.at_end(), "rows: {count}");
+            if let Some(list) = &chat.list {
+                assert!(
+                    list.logical_scroll_top().item_ix > 0,
+                    "page up skipped unmeasured rows"
+                );
+                let distance = px(chat.bottom_gap());
+                let height = list.viewport_bounds().size.height;
+                assert!(
+                    distance > height * 0.75 && distance < height,
+                    "{distance:?} / {height:?}"
+                );
+            }
+        });
+        press(handle, cx, "ctrl-home", false);
+        let offset = |cx: &mut gpui::App| {
+            let c = &view.read(cx).chats[&k];
+            c.list.as_ref().map_or_else(
+                || c.scroll.offset().y,
+                |list| list.scroll_px_offset_for_scrollbar().y,
+            )
+        };
+        assert_eq!(cx.update(offset), px(0.));
+        press(handle, cx, "pagedown", false);
+        assert!(cx.update(offset) < px(0.), "rows: {count}");
+        press(handle, cx, "ctrl-end", false);
+        cx.update(|cx| assert!(view.read(cx).chats[&k].at_end()));
+    }
+}

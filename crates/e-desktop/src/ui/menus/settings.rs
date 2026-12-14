@@ -1,4 +1,5 @@
 use super::*;
+mod shortcuts;
 use crate::{i18n::Language, theme};
 
 impl Desktop {
@@ -110,6 +111,7 @@ impl Desktop {
             tr("常规", "General"),
             tr("外观", "Appearance"),
             tr("输入", "Input"),
+            tr("键盘快捷键", "Keyboard Shortcuts"),
         ];
         let mut nav = column()
             .w(relative(0.29))
@@ -135,6 +137,7 @@ impl Desktop {
                     })
                     .on_click(click(cx, move |s, w, cx| {
                         w.focus(&s.focus, cx);
+                        s.shortcuts.capture = None;
                         s.menu_index = i;
                     })),
             );
@@ -238,6 +241,8 @@ impl Desktop {
                             .on_click(click(cx, |s, w, cx| s.execute(Op::Reset, w, cx))),
                     ),
                 );
+        } else if page == 3 {
+            body = body.child(self.shortcut_editor(w, cx));
         } else {
             let current = if self.demo {
                 tr("当前值（仅演示）", "Current (demo only)")
@@ -303,7 +308,7 @@ impl Desktop {
                     .child(
                         body.h_full()
                             .id(("settings-content", page))
-                            .overflow_y_scroll(),
+                            .when(page != 3, |v| v.overflow_y_scroll()),
                     ),
             )
     }
