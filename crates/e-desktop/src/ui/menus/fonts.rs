@@ -111,10 +111,20 @@ impl Desktop {
         }
     }
 
-    pub(super) fn font_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+    pub(super) fn font_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let mut t = typography::current(cx).clone();
         let colors = theme::colors(cx);
-        let mut fields = column().flex_none().gap(px(9.));
+        let mut fields = column().flex_none().gap(px(7.));
+        let mut zoom = row().flex_wrap().gap_y(px(6.)).w_full().flex_none();
+        let label_width = type_size(
+            if narrow && self.language == crate::i18n::Language::Chinese {
+                94.
+            } else {
+                140.
+            },
+        );
+        let step_width = px(52.) + w.rem_size() * 3.75;
+        let stack = narrow && w.rem_size() > px(20.);
         for (id, (setting, label)) in [
             (Setting::Regular, tr("常规字体", "Regular font")),
             (Setting::Mono, tr("等宽字体", "Monospace")),
@@ -132,11 +142,17 @@ impl Desktop {
                 .gap(px(8.))
                 .justify_between()
                 .flex_none()
-                .child(div().min_w_0().truncate().child(label));
+                .when(stack, |r| r.flex_wrap())
+                .child(
+                    div()
+                        .when(id < 2, |r| r.w(label_width))
+                        .min_w_0()
+                        .child(label),
+                );
             if id < 2 {
                 let picker = &self.fonts[id];
                 field = field.child(
-                    div().flex_1().min_w_0().child(
+                    div().flex_1().min_w(px(100.)).child(
                         Select::new(picker)
                             .accessibility_label(label)
                             .menu_width(px(320.))
@@ -162,23 +178,31 @@ impl Desktop {
                         s.set_typography(t, cx);
                     }))
             };
-            fields = fields.child(
-                field.child(
-                    row()
-                        .flex_none()
-                        .bg(rgb(colors.panel))
-                        .rounded(px(theme::radius(cx).sm.into()))
-                        .child(adjust(-1, w))
-                        .child(
-                            div()
-                                .min_w(type_size(56.))
-                                .text_center()
-                                .child(format!("{value}{unit}")),
-                        )
-                        .child(adjust(1, w)),
-                ),
+            let field = field.child(
+                row()
+                    .flex_none()
+                    .w(step_width)
+                    .justify_between()
+                    .bg(rgb(colors.panel))
+                    .rounded(px(theme::radius(cx).sm.into()))
+                    .child(adjust(-1, w))
+                    .child(
+                        div()
+                            .text_size(type_size(13.))
+                            .text_center()
+                            .child(format!("{value}{unit}")),
+                    )
+                    .child(adjust(1, w)),
             );
-            if id < 2 {
+            if id >= 2 {
+                zoom = zoom.child(
+                    field
+                        .w(relative(if narrow { 1. } else { 0.5 }))
+                        .when(!narrow && id % 2 == 0, |r| r.pr(px(18.)))
+                        .when(!narrow && id % 2 == 1, |r| r.pl(px(18.))),
+                );
+            } else {
+                fields = fields.child(field);
                 let fallback = if id == 0 {
                     tr("常规备用字体", "Regular fallback")
                 } else {
@@ -188,7 +212,14 @@ impl Desktop {
                     row()
                         .gap(px(8.))
                         .flex_none()
-                        .child(div().text_color(rgb(colors.text_secondary)).child(fallback))
+                        .when(!stack, |r| r.pr(step_width + px(8.)))
+                        .child(
+                            div()
+                                .w(label_width)
+                                .text_size(type_size(13.))
+                                .text_color(rgb(colors.text_secondary))
+                                .child(fallback),
+                        )
                         .child(
                             div().flex_1().min_w_0().child(
                                 Select::new(&self.fonts[id + 2])
@@ -203,25 +234,33 @@ impl Desktop {
                 );
             }
         }
-        fields.child(
-            row()
-                .flex_wrap()
-                .justify_between()
-                .gap(px(5.))
-                .child(
-                    row()
-                        .gap(px(12.))
-                        .text_size(type_size(15.))
-                        .child("Aa 字体")
-                        .child(
-                            div()
-                                .font(mono_font(cx))
-                                .text_size(mono(cx, 13.))
-                                .child("iIl1 0O {} 中文"),
-                        ),
-                )
-                .child(
+        let preview = row()
+            .flex_wrap()
+            .flex_none()
+            .gap(px(18.))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(rgb(colors.panel))
+            .rounded(px(theme::radius(cx).sm.into()))
+            .child(
+                div()
+                    .text_size(type_size(15.))
+                    .child(tr("Aa 字体预览", "Aa Preview")),
+            )
+            .child(
+                div()
+                    .font(mono_font(cx))
+                    .text_size(mono(cx, 13.))
+                    .text_color(rgb(colors.text_secondary))
+                    .child("iIl1  0O  { }  中文"),
+            );
+        column()
+            .flex_none()
+            .gap(px(7.))
+            .child(
+                settings::section(tr("字体", "Fonts"), cx).child(
                     button(w, cx, "reset-fonts")
+                        .child(glyph(Glyph::RotateCcw, 14.))
                         .child(tr("恢复默认字体和缩放", "Reset fonts and zoom"))
                         .on_click(click(cx, |s, w, cx| {
                             let t = Typography::default();
@@ -236,6 +275,10 @@ impl Desktop {
                             s.set_typography(t, cx);
                         })),
                 ),
-        )
+            )
+            .child(fields)
+            .child(preview)
+            .child(settings::section(tr("缩放", "Zoom"), cx).mt(px(7.)))
+            .child(zoom)
     }
 }

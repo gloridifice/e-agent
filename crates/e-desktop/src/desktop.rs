@@ -255,6 +255,7 @@ pub struct Desktop {
     pub paste_file_bytes: usize,
     pub paste_limit: Entity<InputState>,
     pub shortcuts: crate::shortcuts::Shortcuts,
+    pub shortcut_menu: Option<crate::ui::ShortcutMenu>,
     pub key_filter: Entity<InputState>,
     pub pressed: HashSet<String>,
     _keys: Subscription,
@@ -392,6 +393,7 @@ impl Desktop {
                 s.cancel();
                 s.pressed.clear();
                 s.shortcuts.capture = None;
+                s.shortcut_menu = None;
                 s.menu = None;
                 s.text_menu = None;
             }
@@ -458,6 +460,7 @@ impl Desktop {
             thumbnails,
             paste_limit,
             key_filter,
+            shortcut_menu: None,
             pressed: Default::default(),
             _keys: keys,
             preview_focus: None,

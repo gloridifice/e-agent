@@ -39,7 +39,7 @@ use crate::i18n::tr;
 pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
 pub use menus::Menu;
-pub(crate) use menus::{FontPicker, ModelPicker};
+pub(crate) use menus::{FontPicker, ModelPicker, ShortcutMenu};
 
 const NAV_HOVER: f32 = 0.6;
 const CHAT_MIN: f32 = 360.;

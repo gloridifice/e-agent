@@ -28,7 +28,7 @@ Save the file, run `/reload`, then reopen `/help` to check the resolved bindings
 
 ## Desktop shortcuts
 
-Open **Settings → Keyboard Shortcuts** from the gear. Find an action by label, scope, identifier or shortcut. Click a binding to replace it, **+ Add** to record an alternative, or × to remove one. Press the desired combination once. Esc is recordable; use **Cancel recording** to stop without assigning it. If another action owns that key in the same context, remove or disable the other binding first.
+Open **Settings → Keyboard Shortcuts** from the gear. Find an action by label, scope, identifier or shortcut. Click a keycap to replace its binding. Hover the row and click **+** to add an alternative, or open **⋯** to remove one binding, disable the action or reset it. When the recording overlay appears, press the desired combination once. Esc is recordable; use **Cancel recording** to stop without assigning it. If another action owns that key in the same context, remove or disable the other binding first.
 
 **Disable** clears the action. **Reset** removes its desktop override, so it may restore a shared customization rather than a built-in default. **Save changes** applies the staged bindings and updates Help, menus and composer hints. **Discard** reverts the draft; **Reload** reads the file again, replacing the draft on success. If another editor changed the file, reload and reapply your edit. Ordinary settings saves never publish staged shortcuts.
 

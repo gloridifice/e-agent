@@ -1,6 +1,43 @@
 use super::*;
-mod shortcuts;
 use crate::{i18n::Language, theme};
+mod shortcuts;
+pub(crate) use shortcuts::ShortcutMenu;
+
+pub(super) fn section(label: &'static str, cx: &App) -> Div {
+    row()
+        .flex_none()
+        .min_h(px(24.))
+        .gap(px(12.))
+        .text_size(type_size(13.))
+        .text_color(rgb(theme::colors(cx).text_secondary))
+        .child(label)
+        .child(
+            div()
+                .flex_1()
+                .h(px(1.))
+                .bg(rgb(theme::colors(cx).border).opacity(0.65)),
+        )
+}
+
+fn toggle(id: &'static str, label: &'static str, enabled: bool, cx: &App) -> Stateful<Div> {
+    let c = theme::colors(cx);
+    row()
+        .id(id)
+        .aria_label(label)
+        .cursor_pointer()
+        .flex_none()
+        .w(px(34.))
+        .h(px(20.))
+        .px(px(3.))
+        .rounded_full()
+        .bg(rgb(if enabled { c.accent } else { c.border }))
+        .when(enabled, |r| r.justify_end())
+        .child(div().size(px(14.)).rounded_full().bg(rgb(if enabled {
+            c.panel
+        } else {
+            c.text_secondary
+        })))
+}
 
 impl Desktop {
     pub(super) fn apply_paste_limit(&mut self, cx: &mut Cx) {
@@ -16,7 +53,7 @@ impl Desktop {
                         "Enter a valid nonnegative byte count",
                     )
                     .into(),
-                );
+                )
             }
         }
     }
@@ -24,11 +61,11 @@ impl Desktop {
     fn theme_picker(&self, w: &mut Window, cx: &Cx) -> Div {
         let colors = theme::colors(cx);
         let radius = theme::radius(cx);
-        let mut choices = row().gap(px(10.));
-        let stripe = |width, height, color| {
+        let mut choices = row().gap(px(12.)).flex_none();
+        let stripe = |width, color| {
             div()
                 .w(relative(width))
-                .h(px(height))
+                .h(px(3.))
                 .rounded_full()
                 .bg(rgb(color))
         };
@@ -37,17 +74,22 @@ impl Desktop {
             let selected = preset == theme::selected(cx);
             let sample = row()
                 .w_full()
-                .h(px(48.))
+                .h(px(55.))
                 .rounded(px(radius.sm.into()))
                 .bg(rgb(c.background))
-                .p(px(5.))
-                .gap(px(4.))
+                .p(px(4.))
+                .gap(px(3.))
                 .child(
-                    div()
+                    column()
                         .h_full()
-                        .w(relative(0.23))
+                        .w(relative(0.24))
                         .rounded(px(radius.xs.into()))
-                        .bg(rgb(c.panel)),
+                        .bg(rgb(c.panel))
+                        .p(px(4.))
+                        .gap(px(4.))
+                        .child(stripe(0.56, c.accent))
+                        .child(div().h(px(7.)).w_full().rounded(px(2.)).bg(rgb(c.active)))
+                        .child(stripe(0.79, c.text_muted)),
                 )
                 .child(
                     column()
@@ -55,20 +97,29 @@ impl Desktop {
                         .h_full()
                         .rounded(px(radius.xs.into()))
                         .bg(rgb(c.panel))
-                        .justify_center()
-                        .px(px(7.))
-                        .gap(px(5.))
-                        .child(stripe(0.52, 4., c.accent))
-                        .child(stripe(0.83, 3., c.text_secondary))
-                        .child(stripe(0.68, 3., c.text_secondary)),
+                        .p(px(5.))
+                        .gap(px(4.))
+                        .child(stripe(0.4, c.accent))
+                        .child(stripe(0.76, c.text_secondary))
+                        .child(stripe(0.56, c.text_muted))
+                        .child(div().flex_1())
+                        .child(
+                            row()
+                                .rounded(px(4.))
+                                .bg(rgb(c.surface))
+                                .h(px(11.))
+                                .px(px(3.))
+                                .justify_end()
+                                .child(div().rounded_full().size(px(6.)).bg(rgb(c.accent))),
+                        ),
                 );
             choices = choices.child(
                 button(w, cx, preset.label())
                     .flex_1()
                     .min_w_0()
                     .flex_col()
-                    .min_h(px(88.))
-                    .p(px(6.))
+                    .gap(px(4.))
+                    .p(px(5.))
                     .rounded(px(radius.md.into()))
                     .border_1()
                     .border_color(rgb(if selected {
@@ -78,15 +129,15 @@ impl Desktop {
                     }))
                     .when(selected, |b| {
                         b.text_color(rgb(colors.accent))
-                            .bg(rgb(colors.accent).opacity(0.07))
+                            .bg(rgb(colors.accent).opacity(0.06))
                     })
                     .child(sample)
                     .child(
                         row()
                             .w_full()
                             .justify_between()
-                            .px(px(3.))
-                            .child(preset.label())
+                            .px(px(4.))
+                            .child(div().min_w_0().truncate().child(preset.label()))
                             .when(selected, |r| r.child(glyph(Glyph::Check, 14.))),
                     )
                     .on_click(click(cx, move |s, _, cx| s.change_theme(preset, cx))),
@@ -94,47 +145,190 @@ impl Desktop {
         }
         column()
             .flex_none()
-            .gap(px(9.))
-            .child(tr("主题", "Theme"))
+            .gap(px(7.))
+            .child(section(tr("主题", "Theme"), cx))
             .child(choices)
     }
 
+    fn appearance(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
+        let c = theme::colors(cx);
+        let label = tr("减少动态效果", "Reduce motion");
+        let motion = toggle(
+            "settings-motion",
+            label,
+            self.system_reduced || self.reduced,
+            cx,
+        )
+        .when(self.system_reduced, |b| b.cursor_default().opacity(0.6))
+        .when(!self.system_reduced, |b| {
+            b.on_click(click(cx, |s, _, cx| {
+                s.reduced = !s.reduced;
+                cx.set_reduce_motion(s.reduced);
+            }))
+        });
+        column()
+            .flex_none()
+            .gap(px(14.))
+            .child(self.theme_picker(w, cx))
+            .child(self.font_settings(narrow, w, cx))
+            .child(
+                column()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(section(tr("其他", "Other"), cx))
+                    .child(
+                        row().justify_between().min_h(px(28.)).child(label).child(
+                            row()
+                                .gap(px(8.))
+                                .when(self.system_reduced, |r| {
+                                    r.text_color(rgb(c.text_secondary))
+                                        .child(tr("跟随系统", "System"))
+                                })
+                                .child(motion),
+                        ),
+                    )
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(tr("工作区布局", "Workspace layout"))
+                            .child(
+                                button(w, cx, "settings-reset")
+                                    .child(glyph(Glyph::RotateCcw, 14.))
+                                    .child(tr("恢复默认布局", "Reset layout"))
+                                    .on_click(click(cx, |s, w, cx| s.execute(Op::Reset, w, cx))),
+                            ),
+                    ),
+            )
+    }
+
+    fn general_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+        let c = theme::colors(cx);
+        let service = if self.demo {
+            tr(
+                "模拟数据，不连接 e-server",
+                "Demo, not connected to e-server",
+            )
+        } else {
+            tr(
+                "本地 e-server，与终端共用模型配置",
+                "Local e-server, model settings shared with the terminal",
+            )
+        };
+        let mut languages = row().flex_wrap().gap(px(6.));
+        for (lang, label) in [
+            (Language::Chinese, "简体中文"),
+            (Language::English, "English"),
+        ] {
+            languages = languages.child(
+                button(w, cx, label)
+                    .min_h(px(32.))
+                    .gap(px(8.))
+                    .when(lang == self.language, |b| {
+                        b.bg(rgb(c.activity)).text_color(rgb(c.accent))
+                    })
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .when(lang == self.language, |b| b.child(glyph(Glyph::Check, 14.))),
+                    )
+                    .child(label)
+                    .on_click(click(cx, move |s, w, cx| s.change_language(lang, w, cx))),
+            );
+        }
+        column()
+            .flex_none()
+            .gap(px(10.))
+            .child(section(tr("界面语言", "Display language"), cx))
+            .child(languages)
+            .child(
+                div()
+                    .text_size(type_size(13.))
+                    .text_color(rgb(c.text_secondary))
+                    .child(tr(
+                        "仅影响桌面端，不改变终端语言。",
+                        "Applies to the desktop only, not the terminal.",
+                    )),
+            )
+            .child(section(tr("服务", "Service"), cx).mt(px(10.)))
+            .child(service)
+    }
+
+    fn input_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+        let c = theme::colors(cx);
+        let current = if self.demo {
+            tr("当前值（仅演示）", "Current (demo only)")
+        } else {
+            tr("当前值（与终端共用）", "Current (shared with terminal)")
+        };
+        let label = tr(
+            "显示图片缩略图（仅桌面端）",
+            "Image thumbnails (desktop only)",
+        );
+        column().flex_none().gap(px(10.))
+            .child(section(tr("粘贴", "Paste"),cx))
+            .child(row().flex_wrap().justify_between().gap(px(8.)).child(tr("转为文本文件的阈值（字节）", "Text file threshold (bytes)"))
+                .child(row().gap(px(8.)).child(div().w(px(140.)).child(Input::new(&self.paste_limit).context_menu(text_context(cx))))
+                    .child(button(w,cx,"settings-paste-apply").bg(rgb(c.panel)).child(tr("应用", "Apply")).on_click(click(cx, |s,_,cx| s.apply_paste_limit(cx))))))
+            .child(column().gap(px(4.)).text_size(type_size(13.)).text_color(rgb(c.text_secondary))
+                .child(tr("超过此 UTF-8 字节数的粘贴内容会保存为临时文本文件。0 表示关闭。", "Pastes above this UTF-8 byte count become temporary text files. Set to 0 to disable."))
+                .child(format!("{current}: {}", self.paste_file_bytes)))
+            .when_some(self.error.clone(), |r, error| r.child(div().text_color(rgb(c.error)).child(error)))
+            .child(section(tr("图片", "Images"),cx).mt(px(10.)))
+            .child(row().justify_between().gap(px(8.)).child(div().flex_1().child(label))
+                .child(toggle("settings-thumbnails",label,self.thumbnails,cx).on_click(click(cx, |s,_,_| s.thumbnails = !s.thumbnails))))
+    }
+
     pub(super) fn settings_modal(&self, w: &mut Window, cx: &Cx) -> Div {
-        let colors = crate::theme::colors(cx);
-        let radius = crate::theme::radius(cx);
+        let colors = theme::colors(cx);
+        let radius = theme::radius(cx);
         let page = if self.text_menu.is_some() {
             2
         } else {
             self.menu_index
         };
         let pages = [
-            tr("常规", "General"),
-            tr("外观", "Appearance"),
-            tr("输入", "Input"),
-            tr("键盘快捷键", "Keyboard Shortcuts"),
+            (Glyph::Settings, tr("常规", "General")),
+            (Glyph::Palette, tr("外观", "Appearance")),
+            (Glyph::TextCursor, tr("输入", "Input")),
+            (Glyph::Keyboard, tr("键盘快捷键", "Keyboard Shortcuts")),
         ];
+        let view = w.viewport_size();
+        let width = px(900.).min(view.width - px(24.));
+        let compact = width < px(760.) || w.rem_size() > px(21.);
+        let rail = if compact {
+            px(58.)
+        } else if self.language == Language::English {
+            px(72.) + w.rem_size() * 9.
+        } else {
+            px(200.)
+        };
+        let inset = px(if compact { 14. } else { 24. });
+        let content_width = width - rail - inset * 2.;
         let highlights = crate::motion::SlidingHighlights::new("settings-nav", Some(page), w);
         let mut nav = column()
             .relative()
-            .w(relative(0.29))
+            .flex_none()
+            .w(rail)
             .h_full()
             .bg(rgb(colors.panel))
             .rounded_l(px(radius.xl.into()))
-            .p(px(12.))
-            .gap(px(5.))
+            .p(px(if compact { 8. } else { 12. }))
+            .gap(px(4.))
             .child(highlights.layer(
                 rgb(colors.hover).opacity(NAV_HOVER),
                 rgb(colors.activity),
                 px(radius.sm.into()),
             ))
-            .child(
-                div()
-                    .p(px(10.))
-                    .mb(px(12.))
-                    .text_size(type_size(18.))
-                    .child(tr("设置", "Settings")),
-            );
-        for (i, label) in pages.iter().enumerate() {
+            .when(!compact, |n| {
+                n.child(
+                    div()
+                        .p(px(10.))
+                        .mb(px(10.))
+                        .text_size(type_size(18.))
+                        .child(tr("设置", "Settings")),
+                )
+            });
+        for (i, (icon, label)) in pages.iter().enumerate() {
             let over = effects::fade(
                 ("settings-hover", i),
                 highlights.hovered() == Some(i),
@@ -145,17 +339,26 @@ impl Desktop {
             let active = effects::fade(("settings-active", i), i == page, 150., w, cx);
             let ink = mix(colors.text_secondary, colors.text, over)
                 .blend(rgb(colors.accent).opacity(active));
+            let label = *label;
             nav = nav.child(
                 highlights
                     .item(i, row().id(("settings-page", i)))
                     .cursor_pointer()
                     .flex_shrink_0()
-                    .min_h(px(34.))
-                    .px(px(8.))
+                    .min_h(px(36.))
+                    .px(px(9.))
+                    .gap(px(9.))
+                    .aria_label(label)
                     .text_size(type_size(13.))
                     .line_height(relative(1.22))
                     .text_color(ink)
-                    .child(*label)
+                    .child(glyph(*icon, 16.))
+                    .when(compact, |r| {
+                        r.justify_center().tooltip(move |w, cx| {
+                            component::tooltip::Tooltip::new(label).build(w, cx)
+                        })
+                    })
+                    .when(!compact, |r| r.child(div().min_w_0().child(label)))
                     .on_click(click(cx, move |s, w, cx| {
                         w.focus(&s.focus, cx);
                         s.shortcuts.capture = None;
@@ -163,141 +366,46 @@ impl Desktop {
                     })),
             );
         }
-        let mut body = column().flex_1().p(px(22.)).gap(px(18.)).child(
-            row()
-                .justify_between()
-                .child(div().text_size(type_size(16.)).child(pages[page]))
-                .child(
-                    tool(w, cx, "close-settings", Glyph::Close, tr("关闭", "Close"))
-                        .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx))),
-                ),
-        );
-        if page == 0 {
-            let service = if self.demo {
-                tr(
-                    "模拟数据，不连接 e-server",
-                    "Demo, not connected to e-server",
-                )
-            } else {
-                tr(
-                    "本地 e-server，与终端共用模型配置",
-                    "Local e-server, model settings shared with the terminal",
-                )
-            };
-            let mut languages = row().gap(px(6.));
-            for (lang, label) in [
-                (Language::Chinese, "简体中文"),
-                (Language::English, "English"),
-            ] {
-                languages = languages.child(
-                    button(w, cx, label)
-                        .min_h(px(32.))
-                        .gap(px(8.))
-                        .when(lang == self.language, |b| {
-                            b.bg(rgb(colors.activity)).text_color(rgb(colors.accent))
-                        })
-                        .child(
-                            div()
-                                .size(px(14.))
-                                .when(lang == self.language, |b| b.child(glyph(Glyph::Check, 14.))),
-                        )
-                        .child(label)
-                        .on_click(click(cx, move |s, w, cx| s.change_language(lang, w, cx))),
-                );
-            }
-            body = body
-                .child(
-                    column()
-                        .gap(px(9.))
-                        .child(tr("界面语言", "Display language"))
-                        .child(languages)
-                        .child(div().text_color(rgb(colors.text_secondary)).child(tr(
-                            "仅影响桌面端，不改变终端语言。",
-                            "Applies to the desktop only, not the terminal.",
-                        ))),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .text_size(type_size(12.))
-                        .text_color(rgb(colors.text_muted))
-                        .child(format!("{}  ·  {service}", theme::selected(cx).label())),
-                );
-        } else if page == 1 {
-            let active = self.system_reduced || self.reduced;
-            body = body
-                .child(self.theme_picker(w, cx))
-                .child(self.font_settings(w, cx))
-                .child(
-                    row()
-                        .justify_between()
-                        .child(tr("减少动态效果", "Reduce motion"))
-                        .child(
-                            button(w, cx, "settings-motion")
-                                .when(active, |b| {
-                                    b.bg(rgb(colors.activity))
-                                        .text_color(rgb(colors.accent))
-                                        .child(glyph(Glyph::Check, 14.))
-                                })
-                                .child(if self.system_reduced {
-                                    tr("系统", "System")
-                                } else if active {
-                                    tr("开启", "On")
-                                } else {
-                                    tr("关闭", "Off")
-                                })
-                                .when(!self.system_reduced, |b| {
-                                    b.on_click(click(cx, |s, _, cx| {
-                                        s.reduced = !s.reduced;
-                                        cx.set_reduce_motion(s.reduced);
-                                    }))
-                                }),
-                        ),
-                )
-                .child(
-                    row().child(
-                        button(w, cx, "settings-reset")
-                            .bg(rgb(colors.panel))
-                            .child(tr("恢复默认布局", "Reset layout"))
-                            .on_click(click(cx, |s, w, cx| s.execute(Op::Reset, w, cx))),
+        let mut body = column()
+            .flex_1()
+            .h_full()
+            .px(inset)
+            .py(px(16.))
+            .gap(px(12.))
+            .text_size(type_size(14.))
+            .child(
+                row()
+                    .flex_none()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(type_size(18.))
+                            .child(pages[page].1),
+                    )
+                    .child(
+                        tool(w, cx, "close-settings", Glyph::Close, tr("关闭", "Close"))
+                            .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx))),
                     ),
-                );
-        } else if page == 3 {
-            body = body.child(self.shortcut_editor(w, cx));
+            );
+        if page == 3 {
+            body = body.child(self.shortcut_editor(content_width < w.rem_size() * 26., w, cx));
         } else {
-            let current = if self.demo {
-                tr("当前值（仅演示）", "Current (demo only)")
-            } else {
-                tr("当前值（与终端共用）", "Current (shared with terminal)")
+            let contents = match page {
+                0 => self.general_settings(w, cx),
+                1 => self.appearance(content_width < w.rem_size() * 35., w, cx),
+                _ => self.input_settings(w, cx),
             };
-            let editor = Input::new(&self.paste_limit).context_menu(text_context(cx));
-            body = body
-                .child(column().gap(px(9.))
-                    .child(tr("粘贴转文本文件阈值（字节）", "Text file paste threshold (bytes)"))
-                    .child(row().gap(px(8.))
-                        .child(div().w(px(200.)).child(editor))
-                        .child(button(w, cx, "settings-paste-apply")
-                            .bg(rgb(colors.panel))
-                            .child(tr("应用", "Apply"))
-                            .on_click(click(cx, |s, _, cx| s.apply_paste_limit(cx)))))
-                    .child(div().text_color(rgb(colors.text_secondary)).child(tr(
-                        "超过此 UTF-8 字节数的粘贴内容会保存为临时文本文件。0 表示关闭。",
-                        "Pastes above this UTF-8 byte count become temporary text files. Set to 0 to disable.",
-                    )))
-                    .child(div().text_color(rgb(colors.text_secondary)).child(format!("{current}: {}", self.paste_file_bytes))))
-                .child(row().justify_between()
-                    .child(tr("显示图片缩略图（仅桌面端）", "Image thumbnails (desktop only)"))
-                    .child(button(w, cx, "settings-thumbnails")
-                        .when(self.thumbnails, |b| b.bg(rgb(colors.activity)).text_color(rgb(colors.accent)).child(glyph(Glyph::Check, 14.)))
-                        .child(if self.thumbnails { tr("开启", "On") } else { tr("关闭", "Off") })
-                        .on_click(click(cx, |s, _, _| s.thumbnails = !s.thumbnails))));
+            body = body.child(
+                column()
+                    .id(("settings-content", page))
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(contents),
+            );
         }
-        if page == 2
-            && let Some(error) = &self.error
-        {
-            body = body.child(div().text_color(rgb(colors.error)).child(error.clone()));
-        }
-        let view = w.viewport_size();
         row()
             .absolute()
             .inset_0()
@@ -318,19 +426,16 @@ impl Desktop {
             )
             .child(
                 row()
-                    .w(px(800.).min(view.width - px(24.)))
-                    .h(px(660.).min(view.height - px(24.)))
+                    .w(width)
+                    .h(px(700.).min(view.height - px(24.)))
                     .rounded(px(radius.xl.into()))
                     .shadow_lg()
                     .overflow_hidden()
                     .bg(rgb(colors.surface))
                     .occlude()
                     .child(nav)
-                    .child(
-                        body.h_full()
-                            .id(("settings-content", page))
-                            .when(page != 3, |v| v.overflow_y_scroll()),
-                    ),
+                    .child(body),
             )
+            .when(page == 3, |root| root.children(self.shortcut_popup(cx)))
     }
 }

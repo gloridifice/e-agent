@@ -33,6 +33,12 @@ Use the shared `OptionsPopup` for menus, pickers and completion. Align icons, le
 
 Keep the composer in the reading flow. In a narrow split, let Preview yield space before squeezing the conversation. Judge the result at the width of the dock, not just the width of the window.
 
+## Settings
+
+Keep the page title and navigation steady as the content scrolls. Use icons with labels in the sidebar, switching to labeled icon buttons with tooltips when space is tight. Separate groups with a quiet heading and a thin rule rather than nesting cards.
+
+In Appearance, align primary and fallback font pickers. Keep size controls in a separate column, show both font samples together, and let the zoom grid collapse to one column. In Keyboard Shortcuts, group actions by scope and align monospace keycaps to the right. Reserve space for the add and more buttons so hover never shifts the keys. Keep search and save controls visible, mark pending edits with an accent dot and record over the list without replacing it.
+
 ## Handles
 
 A **handle** is a visible place to grab. Use a round-ended arc centered on the upper-right dock contour for moving a group. At small or zero radii, use a short elbow so the handle stays visible and grabbable. Use a short, centered bar along an edge for resizing or restoring a dock or Preview. A horizontal split gets a horizontal bar. Keep the whole divider draggable, but paint only the bar.

@@ -21,6 +21,25 @@ use settings::Saved;
 use std::path::PathBuf;
 use yummy_gpui::kit::{self, component::TitleBar, *};
 
+assets::icon_assets!(SettingsIcons, [TextCursor, Keyboard, RotateCcw]);
+
+struct DesktopAssets;
+
+impl AssetSource for DesktopAssets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match SettingsIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        let mut names = assets::Assets.list(path)?;
+        names.extend(SettingsIcons.list(path)?);
+        Ok(names)
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     #[cfg(feature = "tracy")]
     let _tracy =
@@ -77,7 +96,7 @@ fn main() -> anyhow::Result<()> {
         cwd,
         path,
     };
-    application().with_assets(assets::Assets).run(move |cx| {
+    application().with_assets(DesktopAssets).run(move |cx| {
         kit::init(cx);
         component::set_locale("zh-CN");
         if let Err(error) = typography::register_fonts(cx) {

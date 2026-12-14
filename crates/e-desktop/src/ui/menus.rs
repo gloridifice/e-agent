@@ -7,6 +7,7 @@ mod settings;
 use e_runtime::{BackendId, shared_session::Route};
 pub(crate) use fonts::FontPicker;
 pub(crate) use models::ModelPicker;
+pub(crate) use settings::ShortcutMenu;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 use yummy_gpui::{
     OptionsPopup, PopupOption,
@@ -289,6 +290,7 @@ impl Desktop {
             _ => None,
         };
         if m == Menu::Settings {
+            self.shortcut_menu = None;
             self.shortcuts.capture = None;
             self.paste_limit.update(cx, |field, cx| {
                 field.set_value(self.paste_file_bytes.to_string(), w, cx)
@@ -376,6 +378,7 @@ impl Desktop {
         }
     }
     fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.shortcut_menu = None;
         self.shortcuts.capture = None;
         if let Some((target, _)) = self.text_menu.take() {
             self.menu_index = if matches!(self.menu, Some((Menu::Settings, _))) {
@@ -518,6 +521,8 @@ impl Desktop {
             self.close_image(w, cx);
         } else if let Some(Menu::Models(k)) = self.active_menu() {
             self.model_key(k, e, w, cx);
+        } else if self.active_menu() == Some(Menu::Settings) && self.shortcut_menu.is_some() {
+            self.shortcut_menu_key(e);
         } else if self.active_menu() == Some(Menu::Settings) {
             if self.menu_index == 3
                 && self.key_filter.read(cx).focus_handle(cx).is_focused(w)

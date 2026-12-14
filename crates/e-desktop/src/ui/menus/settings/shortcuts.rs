@@ -6,6 +6,13 @@ use crate::{
     shortcuts::{Capture, Field},
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct ShortcutMenu {
+    field: Field,
+    anchor: Point<Pixels>,
+    index: usize,
+}
+
 impl Desktop {
     fn save_shortcuts(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.shortcuts.busy || !self.shortcuts.dirty() {
@@ -50,129 +57,225 @@ impl Desktop {
         self.shortcuts.capture = Some(Capture { field, replace });
     }
 
-    fn shortcut_row(&self, index: usize, field: Field, w: &mut Window, cx: &Cx) -> Div {
+    fn apply_shortcut_option(&mut self, index: usize) {
+        let Some(menu) = self.shortcut_menu.take() else {
+            return;
+        };
+        let (scope, action) = menu.field;
+        let mut keys = self.shortcuts.draft.bindings(scope, action).to_vec();
+        let binding = match index {
+            0 => None,
+            1 => Some(&[][..]),
+            i if i - 2 < keys.len() => {
+                keys.remove(i - 2);
+                Some(keys.as_slice())
+            }
+            _ => return,
+        };
+        self.shortcuts.error = self
+            .shortcuts
+            .stage(menu.field, binding)
+            .err()
+            .map(|e| e.to_string());
+    }
+
+    pub(in crate::ui::menus) fn shortcut_menu_key(&mut self, event: &KeyDownEvent) {
+        let Some(menu) = &mut self.shortcut_menu else {
+            return;
+        };
+        let (scope, action) = menu.field;
+        let count = self.shortcuts.draft.bindings(scope, action).len() + 2;
+        let index = menu.index;
+        match event.keystroke.key.as_str() {
+            "up" => menu.index = (index + count - 1) % count,
+            "down" => menu.index = (index + 1) % count,
+            "escape" if !event.is_held => self.shortcut_menu = None,
+            "enter" if !event.is_held => self.apply_shortcut_option(index),
+            _ => (),
+        }
+    }
+
+    pub(super) fn shortcut_popup(&self, cx: &Cx) -> Option<OptionsPopup> {
+        let menu = self.shortcut_menu?;
+        let (scope, action) = menu.field;
+        let mut options = vec![
+            PopupOption::new(tr("重置", "Reset")).icon(Icon::new(Glyph::RotateCcw)),
+            PopupOption::new(tr("禁用", "Disable")).icon(Icon::new(Glyph::Ban)),
+        ];
+        for key in self.shortcuts.draft.bindings(scope, action) {
+            options.push(
+                PopupOption::new(tr("移除快捷键", "Remove shortcut"))
+                    .shortcut(key.to_string())
+                    .icon(Icon::new(Glyph::Close)),
+            );
+        }
+        Some(
+            OptionsPopup::new("shortcut-options", options)
+                .at(menu.anchor)
+                .highlighted(menu.index)
+                .on_select(cx.listener(|s, i: &usize, _, cx| {
+                    s.apply_shortcut_option(*i);
+                    cx.notify();
+                }))
+                .on_dismiss(cx.listener(|s, _, _, cx| {
+                    s.shortcut_menu = None;
+                    cx.notify();
+                })),
+        )
+    }
+
+    fn shortcut_row(
+        &self,
+        index: usize,
+        field: Field,
+        narrow: bool,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> Stateful<Div> {
         let (scope, action) = field;
-        let colors = theme::colors(cx);
+        let c = theme::colors(cx);
         let bindings = self.shortcuts.draft.bindings(scope, action);
         let changed = bindings != self.shortcuts.active.bindings(scope, action);
-        let mut buttons = row().flex_wrap().gap(px(4.));
+        let (r, over) = interactive(("binding", index), w, cx);
+        let mut keys = row().min_w_0().flex_wrap().justify_end().gap(px(5.));
         if bindings.is_empty() {
-            buttons = buttons.child(
+            keys = keys.child(
                 div()
-                    .text_color(rgb(colors.text_muted))
+                    .text_size(type_size(12.))
+                    .text_color(rgb(c.text_muted))
                     .child(tr("已禁用", "Disabled")),
             );
         }
         for (i, key) in bindings.iter().enumerate() {
-            buttons = buttons.child(
-                row()
-                    .flex_none()
-                    .rounded(px(theme::radius(cx).sm.into()))
-                    .bg(rgb(colors.panel))
-                    .child(
-                        button(w, cx, ("replace", i))
-                            .font(mono_font(cx))
-                            .child(key.to_string())
-                            .on_click(click(cx, move |s, w, cx| {
-                                s.record_key(field, Some(i), w, cx)
-                            })),
-                    )
-                    .child(
-                        tool(
-                            w,
-                            cx,
-                            ("remove", i),
-                            Glyph::Close,
-                            tr("移除此快捷键", "Remove shortcut"),
-                        )
-                        .on_click(click(cx, move |s, _, _| {
-                            let mut keys = s.shortcuts.draft.bindings(scope, action).to_vec();
-                            keys.remove(i);
-                            s.shortcuts.error = s
-                                .shortcuts
-                                .stage(field, Some(&keys))
-                                .err()
-                                .map(|e| e.to_string());
-                        })),
-                    ),
+            let (cap, amount) = interactive(("replace", i), w, cx);
+            keys = keys.child(
+                cap.min_h(px(23.))
+                    .px(px(7.))
+                    .cursor_pointer()
+                    .rounded(px(theme::radius(cx).xs.into()))
+                    .bg(mix(c.panel, c.active, amount))
+                    .border_1()
+                    .border_color(mix(c.border, c.accent, amount))
+                    .font(mono_font(cx))
+                    .text_size(mono(cx, 12.))
+                    .text_color(rgb(c.text))
+                    .child(key.to_string())
+                    .tooltip(|w, cx| {
+                        component::tooltip::Tooltip::new(tr(
+                            "点击替换快捷键",
+                            "Click to replace shortcut",
+                        ))
+                        .build(w, cx)
+                    })
+                    .on_click(click(cx, move |s, w, cx| {
+                        s.record_key(field, Some(i), w, cx)
+                    })),
             );
         }
-        buttons = buttons
+        let controls = row()
+            .flex_none()
+            .opacity(over)
             .child(
-                button(w, cx, "add")
-                    .child(tr("+ 添加", "+ Add"))
+                tool(w, cx, "add", Glyph::Plus, tr("添加快捷键", "Add shortcut"))
                     .on_click(click(cx, move |s, w, cx| s.record_key(field, None, w, cx))),
             )
             .child(
-                button(w, cx, "disable")
-                    .child(tr("禁用", "Disable"))
-                    .on_click(click(cx, move |s, _, _| {
-                        s.shortcuts.error = s
-                            .shortcuts
-                            .stage(field, Some(&[]))
-                            .err()
-                            .map(|e| e.to_string());
-                    })),
-            )
-            .child(
-                button(w, cx, "reset")
-                    .child(tr("重置", "Reset"))
-                    .on_click(click(cx, move |s, _, _| {
-                        s.shortcuts.error =
-                            s.shortcuts.stage(field, None).err().map(|e| e.to_string());
-                    })),
+                tool(
+                    w,
+                    cx,
+                    "more",
+                    Glyph::Ellipsis,
+                    tr("更多操作", "More actions"),
+                )
+                .on_click(click(cx, move |s, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.shortcut_menu = Some(ShortcutMenu {
+                        field,
+                        anchor: w.mouse_position(),
+                        index: 0,
+                    });
+                })),
             );
-        column()
+        r.w_full()
             .flex_none()
-            .w_full()
-            .py(px(8.))
-            .gap(px(5.))
+            .min_h(px(36.))
+            .py(px(4.))
+            .px(px(6.))
+            .gap(px(6.))
+            .rounded(px(theme::radius(cx).sm.into()))
+            .bg(rgb(c.hover).opacity(over * 0.65))
+            .when(narrow, |r| r.flex_col().items_start())
             .child(
                 row()
-                    .gap(px(8.))
+                    .w(relative(if narrow { 1. } else { 0.38 }))
+                    .min_w_0()
+                    .gap(px(7.))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .when(changed, |el| el.text_color(rgb(colors.accent)))
-                            .child(action_name(action)),
+                            .size(px(5.))
+                            .flex_none()
+                            .rounded_full()
+                            .when(changed, |r| r.bg(rgb(c.accent))),
                     )
-                    .child(
-                        div()
-                            .text_color(rgb(colors.text_secondary))
-                            .child(scope_name(scope)),
-                    ),
+                    .child(div().flex_1().min_w_0().child(action_name(action))),
             )
-            .child(div().id(("binding", index)).child(buttons))
+            .child(
+                row()
+                    .when(narrow, |r| r.w_full())
+                    .when(!narrow, |r| r.flex_1())
+                    .min_w_0()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(keys)
+                    .child(controls),
+            )
     }
 
-    pub(super) fn shortcut_editor(&self, w: &mut Window, cx: &Cx) -> Div {
-        let colors = theme::colors(cx);
-        let mut body = column().flex_1().gap(px(9.));
-        if self.shortcuts.busy {
-            return body.child(tr("正在保存…", "Saving…"));
-        }
-        if let Some(capture) = self.shortcuts.capture {
-            return body
-                .child(action_name(capture.field.1))
-                .child(tr(
-                    "请按下组合键。Esc 也会被录入。",
-                    "Press a shortcut. Esc is recorded too.",
-                ))
-                .child(
-                    row().child(
+    fn capture_overlay(&self, capture: Capture, w: &mut Window, cx: &Cx) -> Div {
+        let c = theme::colors(cx);
+        row()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x00000066))
+            .justify_center()
+            .px(px(12.))
+            .child(
+                column()
+                    .max_w_full()
+                    .px(px(22.))
+                    .py(px(16.))
+                    .items_center()
+                    .gap(px(10.))
+                    .bg(rgb(c.panel))
+                    .shadow_lg()
+                    .rounded(px(theme::radius(cx).lg.into()))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .text_color(rgb(c.accent))
+                            .child(glyph(Glyph::Keyboard, 18.))
+                            .child(action_name(capture.field.1)),
+                    )
+                    .child(div().text_center().text_size(type_size(13.)).child(tr(
+                        "请按下组合键。Esc 也会被录入。",
+                        "Press a shortcut. Esc is recorded too.",
+                    )))
+                    .child(
                         button(w, cx, "cancel-capture")
-                            .bg(rgb(colors.panel))
+                            .bg(rgb(c.surface))
                             .child(tr("取消录入", "Cancel recording"))
                             .on_click(click(cx, |s, _, _| s.shortcuts.capture = None)),
                     ),
-                );
-        }
+            )
+    }
+
+    pub(super) fn shortcut_editor(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
+        let c = theme::colors(cx);
         let query = self.key_filter.read(cx).value().trim().to_lowercase();
         let mut rows = column().id("key-rows").flex_1().overflow_y_scroll();
-        let mut found = false;
+        let mut previous = None;
         for (index, field @ (scope, action)) in self.shortcuts.draft.entries().enumerate() {
-            let label = self.shortcuts.draft.label(scope, action);
             if !query.is_empty()
                 && !format!(
                     "{} {} {}.{} {}",
@@ -180,46 +283,94 @@ impl Desktop {
                     scope_name(scope),
                     scope.name(),
                     action.name(),
-                    label
+                    self.shortcuts.draft.label(scope, action)
                 )
                 .to_lowercase()
                 .contains(&query)
             {
                 continue;
             }
-            found = true;
+            if previous != Some(scope) {
+                rows = rows.child(
+                    section(scope_name(scope), cx)
+                        .when(previous.is_some(), |r| r.mt(px(12.)))
+                        .mb(px(3.)),
+                );
+                previous = Some(scope);
+            }
             rows = rows.child(w.with_element_namespace(("shortcut", index), |w| {
-                self.shortcut_row(index, field, w, cx)
+                self.shortcut_row(index, field, narrow, w, cx)
             }));
         }
-        if !found {
-            rows = rows.child(tr("未找到匹配的操作", "No matching actions"));
+        if previous.is_none() {
+            rows = rows.child(
+                div()
+                    .py(px(20.))
+                    .text_center()
+                    .text_color(rgb(c.text_secondary))
+                    .child(tr("未找到匹配的操作", "No matching actions")),
+            );
         }
         let dirty = self.shortcuts.dirty();
-        body = body.child(Input::new(&self.key_filter)).child(
-            row()
-                .flex_wrap()
-                .gap(px(6.))
-                .child(
-                    button(w, cx, "save-keys")
-                        .bg(rgb(colors.panel))
-                        .when(dirty, |b| {
-                            b.text_color(rgb(colors.accent))
-                                .on_click(click(cx, Self::save_shortcuts))
-                        })
-                        .child(if dirty {
-                            tr("保存更改", "Save changes")
-                        } else {
-                            tr("已应用", "Applied")
-                        }),
-                )
-                .child(
-                    button(w, cx, "reload-keys")
-                        .child(tr("重新加载", "Reload"))
-                        .on_click(click(cx, |s, w, cx| match s.shortcuts.reload() {
-                            Ok(()) => s.refresh_key_hints(w, cx),
-                            Err(e) => s.shortcuts.error = Some(e.to_string()),
+        let status = if self.shortcuts.busy {
+            tr("正在保存…", "Saving…")
+        } else if dirty {
+            tr("有未保存的更改", "Unsaved changes")
+        } else {
+            tr("已应用", "Applied")
+        };
+        let mut body = column()
+            .relative()
+            .flex_1()
+            .gap(px(10.))
+            .child(
+                row()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(div().min_w_0().flex_1().child(Input::new(&self.key_filter)))
+                    .child(
+                        tool(
+                            w,
+                            cx,
+                            "reload-keys",
+                            Glyph::RefreshCw,
+                            tr("重新加载", "Reload"),
+                        )
+                        .on_click(click(cx, |s, w, cx| {
+                            match s.shortcuts.reload() {
+                                Ok(()) => s.refresh_key_hints(w, cx),
+                                Err(e) => s.shortcuts.error = Some(e.to_string()),
+                            }
                         })),
+                    ),
+            )
+            .child(rows);
+        if let Some(error) = &self.shortcuts.error {
+            body = body.child(
+                div()
+                    .id("shortcut-error")
+                    .max_h(px(72.))
+                    .overflow_y_scroll()
+                    .text_size(type_size(13.))
+                    .text_color(rgb(c.error))
+                    .child(error.clone()),
+            );
+        }
+        body = body.child(
+            row()
+                .flex_none()
+                .border_t_1()
+                .border_color(rgb(c.border))
+                .pt(px(12.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(type_size(12.))
+                        .text_color(rgb(if dirty { c.accent } else { c.text_secondary }))
+                        .child(status),
                 )
                 .when(dirty, |r| {
                     r.child(
@@ -227,23 +378,29 @@ impl Desktop {
                             .child(tr("放弃更改", "Discard"))
                             .on_click(click(cx, |s, _, _| s.shortcuts.discard())),
                     )
-                }),
+                })
+                .child(
+                    button(w, cx, "save-keys")
+                        .min_h(px(31.))
+                        .px(px(12.))
+                        .child(tr("保存更改", "Save changes"))
+                        .when(dirty, |b| {
+                            b.bg(rgb(c.accent))
+                                .text_color(rgb(c.panel))
+                                .on_click(click(cx, Self::save_shortcuts))
+                        })
+                        .when(!dirty, |b| {
+                            b.cursor_default()
+                                .bg(rgb(c.panel))
+                                .text_color(rgb(c.text_muted))
+                        }),
+                ),
         );
-        if let Some(error) = &self.shortcuts.error {
-            body = body.child(
-                div()
-                    .id("shortcut-error")
-                    .max_h(px(82.))
-                    .overflow_y_scroll()
-                    .text_color(rgb(colors.error))
-                    .child(format!("{}: {error}", tr("快捷键错误", "Shortcut error"))),
-            );
-        } else {
-            body = body.child(div().text_color(rgb(colors.text_secondary)).child(tr(
-                "点击快捷键替换。重置将继承通用设置或默认值。",
-                "Click a shortcut to replace it. Reset inherits shared settings or defaults.",
-            )));
+        if let Some(capture) = self.shortcuts.capture {
+            body = body.child(self.capture_overlay(capture, w, cx));
+        } else if self.shortcuts.busy {
+            body = body.child(div().absolute().inset_0().occlude());
         }
-        body.child(rows)
+        body
     }
 }
