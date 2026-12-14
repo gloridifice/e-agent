@@ -8,6 +8,8 @@ homepage.workspace = true
 description = "Shared semantic highlighting and keyboard bindings for e frontends"
 
 [dependencies]
+bitflags = "2"
+serde = { version = "1", features = ["derive"] }
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 vte = "0.15"
 toml = "1.1"

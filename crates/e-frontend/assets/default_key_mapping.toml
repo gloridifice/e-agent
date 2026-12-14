@@ -1,37 +1,57 @@
 # User overrides: <config_path>/key_mapping.toml. Values replace whole bindings.
 # osmain = Command on macOS, Ctrl elsewhere. nop (or []) disables an action.
 [global]
-print_help = "osmain-h"
-enter_read_mode = "osmain-r"
 choose_model = "osmain-l"
 choose_effort = "osmain-e"
 open_settings = "osmain-,"
+page_up = "pageup"
+page_down = "pagedown"
+[message]
+new_line = "shift-enter"
+cancel_or_interrupt = "esc"
+[message.working]
+send_asap = "enter"
+send_after_turn = "osmain-enter"
+
+[desktop.global]
+print_help = "f1"
+new_conversation = "osmain-n"
+close_tab = "osmain-w"
+search = "osmain-k"
+toggle_sidebar = "osmain-b"
+toggle_preview = "osmain-."
+zoom_in = ["osmain-=", "osmain-+", "osmain-shift-=", "osmain-shift-+"]
+zoom_out = "osmain-minus"
+reset_zoom = "osmain-0"
+previous = "alt-left"
+next = "alt-right"
+move_start = "osmain-home"
+move_end = "osmain-end"
+
+[desktop.message.idle]
+send = ["enter", "osmain-enter"]
+
+[tui.global]
+print_help = "osmain-h"
+enter_read_mode = "osmain-r"
 open_mcp = "f6"
 resume_session = "osmain-n"
 quit_conversation = "osmain-q"
 toggle_preview = "osmain-p"
 copy_link = "ctrl-y"
-page_up = "pageup"
-page_down = "pagedown"
 
-[message]
-new_line = "shift-enter"
+[tui.message]
 paste = "osmain-v"
 preview_paste_file = "f8"
 clear_or_quit = "ctrl-c"
-cancel_or_interrupt = "esc"
 history_search = "nop"
 complete = "tab"
 toggle_multiline = "alt-enter"
 
-[message.idle]
+[tui.message.idle]
 send = "enter"
 
-[message.working]
-send_asap = "enter"
-send_after_turn = "osmain-enter"
-
-[message.edit]
+[tui.message.edit]
 move_left = "left"
 move_right = "right"
 move_up = "up"
@@ -42,21 +62,21 @@ delete_backward = "backspace"
 delete_forward = "delete"
 delete_word_backward = ["ctrl-backspace", "ctrl-w", "alt-backspace"]
 
-[message.suggest]
+[tui.message.suggest]
 previous = "up"
 next = "down"
 complete = "tab"
 accept = "enter"
 cancel = "esc"
 
-[message.search]
+[tui.message.search]
 previous = "up"
 next = "down"
 accept = "enter"
 cancel = "esc"
 delete_backward = "backspace"
 
-[read_mode]
+[tui.read_mode]
 move_up = ["up", "k"]
 move_down = ["down", "j"]
 move_up_fast = "pageup"
@@ -65,14 +85,14 @@ exit = ["esc", "q"]
 copy_block = "y"
 enter_items = ["right", "l"]
 
-[read_mode.item]
+[tui.read_mode.item]
 move_left = ["left", "h"]
 move_right = ["right", "l"]
 move_up = ["up", "k"]
 move_down = ["down", "j"]
 back_to_blocks = "backspace"
 
-[full_screen]
+[tui.full_screen]
 move_up = ["up", "k"]
 move_down = ["down", "j"]
 move_up_half = "u"
@@ -81,10 +101,10 @@ move_up_fast = ["pageup", "b"]
 move_down_fast = ["pagedown", "f"]
 exit = ["esc", "q"]
 
-[history]
+[tui.history]
 toggle_view = "tab"
 
-[page]
+[tui.page]
 move_left = ["left", "h"]
 move_right = ["right", "l"]
 move_up = ["up", "k"]
@@ -93,22 +113,22 @@ confirm = "enter"
 back = "esc"
 close = "q"
 
-[page.model]
+[tui.page.model]
 toggle_startup_model = "tab"
 
-[page.edit]
+[tui.page.edit]
 confirm = "enter"
 cancel = "esc"
 delete_backward = "backspace"
 paste = "osmain-v"
 
-[page.choice]
+[tui.page.choice]
 previous = ["left", "h"]
 next = ["right", "l"]
 confirm = "enter"
 cancel = "esc"
 
-[page.resume]
+[tui.page.resume]
 previous = "up"
 next = "down"
 confirm = "enter"
@@ -116,7 +136,7 @@ cancel = "esc"
 delete_backward = "backspace"
 paste = "osmain-v"
 
-[page.question]
+[tui.page.question]
 previous_question = ["left", "h"]
 next_question = ["right", "l"]
 previous_option = ["up", "k"]
@@ -126,7 +146,7 @@ confirm = "enter"
 cancel = "esc"
 
 # Free-text answers keep letters as text, but retain arrow question switching.
-[page.question.edit]
+[tui.page.question.edit]
 previous_question = "left"
 next_question = "right"
 confirm = "enter"
@@ -134,7 +154,7 @@ cancel = "esc"
 delete_backward = "backspace"
 paste = "osmain-v"
 
-[approval]
+[tui.approval]
 allow = ["y", "shift-y"]
 deny = ["n", "shift-n", "esc"]
 move_up = "up"
@@ -143,10 +163,10 @@ move_up_fast = "pageup"
 move_down_fast = "pagedown"
 
 # Help inherits movement and paging from [full_screen].
-[help]
+[tui.help]
 close = ["esc", "q", "osmain-h"]
 
-[mcp]
+[tui.mcp]
 move_up = ["up", "k"]
 move_down = ["down", "j"]
 move_up_fast = "pageup"

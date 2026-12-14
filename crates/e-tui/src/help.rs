@@ -6,7 +6,7 @@ use crate::{
 };
 
 pub(crate) fn action_label(language: Language, action: Action) -> String {
-    tr(language, &format!("key.action.{}", action.name()))
+    tr(language, &action.label_key())
 }
 
 pub(crate) fn key_hints(config: &crate::Config, scope: Scope, actions: &[Action]) -> String {

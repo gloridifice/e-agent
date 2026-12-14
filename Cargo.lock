@@ -2008,6 +2008,8 @@ dependencies = [
 name = "e-frontend"
 version = "2.1.0"
 dependencies = [
+ "bitflags 2.13.1",
+ "serde",
  "syntect",
  "toml 1.1.4+spec-1.1.0",
  "vte",
