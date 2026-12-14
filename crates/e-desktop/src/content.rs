@@ -25,6 +25,7 @@ use yummy_gpui::kit::{
 
 use crate::i18n::tr;
 use crate::port::{Item, Section, Snapshot, ToolDetail};
+use crate::ui::Surface;
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 use crate::typography::{code_size, mono, mono_font, text as type_size};
@@ -363,13 +364,12 @@ pub fn transcript(
                     .id(("bubble", i))
                     .max_w(relative(0.88))
                     .min_w_0()
-                    .px(px(17.))
-                    .py(px(12.))
+                    .px(px(18.))
+                    .py(px(13.))
                     .rounded(px(radius.xxl.into()))
                     .rounded_br(px(radius.md.into()))
                     .bg(rgb(colors.message_user))
-                    .border_1()
-                    .border_color(rgb(colors.border).opacity(0.25))
+                    .inset_stroke(cx)
                     .text_color(rgb(colors.message_user_text))
                     .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
                         el.relative()

@@ -105,6 +105,7 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Div {
         .gap(px(6.))
         .rounded(px(radius.lg.into()))
         .bg(rgb(colors.surface))
+        .inset_stroke(cx)
         .text_color(rgb(colors.text))
         .child(
             Textarea::new(&edit.editor)

@@ -440,6 +440,7 @@ impl ChatFrame {
             let mut banner = column()
                 .p(px(12.))
                 .bg(mix(colors.panel, colors.error, 0.14))
+                .inset_stroke(cx)
                 .rounded(px(radius.lg.into()))
                 .gap(px(8.))
                 .flex_shrink_0()
@@ -657,6 +658,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         .flex_shrink_0()
         .rounded(px(radius.xxl.into()))
         .bg(rgb(colors.surface))
+        .inset_stroke(cx)
         .pt(px(12.))
         .px(px(10.))
         .pb(px(10.))
@@ -755,7 +757,8 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         .flex_shrink_0()
         .gap(px(5.))
         .rounded(px(radius.lg.into()))
-        .bg(mix(colors.panel, colors.surface, 0.5));
+        .bg(mix(colors.panel, colors.surface, 0.5))
+        .inset_stroke(cx);
     head = head.child(
         div()
             .flex_1()

@@ -185,6 +185,7 @@ impl Desktop {
                     .justify_between()
                     .bg(rgb(colors.panel))
                     .rounded(px(theme::radius(cx).sm.into()))
+                    .inset_stroke(cx)
                     .child(adjust(-1, w))
                     .child(
                         div()
@@ -242,6 +243,7 @@ impl Desktop {
             .py(px(8.))
             .bg(rgb(colors.panel))
             .rounded(px(theme::radius(cx).sm.into()))
+            .inset_stroke(cx)
             .child(
                 div()
                     .text_size(type_size(15.))

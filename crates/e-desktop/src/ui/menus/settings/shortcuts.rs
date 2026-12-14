@@ -249,6 +249,7 @@ impl Desktop {
                     .gap(px(10.))
                     .bg(rgb(c.panel))
                     .shadow_lg()
+                    .inset_stroke(cx)
                     .rounded(px(theme::radius(cx).lg.into()))
                     .child(
                         row()

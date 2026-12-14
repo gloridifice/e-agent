@@ -44,6 +44,19 @@ pub(crate) use menus::{FontPicker, ModelPicker, ShortcutMenu};
 const NAV_HOVER: f32 = 0.6;
 const CHAT_MIN: f32 = 360.;
 const PREVIEW_MIN: f32 = 160.;
+pub(crate) trait Surface: Styled + Sized {
+    fn inset_stroke(mut self, cx: &App) -> Self {
+        let ink = rgb(crate::theme::colors(cx).text).opacity(0.04);
+        self.style().box_shadow.get_or_insert_default().push(
+            BoxShadow::new(px(0.), px(0.), ink.into())
+                .spread_radius(px(2.))
+                .inset(),
+        );
+        self
+    }
+}
+impl<T: Styled> Surface for T {}
+
 fn action_inset(radius: crate::theme::Radius) -> Pixels {
     px(16.).max(px(radius.xl.into()))
 }
@@ -221,6 +234,7 @@ impl Desktop {
             .flex_shrink_0()
             .rounded(px(radius.lg.into()))
             .bg(rgb(colors.surface))
+            .inset_stroke(cx)
             .gap(px(6.))
             .text_color(rgb(colors.text_secondary))
             .child(glyph(Glyph::Search, 14.))
@@ -444,6 +458,11 @@ impl Desktop {
                                             "Hide conversation; find it again with search",
                                         ),
                                     )
+                                    .map_button(|b| {
+                                        b.rounded(
+                                            (px(radius.md.into()) - PROJECT_INSET).max(px(0.)),
+                                        )
+                                    })
                                     .on_click(click(cx, move |s, w, cx| s.settle(key, w, cx))),
                                 ),
                         );
@@ -819,6 +838,7 @@ impl Render for Desktop {
                     .flex_col()
                     .rounded(px(radius.xl.into()))
                     .bg(rgb(colors.panel))
+                    .inset_stroke(cx)
                     .overflow_hidden()
                     .child(head)
                     .child(body)
@@ -852,6 +872,7 @@ impl Render for Desktop {
                     .gap(px(10.))
                     .rounded(px(radius.md.into()))
                     .bg(mix(colors.panel, colors.error, 0.18))
+                    .inset_stroke(cx)
                     .child(div().flex_1().child(msg))
                     .child(
                         button(w, cx, "dismiss")

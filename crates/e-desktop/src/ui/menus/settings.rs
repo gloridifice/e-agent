@@ -39,6 +39,14 @@ fn toggle(id: &'static str, label: &'static str, enabled: bool, cx: &App) -> Sta
         })))
 }
 
+fn dialog_stroke(cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(theme::radius(cx).xl.into()))
+        .inset_stroke(cx)
+}
+
 impl Desktop {
     pub(super) fn apply_paste_limit(&mut self, cx: &mut Cx) {
         let text = self.paste_limit.read(cx).value();
@@ -434,7 +442,8 @@ impl Desktop {
                     .bg(rgb(colors.surface))
                     .occlude()
                     .child(nav)
-                    .child(body),
+                    .child(body)
+                    .child(dialog_stroke(cx)),
             )
             .when(page == 3, |root| root.children(self.shortcut_popup(cx)))
     }
