@@ -26,24 +26,34 @@ static OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
     options
 });
 
-pub(super) fn raster(source: &str, scale: f32) -> Option<Arc<RenderImage>> {
+pub(super) fn raster(
+    source: &str,
+    scale: f32,
+    colors: crate::theme::Colors,
+    light: bool,
+) -> Option<Arc<RenderImage>> {
     if source.lines().count() > 160 || source.matches('>').count() > 256 {
         return None;
     }
+    let hex = |rgb: u32| format!("#{rgb:06x}").into();
     let theme = Theme {
         font_family: "sans-serif".into(),
-        bg: "#232225".into(),
-        fg: "#dedade".into(),
-        flow_node_fill: "#302e32".into(),
-        flow_node_stroke: "#ffbc96".into(),
-        flow_edge_stroke: "#c1bbc5".into(),
-        flow_label_bg: "#232225".into(),
-        actor_fill: "#302e32".into(),
-        actor_stroke: "#ffbc96".into(),
-        lifeline: "#6f5d63".into(),
-        arrow_stroke: "#c1bbc5".into(),
+        bg: hex(colors.panel),
+        fg: hex(colors.message),
+        flow_node_fill: hex(colors.surface),
+        flow_node_stroke: hex(colors.accent),
+        flow_edge_stroke: hex(colors.text_secondary),
+        flow_label_bg: hex(colors.panel),
+        actor_fill: hex(colors.surface),
+        actor_stroke: hex(colors.accent),
+        lifeline: hex(colors.activity_detail),
+        arrow_stroke: hex(colors.text_secondary),
         responsive: false,
-        ..Theme::dark()
+        ..if light {
+            Theme::default_theme()
+        } else {
+            Theme::dark()
+        }
     };
     let diagram = mermaid_svg::parse(source).ok()?;
     let svg = mermaid_svg::render_diagram_with(&diagram, &theme).ok()?;

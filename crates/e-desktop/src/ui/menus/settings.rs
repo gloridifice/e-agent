@@ -1,5 +1,5 @@
 use super::*;
-use crate::i18n::Language;
+use crate::{i18n::Language, theme};
 
 impl Desktop {
     pub(super) fn apply_paste_limit(&mut self, cx: &mut Cx) {
@@ -18,6 +18,84 @@ impl Desktop {
                 );
             }
         }
+    }
+
+    fn theme_picker(&self, w: &mut Window, cx: &Cx) -> Div {
+        let colors = theme::colors(cx);
+        let radius = theme::radius(cx);
+        let mut choices = row().gap(px(10.));
+        let stripe = |width, height, color| {
+            div()
+                .w(relative(width))
+                .h(px(height))
+                .rounded_full()
+                .bg(rgb(color))
+        };
+        for preset in theme::Preset::ALL {
+            let c = theme::palette(preset, cx);
+            let selected = preset == theme::selected(cx);
+            let sample = row()
+                .w_full()
+                .h(px(48.))
+                .rounded(px(radius.sm.into()))
+                .bg(rgb(c.background))
+                .p(px(5.))
+                .gap(px(4.))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(0.23))
+                        .rounded(px(radius.xs.into()))
+                        .bg(rgb(c.panel)),
+                )
+                .child(
+                    column()
+                        .flex_1()
+                        .h_full()
+                        .rounded(px(radius.xs.into()))
+                        .bg(rgb(c.panel))
+                        .justify_center()
+                        .px(px(7.))
+                        .gap(px(5.))
+                        .child(stripe(0.52, 4., c.accent))
+                        .child(stripe(0.83, 3., c.text_secondary))
+                        .child(stripe(0.68, 3., c.text_secondary)),
+                );
+            choices = choices.child(
+                button(w, cx, preset.label())
+                    .flex_1()
+                    .min_w_0()
+                    .flex_col()
+                    .h(px(88.))
+                    .p(px(6.))
+                    .rounded(px(radius.md.into()))
+                    .border_1()
+                    .border_color(rgb(if selected {
+                        colors.accent
+                    } else {
+                        colors.border
+                    }))
+                    .when(selected, |b| {
+                        b.text_color(rgb(colors.accent))
+                            .bg(rgb(colors.accent).opacity(0.07))
+                    })
+                    .child(sample)
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .px(px(3.))
+                            .child(preset.label())
+                            .when(selected, |r| r.child(glyph(Glyph::Check, 14.))),
+                    )
+                    .on_click(click(cx, move |s, _, cx| s.change_theme(preset, cx))),
+            );
+        }
+        column()
+            .flex_none()
+            .gap(px(9.))
+            .child(tr("主题", "Theme"))
+            .child(choices)
     }
 
     pub(super) fn settings_modal(&self, w: &mut Window, cx: &Cx) -> Div {
@@ -71,6 +149,17 @@ impl Desktop {
                 ),
         );
         if page == 0 {
+            let service = if self.demo {
+                tr(
+                    "模拟数据，不连接 e-server",
+                    "Demo, not connected to e-server",
+                )
+            } else {
+                tr(
+                    "本地 e-server，与终端共用模型配置",
+                    "Local e-server, model settings shared with the terminal",
+                )
+            };
             let mut languages = row().gap(px(6.));
             for (lang, label) in [
                 (Language::Chinese, "简体中文"),
@@ -108,21 +197,12 @@ impl Desktop {
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(colors.text_muted))
-                        .child(if self.demo {
-                            tr(
-                                "Ferra  ·  模拟数据，不连接 e-server",
-                                "Ferra  ·  Demo, not connected to e-server",
-                            )
-                        } else {
-                            tr(
-                                "Ferra  ·  本地 e-server，与终端共用模型配置",
-                                "Ferra  ·  Local e-server, model settings shared with the terminal",
-                            )
-                        }),
+                        .child(format!("{}  ·  {service}", theme::selected(cx).label())),
                 );
         } else if page == 1 {
             let active = self.system_reduced || self.reduced;
             body = body
+                .child(self.theme_picker(w, cx))
                 .child(
                     row()
                         .justify_between()

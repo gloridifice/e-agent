@@ -1,4 +1,34 @@
 [
+  {
+    "id": "demo-charts",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "表格与图表",
+    "route": {"backend":"codex","model":null},
+    "items": [
+      {"User":"最近几次构建有变快吗？列一下耗时，再画一张趋势图。"},
+      {"Answer":"最近三次构建的总耗时从 **82 秒**降到 **72 秒**，缩短约 **12%**。以下是模拟数据。\n\n| 构建日期 | 总耗时（秒） | 较上次（秒） |\n| :--- | ---: | ---: |\n| 12-11 | 82 | — |\n| 12-12 | 75 | −7 |\n| 12-13 | 72 | −3 |\n\n```echart\n{\n  \"title\": \"构建耗时趋势\",\n  \"mark\": \"line\",\n  \"data\": {\"values\": [\n    {\"date\": \"12-11\", \"seconds\": 82},\n    {\"date\": \"12-12\", \"seconds\": 75},\n    {\"date\": \"12-13\", \"seconds\": 72}\n  ]},\n  \"encoding\": {\n    \"x\": {\"field\": \"date\", \"type\": \"ordinal\"},\n    \"y\": {\"field\": \"seconds\", \"type\": \"quantitative\", \"title\": \"秒\"}\n  }\n}\n```"}
+    ]
+  },
+  {
+    "id": "demo-code-math",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "代码与公式",
+    "route": {"backend":"codex","model":null},
+    "items": [
+      {"User":"怎么计算最近三次构建的平均耗时？给我公式和 Rust 示例。"},
+      {"Answer":"## 三次构建的移动平均\n\n设 $t_i$ 为第 $i$ 次构建的耗时。最近三次分别是 82、75、72 秒，平均约为 **76.3 秒**。\n\n$$\n\\bar{t} = \\frac{1}{3} \\sum_{i=1}^{3} t_i = \\frac{82 + 75 + 72}{3} \\approx 76.3\n$$\n\n```rust\nfn latest_mean(times: &[f64]) -> Option<f64> {\n    let [.., a, b, c] = times else { return None };\n    Some((a + b + c) / 3.0)\n}\n```\n\n`times` 按时间从早到晚排列；不足三次时返回 `None`。\n\n```mermaid\nflowchart LR\n    A[读取构建耗时] --> B[取最近三次]\n    B --> C[计算平均值]\n```"}
+    ]
+  },
+  {
+    "id": "demo-build-breakdown",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "构建耗时分布",
+    "route": {"backend":"codex","model":null},
+    "items": [
+      {"User":"最新一次构建共 72 秒，时间主要花在哪一步？"},
+      {"Answer":"编译花了 **41 秒**，占总耗时的 **57%**，适合优先排查。\n\n```echart\n{\n  \"title\": \"12-13 各阶段耗时（秒）\",\n  \"mark\": \"arc\",\n  \"data\": {\"values\": [\n    {\"stage\": \"准备\", \"seconds\": 14},\n    {\"stage\": \"编译\", \"seconds\": 41},\n    {\"stage\": \"打包\", \"seconds\": 17}\n  ]},\n  \"encoding\": {\n    \"color\": {\"field\": \"stage\", \"type\": \"nominal\"},\n    \"theta\": {\"field\": \"seconds\", \"type\": \"quantitative\"}\n  }\n}\n```"}
+    ]
+  },
   {"id":"search","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"优化会话搜索","route":{"backend":"codex","model":{"provider":"openai","model":"gpt-5.5","reasoning_effort":"high"}},"items":[
     {"User":"让会话搜索支持标题和项目路径，按空格分词，忽略大小写。"},
     {"Thinking":"先检查项目路径和会话索引，再覆盖多个关键词的情况。"},

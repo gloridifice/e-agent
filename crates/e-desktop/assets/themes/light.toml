@@ -1,0 +1,30 @@
+[colors]
+background = "#F1F1F1"
+panel = "#FFFFFF"
+surface = "#F5F5F5"
+border = "#D4D4D4"
+text = "#202020"
+text_secondary = "#515151"
+text_muted = "#6C6C6C"
+accent = "#155BC1"
+hover = "#EBEBEB"
+active = "#DFDFDF"
+success = "#237846"
+warning = "#995B00"
+error = "#C12B3D"
+message = "#292929"
+message_secondary = "#595959"
+message_user = "#EDEDED"
+message_user_text = "#171717"
+activity = "#DEDEDE"
+activity_detail = "#747474"
+diff_added = "#196839"
+diff_removed = "#B22636"
+
+[radius]
+xs = 4
+sm = 6
+md = 9
+lg = 11
+xl = 16
+xxl = 20

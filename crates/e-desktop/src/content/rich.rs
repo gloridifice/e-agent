@@ -154,7 +154,7 @@ impl MarkdownPlugin for Table {
     }
 }
 
-fn formula(node: &MarkdownNode) -> AnyElement {
+fn formula(node: &MarkdownNode, cx: &App) -> AnyElement {
     let offset = node.source_range().map_or(0, |range| range.start);
     controls::block_copy(
         ("formula", offset),
@@ -163,6 +163,7 @@ fn formula(node: &MarkdownNode) -> AnyElement {
         Graphic::Formula {
             source: node.as_text().to_owned().into(),
             display: true,
+            preset: crate::theme::selected(cx),
         },
     )
     .into_any_element()
@@ -230,13 +231,13 @@ impl MarkdownPlugin for Block {
                     id,
                     || crate::i18n::tr("复制 Mermaid 源码", "Copy Mermaid source"),
                     source.clone(),
-                    Graphic::Mermaid(source),
+                    Graphic::Mermaid(source, crate::theme::selected(cx)),
                 )
                 .into_any_element();
             }
             fence::fence(id.into(), language, node.as_text(), window, cx).into_any_element()
         } else {
-            formula(node)
+            formula(node, cx)
         }
     }
 }
@@ -265,7 +266,7 @@ impl MarkdownPlugin for InlineMath {
         cx: &mut App,
     ) -> Option<base::InlineElement> {
         Some(if node.data::<bool>() == Some(&true) {
-            base::InlineElement::new(formula(node))
+            base::InlineElement::new(formula(node, cx))
         } else {
             Graphic::inline(node.as_text(), window, cx)
         })

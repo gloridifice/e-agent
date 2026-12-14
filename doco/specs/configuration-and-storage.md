@@ -29,9 +29,11 @@ Project deletion targets e history rooted in the confirmed execution directory, 
 
 ### Desktop theme
 
-At startup, live and fixture desktops read the optional `desktop-theme.toml` beside `config.toml`, independent of `--state-dir` and terminal themes. An absolute `EAGENT_CONFIG_DIR` overrides the configuration directory. Restart to apply edits. The file is read-only to the application.
+In Settings > Appearance, select Ferra, Dark or Light. The desktop saves `theme` (`ferra`, `dark` or `light`) in its [desktop state](#desktop-state) and applies the choice immediately. Missing or unknown names select Ferra. Live and demo state keep separate choices. The terminal theme is unaffected.
 
-Use any subset of the keys in [Ferra](../../crates/e-desktop/assets/themes/ferra.toml). `[colors]` accepts quoted `#RRGGBB` values (case-insensitive); `[radius]` accepts integers from 0 through 32 in logical pixels. Missing keys inherit Ferra. A missing file selects Ferra silently. Read errors, invalid TOML, unknown sections or keys, and invalid values reject the entire override and report a diagnostic on stderr.
+At startup, live and fixture desktops read the optional `desktop-theme.toml` beside `config.toml`, independent of `--state-dir`. An absolute `EAGENT_CONFIG_DIR` overrides the configuration directory. Restart to apply file edits. The file is read-only to the application.
+
+Use any subset of the keys in [Ferra](../../crates/e-desktop/assets/themes/ferra.toml). `[colors]` accepts quoted `#RRGGBB` values (case-insensitive); `[radius]` accepts integers from 0 through 32 in logical pixels. Overrides apply to all three presets. Missing keys inherit the selected preset. A missing file leaves the preset unchanged. Read errors, invalid TOML, unknown sections or keys, and invalid values reject the entire override and report a diagnostic on stderr.
 
 ```toml
 [colors]
@@ -42,7 +44,7 @@ xl = 0
 xxl = 12
 ```
 
-Radii apply to desktop surfaces and configurable component corners, not circular indicators or fixed geometry inside shared components such as `OptionsPopup`. Syntax, ANSI and diagram palettes are independent of these overrides.
+Radii apply to desktop surfaces and configurable component corners, not circular indicators or fixed geometry inside shared components such as `OptionsPopup`. Diagrams use desktop colors for surfaces, labels and connectors. Syntax and ANSI palettes adapt to the light preset independently of file overrides.
 
 ## Key mappings and themes
 

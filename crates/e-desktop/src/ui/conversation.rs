@@ -533,7 +533,10 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
                 s.text_size(px(13.)).line_height(px(13. * 1.25))
             })
             .when(path.is_some(), |s| s.child(tr("读取", "Read")))
-            .children(item.filter(|_| path.is_none()).map(content::title)),
+            .children(
+                item.filter(|_| path.is_none())
+                    .map(|item| content::title(item, cx)),
+            ),
     );
     if let Some(path) = path.as_ref() {
         let path = path.clone();

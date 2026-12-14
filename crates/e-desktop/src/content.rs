@@ -39,7 +39,7 @@ pub fn previewable(item: &Item) -> bool {
     matches!(item, Item::User(_) | Item::Skill { .. }) || auto_preview(item)
 }
 
-pub fn title(item: &Item) -> AnyElement {
+pub fn title(item: &Item, cx: &App) -> AnyElement {
     match item {
         Item::User(_) => tr("用户消息", "User message"),
         Item::Skill { .. } => tr("技能调用", "Skill invocation"),
@@ -47,7 +47,11 @@ pub fn title(item: &Item) -> AnyElement {
         Item::Thinking(_) => tr("思考过程", "Thinking"),
         Item::Notice(_) => tr("提示", "Notice"),
         Item::Tool { label, .. } => {
-            return code::heading(&label[..label.floor_char_boundary(512)]).into_any_element();
+            return code::heading(
+                &label[..label.floor_char_boundary(512)],
+                crate::theme::is_light(cx),
+            )
+            .into_any_element();
         }
     }
     .into_any_element()
@@ -121,7 +125,7 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
     view.style(style)
         .markdown_extensions(rich::extensions())
         .link_tooltip(links::tooltip)
-        .shared_code_block_highlighter(code::fences())
+        .shared_code_block_highlighter(code::fences(crate::theme::is_light(cx)))
         .scrollable(false)
         .selectable(true)
         .markdown_raw_html(false)
@@ -484,7 +488,7 @@ pub fn detail(
                 *state = SnapshotBody::start(label, detail, snapshot, window, cx);
             });
         }
-        return code::tool(&state.read(cx).body, source, colors);
+        return code::tool(&state.read(cx).body, source, cx);
     }
     let body = match item {
         Item::Skill { name, message, .. } if !source => format!("[skill] {name}\n{message}").into(),

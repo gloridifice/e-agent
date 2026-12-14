@@ -25,20 +25,40 @@ const MAX_ROWS: usize = 512;
 pub(super) type Spans = Vec<(Range<usize>, HighlightStyle)>;
 type Highlighter = Arc<dyn Fn(&CodeBlock) -> Spans + Send + Sync>;
 
-pub(super) fn fences() -> Highlighter {
+// Cached spans are shared across presets. Adjust their ink only when painting.
+pub(super) fn styled(
+    spans: &Spans,
+    light: bool,
+) -> impl Iterator<Item = (Range<usize>, HighlightStyle)> + '_ {
+    spans.iter().cloned().map(move |(range, mut style)| {
+        if light && let Some(color) = &mut style.color {
+            color.l = color.l.min(0.34);
+        }
+        (range, style)
+    })
+}
+
+pub(super) fn fences(light: bool) -> Highlighter {
     // TextView retains fence highlights by callback identity.
-    static HIGHLIGHT: LazyLock<Highlighter> = LazyLock::new(|| {
-        Arc::new(|block| {
-            let code = block.code();
-            if code.len() > MAX_BYTES
-                || matches!(block.lang().as_deref(), Some("text" | "plain" | "txt"))
-            {
-                return vec![];
-            }
-            highlight(&code)
+    static HIGHLIGHT: LazyLock<[Highlighter; 2]> = LazyLock::new(|| {
+        [false, true].map(|light| {
+            Arc::new(move |block: &CodeBlock| {
+                let code = block.code();
+                if code.len() > MAX_BYTES
+                    || matches!(block.lang().as_deref(), Some("text" | "plain" | "txt"))
+                {
+                    return vec![];
+                }
+                let spans = highlight(&code);
+                if light {
+                    styled(&spans, true).collect()
+                } else {
+                    spans
+                }
+            }) as Highlighter
         })
     });
-    HIGHLIGHT.clone()
+    HIGHLIGHT[usize::from(light)].clone()
 }
 
 pub(super) fn highlight(code: &str) -> Spans {
@@ -108,7 +128,7 @@ struct Line {
 }
 
 impl Line {
-    fn render(&self, source: bool, colors: crate::theme::Colors) -> Div {
+    fn render(&self, source: bool, colors: crate::theme::Colors, light: bool) -> Div {
         let diff = self.diff && !source;
         let numbered = self.number.is_some() || self.diff;
         let (opacity, fg) = match self.sign {
@@ -152,7 +172,7 @@ impl Line {
                     .when(!diff, |s| s.pl(px(16.)))
                     .child(
                         StyledText::new(self.body.clone())
-                            .with_highlights(self.spans.iter().cloned()),
+                            .with_highlights(styled(&self.spans, light)),
                     ),
             )
     }
@@ -178,7 +198,7 @@ fn hunk_start(header: &str) -> Option<(usize, usize)> {
     Some((start('-')?, start('+')?))
 }
 
-pub(super) fn heading(label: &str) -> StyledText {
+pub(super) fn heading(label: &str, light: bool) -> StyledText {
     let (text, _) = terminal::display(label, false);
     let text = text[..text.floor_char_boundary(512)]
         .lines()
@@ -207,7 +227,7 @@ pub(super) fn heading(label: &str) -> StyledText {
         args.into_iter()
             .map(|(range, style)| (range.start + offset..range.end + offset, style)),
     );
-    StyledText::new(text.to_owned()).with_highlights(spans)
+    StyledText::new(text.to_owned()).with_highlights(styled(&spans, light))
 }
 
 fn is_patch(body: &str) -> bool {
@@ -436,7 +456,9 @@ impl Listing {
     }
 }
 
-pub(super) fn tool(listing: &Listing, source: bool, colors: crate::theme::Colors) -> AnyElement {
+pub(super) fn tool(listing: &Listing, source: bool, cx: &App) -> AnyElement {
+    let colors = crate::theme::colors(cx);
+    let light = crate::theme::is_light(cx);
     v_flex()
         .w_full()
         .min_w_0()
@@ -449,7 +471,7 @@ pub(super) fn tool(listing: &Listing, source: bool, colors: crate::theme::Colors
         .children(
             listing
                 .visible(source)
-                .map(|line| line.render(source, colors)),
+                .map(|line| line.render(source, colors, light)),
         )
         .when(listing.clipped, |s| {
             s.child(

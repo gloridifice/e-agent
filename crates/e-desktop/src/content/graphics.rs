@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, sync::Arc};
 
+use crate::theme::{self, Preset};
 use ratex_font::FontId;
 use ratex_types::{color::Color, display_item::DisplayItem, math_style::MathStyle};
 use yummy_gpui::kit::{base, *};
@@ -10,15 +11,21 @@ const MAX_PIXELS: u32 = 512 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Hash, IntoElement)]
 pub(super) enum Graphic {
-    Formula { source: SharedString, display: bool },
-    Mermaid(SharedString),
+    Formula {
+        source: SharedString,
+        display: bool,
+        preset: Preset,
+    },
+    Mermaid(SharedString, Preset),
 }
 
 impl RenderOnce for Graphic {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (source, display, limit) = match &self {
-            Self::Formula { source, display } => (source, *display, 1024),
-            Self::Mermaid(source) => (source, true, 8192),
+            Self::Formula {
+                source, display, ..
+            } => (source, *display, 1024),
+            Self::Mermaid(source, _) => (source, true, 8192),
         };
         let image = if source.len() <= limit && self.reserve(window, cx) {
             window.use_asset::<Self>(&self, cx).flatten()
@@ -70,6 +77,7 @@ impl Graphic {
         let key = Self::Formula {
             source: source.to_owned().into(),
             display: false,
+            preset: theme::selected(cx),
         };
         if source.len() <= 1024
             && key.reserve(window, cx)
@@ -115,11 +123,17 @@ impl Asset for Graphic {
     type Output = Option<(Arc<RenderImage>, f32)>;
 
     fn load(source: Self, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        let foreground = crate::theme::colors(cx).message;
+        let preset = match &source {
+            Self::Formula { preset, .. } | Self::Mermaid(_, preset) => *preset,
+        };
+        let colors = theme::palette(preset, cx);
         let render = move || match source {
-            Self::Formula { source, display } => raster(source.trim(), display, foreground),
-            Self::Mermaid(source) => {
-                super::mermaid::raster(source.trim(), SCALE).map(|image| (image, 0.))
+            Self::Formula {
+                source, display, ..
+            } => raster(source.trim(), display, colors.message),
+            Self::Mermaid(source, _) => {
+                super::mermaid::raster(source.trim(), SCALE, colors, preset == Preset::Light)
+                    .map(|image| (image, 0.))
             }
         };
         async move { std::panic::catch_unwind(render).unwrap_or_default() }

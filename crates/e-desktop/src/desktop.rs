@@ -248,6 +248,7 @@ pub struct Desktop {
 }
 
 pub struct Startup {
+    pub initial: Option<Saved>,
     pub demo: bool,
     pub commands: Commands,
     pub events: Events,
@@ -259,6 +260,7 @@ pub struct Startup {
 impl Desktop {
     pub fn new(start: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Startup {
+            mut initial,
             demo,
             commands,
             events,
@@ -266,7 +268,6 @@ impl Desktop {
             cwd,
             path,
         } = start;
-        let mut initial = Saved::load(&path);
         let receipts = initial
             .as_mut()
             .map(|s| std::mem::take(&mut s.attachment_receipts))
@@ -315,9 +316,9 @@ impl Desktop {
             cx.notify();
         })
         .detach();
-        cx.on_release(move |s, _| {
+        cx.on_release(move |s, cx| {
             if s.loaded
-                && let Err(e) = s.snapshot().save(&s.settings_path)
+                && let Err(e) = s.snapshot(cx).save(&s.settings_path)
             {
                 eprintln!(
                     "{}: {e}",
@@ -422,7 +423,7 @@ impl Desktop {
             return;
         }
         if self.loaded {
-            let mut saved = self.snapshot();
+            let mut saved = self.snapshot(cx);
             saved.language = language;
             if let Err(e) = saved.save(&self.settings_path) {
                 self.error = Some(format!(
@@ -449,7 +450,25 @@ impl Desktop {
         }
         cx.notify();
     }
-    fn snapshot(&self) -> Saved {
+    pub fn change_theme(&mut self, preset: crate::theme::Preset, cx: &mut Context<Self>) {
+        if crate::theme::selected(cx) == preset {
+            return;
+        }
+        if self.loaded {
+            let mut saved = self.snapshot(cx);
+            saved.theme = preset;
+            if let Err(e) = saved.save(&self.settings_path) {
+                self.error = Some(format!(
+                    "{}: {e}",
+                    tr("主题设置保存失败", "Cannot save theme")
+                ));
+                self.menu = None;
+                return;
+            }
+        }
+        crate::theme::apply(preset, cx);
+    }
+    fn snapshot(&self, cx: &App) -> Saved {
         let mut layout = self.layout.clone();
         let mut tabs = HashMap::new();
         let mut preview = HashMap::new();
@@ -479,6 +498,7 @@ impl Desktop {
             aliases: self.aliases.clone(),
             reduced: self.reduced,
             language: self.language,
+            theme: crate::theme::selected(cx),
             thumbnails: self.thumbnails,
             attachment_receipts: self.receipts.clone(),
         }

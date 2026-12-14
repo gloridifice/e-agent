@@ -205,7 +205,7 @@ impl Render for Fence {
                     .text_color(rgb(colors.message))
                     .child(
                         base::SelectableText::new("code", self.display.clone())
-                            .highlights(self.spans.iter().cloned()),
+                            .highlights(code::styled(&self.spans, crate::theme::is_light(cx))),
                     ),
             );
         super::controls::block_copy(

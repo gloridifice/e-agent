@@ -63,7 +63,10 @@ fn main() -> anyhow::Result<()> {
         let (tx, rx) = live::start(state);
         (tx, rx, Default::default())
     };
+    let initial = Saved::load(&path);
+    let preset = initial.as_ref().map(|s| s.theme).unwrap_or_default();
     let start = Startup {
+        initial,
         demo,
         commands,
         events,
@@ -74,7 +77,7 @@ fn main() -> anyhow::Result<()> {
     application().with_assets(assets::Assets).run(move |cx| {
         kit::init(cx);
         component::set_locale("zh-CN");
-        theme::install(cx);
+        theme::install(preset, cx);
         #[cfg(target_os = "windows")]
         yummy_gpui::sync_system_preference(cx);
         cx.on_window_closed(|cx, _| {

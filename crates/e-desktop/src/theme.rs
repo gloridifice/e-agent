@@ -1,12 +1,62 @@
 use anyhow::{Context as _, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, path::Path};
-use yummy_gpui::kit::{App, Global, component::theme::Theme, px, rgb};
+use yummy_gpui::kit::{
+    App, Global,
+    component::theme::{Theme, ThemeMode},
+    px, rgb,
+};
 
-const FERRA: &str = include_str!("../assets/themes/ferra.toml");
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preset {
+    Dark,
+    Light,
+    #[default]
+    #[serde(other)]
+    Ferra,
+}
+
+impl Preset {
+    pub const ALL: [Self; 3] = [Self::Ferra, Self::Dark, Self::Light];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ferra => "Ferra",
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+}
+
+struct Themes {
+    selected: Preset,
+    ferra: DesktopTheme,
+    dark: DesktopTheme,
+    light: DesktopTheme,
+}
+
+impl Themes {
+    fn new(source: &str) -> anyhow::Result<Self> {
+        Ok(Self {
+            selected: Preset::default(),
+            ferra: parse(include_str!("../assets/themes/ferra.toml"), source)?,
+            dark: parse(include_str!("../assets/themes/dark.toml"), source)?,
+            light: parse(include_str!("../assets/themes/light.toml"), source)?,
+        })
+    }
+
+    fn get(&self, preset: Preset) -> &DesktopTheme {
+        match preset {
+            Preset::Ferra => &self.ferra,
+            Preset::Dark => &self.dark,
+            Preset::Light => &self.light,
+        }
+    }
+}
 
 #[derive(Deserialize)]
-pub struct DesktopTheme {
+struct DesktopTheme {
     pub colors: Colors,
     pub radius: Radius,
 }
@@ -46,18 +96,30 @@ pub struct Radius {
     pub xxl: u8,
 }
 
-impl Global for DesktopTheme {}
+impl Global for Themes {}
+
+pub fn selected(cx: &App) -> Preset {
+    cx.global::<Themes>().selected
+}
+
+pub fn is_light(cx: &App) -> bool {
+    selected(cx) == Preset::Light
+}
+
+pub fn palette(preset: Preset, cx: &App) -> Colors {
+    cx.global::<Themes>().get(preset).colors
+}
 
 pub fn colors(cx: &App) -> Colors {
-    cx.global::<DesktopTheme>().colors
+    palette(selected(cx), cx)
 }
 
 pub fn radius(cx: &App) -> Radius {
-    cx.global::<DesktopTheme>().radius
+    cx.global::<Themes>().get(selected(cx)).radius
 }
 
-fn parse(source: &str) -> anyhow::Result<DesktopTheme> {
-    let mut theme: toml::Table = toml::from_str(FERRA)?;
+fn parse(base: &str, source: &str) -> anyhow::Result<DesktopTheme> {
+    let mut theme: toml::Table = toml::from_str(base)?;
     for (section, entries) in toml::from_str::<toml::Table>(source)? {
         let defaults = theme
             .get_mut(&section)
@@ -88,25 +150,36 @@ fn parse(source: &str) -> anyhow::Result<DesktopTheme> {
     Ok(theme.try_into()?)
 }
 
-fn load(path: &Path) -> DesktopTheme {
+fn load(path: &Path) -> Themes {
     let result = match fs::read_to_string(path) {
-        Ok(source) => parse(&source),
-        Err(e) if e.kind() == ErrorKind::NotFound => return parse("").expect("embedded Ferra"),
+        Ok(source) => Themes::new(&source),
+        Err(e) if e.kind() == ErrorKind::NotFound => Themes::new(""),
         Err(e) => Err(e.into()),
     };
     result.unwrap_or_else(|error| {
-        eprintln!("{}: {error:#}; using Ferra", path.display());
-        parse("").expect("embedded Ferra")
+        eprintln!("{}: {error:#}; using built-in themes", path.display());
+        Themes::new("").expect("embedded desktop themes")
     })
 }
 
-pub fn install(cx: &mut App) {
-    let theme = crate::settings::config_dir().map_or_else(
-        || parse("").expect("embedded Ferra"),
+pub fn install(preset: Preset, cx: &mut App) {
+    let themes = crate::settings::config_dir().map_or_else(
+        || Themes::new("").expect("embedded desktop themes"),
         |dir| load(&dir.join("desktop-theme.toml")),
     );
-    let c = theme.colors;
-    yummy_gpui::theme::install(cx);
+    cx.set_global(themes);
+    apply(preset, cx);
+}
+
+pub fn apply(preset: Preset, cx: &mut App) {
+    cx.global_mut::<Themes>().selected = preset;
+    let c = colors(cx);
+    let r = radius(cx);
+    match preset {
+        Preset::Ferra => yummy_gpui::theme::install(cx),
+        Preset::Dark => Theme::change(ThemeMode::Dark, None, cx),
+        Preset::Light => Theme::change(ThemeMode::Light, None, cx),
+    }
     Theme::update(cx, |t| {
         t.background = rgb(c.background).into();
         t.foreground = rgb(c.text).into();
@@ -141,14 +214,13 @@ pub fn install(cx: &mut App) {
         t.danger = rgb(c.error).into();
         t.success = rgb(c.success).into();
         t.warning = rgb(c.warning).into();
-        t.radius = px(theme.radius.sm.into());
-        t.radius_lg = px(theme.radius.lg.into());
+        t.radius = px(r.sm.into());
+        t.radius_lg = px(r.lg.into());
         #[cfg(target_os = "windows")]
         {
             t.font_family = "Microsoft YaHei UI".into();
         }
     });
-    cx.set_global(theme);
 }
 
 #[cfg(test)]
@@ -156,15 +228,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn partial_overrides_preserve_ferra_and_invalid_files_fall_back_as_a_unit() {
+    fn partial_overrides_preserve_each_base_and_invalid_files_fall_back_as_a_unit() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("desktop-theme.toml");
         let default = load(&path);
         fs::write(&path, "[colors]\naccent='#aB0102'\n[radius]\nxl=0\nxxl=32").unwrap();
         let custom = load(&path);
-        assert_eq!(custom.colors.accent, 0xab0102);
-        assert_eq!(custom.colors.panel, default.colors.panel);
-        assert_eq!((custom.radius.xl, custom.radius.xxl), (0, 32));
+        for preset in Preset::ALL {
+            let theme = custom.get(preset);
+            assert_eq!(theme.colors.accent, 0xab0102);
+            assert_eq!(theme.colors.panel, default.get(preset).colors.panel);
+            assert_eq!((theme.radius.xl, theme.radius.xxl), (0, 32));
+        }
         for invalid in [
             "[unknown]",
             "acccent='#123456'",
@@ -177,11 +252,14 @@ mod tests {
             "[",
         ] {
             fs::write(&path, format!("[colors]\naccent='#123456'\n{invalid}")).unwrap();
-            assert_eq!(
-                load(&path).colors.accent,
-                default.colors.accent,
-                "{invalid}"
-            );
+            let fallback = load(&path);
+            for preset in Preset::ALL {
+                assert_eq!(
+                    fallback.get(preset).colors.accent,
+                    default.get(preset).colors.accent,
+                    "{invalid}"
+                );
+            }
         }
     }
 }
