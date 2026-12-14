@@ -34,6 +34,7 @@ pub(super) fn prose(
 }
 
 fn delimiters(body: &str) -> String {
+    zone!("Content.MarkdownDelimiters");
     let mut result = String::new();
     let mut start = 0;
     let mut options = markdown::ParseOptions::gfm();

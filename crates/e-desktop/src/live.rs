@@ -460,6 +460,7 @@ impl Client {
         loop {
             self.publish_state().await?;
             if batch >= 64 || since.elapsed() >= Duration::from_millis(2) {
+                plot!("Live.BatchSize", batch);
                 tokio::task::yield_now().await;
                 since = Instant::now();
                 batch = 0;

@@ -50,6 +50,7 @@ static FERRA: LazyLock<Theme> = LazyLock::new(|| Theme {
 });
 
 fn highlight(language: &str, body: &str) -> code::Spans {
+    zone!("Content.FenceHighlight");
     let token = language.to_ascii_lowercase();
     let token = match token.as_str() {
         "text" | "plain" | "plaintext" | "txt" | "none" => return vec![],

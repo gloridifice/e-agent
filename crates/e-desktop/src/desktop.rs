@@ -553,6 +553,7 @@ impl Desktop {
         }
     }
     pub fn activate(&mut self, key: Key, dock: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
+        zone!("Session.Activate");
         let destination = dock.or_else(|| {
             self.layout
                 .docks()
@@ -570,6 +571,8 @@ impl Desktop {
                 cx.notify();
                 return;
             }
+            #[cfg(feature = "tracy")]
+            crate::profile::switch::begin(key, attach);
             if restore {
                 self.reveal(key);
             }
@@ -726,6 +729,7 @@ impl Desktop {
         }
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
+        zone!("Desktop.Receive");
         use Event::*;
         match e {
             Sessions(rows) => self.list(rows, w, cx),
@@ -788,6 +792,9 @@ impl Desktop {
                         });
                     }
                     Transcript(_, items, older, origin) => {
+                        zone!("Session.ApplyTranscript");
+                        #[cfg(feature = "tracy")]
+                        crate::profile::switch::snapshot(k);
                         // A single UI update can drain both a snapshot and live changes.
                         c.history_pending |= origin == TranscriptOrigin::History;
                         if (c.info.title.is_empty()
