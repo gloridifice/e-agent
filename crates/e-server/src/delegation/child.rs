@@ -25,7 +25,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{truncate, ChildEvent, ChildRetry, NativeLaunch};
+use super::{truncate, ChildActivity, ChildEvent, NativeLaunch};
 
 pub enum Launch {
     Pi {
@@ -58,7 +58,7 @@ impl Launch {
         }
     }
 
-    fn route(&self) -> Option<&ModelSelection> {
+    pub(crate) fn route(&self) -> Option<&ModelSelection> {
         match self {
             Self::Pi { options, .. } => options.initial_route.as_ref(),
             Self::Native(_, route) => route.as_ref(),
@@ -105,7 +105,7 @@ pub(super) struct Ports {
     pub cancel: watch::Receiver<bool>,
     pub replies: mpsc::Receiver<AgentRequest>,
     pub events: mpsc::Sender<Box<ChildEvent>>,
-    pub retry: ChildRetry,
+    pub activity: std::sync::Arc<ChildActivity>,
 }
 
 struct Input {
@@ -160,7 +160,7 @@ pub(super) async fn run(
     } else {
         match launch.open(binding) {
             Ok(mut child) => {
-                let retry = ports.retry.clone();
+                let activity = ports.activity.clone();
                 let outcome = execute(
                     &mut child,
                     &lease,
@@ -171,7 +171,7 @@ pub(super) async fn run(
                     &transcript,
                 )
                 .await;
-                retry.set(false);
+                activity.set_retry(false);
                 let cleanup = child.shutdown().await;
                 let outcome = outcome?;
                 match (outcome.0, cleanup) {
@@ -340,7 +340,7 @@ async fn execute(
         mut cancel,
         mut replies,
         events,
-        retry,
+        activity,
     }: Ports,
     transcript: &TaskTranscript,
 ) -> anyhow::Result<Outcome> {
@@ -396,6 +396,12 @@ async fn execute(
                             return Err("The child did not confirm the requested model and effort; no task was sent".into());
                         }
                     }
+                    if route.is_none() {
+                        if let Some(actual) = current {
+                            let _ = activity.model.set(truncate(&actual.model, 256).to_owned());
+                            activity.changed.notify_one();
+                        }
+                    }
                     return Ok(());
                 }
                 RuntimeEventKind::Error(error) => return Err(error.message),
@@ -448,7 +454,7 @@ async fn execute(
                 match event.kind {
                     RuntimeEventKind::Error(error) if matches!(error.kind, RuntimeErrorKind::Transport | RuntimeErrorKind::Uncertain | RuntimeErrorKind::Cancelled) => return Ok(Outcome::uncertain(error.message)),
                     RuntimeEventKind::Error(error) if event.operation == Some(PROMPT) && (error.kind == RuntimeErrorKind::Rejected || !dispatched) => return Ok(Outcome::failed(error.message)),
-                    RuntimeEventKind::Retrying(active) if event.operation == Some(PROMPT) && *phase == State::Running => retry.set(active),
+                    RuntimeEventKind::Retrying(active) if event.operation == Some(PROMPT) && *phase == State::Running => activity.set_retry(active),
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptDispatched { request_id, .. }))
                         if event.operation == Some(PROMPT) || (pi && request_id.starts_with("pie-prompt-")) => {
                             dispatched = true;
@@ -492,17 +498,17 @@ async fn execute(
                         TimelineFact::RetryScheduled { id, .. } | TimelineFact::RetryStarted { id, .. }
                         | TimelineFact::RetryProgress { id, state: ActivityState::Waiting | ActivityState::Running, .. } if pi && *phase == State::Running => {
                             pi_retries.insert(id);
-                            retry.set(true);
+                            activity.set_retry(true);
                         }
                         TimelineFact::RetryFinished { id, .. } | TimelineFact::RetryPaused { id, .. }
                         | TimelineFact::RetryProgress { id, state: ActivityState::Success | ActivityState::Failure | ActivityState::Cancelled, .. } if pi && *phase == State::Running => {
                             pi_retries.remove(&id);
-                            retry.set(!pi_retries.is_empty());
+                            activity.set_retry(!pi_retries.is_empty());
                         }
-                        TimelineFact::AssistantChunk { text, reasoning, .. } if !pi && (!text.is_empty() || !reasoning.is_empty()) => retry.set(false),
-                        TimelineFact::ToolCall(_) if !pi => retry.set(false),
+                        TimelineFact::AssistantChunk { text, reasoning, .. } if !pi && (!text.is_empty() || !reasoning.is_empty()) => activity.set_retry(false),
+                        TimelineFact::ToolCall(_) if !pi => activity.set_retry(false),
                         TimelineFact::AssistantMessage { text, .. } => {
-                            if !pi { retry.set(false); }
+                            if !pi { activity.set_retry(false); }
                             if !text.trim().is_empty() { answer = truncate(&text, MAX_SUMMARY_BYTES).into(); }
                         },
                         TimelineFact::TurnEnd { reason, .. } => outcome = reason,
@@ -535,7 +541,7 @@ async fn execute(
                 return Ok(Outcome::uncertain("Worker did not confirm child settlement after interruption"));
             }
         }
-        retry.set(false);
+        activity.set_retry(false);
         lease
             .transition_task_child(task.clone(), State::Running, State::Cancelling, None, None)
             .await?;

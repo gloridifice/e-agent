@@ -17,7 +17,7 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
     time::Duration,
 };
@@ -97,18 +97,18 @@ struct Child {
     backend: BackendId,
     cancel: watch::Sender<bool>,
     replies: mpsc::Sender<AgentRequest>,
-    retry: ChildRetry,
+    activity: Arc<ChildActivity>,
 }
 
-#[derive(Clone)]
-struct ChildRetry {
-    active: Arc<AtomicBool>,
+struct ChildActivity {
+    model: OnceLock<String>,
+    retrying: AtomicBool,
     changed: Arc<Notify>,
 }
 
-impl ChildRetry {
-    fn set(&self, active: bool) {
-        if self.active.swap(active, Ordering::AcqRel) != active {
+impl ChildActivity {
+    fn set_retry(&self, active: bool) {
+        if self.retrying.swap(active, Ordering::AcqRel) != active {
             self.changed.notify_one();
         }
     }
@@ -127,7 +127,7 @@ pub struct Delegation {
         mpsc::Receiver<Box<ChildEvent>>,
     ),
     interactions: Interactions,
-    retry_changed: Arc<Notify>,
+    activity_changed: Arc<Notify>,
     waiting: Option<oneshot::Sender<Response>>,
     offer: Option<Offer>,
 }
@@ -139,7 +139,7 @@ impl Default for Delegation {
             children: HashMap::new(),
             events: mpsc::channel(16),
             interactions: Interactions::default(),
-            retry_changed: Arc::new(Notify::new()),
+            activity_changed: Arc::new(Notify::new()),
             waiting: None,
             offer: None,
         }
@@ -149,7 +149,7 @@ impl Default for Delegation {
 pub enum Progress {
     Child(Result<ChildExit, tokio::task::JoinError>),
     Interaction(Box<ChildEvent>),
-    RetryChanged,
+    ActivityChanged,
     ReceiptExpired,
     NativeDeliveryExpired,
 }
@@ -203,15 +203,16 @@ impl Delegation {
         let child_conversation = history.id().clone();
         let (signal, cancel) = watch::channel(false);
         let (reply, replies) = mpsc::channel(4);
-        let retry = ChildRetry {
-            active: Arc::new(AtomicBool::new(false)),
-            changed: self.retry_changed.clone(),
-        };
+        let activity = Arc::new(ChildActivity {
+            model: OnceLock::new(),
+            retrying: AtomicBool::new(false),
+            changed: self.activity_changed.clone(),
+        });
         let ports = child::Ports {
             cancel,
             replies,
             events: self.events.0.clone(),
-            retry: retry.clone(),
+            activity: activity.clone(),
         };
         let (lease, id, brief) = (lease.clone(), task.clone(), prompt.to_owned());
         let job = self.jobs.spawn(async move {
@@ -228,7 +229,7 @@ impl Delegation {
                 backend,
                 cancel: signal,
                 replies: reply,
-                retry,
+                activity,
             },
         );
         Ok((
@@ -373,7 +374,7 @@ impl Delegation {
         tokio::select! {
             result = self.jobs.join_next(), if !self.jobs.is_empty() => Progress::Child(result.expect("nonempty job set")),
             Some(event) = self.events.1.recv() => Progress::Interaction(event),
-            _ = self.retry_changed.notified() => Progress::RetryChanged,
+            _ = self.activity_changed.notified() => Progress::ActivityChanged,
             _ = async {
                 match &self.offer {
                     Some(offer) => tokio::time::sleep_until(offer.deadline).await,
@@ -414,10 +415,14 @@ impl Delegation {
         }
     }
 
-    pub fn retry_statuses(&self) -> impl Iterator<Item = (&TaskId, bool)> {
-        self.children
-            .iter()
-            .map(|(id, child)| (id, child.retry.active.load(Ordering::Acquire)))
+    pub fn activity_statuses(&self) -> impl Iterator<Item = (&TaskId, bool, Option<&str>)> {
+        self.children.iter().map(|(id, child)| {
+            (
+                id,
+                child.activity.retrying.load(Ordering::Acquire),
+                child.activity.model.get().map(String::as_str),
+            )
+        })
     }
 
     pub fn interactions(&self) -> impl Iterator<Item = &PendingInteraction> {

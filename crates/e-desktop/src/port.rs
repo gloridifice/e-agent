@@ -177,6 +177,11 @@ pub enum Item {
     },
     Notice(String),
     TurnOutcome(String),
+    ChildResult {
+        label: String,
+        succeeded: bool,
+        summary: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -310,6 +315,11 @@ pub enum TranscriptOrigin {
     Live,
 }
 
+pub struct ChildRow {
+    pub task: e_runtime::shared_session::ChildTaskStatus,
+    pub waiting: bool,
+}
+
 pub enum Event {
     Sessions(Vec<Session>),
     ProjectDeleted(PathBuf, Result<(), String>),
@@ -326,6 +336,7 @@ pub enum Event {
     State(Key, Status),
     Transcript(Key, Vec<Item>, bool, TranscriptOrigin),
     StreamAppend(Key, usize, String),
+    Children(Key, Vec<ChildRow>),
     Decision(Key, Option<(u64, String)>),
     Accepted(Key),
     Rejected(Key, String, String),

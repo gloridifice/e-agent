@@ -110,6 +110,10 @@ impl Decisions {
         self.changed = true;
     }
 
+    pub fn waiting_for(&self, task: &str) -> bool {
+        self.children.iter().any(|child| child.task == task)
+    }
+
     pub fn children(&mut self, children: Vec<ChildDecision>) {
         if self.children != children {
             self.children = children;

@@ -17,8 +17,8 @@ use e_runtime::{
     local_ipc::{Endpoint, Reader, Writer},
     prompt_queue::PromptDelivery,
     shared_session::{
-        Action, AttachMode, AttachTarget, ClientMessage, Control, Route, ServerMessage, Update,
-        cancellable_submission,
+        Action, AttachMode, AttachTarget, ChildTaskStatus, ClientMessage, Control, Route,
+        ServerMessage, Update, cancellable_submission,
     },
 };
 use e_server::storage::{MAX_TEXT_BYTES, Store, resolve_state_root};
@@ -434,6 +434,8 @@ struct Client {
     context_window: Option<u64>,
     usage: Option<TokenUsage>,
     published_context: Option<(u64, Option<u64>)>,
+    tasks: Vec<ChildTaskStatus>,
+    tasks_changed: bool,
     status: Option<Status>,
     agent: AgentStatus,
     barrier: bool,
@@ -545,6 +547,8 @@ impl Client {
             context_window: None,
             usage: entries.is_empty().then(TokenUsage::default),
             published_context: None,
+            tasks: Vec::new(),
+            tasks_changed: previous.is_some(),
             status: None,
             agent: AgentStatus::Idle,
             barrier: false,
@@ -569,9 +573,8 @@ impl Client {
                     client.decisions.children(decisions)
                 }
                 ServerMessage::SnapshotChildTasks { tasks } => {
-                    for task in tasks {
-                        client.transcript.child(task);
-                    }
+                    client.tasks = tasks;
+                    client.tasks_changed = true;
                 }
                 ServerMessage::SnapshotSubmissions { entries } => {
                     client.transcript.submissions(entries)
@@ -670,6 +673,18 @@ impl Client {
             let label = context.map(|(window, percent)| e_frontend::context_label(percent, window));
             self.out.send(Event::ContextUsage(self.key, label)).await?;
         }
+        if self.tasks_changed || (self.decisions.changed && !self.tasks.is_empty()) {
+            let rows = self
+                .tasks
+                .iter()
+                .map(|task| crate::port::ChildRow {
+                    waiting: self.decisions.waiting_for(&task.task),
+                    task: task.clone(),
+                })
+                .collect();
+            self.out.send(Event::Children(self.key, rows)).await?;
+            self.tasks_changed = false;
+        }
         if self.decisions.changed {
             let review = self.decisions.publish(self.control.controller);
             self.out.send(Event::Decision(self.key, review)).await?;
@@ -680,7 +695,11 @@ impl Client {
             || matches!(self.agent, AgentStatus::Waiting | AgentStatus::Error)
         {
             Status::Blocked
-        } else if self.agent != AgentStatus::Idle || self.barrier || self.transcript.busy() {
+        } else if self.agent != AgentStatus::Idle
+            || self.barrier
+            || !self.tasks.is_empty()
+            || self.transcript.busy()
+        {
             Status::Working
         } else {
             Status::Idle
@@ -950,13 +969,24 @@ impl Client {
             Update::Notice(message) => self.transcript.notice(message),
             Update::Failure(message) => self.failure(message).await?,
             Update::ChildDecisions(decisions) => self.decisions.children(decisions),
-            Update::ChildTask(task) => self.transcript.child(task),
+            Update::ChildTask(task) => {
+                if let Some(old) = self.tasks.iter_mut().find(|old| old.task == task.task) {
+                    *old = task;
+                } else {
+                    self.tasks.push(task);
+                }
+                self.tasks_changed = true;
+            }
             Update::ChildSettled {
                 task,
                 label,
                 succeeded,
                 first_line,
-            } => self.transcript.settle(task, label, succeeded, first_line),
+            } => {
+                self.tasks.retain(|entry| entry.task != task);
+                self.tasks_changed = true;
+                self.transcript.settle(label, succeeded, first_line);
+            }
         }
         Ok(())
     }

@@ -190,6 +190,7 @@ impl Actor {
             delegation::missing_executable(backend)
         );
         let label = task.label().to_owned();
+        let model = launch.route().map(|route| route.model.clone());
         let binding = self.allocate_binding()?;
         let lease = self.lease.as_ref().expect("committed lease");
         let (result, started) = self
@@ -202,6 +203,12 @@ impl Actor {
             let status = ChildTaskStatus {
                 task: result["task_id"].as_str().expect("accepted task ID").into(),
                 label,
+                backend,
+                model,
+                started_unix_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
                 retrying: false,
             };
             self.tasks.live.push(status.clone());
@@ -492,15 +499,21 @@ impl Actor {
         Ok(())
     }
 
-    fn sync_child_retries(&mut self) -> anyhow::Result<()> {
+    fn sync_child_activity(&mut self) -> anyhow::Result<()> {
         let mut changes = Vec::new();
-        for (task, retrying) in self.tasks.coordinator.retry_statuses() {
+        for (task, retrying, model) in self.tasks.coordinator.activity_statuses() {
             if let Some(status) = self
                 .tasks
                 .live
                 .iter_mut()
-                .find(|status| status.task == task.as_str() && status.retrying != retrying)
+                .find(|status| status.task == task.as_str())
             {
+                if status.retrying == retrying && (model.is_none() || status.model.is_some()) {
+                    continue;
+                }
+                if let Some(model) = model {
+                    status.model = Some(model.into());
+                }
                 status.retrying = retrying;
                 changes.push(status.clone());
             }
@@ -536,7 +549,10 @@ impl Actor {
 
     pub(super) async fn task_progress(&mut self, progress: Progress) -> anyhow::Result<()> {
         match progress {
-            Progress::Interaction(event) => self.tasks.coordinator.interact(*event),
+            Progress::Interaction(event) => {
+                self.sync_child_activity()?;
+                self.tasks.coordinator.interact(*event);
+            }
             Progress::Child(Ok((task, backend, result))) => {
                 let epoch = self.tasks.coordinator.settled(&task);
                 let outcome = result?;
@@ -580,7 +596,7 @@ impl Actor {
                     .await?;
                 return self.broadcast(Update::Failure("Pi did not confirm a child result. Inspect history tasks; results are not replayed.".into()));
             }
-            Progress::RetryChanged => return self.sync_child_retries(),
+            Progress::ActivityChanged => return self.sync_child_activity(),
         }
         self.sync_child_decisions()
     }

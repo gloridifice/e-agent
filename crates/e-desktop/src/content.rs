@@ -48,6 +48,7 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
         Item::Answer(_) => tr("助手回复", "Assistant reply"),
         Item::Thinking(_) => tr("思考过程", "Thinking"),
         Item::Notice(_) | Item::TurnOutcome(_) => tr("提示", "Notice"),
+        Item::ChildResult { .. } => tr("子任务", "Subtask"),
         Item::Tool { label, .. } => {
             return code::heading(
                 &label[..label.floor_char_boundary(512)],
@@ -67,6 +68,7 @@ pub fn text(item: &Item) -> &str {
         | Item::Notice(s)
         | Item::TurnOutcome(s) => s,
         Item::Skill { original, .. } => original,
+        Item::ChildResult { summary, .. } => summary,
         Item::Tool { detail, .. } => &detail.raw,
     }
 }
@@ -405,6 +407,52 @@ pub fn transcript(
                         .child(bubble),
                 );
             }
+            Item::ChildResult {
+                label,
+                succeeded,
+                summary,
+            } => {
+                let summary = if !summary.trim().is_empty() {
+                    summary.as_str()
+                } else if *succeeded {
+                    tr("已完成", "Completed")
+                } else {
+                    tr("未完成", "Unsuccessful")
+                };
+                stack = stack.child(
+                    h_flex()
+                        .w_full()
+                        .my(px(6.))
+                        .gap(px(7.))
+                        .font(mono_font(cx))
+                        .text_size(mono(cx, 13.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(rgb(if *succeeded {
+                                    colors.success
+                                } else {
+                                    colors.error
+                                }))
+                                .child("↩︎"),
+                        )
+                        .child(
+                            div()
+                                .max_w(relative(0.5))
+                                .truncate()
+                                .text_color(rgb(colors.text))
+                                .child(label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(colors.activity_detail))
+                                .child(summary.to_owned()),
+                        ),
+                );
+            }
             Item::Notice(notice) | Item::TurnOutcome(notice) => {
                 stack = stack.child(
                     div()
@@ -423,7 +471,11 @@ pub fn transcript(
                 if matches!(
                     items.get(i + 1),
                     None | Some(
-                        Item::User(_) | Item::Skill { .. } | Item::Notice(_) | Item::TurnOutcome(_)
+                        Item::User(_)
+                            | Item::Skill { .. }
+                            | Item::Notice(_)
+                            | Item::TurnOutcome(_)
+                            | Item::ChildResult { .. }
                     )
                 ) {
                     stack = stack.child(controls::copy(key, i, body, window, cx));

@@ -42,6 +42,7 @@ pub struct Chat {
     pub controller: bool,
     pub error: Option<String>,
     pub decision: Option<(u64, String)>,
+    pub children: Vec<crate::port::ChildRow>,
     pub items: Vec<Item>,
     pub rows: Vec<crate::content::Row>,
     expanded: HashSet<usize>,
@@ -82,6 +83,7 @@ impl Chat {
             controller: false,
             error: None,
             decision: None,
+            children: Vec::new(),
             items: vec![],
             rows: vec![],
             expanded: HashSet::new(),
@@ -1209,6 +1211,7 @@ impl Desktop {
                     | State(k, _)
                     | Transcript(k, ..)
                     | StreamAppend(k, ..)
+                    | Children(k, _)
                     | Decision(k, _)
                     | Route(k, _)
                     | Disconnected(k, _)
@@ -1229,6 +1232,7 @@ impl Desktop {
                     matches!(other, State(_, Status::Idle | Status::Unread)) && c.pending.is_none();
                 match other {
                     Control(_, b) => c.controller = b,
+                    Children(_, rows) => c.children = rows,
                     Directory(_, directory) => c.directory = directory,
                     ContextUsage(_, usage) => c.context = usage,
                     LastAnswer(_, index) => c.last_answer = index,
@@ -1374,6 +1378,7 @@ impl Desktop {
                         }
                     }
                     Disconnected(_, err) => {
+                        c.children.clear();
                         c.flight = None;
                         c.error = Some(err);
                         c.pending = None;
