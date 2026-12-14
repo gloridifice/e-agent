@@ -112,6 +112,7 @@ impl Actor {
             None,
             None,
             true,
+            self.chart_guidance(),
         )
         .await?;
         self.switching = Some(Switching {

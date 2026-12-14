@@ -68,13 +68,20 @@ impl Plan {
         options: Options,
         binding: Binding,
         host_mcp: Option<e_runtime::HostMcpServer>,
+        chart_guidance: Option<&'static str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let watermark = lease.watermark().await?;
         let acp = options.is_acp();
         let worker = match options {
             Options::Acp { executable } => {
                 ensure!(cwd.to_str().is_some(), "DSH ACP requires a UTF-8 workspace");
-                acp::open(binding, cwd.to_owned(), executable, host_mcp)
+                acp::open(
+                    binding,
+                    cwd.to_owned(),
+                    executable,
+                    host_mcp,
+                    chart_guidance,
+                )
             }
             Options::Bridge { url, mode } => DshFactory::new(url, mode, MAX_WIRE_FRAME_BYTES)
                 .shared()

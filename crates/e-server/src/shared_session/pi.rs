@@ -41,6 +41,7 @@ impl Plan {
         aliases: &Path,
         project_approval: Option<bool>,
         fresh: bool,
+        chart_guidance: Option<&str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let directory = lease.pi_session_dir().await?;
@@ -90,6 +91,9 @@ impl Plan {
         launch
             .system_guidance
             .extend(shared_pi_orchestration_sections());
+        launch
+            .system_guidance
+            .extend(chart_guidance.map(str::to_owned));
         launch.session_dir = Some(directory.clone());
         launch.session = reuse.as_ref().map(|(_, native)| native.resume_ref.clone());
         launch.initial_route = route.clone();

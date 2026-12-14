@@ -193,6 +193,19 @@ impl MarkdownPlugin for Block {
             Node::Math(math) => (None, &math.value),
             _ => return None,
         };
+        if lang
+            .as_deref()
+            .is_some_and(|l| l.eq_ignore_ascii_case("echart"))
+        {
+            let raw = cx.node_source(node)?;
+            if let Some(chart) = super::chart::parse(raw, body) {
+                return Some(
+                    MarkdownNode::new(self.name(), chart)
+                        .text(body.clone())
+                        .markdown(raw.to_owned()),
+                );
+            }
+        }
         Some(
             MarkdownNode::new(self.name(), lang)
                 .text(body.clone())
@@ -200,8 +213,17 @@ impl MarkdownPlugin for Block {
         )
     }
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = ("fence", node.source_range().map_or(0, |range| range.start));
+        if let Some(chart) = node.data::<super::chart::Chart>() {
+            return controls::block_copy(
+                id,
+                || crate::i18n::tr("复制图表源码", "Copy chart source"),
+                node.as_text().to_owned().into(),
+                chart.view(cx),
+            )
+            .into_any_element();
+        }
         if let Some(Some(language)) = node.data::<Option<String>>() {
-            let id = ("fence", node.source_range().map_or(0, |range| range.start));
             if language.eq_ignore_ascii_case("mermaid") {
                 let source: SharedString = node.as_text().to_owned().into();
                 return controls::block_copy(

@@ -1,3 +1,4 @@
+mod chart;
 mod code;
 mod controls;
 mod fence;

@@ -41,6 +41,7 @@ impl Plan {
         pi_approval: Option<bool>,
         dsh: Option<dsh::Options>,
         fresh: bool,
+        chart_guidance: Option<&'static str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         match backend {
             BackendId::Codex => {
@@ -54,6 +55,7 @@ impl Plan {
                     previous_workspace,
                     bridge.host_mcp(),
                     fresh,
+                    chart_guidance,
                 )
                 .await?;
                 Ok((Self::Codex(plan, bridge), worker))
@@ -72,6 +74,7 @@ impl Plan {
                     aliases.path(),
                     pi_approval,
                     fresh,
+                    chart_guidance,
                 )
                 .await?;
                 Ok((Self::Pi(plan, bridge, aliases), worker))
@@ -92,6 +95,7 @@ impl Plan {
                     binding,
                     previous_workspace,
                     bridge.as_ref().map(Bridge::host_mcp),
+                    chart_guidance,
                 )
                 .await?;
                 Ok((Self::Antigravity(plan, bridge), worker))
@@ -111,6 +115,7 @@ impl Plan {
                     options,
                     binding,
                     bridge.as_ref().map(Bridge::host_mcp),
+                    chart_guidance,
                 )
                 .await?;
                 Ok((Self::Dsh(plan, bridge), worker))

@@ -12,6 +12,9 @@ use crate::{
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientMessage {
+    AttachWithCharts {
+        target: AttachTarget,
+    },
     Attach {
         target: AttachTarget,
     },

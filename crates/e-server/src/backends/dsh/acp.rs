@@ -46,14 +46,18 @@ pub(crate) fn open(
     cwd: PathBuf,
     executable: Option<PathBuf>,
     host_mcp: Option<HostMcpServer>,
+    guidance: Option<&'static str>,
 ) -> RuntimeHandle {
-    spawn_runtime(binding, |endpoint| run(cwd, executable, host_mcp, endpoint))
+    spawn_runtime(binding, |endpoint| {
+        run(cwd, executable, host_mcp, guidance, endpoint)
+    })
 }
 
 async fn run(
     cwd: PathBuf,
     executable: Option<PathBuf>,
     host_mcp: Option<HostMcpServer>,
+    guidance: Option<&'static str>,
     mut endpoint: RuntimeEndpoint,
 ) -> Result<(), RuntimeError> {
     if !cfg!(windows) {
@@ -80,7 +84,7 @@ async fn run(
     let outcome = tokio::select! {
         biased;
         _ = stop.wait_for(|stop| *stop) => Ok(None),
-        result = drive(&mut io, &cwd, host_mcp, &mut endpoint) => result,
+        result = drive(&mut io, &cwd, host_mcp, guidance, &mut endpoint) => result,
     };
     io.close().await.map_err(|cause| {
         error(
@@ -121,6 +125,7 @@ async fn drive(
     io: &mut Transport,
     cwd: &std::path::Path,
     host_mcp: Option<HostMcpServer>,
+    guidance: Option<&str>,
     ep: &mut RuntimeEndpoint,
 ) -> Result<Option<(String, Prompt)>, RuntimeError> {
     let initialized = setup(
@@ -145,11 +150,12 @@ async fn drive(
         None => Vec::new(),
     };
     let created = setup(io, "session/new", json!({"cwd":cwd,"mcpServers":mcp})).await?;
-    let instructions = if host_mcp.is_some() {
+    let mut instructions = if host_mcp.is_some() {
         e_runtime::delegation_guidance::parent_orchestration_sections(None)
     } else {
         Vec::new()
     };
+    instructions.extend(guidance.map(str::to_owned));
     let mut instructed = false;
     let session = identifier(&created["sessionId"])
         .ok_or_else(|| err("DSH ACP did not return a valid session ID"))?

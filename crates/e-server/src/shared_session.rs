@@ -67,6 +67,7 @@ type Wire = Arc<ServerMessage>;
 enum Command {
     Join {
         client: u64,
+        charts: bool,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
         reply: oneshot::Sender<Result<Vec<Wire>, String>>,
@@ -235,8 +236,9 @@ impl Service {
     }
 
     pub async fn serve(&self, mut connection: Connection) -> io::Result<()> {
-        let target = match timeout(WRITE_TIMEOUT, connection.recv()).await?? {
-            Some(ClientMessage::Attach { target }) => target,
+        let (target, charts) = match timeout(WRITE_TIMEOUT, connection.recv()).await?? {
+            Some(ClientMessage::Attach { target }) => (target, false),
+            Some(ClientMessage::AttachWithCharts { target }) => (target, true),
             Some(ClientMessage::WatchPresence { conversations }) => {
                 return presence::watch(&self.0, connection, conversations).await;
             }
@@ -264,6 +266,7 @@ impl Service {
         let (reply, joined) = oneshot::channel();
         tx.send(Command::Join {
             client,
+            charts,
             cursor,
             out,
             reply,
@@ -290,7 +293,7 @@ impl Service {
                 loop {
                     match reader.recv().await? {
                         None | Some(ClientMessage::Detach) => return Ok(()),
-                        Some(ClientMessage::Attach { .. } | ClientMessage::WatchPresence { .. }) => return Err(io::Error::new(io::ErrorKind::InvalidData, "connection already subscribed")),
+                        Some(ClientMessage::Attach { .. } | ClientMessage::AttachWithCharts { .. } | ClientMessage::WatchPresence { .. }) => return Err(io::Error::new(io::ErrorKind::InvalidData, "connection already subscribed")),
                         Some(message) => tx.send(Command::Message {client, message}).await.map_err(closed)?,
                     }
                 }

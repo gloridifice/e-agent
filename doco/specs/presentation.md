@@ -30,6 +30,12 @@ Project rows show the current Git branch in muted text. Compare it with the loca
 
 See the [desktop style guide](../guides/desktop-style.md) for visual hierarchy, alignment, handle states and motion. The remaining sections describe terminal presentation, not the native desktop renderer.
 
+### Native desktop charts
+
+A closed `echart` Markdown fence can contain a small Vega-Lite JSON subset, not Apache ECharts options. Use inline `data.values` and a string `mark` or an object with `type`. For `bar`, `line` and `area`, map unique ordered categories to `encoding.x.field` and finite numbers to `encoding.y.field`. For `arc`, use `color.field` and `theta.field` respectively. Area and pie values must be nonnegative and pie totals positive. The horizontal axis uses equal spacing, not a time scale.
+
+The desktop draws native charts in the resolved theme. Block copy returns the original JSON body; whole-answer copy and history retain the Markdown fence. Incomplete, invalid, oversized or unsupported input stays code, including transforms, aggregations, multiple series and custom scales. Charts never load external data or execute expressions.
+
 ## Event surfaces
 
 - Every visible normalized event MUST project through `ActivityRow`, `TranscriptBlock`, `ContentCard`, or `InputAccessory` before rendering.

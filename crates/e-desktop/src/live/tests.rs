@@ -285,7 +285,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(
         ipc.recv().await?,
-        Some(ClientMessage::Attach { .. })
+        Some(ClientMessage::AttachWithCharts { .. })
     ));
     let binding = Binding {
         instance: 1,
@@ -428,7 +428,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(
         ipc.recv().await?,
-        Some(ClientMessage::Attach { .. })
+        Some(ClientMessage::AttachWithCharts { .. })
     ));
     let binding = Binding {
         instance: 3,
@@ -562,7 +562,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         .await??
         .negotiate()
         .await?;
-    let Some(ClientMessage::Attach {
+    let Some(ClientMessage::AttachWithCharts {
         target:
             AttachTarget::Existing {
                 conversation,

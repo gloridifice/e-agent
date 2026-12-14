@@ -57,6 +57,7 @@ const DETACHED_IDLE: Duration = Duration::from_secs(30);
 const MAX_QUEUED_PROMPTS: usize = 4;
 
 struct Peer {
+    charts: bool,
     out: mpsc::Sender<Wire>,
     last_id: u64,
     before: Option<Watermark>,
@@ -311,12 +312,13 @@ pub(super) async fn run(
             Event::Candidate(event) => actor.candidate_event(event).await,
             Event::Command(Some(Command::Join {
                 client,
+                charts,
                 cursor,
                 out,
                 reply,
             })) => {
                 let joined = actor
-                    .join(client, cursor, out)
+                    .join(client, charts, cursor, out)
                     .await
                     .map_err(|err| err.to_string());
                 let failed = joined.is_err();
@@ -651,9 +653,19 @@ impl Actor {
         }
     }
 
+    fn chart_guidance(&self) -> Option<&'static str> {
+        self.peers.get(&self.controller?)?.charts.then_some(
+            "When a chart helps, use a fenced `echart` block with Vega-Lite subset JSON, not Apache ECharts. \
+             Use inline data.values and mark bar/line/area with encoding.x.field (unique categories in row order) \
+             and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \
+             Provide final single-series data without transforms, aggregation, scales or URLs.",
+        )
+    }
+
     async fn join(
         &mut self,
         client: u64,
+        charts: bool,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
     ) -> anyhow::Result<Vec<Wire>> {
@@ -773,6 +785,7 @@ impl Actor {
         self.peers.insert(
             client,
             Peer {
+                charts,
                 out,
                 last_id: 0,
                 before,
@@ -1425,6 +1438,7 @@ impl Actor {
             }),
             self.dsh.clone(),
             self.restart == Restart::Fresh,
+            self.chart_guidance(),
         )
         .await?;
         self.pi_idle = plan.pi_idle();

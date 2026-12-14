@@ -105,7 +105,13 @@ impl NativeLaunch {
                 continuation.is_none() && initial_route.is_none(),
                 "DSH managed children use the native default model in a fresh session"
             );
-            return Ok(acp::open(binding, self.cwd, self.executable, host_mcp));
+            return Ok(acp::open(
+                binding,
+                self.cwd,
+                self.executable,
+                host_mcp,
+                None,
+            ));
         }
         let factory: Box<dyn e_runtime::RuntimeFactory> = match (self.backend, self.executable) {
             (BackendId::Codex, Some(path)) => {

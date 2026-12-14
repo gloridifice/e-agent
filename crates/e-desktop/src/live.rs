@@ -336,7 +336,7 @@ async fn subscribe(
         .await
         .context(tr("连接 e-server 失败", "Failed to connect to e-server"))?
         .split();
-    send(&mut writer, ClientMessage::Attach { target }).await?;
+    send(&mut writer, ClientMessage::AttachWithCharts { target }).await?;
     let mut client = timeout(
         Duration::from_secs(15),
         Client::attach(
@@ -384,7 +384,7 @@ async fn subscribe(
             }),
         };
         (reader, writer) = endpoint.connect_or_launch().await?.split();
-        send(&mut writer, ClientMessage::Attach { target }).await?;
+        send(&mut writer, ClientMessage::AttachWithCharts { target }).await?;
         while let Ok(command) = rx.try_recv() {
             reject(
                 out,
