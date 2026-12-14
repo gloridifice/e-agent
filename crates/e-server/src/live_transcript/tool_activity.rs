@@ -10,10 +10,43 @@ use crate::storage::{RecordContent, RunId};
 #[derive(Default)]
 pub(super) struct Activities {
     run: Option<RunId>,
-    calls: HashMap<String, (&'static str, String)>,
+    calls: HashMap<String, Call>,
+}
+
+struct Call {
+    operand: Option<(&'static str, String)>,
+    label: String,
+    blob: Option<String>,
+    started: std::time::Instant,
 }
 
 impl Activities {
+    pub(super) fn link(&self, fact: &mut TimelineFact, run: Option<&RunId>) {
+        let TimelineFact::ToolSnapshot { fact, snapshot } = fact else {
+            return;
+        };
+        let TimelineFact::ToolResult {
+            activity_id,
+            execution_metrics,
+            ..
+        } = fact.as_mut()
+        else {
+            return;
+        };
+        if let Some(call) = self
+            .calls
+            .get(activity_id)
+            .filter(|_| self.run.as_ref() == run)
+        {
+            snapshot.call.clone_from(&call.blob);
+            if let Some(metrics) = execution_metrics {
+                metrics
+                    .duration_ms
+                    .get_or_insert_with(|| call.started.elapsed().as_millis() as u64);
+            }
+        }
+    }
+
     pub(super) fn observe(
         &mut self,
         run: Option<&RunId>,
@@ -24,12 +57,33 @@ impl Activities {
             self.run = run.cloned();
         }
         run?;
+        let (fact, snapshot) = match fact {
+            TimelineFact::ToolSnapshot { fact, snapshot } => (fact.as_ref(), Some(snapshot)),
+            fact => (fact, None),
+        };
         match fact {
             TimelineFact::ToolCall(call) if call.id.len() <= 256 => {
                 if self.calls.len() < 256 || self.calls.contains_key(&call.id) {
-                    if let Some(operand) = display_operand(call) {
-                        self.calls.insert(call.id.clone(), operand);
+                    let operand = display_operand(call);
+                    let mut label = call.label.clone();
+                    if let Some((_, arg)) = operand.as_ref().filter(|(_, arg)| !label.contains(arg))
+                    {
+                        label.push(' ');
+                        label.push_str(arg);
                     }
+                    let started = self
+                        .calls
+                        .get(&call.id)
+                        .map_or_else(std::time::Instant::now, |c| c.started);
+                    self.calls.insert(
+                        call.id.clone(),
+                        Call {
+                            operand,
+                            label,
+                            started,
+                            blob: snapshot.and_then(|s| s.call.clone()),
+                        },
+                    );
                 }
                 None
             }
@@ -42,10 +96,20 @@ impl Activities {
                     ActivityState::Cancelled => "Cancelled",
                     _ => return None,
                 };
-                let (tool, operand) = self.calls.remove(activity_id)?;
+                let call = self.calls.remove(activity_id);
+                let (tool, summary) = match call.as_ref().and_then(|c| c.operand.as_ref()) {
+                    Some((tool, operand)) => (*tool, format!("{operand} · {outcome}")),
+                    None => ("native tool", outcome.into()),
+                };
                 Some(RecordContent::ToolSummary {
                     tool: tool.into(),
-                    summary: format!("{operand} · {outcome}"),
+                    summary,
+                    preview: snapshot.map(|s| {
+                        (
+                            call.map_or_else(|| tool.into(), |c| c.label),
+                            Box::new(s.clone()),
+                        )
+                    }),
                 })
             }
             _ => None,

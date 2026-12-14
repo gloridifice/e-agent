@@ -239,6 +239,7 @@ fn history_content(fact: &TimelineFact) -> Option<RecordContent> {
         Some(RecordContent::ToolSummary {
             tool: "native tool".into(),
             summary: "Started".into(),
+            preview: None,
         })
     } else {
         crate::live_transcript::finalized_content(fact)

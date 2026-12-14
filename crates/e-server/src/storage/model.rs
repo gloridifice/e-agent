@@ -144,11 +144,25 @@ pub enum RunOutcome {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RecordContent {
-    User { text: String },
-    Assistant { text: String },
-    ToolSummary { tool: String, summary: String },
-    RunOutcome { outcome: RunOutcome },
-    BindingChanged { previous: Option<BindingId> },
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+    },
+    ToolSummary {
+        tool: String,
+        summary: String,
+        // Stored separately so exports, branch copies and model handoffs stay summary-only.
+        #[serde(skip)]
+        preview: Option<(String, Box<e_runtime::tool_snapshot::ToolSnapshot>)>,
+    },
+    RunOutcome {
+        outcome: RunOutcome,
+    },
+    BindingChanged {
+        previous: Option<BindingId>,
+    },
 }
 
 #[derive(Debug)]

@@ -49,6 +49,7 @@ pub fn ensure_private_directory(path: &Path) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) root: PathBuf,
     tx: mpsc::Sender<Job>,
 }
 
@@ -66,15 +67,15 @@ impl Store {
                         return;
                     }
                 };
-                if ready.send(Ok(())).is_err() {
+                if ready.send(Ok(db.root.clone())).is_err() {
                     return;
                 }
                 while let Some(work) = rx.blocking_recv() {
                     work(&mut db);
                 }
             })?;
-        opened.await.map_err(|_| Error::Closed)??;
-        Ok(Self { tx })
+        let root = opened.await.map_err(|_| Error::Closed)??;
+        Ok(Self { tx, root })
     }
 
     async fn request<T: Send + 'static>(
@@ -980,7 +981,7 @@ fn check_record(record: &Record) -> Result<()> {
         {
             Err(Error::Limit("conversation record exceeds 128 KiB"))
         }
-        RecordContent::ToolSummary { tool, summary } => {
+        RecordContent::ToolSummary { tool, summary, .. } => {
             label(tool, 256)?;
             if summary.len() > MAX_SUMMARY_BYTES {
                 return Err(Error::Limit("tool summary exceeds 16 KiB"));

@@ -77,7 +77,7 @@ impl LiveState {
                         self.turn = None;
                         self.retry = None;
                         self.rows
-                            .retain(|row| matches!(row.fact, TimelineFact::ToolCall(_)));
+                            .retain(|row| matches!(metadata(row), TimelineFact::ToolCall(_)));
                     } else {
                         self.clear_turn();
                     }
@@ -148,7 +148,7 @@ impl LiveState {
     }
 
     fn row(&mut self, record: &TimelineRecord, bytes: usize) {
-        match &record.fact {
+        match metadata(record) {
             TimelineFact::ToolCall(call) => {
                 let mut record = record.clone();
                 if bytes > TOOL_BYTES {
@@ -240,7 +240,14 @@ impl LiveState {
 }
 
 fn tool(record: &TimelineRecord, id: &str) -> bool {
-    matches!(&record.fact, TimelineFact::ToolCall(call) if call.id == id)
+    matches!(metadata(record), TimelineFact::ToolCall(call) if call.id == id)
+}
+
+pub(super) fn metadata(record: &TimelineRecord) -> &TimelineFact {
+    match &record.fact {
+        TimelineFact::ToolSnapshot { fact, .. } => fact,
+        fact => fact,
+    }
 }
 
 fn chunk(record: &TimelineRecord, turn: Option<u64>, step: Option<u64>) -> bool {

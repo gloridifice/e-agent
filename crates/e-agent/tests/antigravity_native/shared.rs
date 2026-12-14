@@ -343,8 +343,7 @@ pub(super) async fn sharing() {
             ServerMessage::SnapshotEvent {
                 event: AgentEvent::Timeline(TimelineEvent::Append(record)),
             } => {
-                open_tool |=
-                    matches!(&record.fact, TimelineFact::ToolCall(call) if call.id == "open");
+                open_tool |= matches!(&record.fact, TimelineFact::ToolSnapshot { fact, .. } if matches!(fact.as_ref(), TimelineFact::ToolCall(call) if call.id == "open"));
             }
             ServerMessage::SnapshotEvent {
                 event: AgentEvent::Session(SessionEvent::ExtensionStatus { key, text: Some(_) }),

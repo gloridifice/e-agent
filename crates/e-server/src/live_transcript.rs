@@ -606,7 +606,9 @@ impl LiveTranscript {
             }
             (
                 DshCapture::AfterEcho,
-                fact @ (TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. }),
+                fact @ (TimelineFact::ToolCall(_)
+                | TimelineFact::ToolResult { .. }
+                | TimelineFact::ToolSnapshot { .. }),
             ) => {
                 match self
                     .activities
@@ -960,6 +962,18 @@ impl LiveTranscript {
                 == Some(request_id)
     }
 
+    pub(crate) fn link_tool_preview(&mut self, event: &mut AgentEvent) {
+        if let AgentEvent::Timeline(TimelineEvent::Append(record)) = event {
+            let run = self
+                .dsh_observation
+                .as_ref()
+                .map(|o| &o.run)
+                .or_else(|| self.native_input.as_ref().map(|i| &i.run))
+                .or(self.pi_run.as_ref());
+            self.activities.link(&mut record.fact, run);
+        }
+    }
+
     async fn fact(&mut self, fact: &TimelineFact) -> storage::Result<()> {
         let content = match fact {
             TimelineFact::RunStarted => {
@@ -1095,6 +1109,7 @@ pub(crate) fn finalized_content(fact: &TimelineFact) -> Option<RecordContent> {
         }
         TimelineFact::ToolResult { state, .. } => RecordContent::ToolSummary {
             tool: "native tool".into(),
+            preview: None,
             summary: match state {
                 ActivityState::Success => "Completed",
                 ActivityState::Failure => "Failed",

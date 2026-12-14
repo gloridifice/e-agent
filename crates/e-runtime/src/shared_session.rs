@@ -445,6 +445,14 @@ pub struct HistoryEntry {
 pub enum HistoryFact {
     User(String),
     Assistant(String),
-    Tool { tool: String, summary: String },
+    Tool {
+        tool: String,
+        summary: String,
+    },
+    ToolSnapshot {
+        tool: String,
+        summary: String,
+        snapshot: crate::tool_snapshot::ToolSnapshot,
+    },
     Notice(String),
 }

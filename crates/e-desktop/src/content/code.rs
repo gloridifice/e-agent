@@ -10,7 +10,7 @@ use yummy_gpui::kit::{
     *,
 };
 
-use super::{MONO, MUTED, tool_group};
+use super::{MONO, MUTED, file_tool};
 
 pub(super) const MAX_BYTES: usize = 64 * 1024;
 const MAX_ROWS: usize = 512;
@@ -174,7 +174,7 @@ fn hunk_start(header: &str) -> Option<(usize, usize)> {
 
 impl Listing {
     fn new(label: &str, body: &str) -> Self {
-        let file = tool_group(label) == "file"
+        let file = file_tool(label)
             || (!label.contains(char::is_whitespace)
                 && [".rs", ".toml", ".json", ".ts", ".js", ".py"]
                     .iter()

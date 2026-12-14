@@ -16,6 +16,7 @@ pub mod resume;
 pub mod shared_session;
 pub mod side;
 pub mod tool_data;
+pub mod tool_snapshot;
 
 pub use action::{AgentRequest, PromptImage, PromptInput, PromptPart, QuestionAnswer};
 pub use agent::AgentEvent;

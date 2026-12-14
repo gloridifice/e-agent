@@ -82,6 +82,7 @@ fn queue_acknowledgment_preserves_a_newer_composer() {
 async fn shared_send_animates_until_admission_or_failure_without_claiming_a_run() {
     let mut client = Client::detached(
         ConversationId::random().unwrap(),
+        PathBuf::from("."),
         BackendId::Pi,
         PathBuf::from("."),
         None,
@@ -388,6 +389,7 @@ pub async fn resume(id: ConversationId, state_dir: Option<PathBuf>) -> anyhow::R
 }
 
 struct Attachment {
+    state_root: PathBuf,
     reader: Reader,
     writer: Writer,
     worktree_discovery_us: Option<u64>,
@@ -502,6 +504,7 @@ async fn attach_timed(
             Some(HistoryPage { before, entries })
         };
         Ok(Attachment {
+            state_root: endpoint.state_dir().to_owned(),
             reader,
             writer,
             worktree_discovery_us,
@@ -625,6 +628,7 @@ async fn new_client(
     private_inputs: &mut HashMap<ConversationId, InputState>,
 ) -> anyhow::Result<(Client, Reader)> {
     let Attachment {
+        state_root,
         reader,
         writer,
         conversation,
@@ -647,6 +651,7 @@ async fn new_client(
     let page = page.context("Cannot resume an uncached stream")?;
     let mut client = Client::detached(
         ConversationId::parse(&conversation)?,
+        state_root,
         backend,
         cwd,
         route,
@@ -788,6 +793,7 @@ impl Pending {
 
 struct Client {
     conversation: ConversationId,
+    state_root: PathBuf,
     backend: BackendId,
     route: Option<ModelSelection>,
     selection: Option<ModelRouteIntent>,
@@ -820,6 +826,7 @@ struct Client {
 impl Client {
     fn detached(
         conversation: ConversationId,
+        state_root: PathBuf,
         backend: BackendId,
         cwd: PathBuf,
         route: Option<ModelSelection>,
@@ -844,6 +851,7 @@ impl Client {
         state.shell.name = shell.runner.name();
         Self {
             conversation,
+            state_root,
             backend,
             route,
             selection: None,
@@ -1895,7 +1903,12 @@ impl Client {
     }
 
     async fn effects(&mut self, actions: Vec<UiAction>) -> anyhow::Result<bool> {
-        let mut ports = PrivatePorts(frontend(self.backend));
+        let mut ports = PrivatePorts {
+            frontend: frontend(self.backend),
+            root: self.state_root.clone(),
+            conversation: self.conversation.as_str().to_owned(),
+            cwd: self.cwd.clone(),
+        };
         let mut actions = VecDeque::from(actions);
         // This runner already schedules a frame for each input and update.
         let mut scheduler = FrameScheduler::new(Instant::now());
@@ -2181,27 +2194,43 @@ impl AgentRequestPort for Client {
     }
 }
 
+fn history_tool_state(summary: &str) -> ActivityState {
+    let outcome = summary
+        .rsplit_once(" · ")
+        .map_or(summary, |(_, outcome)| outcome);
+    match outcome {
+        "Failed" => ActivityState::Failure,
+        "Cancelled" => ActivityState::Cancelled,
+        _ => ActivityState::Success,
+    }
+}
+
 fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
     let HistoryEntry { sequence, fact } = entry;
     match fact {
         HistoryFact::User(text) => LocalTranscriptEntry::User { sequence, text },
         HistoryFact::Assistant(text) => LocalTranscriptEntry::Assistant { sequence, text },
         HistoryFact::Tool { tool, summary } => {
-            let outcome = summary
-                .rsplit_once(" · ")
-                .map_or(summary.as_str(), |(_, outcome)| outcome);
-            let state = match outcome {
-                "Failed" => ActivityState::Failure,
-                "Cancelled" => ActivityState::Cancelled,
-                _ => ActivityState::Success,
-            };
+            let state = history_tool_state(&summary);
             LocalTranscriptEntry::Tool {
                 sequence,
                 label: tool,
                 summary,
                 state,
+                snapshot: None,
             }
         }
+        HistoryFact::ToolSnapshot {
+            tool,
+            summary,
+            snapshot,
+        } => LocalTranscriptEntry::Tool {
+            sequence,
+            state: history_tool_state(&summary),
+            label: tool,
+            summary,
+            snapshot: Some(snapshot),
+        },
         HistoryFact::Notice(text) => LocalTranscriptEntry::CenteredNotice(text),
     }
 }

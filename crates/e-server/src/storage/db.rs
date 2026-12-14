@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 pub(super) struct Database {
     pub(super) sql: Connection,
@@ -127,6 +127,9 @@ impl Database {
                         WHERE d.state < 4 AND NOT EXISTS (SELECT 1 FROM retired_bindings r
                         WHERE r.conversation = d.conversation AND r.binding = d.binding);",
                 )?;
+            }
+            if version < 14 {
+                tx.execute_batch("ALTER TABLE records ADD COLUMN tool_preview TEXT;")?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -683,7 +686,14 @@ impl Database {
             .sql
             .prepare("SELECT centered_notice FROM records WHERE seq = ?")?;
         let mut entries = Vec::with_capacity(page.records.len());
-        for (sequence, record) in page.records {
+        let mut previews = self
+            .sql
+            .prepare("SELECT tool_preview FROM records WHERE seq = ?")?;
+        for (sequence, mut record) in page.records {
+            if let RecordContent::ToolSummary { preview, .. } = &mut record.content {
+                let value: Option<String> = previews.query_row([sequence.0], |row| row.get(0))?;
+                *preview = value.and_then(|v| serde_json::from_str(&v).ok());
+            }
             let entry = if matches!(record.content, RecordContent::BindingChanged { .. }) {
                 let text = notice.query_row([sequence.0], |row| row.get(0))?;
                 let Some(text) = text else { continue };
@@ -837,6 +847,7 @@ impl Database {
         {
             return Err(Error::Missing("conversation not found"));
         }
+        e_runtime::tool_snapshot::remove_conversation(&self.root, id.as_str())?;
         let dir = self.artifact_dir(id)?;
         artifacts::reconcile(&dir, |_, _| false)?;
         match fs::remove_dir(&dir) {
@@ -1044,16 +1055,23 @@ fn append_record(
             params![id, record.binding, run],
         )?;
     }
+    let preview = match &record.content {
+        RecordContent::ToolSummary { preview, .. } => {
+            preview.as_ref().map(serde_json::to_string).transpose()?
+        }
+        _ => None,
+    };
     let mark = tx.query_row(
-        "INSERT INTO records (conversation, id, binding, run, native_item, body)
-        VALUES (?, ?, ?, ?, ?, ?) RETURNING seq",
+        "INSERT INTO records (conversation, id, binding, run, native_item, body, tool_preview)
+        VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING seq",
         params![
             id,
             record.id,
             record.binding,
             record.run,
             record.native_item,
-            serde_json::to_string(&record.content)?
+            serde_json::to_string(&record.content)?,
+            preview
         ],
         |r| r.get(0),
     )?;

@@ -406,9 +406,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
                 move |s, _, cx| {
                     let c = &s.chats[&k];
                     if let Some(i) = c.prefs.selected.and_then(|i| c.items.get(i)) {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            content::text(i).to_owned(),
-                        ));
+                        content::copy(i, cx);
                     }
                 },
             )),

@@ -19,7 +19,7 @@ use yummy_gpui::kit::{
     *,
 };
 
-use crate::port::Item;
+use crate::port::{Item, Snapshot};
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 pub(crate) const MONO: &str = "Consolas";
@@ -133,12 +133,28 @@ fn tool_parts(label: &str) -> (&str, &str) {
         .map_or((label, ""), |(verb, arg)| (verb, arg.trim_start()))
 }
 
-fn tool_group(label: &str) -> &str {
-    match tool_parts(label).0 {
-        "读取" | "编辑" | "写入" | "read" | "edit" | "write" | "Read" | "Edit" | "Write"
-        | "read_file" | "edit_file" | "write_file" | "apply_patch" => "file",
-        other => other,
-    }
+fn foldable_file(label: &str) -> bool {
+    matches!(
+        tool_parts(label).0.to_ascii_lowercase().as_str(),
+        "读取"
+            | "编辑"
+            | "read"
+            | "view"
+            | "edit"
+            | "replace"
+            | "insert"
+            | "read_file"
+            | "edit_file"
+            | "apply_patch"
+    )
+}
+
+fn file_tool(label: &str) -> bool {
+    foldable_file(label)
+        || matches!(
+            tool_parts(label).0,
+            "写入" | "write" | "Write" | "write_file" | "create" | "Create"
+        )
 }
 
 fn tools(
@@ -161,7 +177,7 @@ fn tools(
         };
         let index = first + offset;
         let (verb, arg) = tool_parts(label);
-        let operand = if items.len() > 1 && tool_group(label) == "file" {
+        let operand = if items.len() > 1 {
             arg.rsplit(['/', '\\']).next().unwrap_or(arg)
         } else {
             arg
@@ -203,6 +219,8 @@ fn tools(
                     )
                     .child(
                         div()
+                            .flex_none()
+                            .max_w_full()
                             .truncate()
                             .text_color(rgb(0xa097a2))
                             .child(reveal.label(
@@ -311,11 +329,12 @@ pub fn transcript(
                 }
             }
             Item::Tool { label, .. } => {
-                let group = tool_group(label);
                 let first = i;
-                while matches!(items.get(i + 1), Some(Item::Tool { label, .. }) if tool_group(label) == group)
-                {
-                    i += 1;
+                if foldable_file(label) {
+                    while matches!(items.get(i + 1), Some(Item::Tool { label, .. }) if foldable_file(label))
+                    {
+                        i += 1;
+                    }
                 }
                 stack = stack.child(
                     tools(
@@ -350,8 +369,27 @@ pub fn detail(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    if let Item::Tool { label, detail } = item {
-        return code::tool(key, label, detail, source, window, cx);
+    if let Item::Tool {
+        label,
+        detail,
+        snapshot,
+    } = item
+    {
+        let loaded = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot_body(key, snapshot, window, cx));
+        return match loaded {
+            Some(Some(Ok(body))) => code::tool(key, label, &body, source, window, cx),
+            Some(Some(Err(error))) => code::tool(
+                key,
+                label,
+                &format!("{detail}\n[无法读取本地快照：{error}]"),
+                source,
+                window,
+                cx,
+            ),
+            _ => code::tool(key, label, detail, source, window, cx),
+        };
     }
     let body = shared_body(("preview-body", key), text(item), window, cx);
     let container = div()
@@ -379,4 +417,82 @@ pub fn detail(
         container.child(body)
     }
     .into_any_element()
+}
+
+type Loaded = Option<Result<SharedString, SharedString>>;
+
+struct SnapshotBody {
+    snapshot: Arc<Snapshot>,
+    body: Loaded,
+    _task: Task<()>,
+}
+
+impl SnapshotBody {
+    fn start(snapshot: Arc<Snapshot>, window: &Window, cx: &mut Context<Self>) -> Self {
+        let handle = window.window_handle();
+        let job = snapshot.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let wanted = job.clone();
+            let body = cx
+                .background_executor()
+                .spawn(async move { job.load() })
+                .await
+                .map(SharedString::from)
+                .map_err(|error| SharedString::from(error.to_string()));
+            let current = this.update(cx, |state, _| {
+                let current = Arc::ptr_eq(&state.snapshot, &wanted);
+                if current {
+                    state.body = Some(body);
+                }
+                current
+            });
+            if current.unwrap_or(false) {
+                let _ = cx.update_window(handle, |_, window, _| window.refresh());
+            }
+        });
+        Self {
+            snapshot,
+            body: None,
+            _task: task,
+        }
+    }
+}
+
+/// Loads a tool's local snapshot off the UI thread. The state lives only while the
+/// preview is rendered, so hiding or switching releases the body and cancels the read.
+fn snapshot_body(key: u64, snapshot: &Arc<Snapshot>, window: &mut Window, cx: &mut App) -> Loaded {
+    let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
+        SnapshotBody::start(snapshot.clone(), window, cx)
+    });
+    if !Arc::ptr_eq(&state.read(cx).snapshot, snapshot) {
+        let snapshot = snapshot.clone();
+        state.update(cx, |state, cx| {
+            *state = SnapshotBody::start(snapshot, window, cx)
+        });
+    }
+    state.read(cx).body.clone()
+}
+
+/// Full original text for copying; snapshot-backed tools load off the UI thread.
+pub fn copy(item: &Item, cx: &mut App) {
+    let Item::Tool {
+        snapshot: Some(snapshot),
+        detail,
+        ..
+    } = item
+    else {
+        cx.write_to_clipboard(ClipboardItem::new_string(text(item).to_owned()));
+        return;
+    };
+    let snapshot = snapshot.clone();
+    let fallback = detail.clone();
+    cx.spawn(async move |cx| {
+        let body = cx
+            .background_executor()
+            .spawn(async move { snapshot.load() })
+            .await
+            .unwrap_or(fallback);
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(body)));
+    })
+    .detach();
 }

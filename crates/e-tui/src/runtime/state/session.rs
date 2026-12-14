@@ -239,6 +239,15 @@ impl RuntimeState {
     /// Classify one typed host event, apply semantic surface effects, then
     /// reduce the event into the compatibility message projection.
     pub fn apply_host_event(&mut self, event: &TimelineRecord) {
+        if let crate::agent::timeline::TimelineFact::ToolSnapshot { fact, snapshot } = &event.fact {
+            let inner = TimelineRecord {
+                fact: (**fact).clone(),
+                ..event.clone()
+            };
+            self.apply_host_event(&inner);
+            self.attach_tool_snapshot(&inner.fact, snapshot, event.sequence.unwrap_or_default());
+            return;
+        }
         if let Some(seq) = event.sequence {
             self.session.min_seq = Some(self.session.min_seq.map_or(seq, |m| m.min(seq)));
         }

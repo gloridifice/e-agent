@@ -26,7 +26,7 @@ pub(super) async fn receive(candidate: &mut Option<Switching>) -> Option<Runtime
 
 pub(super) fn observed_collaboration(event: &RuntimeEventKind) -> bool {
     let collaboration = |record: &e_runtime::agent::TimelineRecord| {
-        matches!(&record.fact, TimelineFact::ToolCall(tool) if matches!(&tool.capability,
+        matches!(super::snapshot::metadata(record), TimelineFact::ToolCall(tool) if matches!(&tool.capability,
             ToolCapability::Custom { namespace, name } if namespace == "codex" && name == "collaboration"))
     };
     match event {

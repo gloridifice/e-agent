@@ -209,13 +209,14 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
     let mut listener = endpoint.listen()?;
     let (commands, rx) = bounded(8);
     let (out, events) = bounded(16);
+    let snapshots: Arc<std::path::Path> = tmp.path().into();
     let (models, _updates) = bounded(1);
     let peer = tokio::spawn(async move {
         let target = AttachTarget::Existing {
             conversation: "test".into(),
             cursor: None,
         };
-        subscribe(&endpoint, target, 1, &rx, &out, models).await
+        subscribe(&endpoint, target, 1, &rx, &out, models, snapshots).await
     });
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(

@@ -1,4 +1,7 @@
-use std::{path::Path, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use e_tui::{
     file_links::FileOpenerAction,
@@ -15,7 +18,32 @@ use crate::{
     frontend_config as config, path_completion,
 };
 
-pub(super) struct PrivatePorts(pub(super) FrontendKind);
+pub(super) struct PrivatePorts {
+    pub(super) frontend: FrontendKind,
+    pub(super) root: PathBuf,
+    pub(super) conversation: String,
+    pub(super) cwd: PathBuf,
+}
+
+async fn resolve_tool_snapshot(
+    root: PathBuf,
+    snapshot: e_tui::runtime::state::ToolSnapshot,
+    conversation: String,
+    cwd: PathBuf,
+) -> Result<PreviewContent, String> {
+    if snapshot.conversation != conversation {
+        return Err("tool snapshot belongs to another conversation".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        let facts = snapshot
+            .load(&root, &conversation)
+            .map_err(|error| format!("load tool snapshot: {error}"))?;
+        let cwd = cwd.to_string_lossy();
+        e_tui::runtime::state::tool_snapshot_preview(&facts, Some(&cwd))
+    })
+    .await
+    .map_err(|error| format!("load tool snapshot: {error}"))?
+}
 
 pub(super) fn load_config() -> (Config, Vec<ThemeFile>) {
     let mut config = config::load();
@@ -40,7 +68,7 @@ impl UiActionPorts for PrivatePorts {
         &mut self,
         request: &LinkValidationRequest,
     ) -> Vec<CandidateGroupValidation> {
-        let validate = if self.0 == FrontendKind::Dsh {
+        let validate = if self.frontend == FrontendKind::Dsh {
             dsh::path_completion::validate_links
         } else {
             path_completion::validate_links
@@ -52,7 +80,7 @@ impl UiActionPorts for PrivatePorts {
     }
 
     async fn complete_paths(&mut self, request: &PathCompletionRequest) -> Vec<PathCandidate> {
-        let complete = if self.0 == FrontendKind::Dsh {
+        let complete = if self.frontend == FrontendKind::Dsh {
             dsh::path_completion::complete
         } else {
             path_completion::complete
@@ -64,7 +92,17 @@ impl UiActionPorts for PrivatePorts {
     }
 
     async fn resolve_preview(&mut self, request: PreviewRequest) -> Result<PreviewContent, String> {
-        if self.0 == FrontendKind::Dsh {
+        if let Some(snapshot) = e_tui::runtime::state::parse_tool_snapshot_preview_key(&request.key)
+        {
+            return resolve_tool_snapshot(
+                self.root.clone(),
+                snapshot,
+                self.conversation.clone(),
+                self.cwd.clone(),
+            )
+            .await;
+        }
+        if self.frontend == FrontendKind::Dsh {
             dsh::preview_resolver::resolve(request).await
         } else {
             effects::resolve_preview(request).await
@@ -76,7 +114,7 @@ impl UiActionPorts for PrivatePorts {
     }
 
     fn persist_config(&mut self, config: &Config) -> Result<(), String> {
-        config::save(config, self.0)
+        config::save(config, self.frontend)
     }
 
     fn persist_session_id(&mut self, _: String) {}

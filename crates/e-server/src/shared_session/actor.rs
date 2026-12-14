@@ -46,6 +46,7 @@ mod routes;
 mod snapshot;
 mod submissions;
 mod tasks;
+mod tool_preview;
 use snapshot::LiveState;
 use tasks::Tasks;
 
@@ -174,6 +175,7 @@ enum Event {
     Task(crate::delegation::Progress),
     PiIdle,
     Native(Option<RuntimeEvent>),
+    Published(Option<RuntimeEvent>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -202,6 +204,7 @@ pub(super) async fn run(
         }
     };
     let mut detached_deadline = None;
+    let mut pending: tool_preview::Pending = None;
     loop {
         use e_runtime::shared_session::FrontendPresence;
         presence.publish(actor.lease.is_some().then(|| {
@@ -252,7 +255,7 @@ pub(super) async fn run(
             fence.borrow_and_update();
             fence
         });
-        let idle = actor.shutdown_idle();
+        let idle = pending.is_none() && actor.shutdown_idle();
         activity.report(idle, pi_fence.filter(|_| idle));
         let event = tokio::select! {
             _ = async { let _ = stop.wait_for(|stop| *stop).await; } => break,
@@ -268,7 +271,8 @@ pub(super) async fn run(
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(delivery_deadline) => Event::Task(progress),
             _ = idle_changed(&mut actor.pi_idle) => Event::PiIdle,
-            event = receive(&mut actor.worker), if !actor.antigravity_cleanup_unconfirmed => Event::Native(event),
+            event = receive(&mut actor.worker), if pending.is_none() && !actor.antigravity_cleanup_unconfirmed => Event::Native(event),
+            event = tool_preview::receive(&mut pending), if pending.is_some() => Event::Published(event),
         };
         if !activity.begin() {
             break;
@@ -335,12 +339,24 @@ pub(super) async fn run(
                 }
             }
             Event::PiIdle => (),
-            Event::Native(Some(event)) => {
+            Event::Native(Some(event))
+                if tool_preview::needs_write(&event)
+                    && actor.binding() == Some(event.binding)
+                    && actor.log.is_some() =>
+            {
+                let root = actor.store.root.clone();
+                let conversation = actor.id.as_str().to_owned();
+                pending = Some(tokio::task::spawn_blocking(move || {
+                    tool_preview::publish(root, conversation, event)
+                }));
+                continue;
+            }
+            Event::Native(Some(event)) | Event::Published(Some(event)) => {
                 if let Err(error) = actor.native(event).await {
                     actor.retire(&error.to_string()).await;
                 }
             }
-            Event::Native(None) => {
+            Event::Native(None) | Event::Published(None) => {
                 actor
                     .retire("Native worker disconnected; unsettled input will not be replayed")
                     .await
@@ -369,6 +385,9 @@ pub(super) async fn run(
         }
     }
     drop(presence);
+    if let Some(write) = pending {
+        let _ = write.await;
+    }
     actor.switching = None;
     actor.stop_worker().await;
     if let Err(error) = actor.stop_tasks().await {
@@ -1886,6 +1905,7 @@ impl Actor {
                             provider: model.provider.clone(),
                             model: model.model.clone(),
                         });
+                    log.link_tool_preview(&mut event);
                     log.observe(operation, &event, model).await?;
                     admitted = awaiting_admission && log.admitted();
                     if is_pi {
@@ -2231,9 +2251,18 @@ async fn page(
                 LocalRecord::Captured(record) => match record.content {
                     RecordContent::User { text } => HistoryFact::User(text),
                     RecordContent::Assistant { text } => HistoryFact::Assistant(text),
-                    RecordContent::ToolSummary { tool, summary } => {
-                        HistoryFact::Tool { tool, summary }
-                    }
+                    RecordContent::ToolSummary {
+                        tool,
+                        summary,
+                        preview,
+                    } => match preview {
+                        Some((tool, snapshot)) => HistoryFact::ToolSnapshot {
+                            tool,
+                            summary,
+                            snapshot: *snapshot,
+                        },
+                        None => HistoryFact::Tool { tool, summary },
+                    },
                     _ => continue,
                 },
             };

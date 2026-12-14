@@ -850,6 +850,7 @@ impl<'a> Workspace<'a> {
         };
         let side = Client::detached(
             ConversationId::random()?,
+            endpoint.state_dir().to_owned(),
             client.backend,
             client.cwd.clone(),
             route,

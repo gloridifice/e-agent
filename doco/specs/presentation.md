@@ -8,6 +8,8 @@ Each conversation owns its draft, scroll and Preview. The composer follows the t
 
 A conversation opens at its settled Preview width. New thinking and tool rows update Preview without overriding a manual collapse. Selecting an older row keeps it visible until another previewable row arrives. An assistant answer is already displayed in full: neither clicking it, restoring a tab nor following output can select it for Preview. The selected tool uses a muted rounded fill.
 
+Consecutive read and edit operations can share a line and wrap between calls. Writes and other tools occupy separate rows. Preserve the verb before truncating a command on the right. Tool previews load the captured call and result off the UI thread on demand. Inactive conversation rows retain metadata rather than the loaded body; a missing snapshot must not be replaced by a read of the current workspace file.
+
 The transcript follows new output at the bottom and pauses while the reader scrolls back. The working indicator eases between positions during live updates. Model and effort menus open above the left edge of their controls unless the window lacks space.
 
 Markdown supports inline and display formulas, full link destinations on hover and syntax-colored code blocks. The block action copies code without its fence or language label; the reply action still copies the original Markdown.

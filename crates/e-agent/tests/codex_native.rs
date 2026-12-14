@@ -81,6 +81,8 @@ async fn main() {
         server();
     } else if mode.as_deref() == Some("--mode") {
         shared_routes::native_pi(&std::env::args().collect::<Vec<_>>());
+    } else if mode.as_deref() == Some("shared-preview") {
+        shared_session_handoff().await;
     } else if mode.as_deref() == Some("shared-routes") {
         shared_routes::run().await;
     } else if mode.as_deref() == Some("idle-shutdown") {
@@ -294,7 +296,7 @@ async fn shared_session_handoff() {
             }))
         );
         let started = matches!(&update, Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
-            if matches!(&record.fact, TimelineFact::ToolCall(call) if call.id == "turn:cmd" && call.summary == SHARED_COMMAND));
+            if matches!(&record.fact, TimelineFact::ToolSnapshot { fact, .. } if matches!(fact.as_ref(), TimelineFact::ToolCall(call) if call.id == "turn:cmd" && call.summary == SHARED_COMMAND)));
         // Control updates carry the subscribing client's own role.
         replay.push(if matches!(update, Update::Control(_)) {
             None
@@ -494,7 +496,13 @@ async fn shared_session_handoff() {
         };
         match event {
             AgentEvent::Timeline(TimelineEvent::Append(record)) => {
-                if let TimelineFact::ToolCall(call) = record.fact {
+                if let TimelineFact::ToolSnapshot { fact, snapshot } = record.fact {
+                    let TimelineFact::ToolCall(call) = *fact else {
+                        panic!("expected pending call")
+                    };
+                    assert!(
+                        matches!(snapshot.load(endpoint.state_dir(), &conversation).unwrap().as_slice(), [TimelineFact::ToolCall(saved)] if saved.id == call.id)
+                    );
                     assert_eq!(call.id, "turn:cmd");
                     assert_eq!(call.summary, SHARED_COMMAND);
                     assert!(!tool_seen);
@@ -693,14 +701,20 @@ async fn shared_session_handoff() {
         before_finish = sequence;
         match update {
             Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
-                if let TimelineFact::ToolResult {
-                    activity_id,
-                    output,
-                    ..
-                } = record.fact
-                {
+                if let TimelineFact::ToolSnapshot { fact, snapshot } = record.fact {
+                    let TimelineFact::ToolResult {
+                        activity_id,
+                        output,
+                        ..
+                    } = *fact
+                    else {
+                        continue;
+                    };
                     assert_eq!(activity_id, "turn:cmd");
-                    assert_eq!(output, SHARED_RESULT);
+                    assert!(output.is_empty());
+                    assert!(
+                        matches!(snapshot.load(endpoint.state_dir(), &conversation).unwrap().as_slice(), [TimelineFact::ToolCall(_), TimelineFact::ToolResult { output, .. }] if output == SHARED_RESULT)
+                    );
                     assert!(!result_seen, "duplicate tool result");
                     result_seen = true;
                 }
@@ -738,7 +752,7 @@ async fn shared_session_handoff() {
     let ServerMessage::History { entries, .. } = shared_message(&mut after).await else {
         panic!("expected settled history");
     };
-    assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::Tool { summary, .. } if summary.contains(SHARED_COMMAND))), "replacement snapshot discarded the settled command operand");
+    assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::ToolSnapshot { summary, snapshot, .. } if summary.contains(SHARED_COMMAND) && matches!(snapshot.load(endpoint.state_dir(), &conversation).unwrap().last(), Some(TimelineFact::ToolResult { output, .. }) if output == SHARED_RESULT))), "replacement snapshot discarded the settled command operand");
     assert_eq!(
         entries
             .iter()
@@ -781,6 +795,36 @@ async fn shared_session_handoff() {
         })
         .collect();
     assert_eq!(transcript, [SHARED_PROMPT, SHARED_ANSWER]);
+    assert!(page
+        .records
+        .iter()
+        .all(|(_, record)| !serde_json::to_string(&record.content)
+            .unwrap()
+            .contains(SHARED_RESULT)));
+    let local = saved.recent_records(None).await.unwrap();
+    let snapshot = local
+        .entries
+        .iter()
+        .find_map(|(_, entry)| match entry {
+            e_server::storage::LocalRecord::Captured(record) => match &record.content {
+                RecordContent::ToolSummary {
+                    preview: Some((_, snapshot)),
+                    ..
+                } => Some(snapshot),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("missing preview after reopening storage");
+    assert!(
+        matches!(snapshot.load(endpoint.state_dir(), &conversation).unwrap().last(), Some(TimelineFact::ToolResult { output, .. }) if output == SHARED_RESULT)
+    );
+    drop(saved);
+    store
+        .delete(ConversationId::parse(&conversation).unwrap())
+        .await
+        .unwrap();
+    assert!(snapshot.load(endpoint.state_dir(), &conversation).is_err());
 }
 
 fn launch() -> LaunchRequest {

@@ -299,11 +299,15 @@ pub(super) fn apply_effect_result(
             key,
             revision,
             result,
-        } => state
-            .lock()
-            .unwrap()
-            .preview
-            .complete(request_id, key, revision, result),
+        } => {
+            let mut app = state.lock().unwrap();
+            if crate::runtime::state::parse_tool_snapshot_preview_key(&key).is_some() {
+                app.preview
+                    .complete_uncached(request_id, key, revision, result)
+            } else {
+                app.preview.complete(request_id, key, revision, result)
+            }
+        }
     }
 }
 

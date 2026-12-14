@@ -35,6 +35,7 @@ mod transcript;
 use catalog::{Catalog, Preferences};
 use decisions::Decisions;
 use transcript::Transcript;
+pub(crate) use transcript::snapshot_detail;
 
 type Models = (BackendId, Vec<ModelProvider>);
 
@@ -77,6 +78,7 @@ async fn run(
     out: Sender<Event>,
 ) -> Result<()> {
     let endpoint = Arc::new(Endpoint::new(&root)?);
+    let snapshots: Arc<std::path::Path> = root.clone().into();
     let store = Store::open(Some(root)).await?;
     let mut catalog = Catalog::new(&store, prefs).await?;
     let (models, updates) = bounded::<Models>(16);
@@ -138,8 +140,11 @@ async fn run(
                 let endpoint = endpoint.clone();
                 let out = out.clone();
                 let models = models.clone();
+                let snapshots = snapshots.clone();
                 let task = workers.spawn(async move {
-                    if let Err(error) = subscribe(&endpoint, target, key, &rx, &out, models).await {
+                    if let Err(error) =
+                        subscribe(&endpoint, target, key, &rx, &out, models, snapshots).await
+                    {
                         rx.close();
                         while let Ok(command) = rx.try_recv() {
                             reject(&out, key, command, "连接已关闭，未发送").await;
@@ -215,6 +220,7 @@ async fn subscribe(
     rx: &Receiver<Command>,
     out: &Sender<Event>,
     models: Sender<Models>,
+    snapshots: Arc<std::path::Path>,
 ) -> Result<()> {
     let (mut reader, mut writer) = endpoint
         .connect_or_launch()
@@ -224,7 +230,14 @@ async fn subscribe(
     send(&mut writer, ClientMessage::Attach { target }).await?;
     let mut client = timeout(
         Duration::from_secs(15),
-        Client::attach(&mut reader, key, out.clone(), models.clone(), None),
+        Client::attach(
+            &mut reader,
+            key,
+            out.clone(),
+            models.clone(),
+            &snapshots,
+            None,
+        ),
     )
     .await
     .context("打开会话超时")??;
@@ -264,7 +277,14 @@ async fn subscribe(
         }
         client = timeout(
             Duration::from_secs(15),
-            Client::attach(&mut reader, key, out.clone(), models.clone(), Some(client)),
+            Client::attach(
+                &mut reader,
+                key,
+                out.clone(),
+                models.clone(),
+                &snapshots,
+                Some(client),
+            ),
         )
         .await
         .context("重新连接超时")??;
@@ -302,6 +322,7 @@ impl Client {
         key: Key,
         out: Sender<Event>,
         models: Sender<Models>,
+        snapshots: &Arc<std::path::Path>,
         previous: Option<Self>,
     ) -> Result<Self> {
         let ServerMessage::Attached {
@@ -395,6 +416,9 @@ impl Client {
             client.decisions = old.decisions;
             client.decisions.retire();
         }
+        client
+            .transcript
+            .source(snapshots.clone(), client.session.id.clone());
         client.transcript.history(entries, before)?;
         for _ in 0..count {
             match receive(reader).await? {

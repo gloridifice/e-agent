@@ -121,6 +121,11 @@ pub enum TimelineFact {
         state: super::tool::ActivityState,
     },
     ToolCall(ToolActivity),
+    /// Shared-session metadata only. Native adapters never emit this wrapper.
+    ToolSnapshot {
+        fact: Box<TimelineFact>,
+        snapshot: crate::tool_snapshot::ToolSnapshot,
+    },
     ToolResult {
         activity_id: String,
         output: String,
@@ -297,6 +302,7 @@ impl TimelineRecord {
             TimelineFact::UserMessage { .. }
                 | TimelineFact::AssistantMessage { .. }
                 | TimelineFact::ToolCall(_)
+                | TimelineFact::ToolSnapshot { .. }
                 | TimelineFact::ToolResult { .. }
                 | TimelineFact::TurnStart
                 | TimelineFact::TurnEnd { .. }

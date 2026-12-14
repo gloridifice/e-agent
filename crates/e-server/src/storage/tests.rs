@@ -244,6 +244,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
     sql.execute_batch(
         "DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
+         ALTER TABLE records DROP COLUMN tool_preview;
          ALTER TABLE conversations DROP COLUMN shared_route; PRAGMA user_version = 11;",
     )?;
     let tasks = Store::inspect_tasks(Some(state.clone()), parent_id.clone(), None).await?;
@@ -289,6 +290,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
     sql.execute_batch(
         "DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
+        ALTER TABLE records DROP COLUMN tool_preview;
         DROP INDEX delegated_conversation_by_task;
         ALTER TABLE conversations DROP COLUMN delegated_task; PRAGMA user_version = 11;",
     )?;
@@ -306,7 +308,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        13
+        14
     );
     Ok(())
 }

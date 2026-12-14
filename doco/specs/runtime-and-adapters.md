@@ -105,6 +105,8 @@
 
 ## Shared session IPC
 
+Shared tool calls and results carry compact display metadata and conversation-scoped snapshot IDs, not file bodies, mutation contents or terminal output. The service publishes the file before announcing its ID, preserving native event order while accepting client controls. A failed write must not cause a full-body IPC fallback. A client resolves IDs only within its attached conversation and trusted state root, never as provider-specified paths. The changed protocol requires matching client and service binaries.
+
 Fresh, scratch and resumed interactive sessions use the local service. Installing compatible sibling `e` and `e-server` executables is required; discovery and handshake errors never switch an interactive client to an independent worker. Bare `e resume`, offline `e history` and DSH maintenance do not require `e-server`.
 
 The adapter contracts above do not imply that a control is exposed over IPC. Side panes use a second ordinary conversation subscription. A branch result is private to the requesting controller; it creates a new e ID without the source's native identity or delivery ownership. Pi and Codex can supply an independent continuation from a verified checkpoint. Unsupported or unqualified checkpoints instead use the application branch; unknown native outcomes remain errors. Standalone native fork/clone commands, one-shot side questions, application fallback retry, and provider authentication are not exposed. Pi controllers can request manual compaction, set or clear its user-wide model route, and reload native resources on an attached idle binding. Other backends do not expose these native controls. See [interactive availability](interaction-and-sessions.md#interactive-availability) for frontend gaps.

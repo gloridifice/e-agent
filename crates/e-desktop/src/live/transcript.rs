@@ -1,5 +1,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
+    path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -10,10 +12,11 @@ use e_runtime::{
         ChildTaskStatus, HistoryEntry, HistoryFact, Submission, SubmissionPhase, SubmissionProgress,
     },
     tool_data::{MutationHunk, ToolPreviewPrimary, ToolPreviewSecondary},
+    tool_snapshot::ToolSnapshot,
 };
 
 use super::Decisions;
-use crate::port::{Item, TranscriptOrigin};
+use crate::port::{Item, Snapshot, TranscriptOrigin};
 
 const MAX_ITEMS: usize = 4096;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -39,9 +42,42 @@ pub(super) struct Transcript {
     compacting: Option<String>,
     tasks: BTreeMap<String, ChildTaskStatus>,
     extensions: BTreeMap<String, String>,
+    /// Trusted state root and this transcript's own conversation id.
+    source: Option<(Arc<Path>, String)>,
+}
+
+/// Renders a loaded snapshot's original call/result facts as preview text.
+pub fn snapshot_detail(facts: Vec<TimelineFact>) -> String {
+    let mut transcript = Transcript::default();
+    for fact in facts {
+        transcript.fact(fact);
+    }
+    transcript
+        .rows
+        .into_iter()
+        .rev()
+        .find_map(|(_, item)| match item {
+            Item::Tool { detail, .. } => Some(detail),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 impl Transcript {
+    pub fn source(&mut self, root: Arc<Path>, conversation: String) {
+        self.source = Some((root, conversation));
+    }
+
+    fn snapshot(&self, value: ToolSnapshot) -> Option<Arc<Snapshot>> {
+        let (root, conversation) = self.source.as_ref()?;
+        (value.conversation == *conversation).then(|| {
+            Arc::new(Snapshot {
+                root: root.clone(),
+                value,
+            })
+        })
+    }
+
     pub fn dirty(&mut self) {
         self.deadline
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(32));
@@ -67,6 +103,16 @@ impl Transcript {
                 HistoryFact::Tool { tool, summary } => Item::Tool {
                     label: tool,
                     detail: summary,
+                    snapshot: None,
+                },
+                HistoryFact::ToolSnapshot {
+                    tool,
+                    summary,
+                    snapshot,
+                } => Item::Tool {
+                    label: tool,
+                    detail: summary,
+                    snapshot: self.snapshot(snapshot),
                 },
                 HistoryFact::Notice(text) => Item::Notice(text),
             };
@@ -86,7 +132,7 @@ impl Transcript {
             .take(MAX_ITEMS)
             .take_while(|(_, item)| {
                 bytes += match item {
-                    Item::Tool { label, detail } => label.len() + detail.len(),
+                    Item::Tool { label, detail, .. } => label.len() + detail.len(),
                     Item::User(t) | Item::Answer(t) | Item::Thinking(t) | Item::Notice(t) => {
                         t.len()
                     }
@@ -260,8 +306,14 @@ impl Transcript {
         }
     }
 
-    fn put(&mut self, id: Id, item: Item, done: bool) {
+    fn put(&mut self, id: Id, mut item: Item, done: bool) {
         if let Some((key, old)) = self.rows.iter_mut().rev().find(|(key, _)| *key == id) {
+            if let (Item::Tool { snapshot: kept, .. }, Item::Tool { snapshot: new, .. }) =
+                (&mut *old, &mut item)
+                && new.is_none()
+            {
+                *new = kept.take();
+            }
             *old = item;
             if done {
                 *key = Id::Fixed;
@@ -308,13 +360,17 @@ impl Transcript {
             .preview
             .as_ref()
             .and_then(|p| p.primary.activity_operand())
-            .or_else(|| match tool.reference.as_ref()? {
-                ToolReference::Path { path } | ToolReference::Lines { path, .. } => {
-                    Some(path.clone())
-                }
-                ToolReference::Diff { path, .. } => path.clone(),
-                ToolReference::Command { command } => command.lines().next().map(str::to_owned),
-                _ => None,
+            .or_else(|| tool.reference.as_ref().and_then(operand))
+            .or_else(|| {
+                let mut paths = tool
+                    .items
+                    .iter()
+                    .filter_map(|item| operand(&item.reference));
+                let first = paths.next()?;
+                Some(match paths.count() {
+                    0 => first,
+                    more => format!("{first} +{more}"),
+                })
             })
             && !label.contains(&operand)
         {
@@ -348,7 +404,15 @@ impl Transcript {
         if detail.trim().is_empty() {
             detail = tool.summary;
         }
-        self.put(Id::Activity(tool.id), Item::Tool { label, detail }, false);
+        self.put(
+            Id::Activity(tool.id),
+            Item::Tool {
+                label,
+                detail,
+                snapshot: None,
+            },
+            false,
+        );
     }
 
     fn finish(&mut self, id: String, state: ActivityState, output: String, truncated: bool) {
@@ -356,6 +420,7 @@ impl Transcript {
         let mut missing = Item::Tool {
             label: "工具".into(),
             detail: String::new(),
+            snapshot: None,
         };
         let row = self.rows.iter_mut().rev().find(|(k, _)| k == &key);
         let absent = row.is_none();
@@ -368,7 +433,7 @@ impl Transcript {
             }
             None => &mut missing,
         };
-        if let Item::Tool { label, detail } = item {
+        if let Item::Tool { label, detail, .. } = item {
             match state {
                 ActivityState::Failure => label.push_str(" · 失败"),
                 ActivityState::Cancelled => label.push_str(" · 已取消"),
@@ -397,9 +462,35 @@ impl Transcript {
     }
 
     pub fn append(&mut self, record: TimelineRecord) {
-        use TimelineFact::*;
         self.dirty();
-        match record.fact {
+        self.fact(record.fact);
+    }
+
+    fn fact(&mut self, fact: TimelineFact) {
+        use TimelineFact::*;
+        match fact {
+            ToolSnapshot { fact, snapshot } => {
+                let id = match &*fact {
+                    ToolCall(tool) => Some(tool.id.clone()),
+                    ToolResult { activity_id, .. } => Some(activity_id.clone()),
+                    _ => None,
+                };
+                let key = id.map(Id::Activity);
+                let existing = key
+                    .as_ref()
+                    .and_then(|key| self.rows.iter().rposition(|(k, _)| k == key));
+                let before = self.rows.len();
+                self.fact(*fact);
+                let Some(snapshot) = self.snapshot(snapshot) else {
+                    return;
+                };
+                let index = existing.or((self.rows.len() > before).then(|| self.rows.len() - 1));
+                if let Some((_, Item::Tool { snapshot: slot, .. })) =
+                    index.and_then(|index| self.rows.get_mut(index))
+                {
+                    *slot = Some(snapshot);
+                }
+            }
             UserMessage { text, .. } => self.rows.push_back((Id::Fixed, Item::User(text))),
             AssistantChunk {
                 text,
@@ -442,6 +533,7 @@ impl Transcript {
             } => self.put(
                 Id::Activity(id),
                 Item::Tool {
+                    snapshot: None,
                     label: name,
                     detail: format!("正在准备 · {received_chars} 字符"),
                 },
@@ -488,6 +580,7 @@ impl Transcript {
             CommandStarted { id, name, args } => self.put(
                 Id::Activity(id),
                 Item::Tool {
+                    snapshot: None,
                     label: name,
                     detail: args.unwrap_or_default(),
                 },
@@ -570,6 +663,16 @@ impl Transcript {
     }
 }
 
+fn operand(value: &ToolReference) -> Option<String> {
+    match value {
+        ToolReference::Path { path } | ToolReference::Lines { path, .. } => Some(path.clone()),
+        ToolReference::Diff { path, .. } => path.clone(),
+        ToolReference::Hunks(hunks) => hunks.iter().find_map(|hunk| hunk.path.clone()),
+        ToolReference::Command { command } => command.lines().next().map(str::to_owned),
+        _ => None,
+    }
+}
+
 fn reference(value: &ToolReference) -> String {
     match value {
         ToolReference::Path { path } => path.clone(),
@@ -603,4 +706,76 @@ fn hunks(values: &[MutationHunk]) -> String {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use e_runtime::agent::ToolCapability;
+
+    use super::*;
+
+    fn snapshot(conversation: &str) -> ToolSnapshot {
+        ToolSnapshot {
+            conversation: conversation.into(),
+            call: Some("ab".into()),
+            result: None,
+        }
+    }
+
+    #[test]
+    fn snapshots_attach_only_for_own_conversation_and_name_hunk_paths() {
+        let mut transcript = Transcript::default();
+        transcript.source(Path::new("state").into(), "own".into());
+        let edit = |conversation: &str| TimelineFact::ToolSnapshot {
+            fact: Box::new(TimelineFact::ToolCall(ToolActivity {
+                id: conversation.into(),
+                capability: ToolCapability::Edit,
+                label: "编辑".into(),
+                summary: String::new(),
+                state: ActivityState::Running,
+                reference: Some(ToolReference::Hunks(vec![MutationHunk {
+                    path: Some("src/a.rs".into()),
+                    old: None,
+                    new: None,
+                    anchor_line: None,
+                }])),
+                items: vec![],
+                preview: None,
+            })),
+            snapshot: snapshot(conversation),
+        };
+        transcript.fact(edit("own"));
+        transcript.fact(edit("other"));
+        transcript
+            .history(
+                vec![HistoryEntry {
+                    sequence: 1,
+                    fact: HistoryFact::ToolSnapshot {
+                        tool: "读取 b.rs".into(),
+                        summary: "b.rs".into(),
+                        snapshot: snapshot("own"),
+                    },
+                }],
+                None,
+            )
+            .unwrap();
+        let rows: Vec<_> = transcript
+            .rows
+            .iter()
+            .map(|(_, item)| match item {
+                Item::Tool {
+                    label, snapshot, ..
+                } => (label.as_str(), snapshot.is_some()),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("读取 b.rs", true),
+                ("编辑 src/a.rs", true),
+                ("编辑 src/a.rs", false)
+            ]
+        );
+    }
 }

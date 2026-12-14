@@ -81,8 +81,104 @@ pub enum LocalTranscriptEntry {
         label: String,
         summary: String,
         state: ActivityState,
+        snapshot: Option<ToolSnapshot>,
     },
     CenteredNotice(String),
+}
+
+pub use e_runtime::tool_snapshot::ToolSnapshot;
+
+const TOOL_SNAPSHOT_PREVIEW: &str = "tool-snapshot:";
+
+/// Deferred Preview key naming one server-owned tool snapshot.
+pub fn tool_snapshot_preview_key(snapshot: &ToolSnapshot) -> PreviewKey {
+    PreviewKey(format!(
+        "{TOOL_SNAPSHOT_PREVIEW}{}:{}:{}",
+        snapshot.conversation,
+        snapshot.call.as_deref().unwrap_or_default(),
+        snapshot.result.as_deref().unwrap_or_default()
+    ))
+}
+
+pub fn parse_tool_snapshot_preview_key(key: &PreviewKey) -> Option<ToolSnapshot> {
+    let mut parts = key.0.strip_prefix(TOOL_SNAPSHOT_PREVIEW)?.splitn(3, ':');
+    let conversation = parts.next()?.to_owned();
+    let id = |part: &str| (!part.is_empty()).then(|| part.to_owned());
+    let call = id(parts.next()?);
+    let result = id(parts.next()?);
+    (!conversation.is_empty() && (call.is_some() || result.is_some())).then_some(ToolSnapshot {
+        conversation,
+        call,
+        result,
+    })
+}
+
+/// Build the tool Preview from facts loaded from one snapshot. Intended to run
+/// off the frame path; the loaded facts are dropped after projection.
+pub fn tool_snapshot_preview(
+    facts: &[TimelineFact],
+    workspace: Option<&str>,
+) -> Result<PreviewContent, String> {
+    let mut seed = None;
+    let mut content = None;
+    for fact in facts {
+        match fact {
+            TimelineFact::ToolCall(activity) => {
+                if let Some(preview) = &activity.preview {
+                    let preview = relativize_tool_preview(preview, workspace);
+                    content = Some(PreviewContent::Tool(preview.clone()));
+                    seed = Some(preview);
+                } else if let Some(reference) = &activity.reference {
+                    content = crate::agent::tool::ToolPreviewExt::preview_content(
+                        &reference.relativized(workspace),
+                    );
+                }
+            }
+            TimelineFact::ToolResult {
+                output,
+                output_truncated,
+                execution_metrics,
+                mutation_diff,
+                mutation_hunks,
+                ..
+            } => {
+                let lines = crate::execution_history::ObservedOutputLines::from_output(
+                    output,
+                    *output_truncated,
+                );
+                let metrics = ToolMetrics {
+                    output_lines: execution_metrics
+                        .and_then(|metrics| metrics.output_lines)
+                        .unwrap_or(lines.count),
+                    truncated: lines.truncated
+                        || execution_metrics.is_some_and(|metrics| metrics.output_lines_truncated),
+                    duration_ms: execution_metrics.and_then(|metrics| metrics.duration_ms),
+                };
+                if let Some(result) = tool_preview_result(
+                    seed.as_ref(),
+                    Some((
+                        output,
+                        *output_truncated,
+                        mutation_diff.as_ref(),
+                        mutation_hunks,
+                    )),
+                    Some(metrics),
+                    workspace,
+                ) {
+                    content = Some(result);
+                } else if !output.is_empty()
+                    && !matches!(
+                        content,
+                        Some(PreviewContent::Diff { .. } | PreviewContent::Hunks(_))
+                    )
+                {
+                    content = Some(PreviewContent::PlainText(output.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    content.ok_or_else(|| "tool snapshot has no previewable content".into())
 }
 
 pub struct RuntimeState {
@@ -457,15 +553,50 @@ impl RuntimeState {
                 label,
                 summary,
                 state,
+                snapshot,
             } => {
                 let id = DisplayId::correlated("local-history", &sequence.to_string());
-                let mut row = ActivityRow::tool(id, label.clone());
+                let mut row = ActivityRow::tool(id.clone(), label.clone());
                 row.summary = summary.clone();
                 row.state = *state;
                 self.upsert_activity(row);
+                if let Some(snapshot) = snapshot {
+                    self.preview_refs.insert(
+                        id,
+                        PreviewRef::Deferred {
+                            key: tool_snapshot_preview_key(snapshot),
+                            revision: PreviewRevision(*sequence),
+                        },
+                    );
+                }
             }
             LocalTranscriptEntry::CenteredNotice(text) => self.push_centered_notice(text.clone()),
         }
+    }
+
+    /// Replace the row's inline Preview with a lazy reference to the
+    /// server-owned snapshot; no original tool payload is retained.
+    pub(super) fn attach_tool_snapshot(
+        &mut self,
+        fact: &TimelineFact,
+        snapshot: &ToolSnapshot,
+        revision: u64,
+    ) {
+        let activity_id = match fact {
+            TimelineFact::ToolCall(activity) => &activity.id,
+            TimelineFact::ToolResult { activity_id, .. } => activity_id,
+            _ => return,
+        };
+        let Some(row_id) = self.projector.tool_calls.get(activity_id).cloned() else {
+            return;
+        };
+        self.preview_refs.insert(
+            row_id,
+            PreviewRef::Deferred {
+                key: tool_snapshot_preview_key(snapshot),
+                revision: PreviewRevision(revision),
+            },
+        );
     }
 
     pub(crate) fn push_dim_message(&mut self, text: String) {
@@ -1271,6 +1402,51 @@ mod tests {
                 assert_eq!(row.continuations[0].summary, expected);
             }
         }
+    }
+
+    #[test]
+    fn tool_snapshot_facts_keep_only_a_lazy_preview_reference() {
+        let mut state = RuntimeState::default();
+        let snapshot = |result: Option<&str>| ToolSnapshot {
+            conversation: "c".repeat(32),
+            call: Some("a".repeat(32)),
+            result: result.map(str::to_owned),
+        };
+        let wrap = |fact, snapshot| TimelineFact::ToolSnapshot {
+            fact: Box::new(fact),
+            snapshot,
+        };
+        state.apply_host_event(&record(
+            1,
+            wrap(TimelineFact::ToolCall(edit_call()), snapshot(None)),
+        ));
+        let settled = snapshot(Some(&"b".repeat(32)));
+        state.apply_host_event(&record(
+            2,
+            wrap(
+                TimelineFact::ToolResult {
+                    activity_id: "edit-1".into(),
+                    output: String::new(),
+                    state: AgentActivityState::Success,
+                    output_truncated: false,
+                    execution_metrics: None,
+                    starts_thinking: false,
+                    mutation_diff: None,
+                    mutation_hunks: Vec::new(),
+                },
+                settled.clone(),
+            ),
+        ));
+        let id = state.projector.tool_calls["edit-1"].clone();
+        let crate::display::DisplayItem::Activity(row) = &state.transcript.get(&id).unwrap().item
+        else {
+            panic!()
+        };
+        assert_eq!(row.state, crate::display::ActivityState::Success);
+        let Some(PreviewRef::Deferred { key, .. }) = state.preview_refs.get(&id) else {
+            panic!("snapshot row must preview lazily");
+        };
+        assert_eq!(parse_tool_snapshot_preview_key(key), Some(settled));
     }
 
     #[test]
