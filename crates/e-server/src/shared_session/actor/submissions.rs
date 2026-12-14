@@ -346,6 +346,38 @@ impl Actor {
         }
     }
 
+    pub(super) fn edit_submission(
+        &mut self,
+        id: u64,
+        expected: String,
+        text: String,
+    ) -> anyhow::Result<()> {
+        let index = self
+            .queue
+            .iter()
+            .position(|entry| entry.id == id && entry.editable() && entry.text == expected)
+            .context("Message changed or no longer waiting. Edit not applied.")?;
+        if let Some(record) = &self.queue[index].record {
+            ensure!(
+                Some(record.binding) == self.binding(),
+                "Record binding changed"
+            );
+            records::validate(&text, &self.live)?;
+            ensure!(
+                record.restore_route || text.starts_with('/'),
+                "Expected a direct native command"
+            );
+        } else {
+            validate_prompt(&text)?;
+        }
+        self.queue[index].text = text;
+        if let Err(error) = self.publish_queue() {
+            self.queue[index].text = expected;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(super) fn cancel_submission(&mut self, id: u64) -> anyhow::Result<()> {
         ensure!(
             cancellable_submission(&self.queue) == Some(id),

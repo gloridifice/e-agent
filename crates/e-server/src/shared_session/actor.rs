@@ -910,6 +910,7 @@ impl Actor {
                         action,
                         Action::Submit { .. }
                             | Action::SubmitRecord { .. }
+                            | Action::EditQueuedPrompt { .. }
                             | Action::CancelQueuedPrompt { .. }
                     ) {
                         ensure!(
@@ -938,6 +939,11 @@ impl Actor {
                             restore_route,
                             delivery,
                         } => self.submit_record(text, state, restore_route, delivery),
+                        Action::EditQueuedPrompt {
+                            submission,
+                            expected,
+                            text,
+                        } => self.edit_submission(submission, expected, text),
                         Action::CancelQueuedPrompt { submission } => {
                             self.cancel_submission(submission)
                         }
@@ -1169,6 +1175,7 @@ impl Actor {
                 | Action::Submit { .. }
                 | Action::SubmitRecord { .. }
                 | Action::ConfirmRecovery { .. }
+                | Action::EditQueuedPrompt { .. }
                 | Action::CancelQueuedPrompt { .. }
                 | Action::SwitchWorkspace { .. } => {
                     unreachable!("handled by the session owner")
@@ -1188,6 +1195,7 @@ impl Actor {
             | Action::Submit { .. }
             | Action::SubmitRecord { .. }
             | Action::ConfirmRecovery { .. }
+            | Action::EditQueuedPrompt { .. }
             | Action::CancelQueuedPrompt { .. }
             | Action::SwitchWorkspace { .. } => {
                 unreachable!("handled by the session owner")

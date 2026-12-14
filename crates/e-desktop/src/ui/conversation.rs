@@ -2,6 +2,8 @@ use super::*;
 use crate::i18n::tr;
 use crate::{content, desktop::Chat};
 
+mod queue;
+
 impl Desktop {
     pub(super) fn conversation(&mut self, k: Key, rect: Rect, w: &mut Window, cx: &mut Cx) -> Div {
         let c = self.chats.get_mut(&k).unwrap();
@@ -47,7 +49,6 @@ impl Desktop {
                 }
             }
             c.manual_scroll |= self.drag.is_some();
-            let button = return_button(k, c, w, cx);
             let transcript = chat(k, c, rect.w - width, self.thumbnails, w, cx);
             let ty = typography::current(cx);
             body = body.child(
@@ -57,8 +58,7 @@ impl Desktop {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(ty.pane(ty.conversation, transcript))
-                    .children(button),
+                    .child(ty.pane(ty.conversation, transcript)),
             );
         }
         if width > 1. {
@@ -174,6 +174,7 @@ fn chat(
     w: &mut Window,
     cx: &mut Cx,
 ) -> impl IntoElement + use<> {
+    let button = return_button(k, c, w, cx);
     let animate =
         !std::mem::take(&mut c.manual_scroll) && !c.history_pending && !cx.reduce_motion();
     let reveal = content::Reveal::new(
@@ -188,7 +189,6 @@ fn chat(
     let frame = ChatFrame {
         k,
         width,
-        thumbnails,
         animate,
         reveal,
         flight,
@@ -207,7 +207,8 @@ fn chat(
             }
         }))
         .flex_1()
-        .h_full()
+        .min_h_0()
+        .w_full()
         .items_center()
         .on_scroll(cx.listener(move |s, _, _, cx| {
             let c = s.chats.get_mut(&k).unwrap();
@@ -216,7 +217,7 @@ fn chat(
             c.flight = None;
             cx.notify();
         }));
-    if let Some(state) = c.list.clone() {
+    let viewport = if let Some(state) = c.list.clone() {
         let view = cx.weak_entity();
         container.child(
             list(state, move |index, w, cx| {
@@ -243,13 +244,54 @@ fn chat(
             .overflow_y_scroll()
             .track_scroll(&c.scroll)
             .child(frame.render(c, None, w, cx))
+    };
+    let inset = chat_inset(width);
+    let mut bottom = column()
+        .id(("bottom", k))
+        .w_full()
+        .max_w(px(920.))
+        .max_h(relative(0.65))
+        .overflow_y_scroll()
+        .flex_shrink_0()
+        .px(px(inset))
+        .pt(px(6.))
+        .pb(px(16.))
+        .gap(px(6.))
+        .text_size(type_size(13.))
+        .children(child_rows(c, cx));
+    if !c.waiting.is_empty() || c.queue_edit.is_some() {
+        bottom = bottom.child(queue::strip(k, c, w, cx));
     }
+    column()
+        .size_full()
+        .min_h_0()
+        .items_center()
+        .child(
+            column()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(viewport)
+                .children(button),
+        )
+        .child(bottom.child(composer(
+            k,
+            c,
+            width.min(920.) - 2. * inset,
+            thumbnails,
+            w,
+            cx,
+        )))
+}
+
+fn chat_inset(width: f32) -> f32 {
+    (width * 0.05).clamp(14., 42.)
 }
 
 struct ChatFrame {
     k: Key,
     width: f32,
-    thumbnails: bool,
     animate: bool,
     reveal: content::Reveal,
     flight: Option<content::BubbleFrame>,
@@ -263,13 +305,12 @@ impl ChatFrame {
         let Self {
             k,
             width,
-            thumbnails,
             animate,
             ref reveal,
             ref flight,
             top: list_top,
         } = *self;
-        let inset = (width * 0.05).clamp(14., 42.);
+        let inset = chat_inset(width);
         let footer = row_index.is_none_or(|i| i == c.rows.len());
         let first = row_index.is_none_or(|i| i == 0);
         let mut stack = column()
@@ -440,14 +481,7 @@ impl ChatFrame {
                     ),
             );
         }
-        stack.children(child_rows(c, cx)).child(composer(
-            k,
-            c,
-            width - 2. * inset,
-            thumbnails,
-            w,
-            cx,
-        ))
+        stack
     }
 }
 

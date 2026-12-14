@@ -20,6 +20,13 @@ mod projects;
 use crate::attachments;
 use crate::i18n::{Language, tr};
 
+pub struct QueueEdit {
+    pub target: std::sync::Arc<crate::port::Queued>,
+    pub editor: Entity<TextareaState>,
+    pub saving: bool,
+    pub error: Option<String>,
+}
+
 pub struct Chat {
     pub info: Session,
     pub status: Status,
@@ -29,6 +36,8 @@ pub struct Chat {
     pub selection: Option<Route>,
     pub context: Option<String>,
     pub pending: Option<String>,
+    pub waiting: Vec<std::sync::Arc<crate::port::Queued>>,
+    pub queue_edit: Option<QueueEdit>,
     pub attachments: attachments::Draft,
     pub sent_files: attachments::History,
     pub directory: Option<std::sync::Arc<crate::port::Directory>>,
@@ -70,6 +79,8 @@ impl Chat {
             selection: None,
             context: None,
             pending: None,
+            waiting: vec![],
+            queue_edit: None,
             attachments: Default::default(),
             sent_files: Default::default(),
             directory: None,
@@ -799,6 +810,7 @@ impl Desktop {
         if !matches!(chat.status, Status::Idle | Status::Unread)
             || chat.decision.is_some()
             || chat.pending.is_some()
+            || chat.queue_edit.is_some()
             || !chat.connected
         {
             self.create_with_route(cwd, Some(dock), route, w, cx);
@@ -995,7 +1007,23 @@ impl Desktop {
         c.settled = None;
         self.collapsed.remove(&c.info.cwd);
     }
+    fn editing_queue(&mut self, k: Key) -> bool {
+        if self.chats.get(&k).is_some_and(|c| c.queue_edit.is_some()) {
+            self.error = Some(
+                tr(
+                    "请先保存或取消排队消息的修改",
+                    "Save or cancel the queued message edit first.",
+                )
+                .into(),
+            );
+            return true;
+        }
+        false
+    }
     pub fn settle(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_queue(k) {
+            return;
+        }
         let Some(c) = self.chats.get_mut(&k) else {
             return;
         };
@@ -1024,7 +1052,7 @@ impl Desktop {
         }
     }
     pub fn close(&mut self, k: Key) {
-        if k == 0 || !self.dispatch(Command::Detach(k)) {
+        if k == 0 || self.editing_queue(k) || !self.dispatch(Command::Detach(k)) {
             return;
         }
         self.remove_tab(k);
@@ -1065,6 +1093,8 @@ impl Desktop {
             if !c.info.id.is_empty() {
                 let next = self.alloc();
                 c.editor = None;
+                c.queue_edit = None;
+                c.waiting.clear();
                 c.connected = false;
                 c.controller = false;
                 c.pending = None;
@@ -1215,6 +1245,8 @@ impl Desktop {
                     | Decision(k, _)
                     | Route(k, _)
                     | Disconnected(k, _)
+                    | Queue(k, _)
+                    | Edited(k, _)
                     | Accepted(k)
                     | Rejected(k, ..)
                     | Error(Some(k), _) => *k,
@@ -1361,6 +1393,27 @@ impl Desktop {
                         c.older = older;
                     }
                     Decision(_, d) => c.decision = d,
+                    Queue(_, rows) => c.waiting = rows,
+                    Edited(_, result) => {
+                        if let Some(edit) = &mut c.queue_edit {
+                            edit.saving = false;
+                            match result {
+                                Err(error) => edit.error = Some(error),
+                                Ok(saved) if edit.editor.read(cx).value().as_ref() == saved => {
+                                    c.queue_edit = None;
+                                }
+                                Ok(saved) => {
+                                    if let Some(row) = c.waiting.iter().find(|row| {
+                                        row.entry.id == edit.target.entry.id
+                                            && row.entry.text == saved
+                                            && row.entry.editable()
+                                    }) {
+                                        edit.target = row.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Accepted(_) => {
                         if let Some(text) = c.pending.take()
                             && let Some(edit) = &c.editor
@@ -1379,6 +1432,10 @@ impl Desktop {
                     }
                     Disconnected(_, err) => {
                         c.children.clear();
+                        c.waiting.clear();
+                        if let Some(edit) = &mut c.queue_edit {
+                            edit.saving = false;
+                        }
                         c.flight = None;
                         c.error = Some(err);
                         c.pending = None;

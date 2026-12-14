@@ -337,6 +337,10 @@ impl Demo {
                     ]);
                 }
             }
+            Command::Edit(key, ..) => batch.push(Event::Edited(
+                key,
+                Err(tr("消息不在队列中", "Message no longer queued").into()),
+            )),
             Command::Interrupt(key) | Command::Decide(key, _, _) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;

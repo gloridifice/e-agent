@@ -67,9 +67,25 @@ pub(super) async fn after_turn() {
         Some("Stale control generation"),
     )
     .await;
-    for (id, text) in (3..).zip([FIRST, SECOND, UNKNOWN, HELD]) {
+    let original = "second before edit";
+    for (id, text) in (3..).zip([FIRST, original, UNKNOWN, HELD]) {
         act(&mut controller, generation, id, binding, queue(text), None).await;
     }
+    let edit = |text: &str| Action::EditQueuedPrompt {
+        submission: 3,
+        expected: original.into(),
+        text: text.into(),
+    };
+    act(&mut controller, generation, 7, binding, edit(SECOND), None).await;
+    act(
+        &mut controller,
+        generation,
+        8,
+        binding,
+        edit("stale replacement"),
+        Some("Message changed or no longer waiting. Edit not applied."),
+    )
+    .await;
     let mut observer = attach(&endpoint, &conversation, None).await;
     assert!(matches!(shared_message(&mut observer).await,
         ServerMessage::Attached { control, .. } if !control.controller && control.generation == generation));
@@ -125,7 +141,7 @@ pub(super) async fn after_turn() {
     act(
         &mut controller,
         generation,
-        7,
+        9,
         binding,
         Action::DecideApproval {
             key: approval,
