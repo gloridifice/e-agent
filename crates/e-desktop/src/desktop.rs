@@ -34,6 +34,7 @@ pub struct Chat {
     pub last_answer: Option<usize>,
     pub flight: Option<crate::content::SendFlight>,
     pub manual_scroll: bool,
+    pub return_to_bottom: Option<Transition<f32>>,
     pub show_empty: bool,
     pub editor: Option<Entity<TextareaState>>,
     pub connected: bool,
@@ -73,6 +74,7 @@ impl Chat {
             last_answer: None,
             flight: None,
             manual_scroll: false,
+            return_to_bottom: None,
             show_empty: false,
             editor: None,
             connected: false,
@@ -143,6 +145,7 @@ impl Chat {
             list.remeasure_items(index..index + 1);
         }
         self.rows = rows;
+        self.return_to_bottom = None;
         self.manual_scroll = true;
     }
     fn update_rows(&mut self, items: &[Item], history: bool) {
@@ -200,7 +203,18 @@ impl Chat {
         if let Some(list) = &self.list {
             return list.is_following_tail();
         }
-        self.scroll.max_offset().y + self.scroll.offset().y.min(px(0.)) <= px(6.)
+        self.bottom_gap() <= 6.
+    }
+    pub fn bottom_gap(&self) -> f32 {
+        let gap = if let Some(list) = &self.list {
+            if list.is_following_tail() {
+                return 0.;
+            }
+            list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y
+        } else {
+            self.scroll.max_offset().y + self.scroll.offset().y.min(px(0.))
+        };
+        f32::from(gap).max(0.)
     }
     pub fn select(&mut self, idx: usize, force: bool) {
         if self.prefs.selected != Some(idx) {

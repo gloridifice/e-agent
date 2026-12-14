@@ -120,6 +120,7 @@ pub(super) fn highlight(code: &str) -> Spans {
 }
 
 struct Line {
+    terminal: bool,
     diff: bool,
     number: Option<SharedString>,
     sign: &'static str,
@@ -129,6 +130,12 @@ struct Line {
 
 impl Line {
     fn render(&self, source: bool, colors: crate::theme::Colors, light: bool, cx: &App) -> Div {
+        let highlights = styled(&self.spans, light && !self.terminal).map(|(range, mut style)| {
+            if self.terminal && style.color.is_some() {
+                style.color = Some(rgb(colors.activity_detail).into());
+            }
+            (range, style)
+        });
         let diff = self.diff && !source;
         let numbered = self.number.is_some() || self.diff;
         let (opacity, fg) = match self.sign {
@@ -170,10 +177,8 @@ impl Line {
                     .min_w_0()
                     .flex_1()
                     .when(!diff, |s| s.pl(px(16.)))
-                    .child(
-                        StyledText::new(self.body.clone())
-                            .with_highlights(styled(&self.spans, light)),
-                    ),
+                    .when(self.terminal, |s| s.text_color(rgb(colors.activity)))
+                    .child(StyledText::new(self.body.clone()).with_highlights(highlights)),
             )
     }
 }
@@ -341,7 +346,8 @@ impl Listing {
     }
 
     fn append(&mut self, kind: &Section, raw: &str) {
-        let (body, ansi) = terminal::display(raw, matches!(kind, Section::Terminal));
+        let terminal = matches!(kind, Section::Terminal);
+        let (body, ansi) = terminal::display(raw, terminal);
         let diff = matches!(kind, Section::Diff { .. });
         let numbered = diff || matches!(kind, Section::Source { .. });
         let (path, start) = match kind {
@@ -405,6 +411,7 @@ impl Listing {
                 new = new.saturating_add(usize::from(sign != "−"));
             }
             lines.push(Line {
+                terminal,
                 diff,
                 number: number.filter(|_| numbered).map(|n| n.to_string().into()),
                 sign,

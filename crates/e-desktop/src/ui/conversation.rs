@@ -47,9 +47,19 @@ impl Desktop {
                 }
             }
             c.manual_scroll |= self.drag.is_some();
+            let button = return_button(k, c, w, cx);
             let transcript = chat(k, c, rect.w - width, self.thumbnails, w, cx);
             let ty = typography::current(cx);
-            body = body.child(ty.pane(ty.conversation, transcript));
+            body = body.child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(ty.pane(ty.conversation, transcript))
+                    .children(button),
+            );
         }
         if width > 1. {
             let preview = detail(k, c, width, full, w, cx);
@@ -91,6 +101,66 @@ impl Desktop {
         body
     }
 }
+
+fn return_button(
+    k: Key,
+    c: &mut Chat,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> Option<impl IntoElement + use<>> {
+    let gap = c.bottom_gap();
+    let returning = c.return_to_bottom.is_some();
+    if let Some(motion) = &mut c.return_to_bottom {
+        let remaining = motion.sample(0., 240., !cx.reduce_motion(), w).min(gap);
+        if remaining <= 0. {
+            c.return_to_bottom = None;
+            w.request_animation_frame();
+            if let Some(list) = &c.list {
+                list.set_follow_mode(FollowMode::Tail);
+            } else {
+                c.scroll.scroll_to_bottom();
+            }
+        } else if let Some(list) = &c.list {
+            list.scroll_by(px(gap - remaining));
+        } else {
+            let mut offset = c.scroll.offset();
+            offset.y -= px(gap - remaining);
+            c.scroll.set_offset(offset);
+        }
+    }
+    let visible = !returning && gap > 24.;
+    let opacity = effects::fade(("return-fade", k), visible, 120., w, cx);
+    if opacity <= 0. {
+        return None;
+    }
+    let colors = crate::theme::colors(cx);
+    let (button, over) = interactive(("return-bottom", k), w, cx);
+    Some(
+        row()
+            .absolute()
+            .bottom(px(16.))
+            .w_full()
+            .justify_center()
+            .child(
+                button
+                    .size(px(32.))
+                    .rounded_full()
+                    .shadow_sm()
+                    .justify_center()
+                    .cursor_pointer()
+                    .opacity(opacity)
+                    .bg(mix(colors.panel, colors.hover, over))
+                    .text_color(rgb(colors.text))
+                    .child(glyph(Glyph::ArrowDown, 18.))
+                    .on_click(click(cx, move |s, _, cx| {
+                        let c = s.chats.get_mut(&k).unwrap();
+                        c.return_to_bottom = Some(Transition::new(c.bottom_gap()));
+                        cx.notify();
+                    })),
+            ),
+    )
+}
+
 fn chat(
     k: Key,
     c: &mut Chat,
@@ -133,6 +203,7 @@ fn chat(
         .on_scroll(cx.listener(move |s, _, _, cx| {
             let c = s.chats.get_mut(&k).unwrap();
             c.manual_scroll = true;
+            c.return_to_bottom = None;
             c.flight = None;
             cx.notify();
         }));
