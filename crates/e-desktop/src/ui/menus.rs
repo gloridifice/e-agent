@@ -770,7 +770,7 @@ impl Desktop {
                     (tr("接受补全", "Accept completion"), "Tab / Enter".into()),
                 ]);
             let height = (w.rem_size() * 29.).min(w.viewport_size().height * 0.75);
-            list = list.header(column().id("shortcut-help").h(height).overflow_y_scroll().text_size(type_size(13.)).p(px(10.)).line_height(type_size(25.)).child(div().flex_none().child(tr("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。", "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand.")))
+            list = list.header(column().id("shortcut-help").h(height).overflow_y_scroll().text_size(type_size(13.)).p(px(10.)).line_height(type_size(25.)).child(div().flex_none().child(tr("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。\n单击链接复制目标，Ctrl+单击或双击打开安全链接。", "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand.\nClick a link to copy its target. Ctrl-click or double-click to open supported links.")))
                 .children(keys.map(|(label, shortcut)|row().h(type_size(25.)).flex_shrink_0().child(menu_label(label.into(),Some(shortcut),cx)))), size((w.rem_size()*32.).min(w.viewport_size().width*0.9),height));
         }
         if matches!(m, Menu::Rename(_)) {

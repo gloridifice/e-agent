@@ -86,7 +86,8 @@ fn shared_body(
     state.read(cx).clone()
 }
 
-fn markdown(view: base::TextView, cx: &App) -> base::TextView {
+fn markdown(view: base::TextView, cwd: &std::path::Path, cx: &App) -> base::TextView {
+    let cwd = Arc::from(cwd);
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     let style = base::TextViewStyle::from_theme(&base::Theme::global(cx))
@@ -134,7 +135,7 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
                 .rounded(px(radius.xs.into())),
         );
     view.style(style)
-        .markdown_extensions(rich::extensions())
+        .markdown_extensions(rich::extensions(Arc::clone(&cwd)))
         .link_tooltip(links::tooltip)
         .shared_code_block_highlighter(code::fences(crate::theme::is_light(cx)))
         .scrollable(false)
@@ -148,11 +149,7 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
                 )))
             }))
         })
-        .on_link_click(|url, _, _, cx| {
-            if url.starts_with("https://") || url.starts_with("http://") {
-                cx.open_url(url);
-            }
-        })
+        .on_link_click(move |url, event, _, cx| links::click(url, event, &cwd, cx))
         .w_full()
         .text_size(type_size(15.))
         .line_height(type_size(27.))
@@ -466,8 +463,17 @@ pub fn transcript(
             Item::Answer(answer) => {
                 let body = shared_body(format!("reply:{key}:{i}"), answer, window, cx);
                 let prose = rich::prose(body.clone(), format!("tex:{key}:{i}"), window, cx);
+                let cwd = &chat.info.cwd;
+                let prose = links::icons::decorate(
+                    prose,
+                    cwd,
+                    false,
+                    format!("links:{key}:{i}"),
+                    window,
+                    cx,
+                );
                 let reply = reveal.reply(i, prose, window, cx);
-                stack = stack.child(div().w_full().min_w_0().child(markdown(reply, cx)));
+                stack = stack.child(div().w_full().min_w_0().child(markdown(reply, cwd, cx)));
                 if matches!(
                     items.get(i + 1),
                     None | Some(
@@ -600,6 +606,7 @@ pub(crate) fn preview_frame(
 pub(crate) fn detail(
     key: u64,
     item: &Item,
+    cwd: &std::path::Path,
     frame: &PreviewFrame,
     window: &mut Window,
     cx: &mut App,
@@ -634,8 +641,10 @@ pub(crate) fn detail(
             .child(base::SelectableText::new("source", body))
     } else if matches!(item, Item::Thinking(_)) {
         let prose = rich::prose(body, ("preview-tex", key), window, cx);
+        let prose = links::icons::decorate(prose, cwd, false, ("preview-links", key), window, cx);
         container.child(markdown(
             base::TextView::markdown(("detail-markdown", key), prose),
+            cwd,
             cx,
         ))
     } else {

@@ -3,10 +3,8 @@ use base::{MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugi
 use markdown::mdast::Node;
 use std::sync::LazyLock;
 
-pub(super) fn extensions() -> MarkdownExtensions {
-    static EXTENSIONS: LazyLock<MarkdownExtensions> =
-        LazyLock::new(|| inner_extensions().plugin(Table));
-    EXTENSIONS.clone()
+pub(super) fn extensions(cwd: Arc<std::path::Path>) -> MarkdownExtensions {
+    inner_extensions().plugin(Table(cwd))
 }
 
 fn inner_extensions() -> MarkdownExtensions {
@@ -14,6 +12,7 @@ fn inner_extensions() -> MarkdownExtensions {
         MarkdownExtensions::default()
             .plugin(Block)
             .plugin(InlineMath)
+            .plugin(links::icons::Icons)
     });
     INNER.clone()
 }
@@ -123,7 +122,7 @@ pub(super) fn delimiters(body: &str) -> String {
 
 // TextView's table_actions hook only supports a footer. Keep its native
 // table layout in a nested view, without reapplying the table wrapper.
-struct Table;
+struct Table(Arc<std::path::Path>);
 impl MarkdownPlugin for Table {
     fn name(&self) -> &str {
         "desktop-table"
@@ -140,11 +139,23 @@ impl MarkdownPlugin for Table {
                 .markdown(raw),
         )
     }
-    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let raw = node.data::<SharedString>().unwrap().clone();
         let offset = node.source_range().map_or(0, |range| range.start);
-        let table = markdown(base::TextView::markdown(("table", offset), raw.clone()), cx)
-            .markdown_extensions(inner_extensions());
+        let display = links::icons::decorate(
+            raw.clone(),
+            &self.0,
+            true,
+            ("table-links", offset),
+            window,
+            cx,
+        );
+        let table = markdown(
+            base::TextView::markdown(("table", offset), display),
+            &self.0,
+            cx,
+        )
+        .markdown_extensions(inner_extensions());
         controls::block_copy(
             ("table-block", offset),
             || crate::i18n::tr("复制表格", "Copy table"),
