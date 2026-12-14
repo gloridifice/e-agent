@@ -588,11 +588,9 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
             menus::picker_button(w, cx, ("model", k), Menu::Models(k))
                 .max_w(px((width * 0.46).clamp(78., 220.)))
                 .child(
-                    svg()
-                        .path(format!("agents/{}.svg", route.backend.name()))
+                    agent_mark(route.backend)
                         .text_color(rgb(colors.text_secondary))
-                        .size(px(15.))
-                        .flex_shrink_0(),
+                        .size(px(15.)),
                 )
                 .child(div().truncate().child(model))
                 .child(glyph(Glyph::ChevronDown, 11.)),
@@ -654,14 +652,13 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                     }
                 })),
         );
+    let editor_inset = px(3.);
     column()
         .flex_shrink_0()
         .rounded(px(radius.xxl.into()))
         .bg(rgb(colors.surface))
         .inset_stroke(cx)
-        .pt(px(12.))
-        .px(px(10.))
-        .pb(px(10.))
+        .p(px(10.))
         .gap(px(12.))
         .when(!c.attachments.files.is_empty(), |el| {
             el.child(files::strip(k, c, thumbnails, cx))
@@ -676,7 +673,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         .child(
             div()
                 .min_h(px(40.))
-                .px(px(5.))
+                .px(editor_inset)
                 .cursor_text()
                 .on_mouse_down(
                     MouseButton::Left,

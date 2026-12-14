@@ -241,12 +241,22 @@ impl Desktop {
             let mut block = column().flex_shrink_0();
             if previous != Some(route.backend) {
                 block = block.child(
-                    div()
+                    row()
                         .px(px(9.))
                         .py(px(6.))
+                        .gap(px(6.))
                         .text_size(type_size(11.))
                         .text_color(rgb(colors.text_muted))
-                        .child(route.backend.name().to_ascii_uppercase()),
+                        .child(
+                            agent_mark(route.backend)
+                                .size(type_size(13.))
+                                .text_color(rgb(colors.text_muted)),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .child(route.backend.name().to_ascii_uppercase()),
+                        ),
                 );
                 previous = Some(route.backend);
             }

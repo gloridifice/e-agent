@@ -75,6 +75,11 @@ fn place(r: Rect) -> Div {
         .w(px(r.w))
         .h(px(r.h))
 }
+fn agent_mark(backend: e_runtime::BackendId) -> Svg {
+    svg()
+        .path(format!("agents/{}.svg", backend.name()))
+        .flex_shrink_0()
+}
 fn glyph(g: Glyph, s: f32) -> Icon {
     Icon::new(g).with_size(px(s))
 }

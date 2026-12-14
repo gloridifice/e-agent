@@ -52,7 +52,8 @@ impl Reveal {
         window: &mut Window,
         cx: &App,
     ) -> Self {
-        let activity = SlidingHighlights::new(("activity-highlights", key), selected, window);
+        let activity =
+            SlidingHighlights::new(("activity-highlights", key), selected, window).outset_y(px(2.));
         let hovered = activity.hovered();
         let ink = window.with_global_id(("activity-ink", key).into(), |id, window| {
             window.with_element_state(

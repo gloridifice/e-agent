@@ -6,6 +6,7 @@ use yummy_gpui::kit::*;
 pub(crate) struct SlidingHighlights<K: Copy> {
     state: Rc<State<K>>,
     selected: Option<K>,
+    outset_y: Pixels,
 }
 
 #[derive(Default)]
@@ -23,7 +24,17 @@ impl<K: Copy + Eq + Default + 'static> SlidingHighlights<K> {
                 (state.clone(), state)
             })
         });
-        Self { state, selected }
+        Self {
+            state,
+            selected,
+            outset_y: px(0.),
+        }
+    }
+
+    /// Extend both fills vertically without changing the measured targets.
+    pub fn outset_y(mut self, amount: Pixels) -> Self {
+        self.outset_y = amount;
+        self
     }
 
     pub fn hovered(&self) -> Option<K> {
@@ -78,6 +89,7 @@ impl<K: Copy + Eq + Default + 'static> SlidingHighlights<K> {
     ) -> impl IntoElement + use<K> {
         let state = self.state.clone();
         let selected = self.selected;
+        let outset_y = self.outset_y;
         canvas(
             |_, _, _| (),
             move |bounds, _, w, cx| {
@@ -100,8 +112,8 @@ impl<K: Copy + Eq + Default + 'static> SlidingHighlights<K> {
                         let animate = animate && (!focus || animate_selection);
                         if let Some((rect, alpha)) = track.sample(key, goal, focus, animate, w) {
                             let area = Bounds::new(
-                                origin + point(px(rect.x), px(rect.y)),
-                                size(px(rect.w), px(rect.h)),
+                                origin + point(px(rect.x), px(rect.y) - outset_y),
+                                size(px(rect.w), px(rect.h) + outset_y * 2.),
                             );
                             w.paint_quad(
                                 fill(
