@@ -18,6 +18,8 @@ The desktop lists resumable conversations across projects. Each open conversatio
 
 The project tree’s minus action settles a conversation locally: it closes the tab and hides the row from the unfiltered tree. Searching across projects still finds settled conversations. Opening a result restores its row. Settling during work keeps the subscription until the work finishes or needs attention. Normal completion leaves the row hidden. A new block or failed connection brings it back without selecting it. Background subscriptions count toward the same limit as open tabs.
 
+Hover a waiting desktop prompt and click its pencil to edit it separately from the composer. Save updates only the unchanged, still-editable submission. If dispatch, another edit or control transfer wins, the text stays available to copy; Cancel discards the edit. Native steering already in flight is read-only. Save or cancel before closing or settling the tab.
+
 Desktop sends capture the selected route. Only a matching acceptance clears the unchanged draft; rejected or uncertain messages are not automatically resubmitted. An approval click is specific to the displayed request. Non-binary questions are displayed for terminal takeover rather than translated into yes/no approvals.
 
 Right-clicking a project does not activate a session. Hiding it leaves open tabs and running work alone. Restore it from the project dock menu, open a search result or add the directory again. Deleting [shared project history](configuration-and-storage.md#desktop-state) requires a separate confirmation showing the directory, with Cancel selected by default. Close the project's tabs and resolve pending work and drafts first.

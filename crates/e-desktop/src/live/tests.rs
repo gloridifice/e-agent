@@ -486,7 +486,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         stream: "test".into(),
         mode: AttachMode::Snapshot {
             durable_through: 0,
-            state_events: 0,
+            state_events: 1,
         },
         sequence: 0,
         control: Control {
@@ -501,6 +501,27 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
     ipc.send(&ServerMessage::History {
         before: None,
         entries: vec![],
+    })
+    .await?;
+    ipc.send(&ServerMessage::SnapshotEvent {
+        event: AgentEvent::Catalog(CatalogEvent::Models {
+            providers: vec![ModelProvider {
+                id: "local".into(),
+                name: "Local".into(),
+                models: vec![e_runtime::agent::ModelDescriptor {
+                    id: "active".into(),
+                    name: "Active".into(),
+                    context_window: Some(200_000),
+                    description: None,
+                    reasoning: None,
+                }],
+            }],
+            current: Some(e_runtime::agent::ModelSelection {
+                provider: "local".into(),
+                model: "active".into(),
+                reasoning_effort: None,
+            }),
+        }),
     })
     .await?;
     let mut clicks = Vec::new();
@@ -563,7 +584,11 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             reasoning: "thinking".into(),
             turn: Some(1),
             step: Some(1),
-            usage: None,
+            usage: Some(TokenUsage {
+                input_tokens: 60_000,
+                cache_read_tokens: 10_000,
+                ..Default::default()
+            }),
         },
         TimelineFact::AssistantMessage {
             text: "final".into(),
@@ -588,9 +613,14 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         })
         .await?;
     }
+    let mut context = None;
     loop {
-        if let Event::Transcript(1, items, _, TranscriptOrigin::Live) =
-            timeout(Duration::from_secs(5), events.recv()).await??
+        let event = timeout(Duration::from_secs(5), events.recv()).await??;
+        if let Event::ContextUsage(1, usage) = event {
+            context = usage;
+            continue;
+        }
+        if let Event::Transcript(1, items, _, TranscriptOrigin::Live) = event
             && matches!(items.last(), Some(Item::Answer(text)) if text == "final")
         {
             assert!(
@@ -599,6 +629,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             break;
         }
     }
+    assert_eq!(context.as_deref(), Some("35%/200k"));
     drop(ipc);
     let mut resumed = timeout(Duration::from_secs(5), listener.accept())
         .await??

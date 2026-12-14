@@ -587,6 +587,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                 .child(
                     svg()
                         .path(format!("agents/{}.svg", route.backend.name()))
+                        .text_color(rgb(colors.text_secondary))
                         .size(px(15.))
                         .flex_shrink_0(),
                 )

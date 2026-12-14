@@ -30,7 +30,7 @@ impl base::MarkdownPlugin for Icons {
         cx: &mut App,
     ) -> Option<base::InlineElement> {
         let unit = window.rem_size() / 16.;
-        let icon = Icon::new(node.data::<IconName>()?.clone())
+        let icon = Icon::new(*node.data::<IconName>()?)
             .with_size(unit * 14.)
             .text_color(rgb(crate::theme::colors(cx).accent));
         Some(base::InlineElement::new(div().pr(unit * 3.).child(icon)).with_baseline(unit * 12.))
