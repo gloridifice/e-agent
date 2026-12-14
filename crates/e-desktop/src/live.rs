@@ -25,7 +25,7 @@ use e_server::storage::{MAX_TEXT_BYTES, Store, resolve_state_root};
 use tokio::{task::JoinSet, time::timeout};
 
 use crate::port::{
-    Command, Commands, Directory, Event, Events, Key, Session, Status, TranscriptOrigin,
+    Command, Commands, Directory, Event, Events, Key, Queued, Session, Status, TranscriptOrigin,
 };
 
 mod catalog;
@@ -261,6 +261,7 @@ async fn run(
             }
             Command::TakeControl(key)
             | Command::Older(key)
+            | Command::Edit(key, ..)
             | Command::Interrupt(key)
             | Command::Decide(key, ..)
             | Command::Native(key, ..)
@@ -298,6 +299,7 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
         Command::Send(_, text, ..) | Command::Native(_, text, ..) => {
             Event::Rejected(key, text, reason.into())
         }
+        Command::Edit(..) => Event::Edited(key, Err(reason.into())),
         _ => Event::Error(Some(key), reason.into()),
     };
     let _ = out.send(event).await;
@@ -360,12 +362,19 @@ async fn subscribe(
         if client.decisions.blocked() {
             out.send(Event::Decision(key, None)).await?;
         }
-        if let Some(text) = client.pending.take().and_then(|request| request.text) {
+        if let Some(request) = client.pending.take()
+            && let Some(text) = request.text
+        {
             let warning = tr(
                 "连接中断，送达情况未知；请先检查会话，勿重复发送",
                 "Disconnected. Delivery unknown. Check the session before resending.",
             );
-            out.send(Event::Rejected(key, text, warning.into())).await?;
+            out.send(if request.edit {
+                Event::Edited(key, Err(warning.into()))
+            } else {
+                Event::Rejected(key, text, warning.into())
+            })
+            .await?;
         }
         if !result.as_ref().is_err_and(|e| e.is::<std::io::Error>()) {
             return result;
@@ -414,6 +423,7 @@ struct Request {
     id: u64,
     text: Option<String>,
     recovering: bool,
+    edit: bool,
 }
 
 struct Client {
@@ -430,6 +440,7 @@ struct Client {
     pending: Option<Request>,
     loading: bool,
     transcript: Transcript,
+    waiting: Vec<Arc<Queued>>,
     decisions: Decisions,
     status: Option<Status>,
     agent: AgentStatus,
@@ -538,12 +549,16 @@ impl Client {
             pending: None,
             loading: false,
             transcript: Transcript::default(),
+            waiting: vec![],
             decisions: Decisions::default(),
             status: None,
             agent: AgentStatus::Idle,
             barrier: false,
         };
         if let Some(old) = previous {
+            if !old.waiting.is_empty() {
+                client.out.send(Event::Queue(key, vec![])).await?;
+            }
             client.decisions = old.decisions;
             client.decisions.retire();
         }
@@ -577,6 +592,7 @@ impl Client {
             .send(Event::Control(key, control.controller))
             .await?;
         client.publish_directory().await?;
+        client.publish_queue().await?;
         client.transcript.finish_restore();
         client.flush().await?;
         Ok(client)
@@ -621,8 +637,21 @@ impl Client {
 
     async fn renew_directory(&mut self) -> Result<()> {
         // A queued invocation may not follow a new connection or control generation.
+        self.waiting.clear();
+        self.publish_queue().await?;
         self.directory = Arc::new((*self.directory).clone());
         self.publish_directory().await
+    }
+
+    async fn publish_queue(&mut self) -> Result<()> {
+        let waiting = self.transcript.waiting(&self.waiting);
+        if !waiting.is_empty() || !self.waiting.is_empty() {
+            self.out
+                .send(Event::Queue(self.key, waiting.clone()))
+                .await?;
+        }
+        self.waiting = waiting;
+        Ok(())
     }
 
     async fn flush(&mut self) -> Result<()> {
@@ -683,7 +712,7 @@ impl Client {
             return Ok(());
         }
         let deciding = matches!(command, Command::Decide(..));
-        let blocked = if matches!(&command, Command::Send(_, text, ..) | Command::Native(_, text, ..) if text.len() > MAX_TEXT_BYTES)
+        let blocked = if matches!(&command, Command::Send(_, text, ..) | Command::Native(_, text, ..) | Command::Edit(_, _, text) if text.len() > MAX_TEXT_BYTES)
         {
             Some(tr(
                 "消息超过服务允许的长度，未发送",
@@ -694,6 +723,12 @@ impl Client {
             Some(tr(
                 "命令目录或会话已切换，请重新确认",
                 "Commands or session changed. Confirm again.",
+            ))
+        } else if matches!(&command, Command::Edit(_, target, _) if !target.entry.editable() || !self.waiting.iter().any(|row| row.same_revision(target)))
+        {
+            Some(tr(
+                "排队消息已变更，未保存",
+                "Queued message changed. Edit not saved.",
             ))
         } else if !self.control.controller && !matches!(command, Command::TakeControl(_)) {
             Some(tr(
@@ -716,6 +751,7 @@ impl Client {
             reject(&self.out, self.key, command, reason).await;
             return Ok(());
         }
+        let edit = matches!(command, Command::Edit(..));
         let mut text = None;
         let delivery = |requested| {
             if self.transcript.compacting() {
@@ -744,6 +780,14 @@ impl Client {
                     text: original,
                     route,
                     delivery: delivery(requested),
+                })
+            }
+            Command::Edit(_, target, replacement) => {
+                text = Some(replacement.clone());
+                Some(Action::EditQueuedPrompt {
+                    submission: target.entry.id,
+                    expected: target.entry.text.clone(),
+                    text: replacement,
                 })
             }
             Command::Interrupt(_) => Some(
@@ -790,6 +834,7 @@ impl Client {
             id,
             text,
             recovering: false,
+            edit,
         });
         let message = match action {
             Some(action) => ClientMessage::Act {
@@ -843,7 +888,13 @@ impl Client {
                     tr("请求编号不匹配", "Request ID mismatch")
                 );
                 let request = self.pending.take().unwrap();
-                if let Some(error) = error {
+                if request.edit {
+                    let result = match error {
+                        Some(error) => Err(error),
+                        None => Ok(request.text.context("Missing edited text")?),
+                    };
+                    self.out.send(Event::Edited(self.key, result)).await?;
+                } else if let Some(error) = error {
                     let event = match request.text {
                         Some(text) => Event::Rejected(self.key, text, error),
                         None => Event::Error(Some(self.key), error),
@@ -925,7 +976,10 @@ impl Client {
             Update::SubmissionEcho { submission, record } => {
                 self.transcript.echo(submission, record)
             }
-            Update::Submissions(entries) => self.transcript.submissions(entries),
+            Update::Submissions(entries) => {
+                self.transcript.submissions(entries);
+                self.publish_queue().await?;
+            }
             Update::Notice(message) => self.transcript.notice(message),
             Update::Failure(message) => self.failure(message).await?,
             Update::ChildDecisions(decisions) => self.decisions.children(decisions),

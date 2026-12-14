@@ -2,6 +2,8 @@ use super::*;
 use crate::i18n::tr;
 use crate::{content, desktop::Chat};
 
+mod queue;
+
 impl Desktop {
     pub(super) fn conversation(&mut self, k: Key, rect: Rect, w: &mut Window, cx: &mut Cx) -> Div {
         let c = self.chats.get_mut(&k).unwrap();
@@ -439,6 +441,9 @@ impl ChatFrame {
                             })),
                     ),
             );
+        }
+        if !c.waiting.is_empty() || c.queue_edit.is_some() {
+            stack = stack.child(queue::strip(k, c, w, cx));
         }
         stack.child(composer(k, c, width - 2. * inset, thumbnails, w, cx))
     }

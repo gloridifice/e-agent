@@ -16,7 +16,7 @@ use e_runtime::{
 
 use super::Decisions;
 use crate::i18n::tr;
-use crate::port::{Item, Section, Snapshot, ToolDetail, TranscriptOrigin};
+use crate::port::{Item, Queued, Section, Snapshot, ToolDetail, TranscriptOrigin};
 
 mod tool;
 
@@ -179,18 +179,7 @@ impl Transcript {
         }
         items.extend(self.rows.iter().map(|(_, item)| item.clone()));
         for entry in &self.queue {
-            if entry.display.is_none() {
-                items.push(Item::Notice(format!(
-                    "{} · {}\n{}",
-                    tr("排队中", "Queued"),
-                    entry.route.backend.name(),
-                    match e_runtime::PromptInput::text(&entry.text).skill_invocation() {
-                        Some((name, message)) if entry.record.is_some() =>
-                            format!("[skill] {name}\n{message}"),
-                        _ => entry.text.clone(),
-                    }
-                )));
-            } else if let Some(display) = &entry.display
+            if let Some(display) = &entry.display
                 && display.failure.is_none()
             {
                 let progress = match display.progress {
@@ -307,6 +296,23 @@ impl Transcript {
     pub fn notice(&mut self, text: String) {
         self.rows.push_back((Id::Fixed, Item::Notice(text)));
         self.dirty();
+    }
+
+    pub fn waiting(&self, previous: &[Arc<Queued>]) -> Vec<Arc<Queued>> {
+        let mut rows = Vec::new();
+        for (index, entry) in self.queue.iter().enumerate() {
+            if entry.display.is_some() {
+                continue;
+            }
+            let old = previous.iter().find(|row| row.entry.id == entry.id);
+            // Enqueue broadcasts the new head before scheduling. Only Waiting or
+            // native steering proves it needs a row; followers are already blocked.
+            if index == 0 && entry.phase == SubmissionPhase::Queued && old.is_none() {
+                continue;
+            }
+            rows.push(Queued::project(entry, old));
+        }
+        rows
     }
 
     pub fn submissions(&mut self, entries: Vec<Submission>) {
@@ -871,6 +877,44 @@ mod tests {
             crate::content::restored_read(&items[0], &cwd),
             Some(cwd.join(path).display().to_string())
         );
+    }
+
+    #[test]
+    fn scheduling_does_not_flash_a_notice_or_hide_waits_and_steering() {
+        use e_runtime::{BackendId, prompt_queue::PromptDelivery, shared_session::Route};
+        let mut transcript = Transcript::default();
+        let mut head = Submission {
+            id: 1,
+            route: Route {
+                backend: BackendId::Pi,
+                model: None,
+            },
+            delivery: PromptDelivery::Asap,
+            text: "one\ntwo".into(),
+            record: None,
+            phase: SubmissionPhase::Queued,
+            agent_transition: false,
+            display: None,
+        };
+        transcript.submissions(vec![head.clone()]);
+        assert!(transcript.items(&Decisions::default()).is_empty());
+        assert!(transcript.waiting(&[]).is_empty());
+        let mut next = Submission {
+            id: 2,
+            delivery: PromptDelivery::AfterTurn,
+            ..head.clone()
+        };
+        head.phase = SubmissionPhase::Steering;
+        transcript.submissions(vec![head, next.clone()]);
+        let rows = transcript.waiting(&[]);
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].entry.editable());
+        assert_eq!(rows[1].preview, "one two");
+        next.phase = SubmissionPhase::Waiting;
+        transcript.submissions(vec![next]);
+        let promoted = transcript.waiting(&rows);
+        assert!(promoted[0].same_revision(&rows[1]));
+        assert!(transcript.items(&Decisions::default()).is_empty());
     }
 
     #[test]

@@ -129,6 +129,11 @@ pub enum Action {
         request: u64,
         proceed: bool,
     },
+    EditQueuedPrompt {
+        submission: u64,
+        expected: String,
+        text: String,
+    },
     CancelQueuedPrompt {
         submission: u64,
     },
@@ -207,6 +212,16 @@ pub struct Submission {
     pub agent_transition: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<SubmissionDisplay>,
+}
+
+impl Submission {
+    pub fn editable(&self) -> bool {
+        self.display.is_none()
+            && matches!(
+                self.phase,
+                SubmissionPhase::Queued | SubmissionPhase::Waiting
+            )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

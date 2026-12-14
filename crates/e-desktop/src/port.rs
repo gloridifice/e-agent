@@ -283,6 +283,47 @@ pub enum Status {
     Unread,
 }
 
+pub struct Queued {
+    pub entry: e_runtime::shared_session::Submission,
+    pub preview: String,
+    revision: Arc<()>,
+}
+
+impl Queued {
+    pub fn project(
+        entry: &e_runtime::shared_session::Submission,
+        previous: Option<&Arc<Self>>,
+    ) -> Arc<Self> {
+        if let Some(old) = previous
+            && old.entry == *entry
+        {
+            return old.clone();
+        }
+        // Changing position, phase or the route hint doesn't invalidate an edit.
+        let revision = previous
+            .filter(|old| old.entry.editable() && entry.editable() && old.entry.text == entry.text)
+            .map(|old| old.revision.clone())
+            .unwrap_or_default();
+        let preview = entry
+            .text
+            .trim_start()
+            .chars()
+            .take(512)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>();
+        let preview = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+        Arc::new(Self {
+            entry: entry.clone(),
+            preview,
+            revision,
+        })
+    }
+
+    pub fn same_revision(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.revision, &other.revision)
+    }
+}
+
 pub enum Command {
     List,
     Preference(Route, Option<char>),
@@ -296,6 +337,7 @@ pub enum Command {
     },
     Send(Key, String, Route, PromptDelivery),
     Native(Key, String, Arc<Directory>, PromptDelivery),
+    Edit(Key, Arc<Queued>, String),
     Interrupt(Key),
     TakeControl(Key),
     Decide(Key, u64, bool),
@@ -326,6 +368,8 @@ pub enum Event {
     Transcript(Key, Vec<Item>, bool, TranscriptOrigin),
     StreamAppend(Key, usize, String),
     Decision(Key, Option<(u64, String)>),
+    Queue(Key, Vec<Arc<Queued>>),
+    Edited(Key, Result<String, String>),
     Accepted(Key),
     Rejected(Key, String, String),
     Error(Option<Key>, String),
