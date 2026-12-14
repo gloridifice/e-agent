@@ -59,6 +59,8 @@ In the TUI, use `/resume` to search recent e conversations in the current worksp
 
 For UI changes, follow the [desktop style guide](desktop-style.md) and check the result with the fixtures below.
 
+On Windows, run binaries directly from Cargo's output directory for an [isolated development environment](../specs/configuration-and-storage.md#windows-environment-selection). This applies to `cargo run` and `target/release` as well as `target/debug`. Despite its name, `cargo dev` installs into Cargo's bin directory and uses production data. Copying executables out of a Cargo profile directory also loses development detection.
+
 Build the client and a compatible sibling service from the same checkout. The default executable remains the terminal client. Desktop is not part of `cargo install e-agent` or the two-binary release archive.
 
 ```powershell

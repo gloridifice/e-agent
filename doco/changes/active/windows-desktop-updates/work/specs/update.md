@@ -4,6 +4,8 @@ These are planned changes to the [shared service](../../../../../specs/runtime-a
 
 ## Distribution
 
+On Windows, programs run from Cargo output use separate development settings, history and service identity in debug and release builds. Never offer managed updates to these builds. Normal Setup, Cargo-installed and unflagged ZIP programs share production defaults. Explicit root overrides take precedence. Update preparation must never stop work in a different state root.
+
 On clean Windows x64, both packages run without elevation. Setup can upgrade and uninstall without deleting user data or unrelated PATH entries. Portable runs without registration. An opt-in portable data root survives update and remains isolated from the default service. An unsupported filesystem fails explicitly. CLI releases remain available.
 
 ## Revisions

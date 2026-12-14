@@ -1,9 +1,9 @@
 //! Application-owned history data. All SQLite and filesystem work runs on one bounded worker.
 mod db;
+mod environment;
 pub(crate) mod error;
 pub(crate) mod model;
-mod portable;
-pub use portable::{config_root, initialize_portable};
+pub use environment::{config_root, initialize_environment};
 pub(crate) mod root;
 mod tasks;
 #[cfg(test)]
