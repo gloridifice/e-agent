@@ -1,6 +1,6 @@
 # Execution tasks
 
-- [ ] 1.1 Add the neutral frontend crate and connect both clients.
+- [x] 1.1 Add the neutral frontend crate and connect both clients.
   - Design: [implementation](implement.md)
   - Acceptance: Cargo resolves the new workspace member for both clients without framework or server dependencies in the shared library.
 - [ ] 1.2 Share ANSI, command, JSON, language resolution and grammar highlighting.
@@ -23,4 +23,4 @@
   - Acceptance: Run relevant scoped tests, client builds/checks, formatting, Clippy and Doco validation. Review the final diff and report GUI evidence, unverified paths and any blockers. Document delivered behavior and boundaries only.
 
 ## Verification
-Pending execution.
+- 1.1: `cargo tree -i e-frontend --workspace --depth 1`, `cargo tree -p e-frontend` and `cargo check -p e-desktop -p e-tui`: both clients resolve the independent library and compile.

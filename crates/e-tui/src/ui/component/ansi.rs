@@ -9,128 +9,32 @@
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use vte::{Params, Perform};
-
-/// One line accumulator fed by the parser.
-struct LineBuilder {
-    spans: Vec<Span<'static>>,
-    current: String,
-    colored: Style,
-    plain: Style,
-    colored_flag: bool,
-    bold: bool,
-    italic: bool,
-}
-
-impl LineBuilder {
-    fn new(colored: Style, plain: Style) -> Self {
-        Self {
-            spans: Vec::new(),
-            current: String::new(),
-            colored,
-            plain,
-            colored_flag: false,
-            bold: false,
-            italic: false,
-        }
-    }
-
-    fn resolved_style(&self) -> Style {
-        let mut style = if self.colored_flag {
-            self.colored
-        } else {
-            self.plain
-        };
-        if self.bold {
+pub fn terminal_lines(output: &str, colored: Style, plain: Style) -> Vec<Line<'static>> {
+    let display = e_frontend::terminal::display(output, "");
+    let mut lines = vec![Line::default()];
+    for (range, attrs) in display.runs {
+        let mut style = if attrs.foreground { colored } else { plain };
+        if attrs.bold {
             style = style.add_modifier(Modifier::BOLD);
         }
-        if self.italic {
+        if attrs.italic {
             style = style.add_modifier(Modifier::ITALIC);
         }
-        style
-    }
-
-    fn flush_run(&mut self) {
-        if self.current.is_empty() {
-            return;
-        }
-        let text = std::mem::take(&mut self.current);
-        self.spans.push(Span::styled(text, self.resolved_style()));
-    }
-
-    fn finish_line(&mut self) -> Line<'static> {
-        self.flush_run();
-        Line::from(std::mem::take(&mut self.spans))
-    }
-}
-
-struct Performer {
-    line: LineBuilder,
-    lines: Vec<Line<'static>>,
-}
-
-impl Perform for Performer {
-    fn print(&mut self, c: char) {
-        self.line.current.push(c);
-    }
-
-    fn execute(&mut self, byte: u8) {
-        // Only a line feed ends a Preview row; every other C0 control is
-        // dropped (tabs, carriage returns, backspace, bell, …).
-        if byte == b'\n' {
-            self.lines.push(self.line.finish_line());
-        }
-    }
-
-    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
-        if action != 'm' || !intermediates.is_empty() || ignore {
-            return;
-        }
-        // Finalize text printed before this SGR with its current style, then
-        // apply the new state to text that follows.
-        self.line.flush_run();
-        // SGR parameters arrive as subparameter groups: `[38, 5, N]` and
-        // `[38, 2, R, G, B]` are one group headed by 38, so treating any
-        // group headed by 38 as "colored" naturally consumes its color spec.
-        for group in params.iter() {
-            let Some(&first) = group.first() else {
-                continue;
-            };
-            match first {
-                0 => {
-                    self.line.colored_flag = false;
-                    self.line.bold = false;
-                    self.line.italic = false;
-                }
-                1 => self.line.bold = true,
-                3 => self.line.italic = true,
-                22 => self.line.bold = false,
-                23 => self.line.italic = false,
-                30..=37 | 90..=97 => self.line.colored_flag = true,
-                38 => self.line.colored_flag = true,
-                39 => self.line.colored_flag = false,
-                48 => {}
-                40..=47 | 49 | 100..=107 => {}
-                _ => {}
+        for part in display.text[range].split_inclusive('\n') {
+            let text = part.trim_end_matches('\n');
+            if !text.is_empty() {
+                lines
+                    .last_mut()
+                    .unwrap()
+                    .spans
+                    .push(Span::styled(text.to_owned(), style));
+            }
+            if part.ends_with('\n') {
+                lines.push(Line::default());
             }
         }
     }
-}
-
-/// Parse one bounded output string into themed Preview lines. `colored` styles
-/// runs under an explicit ANSI foreground; `plain` styles everything else.
-pub fn terminal_lines(output: &str, colored: Style, plain: Style) -> Vec<Line<'static>> {
-    // Normalize CR/LF so carriage returns never inject double rows.
-    let normalized = output.replace("\r\n", "\n").replace('\r', "\n");
-    let mut performer = Performer {
-        line: LineBuilder::new(colored, plain),
-        lines: Vec::new(),
-    };
-    let mut parser = vte::Parser::new();
-    parser.advance(&mut performer, normalized.as_bytes());
-    // Flush a final unterminated line.
-    performer.lines.push(performer.line.finish_line());
-    performer.lines
+    lines
 }
 
 pub fn output_lines(output: &str, colored: Style, plain: Style) -> Vec<Line<'static>> {

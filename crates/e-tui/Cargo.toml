@@ -19,6 +19,7 @@ test-support = []
 tracy = ["dep:tracy-client"]
 
 [dependencies]
+e-frontend.workspace = true
 e-runtime.workspace = true
 ab_glyph = "0.2"
 base64-simd = "0.8"
@@ -43,10 +44,6 @@ pulldown-latex = "=0.7.1"
 rust-i18n = { version = "4", default-features = false }
 rust-latex-parser = "=0.1.0"
 serde = { version = "1", features = ["derive"] }
-syntect = { version = "5", default-features = false, features = [
-    "default-syntaxes",
-    "regex-fancy",
-] }
 term-maths = { version = "=1.0.0", default-features = false }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 toml = "1.1"
@@ -60,8 +57,6 @@ unicode-linebreak = "0.1.5"
 unicode-script = "0.5"
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
-tui-syntax-highlight = { version = "0.2", default-features = false, features = ["regex-fancy"] }
-vte = "0.15"
 wasmi = "2"
 
 [target.'cfg(unix)'.dependencies]

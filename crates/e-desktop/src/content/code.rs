@@ -49,7 +49,7 @@ pub(super) fn fences(light: bool) -> Highlighter {
                 {
                     return vec![];
                 }
-                let spans = highlight(&code);
+                let spans = fence::highlight(block.lang().as_deref().unwrap_or_default(), &code);
                 if light {
                     styled(&spans, true).collect()
                 } else {

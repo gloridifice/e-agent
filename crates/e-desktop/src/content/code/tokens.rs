@@ -33,118 +33,44 @@ pub(super) fn path(text: &str) -> Spans {
     spans
 }
 
-// Tokenize the supplied prefix, including an unfinished key, escape or exponent.
 pub(super) fn json(text: &str) -> Spans {
-    let mut chars = text.char_indices().peekable();
-    let mut containers = Vec::new();
-    let mut key = false;
-    let mut spans = Vec::new();
-    while let Some((start, ch)) = chars.next() {
-        let tone = match ch {
-            '{' | '[' => {
-                containers.push(ch);
-                key = ch == '{';
-                MUTED
-            }
-            '}' | ']' => {
-                containers.pop();
-                MUTED
-            }
-            ',' => {
-                key = containers.last() == Some(&'{');
-                MUTED
-            }
-            ':' => {
-                key = false;
-                MUTED
-            }
-            '"' => {
-                while let Some((_, c)) = chars.next() {
-                    match c {
-                        '\\' => {
-                            chars.next();
-                        }
-                        '"' => break,
-                        _ => {}
-                    }
-                }
-                if key { KEY } else { STRING }
-            }
-            '0'..='9' | '-' => {
-                while chars
-                    .next_if(|(_, c)| {
-                        c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')
-                    })
-                    .is_some()
-                {}
-                NUMBER
-            }
-            't' | 'f' | 'n' => {
-                while chars.next_if(|(_, c)| c.is_ascii_alphabetic()).is_some() {}
-                if ch == 'n' { FLAG } else { 0xffa783 }
-            }
-            _ => continue,
-        };
-        let end = chars.peek().map_or(text.len(), |(i, _)| *i);
-        spans.push((start..end, color(tone)));
-    }
-    spans
+    use e_frontend::json::{Role::*, tokens};
+    tokens(text)
+        .into_iter()
+        .filter_map(|(range, role)| {
+            Some((
+                range,
+                color(match role {
+                    Structure => MUTED,
+                    Key => KEY,
+                    Number => NUMBER,
+                    String => STRING,
+                    Null => FLAG,
+                    Boolean => 0xffa783,
+                    Space | Other => return None,
+                }),
+            ))
+        })
+        .collect()
 }
-
 pub(super) fn command(text: &str) -> Spans {
-    let mut spans = Vec::new();
-    let mut chars = text.char_indices().peekable();
-    let mut executable = true;
-    while let Some(&(start, ch)) = chars.peek() {
-        if ch.is_whitespace() {
-            executable |= ch == '\n';
-            chars.next();
-            continue;
-        }
-        if matches!(ch, '|' | '&' | ';' | '<' | '>') {
-            executable = !matches!(ch, '<' | '>');
-            spans.push((start..start + 1, color(MUTED)));
-            chars.next();
-            continue;
-        }
-        let mut quote = None;
-        while let Some(&(_, c)) = chars.peek() {
-            if quote.is_none() && (c.is_whitespace() || matches!(c, '|' | '&' | ';' | '<' | '>')) {
-                break;
-            }
-            chars.next();
-            if c == '\\' && quote != Some('\'') {
-                chars.next();
-            } else if quote == Some(c) {
-                quote = None;
-            } else if quote.is_none() && matches!(c, '\'' | '"' | '`') {
-                quote = Some(c);
-            }
-        }
-        let end = chars.peek().map_or(text.len(), |(i, _)| *i);
-        let word = &text[start..end];
-        let assignment = executable
-            && word.split_once('=').is_some_and(|(k, _)| {
-                !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            });
-        let tone = if assignment {
-            KEY
-        } else if executable {
-            EXEC
-        } else if ch == '-' {
-            FLAG
-        } else if matches!(ch, '\'' | '"' | '`') {
-            STRING
-        } else if word.contains(['/', '\\']) {
-            KEY
-        } else if ch.is_ascii_digit() {
-            NUMBER
-        } else {
-            executable = false;
-            continue;
-        };
-        spans.push((start..end, color(tone)));
-        executable = assignment;
-    }
-    spans
+    use e_frontend::command::{Role::*, tokens};
+    let mut offset = 0;
+    tokens(text)
+        .into_iter()
+        .filter_map(|token| {
+            let start = offset;
+            offset += token.text.len();
+            let tone = match token.role {
+                Executable => EXEC,
+                Flag => FLAG,
+                Operator => MUTED,
+                Argument if token.text.starts_with(['\'', '"', '`']) => STRING,
+                Argument if token.text.contains(['/', '\\']) => KEY,
+                Argument if token.text.starts_with(|c: char| c.is_ascii_digit()) => NUMBER,
+                _ => return None,
+            };
+            Some((start..offset, color(tone)))
+        })
+        .collect()
 }

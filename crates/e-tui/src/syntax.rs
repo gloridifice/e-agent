@@ -4,46 +4,22 @@
 //! bounded code into Ratatui spans; Markdown and diff renderers retain
 //! ownership of backgrounds, gutters, provenance, wrapping, and clipping.
 
+use crate::theme::{CodeTheme, ThemeStyle};
+#[cfg(feature = "gpu-syntax")]
+use e_frontend::syntax::normalize_token;
+pub use e_frontend::syntax::{
+    warm_up, SyntaxHint, MAX_HIGHLIGHT_BYTES, MAX_HIGHLIGHT_LINES, MAX_HIGHLIGHT_LINE_BYTES,
+};
+use ratatui::text::{Line, Span};
+#[cfg(feature = "gpu-syntax")]
+use std::path::Path;
 use std::{
     cell::RefCell,
-    path::Path,
-    str::FromStr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, OnceLock,
+        Arc,
     },
 };
-
-use ratatui::{
-    style::Color,
-    text::{Line, Span},
-};
-use syntect::{
-    highlighting::{
-        Color as SyntectColor, FontStyle, ScopeSelectors, StyleModifier, Theme as SyntectTheme,
-        ThemeItem, ThemeSettings,
-    },
-    parsing::{SyntaxReference, SyntaxSet},
-};
-use tui_syntax_highlight::Highlighter;
-
-use crate::theme::{CodeTheme, ThemeStyle};
-
-/// Match the existing bounded deferred Preview budget.
-pub const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
-/// Match the existing bounded deferred Preview row budget.
-pub const MAX_HIGHLIGHT_LINES: usize = 2_000;
-/// Avoid pathological regex work on one contiguous source line.
-pub const MAX_HIGHLIGHT_LINE_BYTES: usize = 8 * 1024;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SyntaxHint<'a> {
-    Token(&'a str),
-    Path(&'a str),
-}
-
-static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
-
 #[cfg(feature = "gpu-syntax")]
 mod gpu;
 
@@ -77,19 +53,6 @@ pub async fn gpu_highlights_changed() {
     std::future::pending::<()>().await;
 }
 
-fn syntaxes() -> &'static SyntaxSet {
-    SYNTAXES.get_or_init(|| {
-        let _zone = crate::tracy_zone!("syntax assets init");
-        SyntaxSet::load_defaults_newlines()
-    })
-}
-
-/// Initialize embedded syntax assets before the interactive frame loop. The
-/// composition root may overlap this pure CPU work with bridge connection.
-pub fn warm_up() {
-    let _ = syntaxes();
-}
-
 /// Highlight complete logical lines. Unknown syntaxes, engine failures, and
 /// bounded-limit breaches return one semantic plain-code line per input row.
 pub fn highlight_lines(
@@ -107,17 +70,38 @@ pub(crate) fn highlight_code(
     requests: Option<&SyntaxRequests>,
 ) -> Vec<Line<'static>> {
     let fallback = || plain_lines(lines, code.text);
-    if lines.is_empty() || exceeds_limits(lines) {
-        return fallback();
-    }
-    let syntax_set = syntaxes();
-    if let Some(syntax) = resolve_syntax(syntax_set, hint) {
-        let _zone = crate::tracy_zone!("syntax highlight");
-        let highlighter = Highlighter::new(syntect_theme(code)).line_numbers(false);
-        return match highlighter.highlight_lines(lines.iter().copied(), syntax, syntax_set) {
-            Ok(text) if text.lines.len() == lines.len() => text.lines,
-            _ => fallback(),
-        };
+    use e_frontend::syntax::{highlight, Fallback, Role::*};
+    let _zone = crate::tracy_zone!("syntax highlight");
+    match highlight(lines, hint) {
+        Ok(rows) => {
+            return rows
+                .into_iter()
+                .zip(lines)
+                .map(|(runs, line)| {
+                    Line::from(
+                        runs.into_iter()
+                            .map(|(range, role)| {
+                                let style = match role {
+                                    Text => code.text,
+                                    Comment => code.comment,
+                                    Keyword => code.keyword,
+                                    Type => code.r#type,
+                                    Function => code.function,
+                                    String => code.string,
+                                    Constant => code.constant,
+                                    Attribute => code.attribute,
+                                    Escape => code.escape,
+                                    Invalid => code.invalid,
+                                };
+                                Span::styled(line[range].to_owned(), style.style())
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect()
+        }
+        Err(Fallback::Unknown) => {}
+        Err(_) => return fallback(),
     }
     #[cfg(feature = "gpu-syntax")]
     if let Some(requests) = requests {
@@ -211,146 +195,6 @@ fn plain_lines(lines: &[&str], style: ThemeStyle) -> Vec<Line<'static>> {
         .iter()
         .map(|line| Line::from(Span::styled((*line).to_owned(), style.style())))
         .collect()
-}
-
-fn exceeds_limits(lines: &[&str]) -> bool {
-    lines.len() > MAX_HIGHLIGHT_LINES
-        || lines
-            .iter()
-            .any(|line| line.len() > MAX_HIGHLIGHT_LINE_BYTES)
-        || lines
-            .iter()
-            .try_fold(0usize, |total, line| total.checked_add(line.len() + 1))
-            .is_none_or(|total| total > MAX_HIGHLIGHT_BYTES)
-}
-
-fn resolve_syntax<'a>(set: &'a SyntaxSet, hint: SyntaxHint<'_>) -> Option<&'a SyntaxReference> {
-    match hint {
-        SyntaxHint::Token(token) => {
-            let token = normalize_token(token);
-            (!token.is_empty())
-                .then(|| set.find_syntax_by_token(token))
-                .flatten()
-        }
-        SyntaxHint::Path(path) => Path::new(path)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .and_then(|extension| set.find_syntax_by_extension(extension)),
-    }
-}
-
-fn normalize_token(token: &str) -> &str {
-    let token = token
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .trim_matches(['{', '}', '.'])
-        .split([',', ';'])
-        .next()
-        .unwrap_or_default();
-    match token.to_ascii_lowercase().as_str() {
-        "c++" => "cpp",
-        "c#" => "cs",
-        "console" | "shell" | "bash" => "sh",
-        "js" => "javascript",
-        "ts" => "typescript",
-        "py" => "python",
-        "rb" => "ruby",
-        "rs" => "rust",
-        "plaintext" | "text" | "none" => "txt",
-        _ => token,
-    }
-}
-
-fn syntect_theme(code: &CodeTheme) -> SyntectTheme {
-    SyntectTheme {
-        name: Some("dshe-semantic-code".into()),
-        author: None,
-        settings: ThemeSettings {
-            foreground: Some(syntect_color(code.text.fg)),
-            // Alpha 1 is tui-syntax-highlight's transparent/no-color marker.
-            background: Some(SyntectColor {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 1,
-            }),
-            ..ThemeSettings::default()
-        },
-        scopes: vec![
-            theme_item("comment", code.comment),
-            theme_item("keyword, storage", code.keyword),
-            theme_item(
-                "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, support.type, storage.type - storage.type.function",
-                code.r#type,
-            ),
-            theme_item(
-                "entity.name.function, support.function, variable.function, entity.name.function.preprocessor",
-                code.function,
-            ),
-            theme_item("string", code.string),
-            theme_item("constant", code.constant),
-            theme_item(
-                "entity.other.attribute-name, meta.annotation, storage.type.annotation, variable.annotation",
-                code.attribute,
-            ),
-            theme_item(
-                "constant.character.escape, punctuation.section.interpolation, meta.interpolation",
-                code.escape,
-            ),
-            theme_item("invalid", code.invalid),
-        ],
-    }
-}
-
-fn theme_item(selector: &str, style: ThemeStyle) -> ThemeItem {
-    ThemeItem {
-        scope: ScopeSelectors::from_str(selector).expect("static syntax scope selector is valid"),
-        style: StyleModifier {
-            foreground: Some(syntect_color(style.fg)),
-            background: None,
-            font_style: Some(font_style(style)),
-        },
-    }
-}
-
-fn font_style(style: ThemeStyle) -> FontStyle {
-    let mut font = FontStyle::empty();
-    if style.bold {
-        font |= FontStyle::BOLD;
-    }
-    if style.italic {
-        font |= FontStyle::ITALIC;
-    }
-    if style.underline {
-        font |= FontStyle::UNDERLINE;
-    }
-    font
-}
-
-fn syntect_color(color: Color) -> SyntectColor {
-    let (r, g, b, a) = match color {
-        Color::Reset => (0, 0, 0, 1),
-        Color::Black => (0, 0, 0, 0),
-        Color::Red => (1, 0, 0, 0),
-        Color::Green => (2, 0, 0, 0),
-        Color::Yellow => (3, 0, 0, 0),
-        Color::Blue => (4, 0, 0, 0),
-        Color::Magenta => (5, 0, 0, 0),
-        Color::Cyan => (6, 0, 0, 0),
-        Color::Gray => (7, 0, 0, 0),
-        Color::DarkGray => (8, 0, 0, 0),
-        Color::LightRed => (9, 0, 0, 0),
-        Color::LightGreen => (10, 0, 0, 0),
-        Color::LightYellow => (11, 0, 0, 0),
-        Color::LightBlue => (12, 0, 0, 0),
-        Color::LightMagenta => (13, 0, 0, 0),
-        Color::LightCyan => (14, 0, 0, 0),
-        Color::White => (15, 0, 0, 0),
-        Color::Indexed(index) => (index, 0, 0, 0),
-        Color::Rgb(r, g, b) => (r, g, b, 255),
-    };
-    SyntectColor { r, g, b, a }
 }
 
 #[cfg(test)]

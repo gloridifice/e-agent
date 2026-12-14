@@ -1977,6 +1977,7 @@ dependencies = [
  "arboard",
  "async-channel",
  "directories",
+ "e-frontend",
  "e-runtime",
  "e-server",
  "embed-resource",
@@ -1994,7 +1995,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "syntect",
  "tempfile",
  "tokio",
  "toml 1.1.4+spec-1.1.0",
@@ -2002,6 +2002,15 @@ dependencies = [
  "tracy-client",
  "windows-sys 0.61.2",
  "yummy-gpui",
+]
+
+[[package]]
+name = "e-frontend"
+version = "2.1.0"
+dependencies = [
+ "syntect",
+ "toml 1.1.4+spec-1.1.0",
+ "vte",
 ]
 
 [[package]]
@@ -2052,6 +2061,7 @@ dependencies = [
  "base64-simd",
  "crossterm",
  "dprint-plugin-typescript",
+ "e-frontend",
  "e-runtime",
  "futures-util",
  "glob",
@@ -2074,17 +2084,14 @@ dependencies = [
  "rustix 1.1.4",
  "serde",
  "serde_json",
- "syntect",
  "term-maths",
  "tokio",
  "toml 1.1.4+spec-1.1.0",
  "tracy-client",
- "tui-syntax-highlight",
  "unicode-linebreak",
  "unicode-script",
  "unicode-segmentation",
  "unicode-width",
- "vte",
  "wasmi",
 ]
 
@@ -9164,16 +9171,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
-]
-
-[[package]]
-name = "tui-syntax-highlight"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a93b2eee88e20e19f274b96d4a87912c905acdb5db0cfa1be9b8fadf6c12334"
-dependencies = [
- "ratatui-core",
- "syntect",
 ]
 
 [[package]]

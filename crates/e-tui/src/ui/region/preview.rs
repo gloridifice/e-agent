@@ -722,68 +722,31 @@ fn tool_sections(
 }
 
 fn json_argument_lines(source: &str, theme: &Theme) -> Vec<Line<'static>> {
-    let mut containers = Vec::new();
-    let mut key = false;
-    source
-        .lines()
-        .map(|line| {
-            let mut spans = Vec::new();
-            let mut run = 0;
-            let mut last = theme.activity.label.style();
-            let mut chars = line.char_indices();
-            while let Some((at, ch)) = chars.next() {
-                let value = match ch {
-                    '{' | '[' => {
-                        containers.push(ch);
-                        key = ch == '{';
-                        false
-                    }
-                    '}' | ']' => {
-                        containers.pop();
-                        false
-                    }
-                    ',' => {
-                        key = containers.last() == Some(&'{');
-                        false
-                    }
-                    ':' => {
-                        key = false;
-                        false
-                    }
-                    '"' => {
-                        while let Some((_, c)) = chars.next() {
-                            match c {
-                                '\\' => {
-                                    chars.next();
-                                }
-                                '"' => break,
-                                _ => {}
-                            }
-                        }
-                        !key
-                    }
-                    _ => !ch.is_ascii_whitespace(),
-                };
-                let style = if value {
-                    theme.activity.detail
-                } else {
-                    theme.activity.label
-                }
-                .style();
-                if style != last {
-                    if run < at {
-                        spans.push(Span::styled(line[run..at].to_owned(), last));
-                    }
-                    run = at;
-                    last = style;
-                }
+    use e_frontend::json::{tokens, Role::*};
+    let mut rows = vec![Line::default()];
+    for (range, role) in tokens(source) {
+        let style = match role {
+            Structure | Space | Key => theme.activity.label,
+            _ => theme.activity.detail,
+        }
+        .style();
+        for part in source[range].split_inclusive('\n') {
+            let text = part.trim_end_matches(['\r', '\n']);
+            if !text.is_empty() {
+                rows.last_mut()
+                    .unwrap()
+                    .spans
+                    .push(Span::styled(text.to_owned(), style));
             }
-            if run < line.len() {
-                spans.push(Span::styled(line[run..].to_owned(), last));
+            if part.ends_with('\n') {
+                rows.push(Line::default());
             }
-            Line::from(spans)
-        })
-        .collect()
+        }
+    }
+    if source.is_empty() || source.ends_with('\n') {
+        rows.pop();
+    }
+    rows
 }
 
 fn tool_output(preview: &ToolPreview, theme: &Theme) -> Option<Vec<Line<'static>>> {

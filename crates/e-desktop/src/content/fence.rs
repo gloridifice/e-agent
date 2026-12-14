@@ -1,10 +1,4 @@
-use std::{collections::VecDeque, rc::Rc, sync::LazyLock};
-
-use syntect::{
-    easy::HighlightLines,
-    highlighting::{Color, StyleModifier, Theme, ThemeItem},
-    parsing::SyntaxSet,
-};
+use std::{collections::VecDeque, rc::Rc};
 use yummy_gpui::kit::{
     component::{h_flex, v_flex},
     *,
@@ -12,82 +6,43 @@ use yummy_gpui::kit::{
 
 use super::{code, code_size, mono_font, type_size};
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
-static FERRA: LazyLock<Theme> = LazyLock::new(|| Theme {
-    scopes: [
-        ("comment", 0x938b99u32),
-        ("keyword, storage, entity.name.tag", 0xffa783),
-        (
-            "entity.name.type, entity.name.class, support.type, storage.type",
-            0xffcea8,
-        ),
-        (
-            "entity.name.function, support.function, variable.function",
-            0xe6b6d2,
-        ),
-        (
-            "constant, variable.language, constant.character.escape",
-            0xc4b1f1,
-        ),
-        ("string, markup.inserted", 0xbbca9f),
-        ("entity.other.attribute-name, support.constant", 0xa6c9d8),
-        ("markup.deleted, invalid", 0xef949b),
-    ]
-    .into_iter()
-    .map(|(selector, value)| {
-        let [_, r, g, b] = value.to_be_bytes();
-        ThemeItem {
-            scope: selector.parse().expect("valid Ferra scope"),
-            style: StyleModifier {
-                foreground: Some(Color { r, g, b, a: 255 }),
-                ..Default::default()
-            },
-        }
-    })
-    .collect(),
-    ..Default::default()
-});
-
 pub(super) fn highlight(language: &str, body: &str) -> code::Spans {
+    use e_frontend::syntax::{Role::*, SyntaxHint, highlight, normalize_token};
     zone!("Content.FenceHighlight");
-    let token = language.to_ascii_lowercase();
-    let token = match token.as_str() {
-        "text" | "plain" | "plaintext" | "txt" | "none" => return vec![],
-        "" => return code::highlight(body),
-        "c++" => "cpp",
-        "c#" | "csharp" => "cs",
-        "bash" | "shell" | "console" | "zsh" => "sh",
-        "ts" | "tsx" | "typescript" | "jsx" | "mjs" => "js",
-        other => other,
-    };
-    let Some(syntax) = SYNTAXES.find_syntax_by_token(token) else {
+    if body.len() > code::MAX_BYTES || normalize_token(language).eq_ignore_ascii_case("txt") {
+        return vec![];
+    }
+    let lines = body.split('\n').collect::<Vec<_>>();
+    let Ok(rows) = highlight(&lines, SyntaxHint::Token(language)) else {
         return code::highlight(body);
     };
-    let mut parser = HighlightLines::new(syntax, &FERRA);
-    let mut spans = Vec::new();
     let mut offset = 0;
-    for line in body.split_inclusive('\n') {
-        let Ok(parts) = parser.highlight_line(line, &SYNTAXES) else {
-            return code::highlight(body);
-        };
-        for (style, part) in parts {
-            let start = offset;
-            offset += part.len();
-            let Color { r, g, b, .. } = style.foreground;
-            if style.foreground != Color::BLACK {
-                spans.push((
-                    start..offset,
-                    HighlightStyle {
-                        color: Some(rgb(u32::from_be_bytes([0, r, g, b])).into()),
-                        ..Default::default()
-                    },
-                ));
-            }
+    let mut spans = vec![];
+    for (line, runs) in lines.into_iter().zip(rows) {
+        for (range, role) in runs {
+            let color = match role {
+                Text => continue,
+                Comment => 0x938b99,
+                Keyword => 0xffa783,
+                Type => 0xffcea8,
+                Function => 0xe6b6d2,
+                Constant | Escape => 0xc4b1f1,
+                String => 0xbbca9f,
+                Attribute => 0xa6c9d8,
+                Invalid => 0xef949b,
+            };
+            spans.push((
+                offset + range.start..offset + range.end,
+                HighlightStyle {
+                    color: Some(rgb(color).into()),
+                    ..Default::default()
+                },
+            ));
         }
+        offset += line.len() + 1;
     }
     spans
 }
-
 #[derive(Default)]
 struct RecentFences(VecDeque<(SharedString, SharedString, Rc<code::Spans>)>);
 
