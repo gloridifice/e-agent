@@ -614,6 +614,33 @@ fn markdown_block_semantic_lines(block: &TranscriptBlock, state: &TuiApp) -> Vec
         .collect()
 }
 
+impl TuiApp {
+    /// Seed the visible prefix before the first live update changes a restored answer.
+    pub(crate) fn resume_answer_reveal(&mut self, id: &crate::display::DisplayId) {
+        let Some(node) = self.transcript.get(id) else {
+            return;
+        };
+        let DisplayItem::Block(block) = &node.item else {
+            return;
+        };
+        if !block.streaming {
+            return;
+        }
+        let (signature, _) = markdown_block_reveal_source(block, self);
+        let admitted = signature.grapheme_count();
+        let mut track = crate::reveal::RevealTrack::default();
+        track.reconcile_append_only_source(
+            &block.content,
+            signature,
+            admitted,
+            false,
+            std::time::Instant::now(),
+            0,
+        );
+        self.render.transcript_reveals.insert(id.clone(), track);
+    }
+}
+
 /// Reveal input for a live assistant Markdown block, read from the already
 /// rendered layout without cloning the semantic lines. Returns the signature
 /// and, for the trailing streaming line, its text and grapheme count.

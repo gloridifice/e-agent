@@ -517,6 +517,9 @@ impl RuntimeState {
         incoming: TranscriptBlock,
     ) {
         let id = incoming.id.clone();
+        if !self.replaying && !self.render.transcript_reveals.contains_key(&id) {
+            self.resume_answer_reveal(&id);
+        }
         let mut existed = false;
         if let Some(node) = self.transcript.get_mut(&id) {
             if let DisplayItem::Block(block) = &mut node.item {

@@ -145,6 +145,57 @@ async fn shared_send_animates_until_admission_or_failure_without_claiming_a_run(
 }
 
 #[cfg(test)]
+#[tokio::test]
+async fn restored_answer_only_animates_new_text() {
+    use e_runtime::agent::{TimelineFact, TimelineRecord};
+    let mut client = Client::detached(
+        ConversationId::random().unwrap(),
+        PathBuf::from("."),
+        BackendId::Pi,
+        PathBuf::from("."),
+        None,
+        Config::default(),
+        Vec::new(),
+    );
+    let chunk = |sequence, text: &str| {
+        AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+            sequence: Some(sequence),
+            time_ms: None,
+            surface: None,
+            source_sequences: vec![],
+            fact: TimelineFact::AssistantChunk {
+                text: text.into(),
+                reasoning: String::new(),
+                turn: Some(1),
+                step: Some(1),
+                usage: None,
+            },
+        }))
+    };
+    client
+        .apply_preamble(
+            HistoryPage {
+                before: None,
+                entries: vec![],
+            },
+            vec![chunk(1, "restored answer")],
+        )
+        .await
+        .unwrap();
+    assert!(client
+        .state
+        .lock()
+        .unwrap()
+        .render
+        .transcript_reveals
+        .is_empty());
+    client.project(chunk(2, " and new text"));
+    let state = client.state.lock().unwrap();
+    let track = state.render.transcript_reveals.values().next().unwrap();
+    assert_eq!(track.revealed(), "restored answer".len());
+}
+
+#[cfg(test)]
 #[test]
 fn saved_history_retains_message_cards_and_settled_tool_rows() {
     use e_tui::display::{CardRole, DisplayItem, TranscriptFormat};
@@ -940,7 +991,16 @@ impl Client {
     ) -> anyhow::Result<()> {
         self.history(page.before, page.entries)?;
         for event in events {
+            use e_runtime::agent::TimelineFact;
+            let restored_answer = matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
+                if matches!(record.fact, TimelineFact::AssistantChunk { .. } | TimelineFact::AssistantMessage { .. }));
+            if restored_answer {
+                self.state.lock().unwrap().replaying = true;
+            }
             let actions = self.project(event);
+            if restored_answer {
+                self.state.lock().unwrap().replaying = false;
+            }
             self.effects(actions).await?;
         }
         Ok(())
