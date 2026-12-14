@@ -1,5 +1,9 @@
 # Presentation contracts
 
+## Shared content
+
+Both clients use `e-frontend` for inert ANSI output, command and partial JSON tokens, language aliases and bounded grammar highlighting. Client adapters resolve semantic runs against their own theme. For tool terminal output, plain text uses the activity label (Umber in Ferra), explicit foreground uses terminal muted text or desktop activity detail (Bark), and bold and italic survive. Backgrounds and terminal actions have no effect. Sanitization, tab expansion, clipping and highlighting never change the original copy source. TUI GPU fallback and desktop fallback rendering stay client-local.
+
 ## Native desktop workspace
 
 The GPUI workspace has one project tab and at most one open tab per conversation. A dock displays one selected tab. Dragging a tab moves that tab; dragging the handle at the dock’s top-right corner moves its group in order. Dropping on a tab strip inserts, the center merges, an edge splits, and a workspace edge wraps the root. Empty docks disappear. Only exposed docks can fold, with at least one remaining visible. Maximizing a dock does not discard the split tree.
@@ -16,7 +20,7 @@ Tool Preview distinguishes arguments, paths, JSON, shell commands, terminal outp
 
 Show a skill as `[skill] name` with its accompanying message. Keep injected instructions out of the conversation body. The source view and copy action use the original available record.
 
-The transcript follows new output at the bottom and pauses while the reader scrolls back. More than 24 px from the bottom, a circular down arrow floats at the bottom center of the transcript viewport. Clicking it scrolls smoothly to the latest output and resumes following. Manual scrolling interrupts the return. The working indicator eases between positions during live updates. Model and effort menus open above the left edge of their controls unless the window lacks space. The model picker groups providers by agent on the left and lists models on the right. Keep the current selection, keyboard focus, explicit startup default and letter marks visually distinct. Settings opens above the workspace with navigation on the left and controls on the right.
+The transcript follows new output at the bottom and pauses while the reader scrolls back. More than 24 px from the bottom, a circular down arrow floats at the bottom center of the transcript viewport. Clicking it scrolls smoothly to the latest output and resumes following. Manual scrolling, including keyboard navigation, interrupts the return. Paging overlaps the previous viewport, pauses following on scrollback and resumes following at the bottom. The working indicator eases between positions during live updates. Model and effort menus open above the left edge of their controls unless the window lacks space. The model picker groups providers by agent on the left and lists models on the right. Keep the current selection, keyboard focus, explicit startup default and letter marks visually distinct. Settings opens above the workspace with navigation on the left and controls on the right.
 
 A desktop draft with attachments shows a bounded, independently scrollable card strip above the editor. Hovering a card or an inline reference highlights its counterpart. Image cards support thumbnails and a zoomable viewer; pasted text cards show line count and size without a text preview. In an authorized history message the cards replace the path appendix in the bubble, not the underlying message. Missing files stay visible as unavailable.
 

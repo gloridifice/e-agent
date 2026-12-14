@@ -1,0 +1,3 @@
+# The terminal and desktop now share one default binding registry:
+# crates/e-frontend/assets/default_key_mapping.toml
+# See doco/guides/key-mapping.md for examples and per-client overrides.

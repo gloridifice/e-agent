@@ -549,8 +549,8 @@ fn content_lines(
             .collect(),
         PreviewContent::Terminal(text) => ansi::output_lines(
             text,
-            theme.code.string.style(),
-            theme.surface.primary_text.style(),
+            theme.surface.muted_text.style(),
+            theme.activity.label.style(),
         ),
         PreviewContent::PlainText(text) => text
             .lines()

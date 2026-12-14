@@ -454,8 +454,8 @@ fn terminal_output_lines(card: &ContentCard, state: &TuiApp, width: usize) -> Ve
     let gutter = width.saturating_sub(1).min(4);
     let output = crate::ui::component::ansi::output_lines(
         &card.content,
-        theme.code.string.style(),
-        theme.surface.primary_text.style(),
+        theme.surface.muted_text.style(),
+        theme.activity.label.style(),
     );
     let mut output: Vec<_> = output
         .into_iter()

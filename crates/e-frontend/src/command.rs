@@ -1,14 +1,15 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Executable,
+    Assignment,
     Argument,
     Flag,
     Operator,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Token<'a> {
-    pub text: &'a str,
+pub struct Token {
+    pub range: std::ops::Range<usize>,
     pub role: Role,
 }
 
@@ -45,7 +46,7 @@ fn word_end(source: &str) -> (usize, Option<usize>) {
             quote = None;
         } else if quote.is_none() {
             match ch {
-                '\'' | '"' => quote = Some(ch),
+                '\'' | '"' | '`' => quote = Some(ch),
                 ';' | '&' | '|' | '<' | '>' => return (offset, equal),
                 ch if ch.is_whitespace() => return (offset, equal),
                 '=' if equal.is_none() => equal = Some(offset),
@@ -56,13 +57,14 @@ fn word_end(source: &str) -> (usize, Option<usize>) {
     (source.len(), equal)
 }
 
-pub fn tokens(source: &str) -> Vec<Token<'_>> {
+pub fn tokens(source: &str) -> Vec<Token> {
     let mut result = Vec::new();
     let mut rest = source;
     let mut executable = true;
     let mut flags = true;
     let mut redirect_target = false;
     while !rest.is_empty() {
+        let start = source.len() - rest.len();
         let whitespace = rest
             .find(|ch: char| !ch.is_whitespace())
             .unwrap_or(rest.len());
@@ -90,6 +92,15 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
             let role = if redirect_target {
                 redirect_target = false;
                 Role::Argument
+            } else if executable
+                && equal.is_some_and(|end| {
+                    end > 0
+                        && word[..end]
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+            {
+                Role::Assignment
             } else if executable {
                 executable = false;
                 Role::Executable
@@ -99,11 +110,11 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
                 }
                 if let Some(equal) = equal {
                     result.push(Token {
-                        text: &word[..=equal],
+                        range: start..start + equal + 1,
                         role: Role::Flag,
                     });
                     result.push(Token {
-                        text: &word[equal + 1..],
+                        range: start + equal + 1..start + length,
                         role: Role::Argument,
                     });
                     rest = &rest[length..];
@@ -116,7 +127,7 @@ pub fn tokens(source: &str) -> Vec<Token<'_>> {
             (length, role)
         };
         result.push(Token {
-            text: &rest[..length],
+            range: start..start + length,
             role,
         });
         rest = &rest[length..];

@@ -55,22 +55,21 @@ pub(super) fn json(text: &str) -> Spans {
 }
 pub(super) fn command(text: &str) -> Spans {
     use e_frontend::command::{Role::*, tokens};
-    let mut offset = 0;
     tokens(text)
         .into_iter()
         .filter_map(|token| {
-            let start = offset;
-            offset += token.text.len();
+            let word = &text[token.range.clone()];
             let tone = match token.role {
                 Executable => EXEC,
                 Flag => FLAG,
                 Operator => MUTED,
-                Argument if token.text.starts_with(['\'', '"', '`']) => STRING,
-                Argument if token.text.contains(['/', '\\']) => KEY,
-                Argument if token.text.starts_with(|c: char| c.is_ascii_digit()) => NUMBER,
+                Assignment => KEY,
+                Argument if word.starts_with(['\'', '"', '`']) => STRING,
+                Argument if word.contains(['/', '\\']) => KEY,
+                Argument if word.starts_with(|c: char| c.is_ascii_digit()) => NUMBER,
                 _ => return None,
             };
-            Some((start..offset, color(tone)))
+            Some((token.range, color(tone)))
         })
         .collect()
 }

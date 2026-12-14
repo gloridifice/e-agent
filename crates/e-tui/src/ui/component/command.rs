@@ -16,7 +16,7 @@ impl CommandColors {
     fn style(self, role: Role) -> Style {
         let color = match role {
             Role::Executable => self.executable,
-            Role::Argument | Role::Flag => self.argument,
+            Role::Assignment | Role::Argument | Role::Flag => self.argument,
             Role::Operator => self.operator,
         };
         let style = Style::default().fg(color);
@@ -35,7 +35,7 @@ use e_frontend::command::{tokens, Role};
 pub fn highlight(source: &str, colors: CommandColors) -> Vec<Line<'static>> {
     let mut lines = vec![Line::default()];
     for token in tokens(source) {
-        for part in token.text.split_inclusive('\n') {
+        for part in source[token.range].split_inclusive('\n') {
             let text = part.strip_suffix('\n').unwrap_or(part);
             let text = if part.ends_with('\n') {
                 text.strip_suffix('\r').unwrap_or(text)
@@ -60,7 +60,12 @@ pub fn highlight(source: &str, colors: CommandColors) -> Vec<Line<'static>> {
 pub fn character_styles(source: &str, colors: CommandColors) -> Vec<Style> {
     tokens(source)
         .into_iter()
-        .flat_map(|token| std::iter::repeat_n(colors.style(token.role), token.text.chars().count()))
+        .flat_map(|token| {
+            std::iter::repeat_n(
+                colors.style(token.role),
+                source[token.range].chars().count(),
+            )
+        })
         .collect()
 }
 
@@ -78,13 +83,13 @@ mod tests {
         tokens(source)
             .into_iter()
             .filter(|token| token.role == role)
-            .map(|token| token.text)
+            .map(|token| &source[token.range])
             .collect()
     }
 
     #[test]
     fn flags_stop_at_values_and_reset_for_each_command() {
-        let source = "cargo run -p e-pi --theme=ferra -- -literal&&rg -n x";
+        let source = "MODE=debug cargo run -p e-pi --theme=ferra -- -literal&&rg -n x";
         assert_eq!(with_role(source, Role::Executable), ["cargo", "rg"]);
         assert_eq!(
             with_role(source, Role::Flag),
@@ -143,7 +148,7 @@ mod tests {
             assert_eq!(
                 tokens(source)
                     .iter()
-                    .map(|token| token.text)
+                    .map(|token| &source[token.range.clone()])
                     .collect::<String>(),
                 source
             );
