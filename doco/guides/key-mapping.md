@@ -1,7 +1,7 @@
 # Key mappings
 
 > Status: Current
-> Authority: User configuration workflow. Defaults and registered actions live in [`default_key_mapping.toml`](../../crates/e-tui/assets/default_key_mapping.toml); `/help` displays effective bindings. Mapping and persistence rules belong to [configuration and storage](../specs/configuration-and-storage.md#key-mappings-and-themes).
+> Authority: User configuration workflow. Defaults and registered actions live in [`default_key_mapping.toml`](../../crates/e-frontend/assets/default_key_mapping.toml); `/help` displays effective bindings. Mapping and persistence rules belong to [configuration and storage](../specs/configuration-and-storage.md#key-mappings-and-themes).
 
 ## Customize bindings
 
@@ -22,9 +22,30 @@ exit = ["esc", "q"]
 move_down_half = "ctrl-d"
 ```
 
-Copy action names from the default file rather than inventing tables or actions. `osmain` means Command on macOS and Ctrl on Windows/Linux. Use a string for one chord, an array for alternatives, or `"nop"` / `[]` to disable an action. Omitted actions keep their defaults. For a hyphen key, use `minus`, for example `ctrl-minus`; supported chord syntax is defined by [the parser](../../crates/e-tui/src/key_mapping.rs).
+Copy action names from the default file rather than inventing tables or actions. `osmain` means Command on macOS and Ctrl on Windows/Linux. Use a string for one chord, an array for alternatives, or `"nop"` / `[]` to disable an action. Omitted actions keep their defaults. For a hyphen key, use `minus`, for example `ctrl-minus`; supported chord syntax is defined by [the parser](../../crates/e-frontend/src/key_mapping.rs).
 
 Save the file, run `/reload`, then reopen `/help` to check the resolved bindings. A diagnostic identifies invalid fields or conflicts; correct the file and reload again. Remove the user file and reload to restore defaults. Ordinary Settings changes do not rewrite this file.
+
+## Desktop shortcuts
+
+Open **Settings → Keyboard Shortcuts** from the gear. Find an action by label, scope, identifier or shortcut. Click a binding to replace it, **+ Add** to record an alternative, or × to remove one. Press the desired combination once. Esc is recordable; use **Cancel recording** to stop without assigning it. If another action owns that key in the same context, remove or disable the other binding first.
+
+**Disable** clears the action. **Reset** removes its desktop override, so it may restore a shared customization rather than a built-in default. **Save changes** applies the staged bindings and updates Help, menus and composer hints. **Discard** reverts the draft; **Reload** reads the file again, replacing the draft on success. If another editor changed the file, reload and reapply your edit. Ordinary settings saves never publish staged shortcuts.
+
+Unprefixed tables apply to clients that register the action. Use `[tui.<scope>]` or `[desktop.<scope>]` for exceptions. For example:
+
+```toml
+[global]
+toggle_preview = "osmain-p"
+
+[desktop.global]
+toggle_preview = "osmain-."
+
+[tui.message.working]
+send_after_turn = "f9"
+```
+
+Native text editing and system shortcuts are not application actions. Use a function key or a modified key that the OS delivers. To try the editor without touching live bindings, run `e-desktop --mock --state-dir DIR` with a disposable directory. The demo uses `desktop-demo-key_mapping.toml` beside its demo layout.
 
 ## Choose the right context
 

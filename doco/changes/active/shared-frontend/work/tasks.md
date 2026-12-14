@@ -18,7 +18,7 @@
 - [x] 2.4 Deliver editable desktop keyboard settings.
   - Dependencies: 2.2
   - Acceptance: Find, capture, replace, disable, reset and persist bindings. Verify a conflict is rejected, successful edits apply live and reload, failures preserve file and active mapping, and common and terminal entries survive.
-- [ ] 3.1 Verify integration and synchronize current documents.
+- [x] 3.1 Verify integration and synchronize current documents.
   - Dependencies: 1.2, 2.3, 2.4
   - Acceptance: Run relevant scoped tests, client builds/checks, formatting, Clippy and Doco validation. Review the final diff and report GUI evidence, unverified paths and any blockers. Document delivered behavior and boundaries only.
 
@@ -26,3 +26,4 @@
 - 1.1: `cargo tree -i e-frontend --workspace --depth 1`, `cargo tree -p e-frontend` and `cargo check -p e-desktop -p e-tui`: both clients resolve the independent library and compile.
 - 1.2 / 2.1: `cargo test -p e-frontend --lib` (2), `cargo test -p e-tui --lib -- syntax:: ui::component::command ui::component::ansi ui::region::preview key_mapping model_marks quick_links help::` (69), `cargo test -p e-desktop -- content::code` (5) passed. Covered extended ANSI backgrounds, source-preserving Unicode/JSON/commands, syntax fallback, profiles, TUI inheritance, reload and routing.
 - 2.2–2.4: `cargo test --locked -p e-desktop -- shortcuts content::code live::tests ui::completion` passed (15). An isolated GPUI test window drove actual key events through Settings, conflicting capture, save, old/new Help keys, model and effort pickers, repeated Esc, a decision, newline, idle and working sends and paging 24/90 rows. Temporary-file tests covered restart, disable, reset, stale writes and invalid reload. A local IPC peer checked ASAP and AfterTurn on the wire. No physical keyboard, OS IME or visible-window inspection.
+- 3.1: `cargo check --locked --workspace`, `cargo check --locked -p e-tui --no-default-features`, `cargo build --locked -p e-agent -p e-desktop --bins`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked` (existing warnings), `git diff --check e08cf08` and `doco check shared-frontend` passed. Final scoped TUI run added `runtime::input terminal_output` (107 passed); `cargo test --locked -p e-server --test architecture -- workspace_has_two_cli e_tui_has_no_native_wire` passed (2). The architecture gate now distinguishes the existing Windows-only desktop clipboard dependency from the neutral library. Reviewed the workspace diff and pin. The desktop test uses GPUI's in-process test platform and a temporary fixture directory, not a real desktop session. Manual platform verification remains for review.
