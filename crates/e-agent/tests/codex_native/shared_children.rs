@@ -324,7 +324,10 @@ pub(super) async fn scoped_handoff() {
     assert_eq!(children.len(), 2);
     let snapshot_tasks = snapshot_tasks.expect("missing live child tasks in replacement snapshot");
     assert_eq!(snapshot_tasks.len(), 2);
-    assert!(snapshot_tasks.iter().all(|entry| !entry.retrying));
+    assert!(snapshot_tasks.iter().all(|entry| !entry.retrying
+        && entry.backend == e_runtime::BackendId::Codex
+        && entry.model.as_deref() == Some("fixture-model")
+        && entry.started_unix_ms > 0));
     assert!(children
         .iter()
         .all(|child| snapshot_tasks.iter().any(|entry| entry.task == child.task)));
@@ -354,7 +357,7 @@ pub(super) async fn scoped_handoff() {
         }
     ));
     let mut next = sequence + 1;
-    let mut replayed_tasks = Vec::new();
+    let mut replayed_tasks: Vec<e_runtime::shared_session::ChildTaskStatus> = Vec::new();
     loop {
         let ServerMessage::Update { sequence, update } = shared_message(&mut observer).await else {
             panic!("expected the contiguous replay suffix");
@@ -362,7 +365,14 @@ pub(super) async fn scoped_handoff() {
         assert_eq!(sequence, next);
         next += 1;
         match update {
-            Update::ChildTask(entry) => replayed_tasks.push(entry),
+            Update::ChildTask(entry) => {
+                if let Some(old) = replayed_tasks.iter_mut().find(|old| old.task == entry.task) {
+                    assert_eq!(entry.started_unix_ms, old.started_unix_ms);
+                    *old = entry;
+                } else {
+                    replayed_tasks.push(entry);
+                }
+            }
             Update::ChildDecisions(replayed) if replayed.len() == 2 => {
                 assert!(replayed == children);
                 break;

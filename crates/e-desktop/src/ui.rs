@@ -713,10 +713,10 @@ impl Render for Desktop {
         self.tab_motion
             .tick(self.drag.is_none() && !cx.reduce_motion(), w);
         let searching = !self.search.read(cx).value().trim().is_empty();
-        let working = self
-            .chats
-            .values()
-            .any(|c| c.status == Status::Working && (c.settled.is_none() || searching));
+        let working = self.chats.values().any(|c| {
+            !c.children.is_empty()
+                || (c.status == Status::Working && (c.settled.is_none() || searching))
+        });
         if working && self.elapsed_tick.is_none() {
             self.elapsed_tick = Some(cx.spawn(async |view, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;

@@ -408,6 +408,9 @@ pub struct Control {
 pub struct ChildTaskStatus {
     pub task: String,
     pub label: String,
+    pub backend: BackendId,
+    pub model: Option<String>,
+    pub started_unix_ms: u64,
     pub retrying: bool,
 }
 

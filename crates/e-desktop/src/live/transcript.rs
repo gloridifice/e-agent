@@ -8,9 +8,7 @@ use std::{
 use anyhow::{Result, ensure};
 use e_runtime::{
     agent::{ActivityState, TimelineFact, TimelineRecord, ToolActivity, ToolReference},
-    shared_session::{
-        ChildTaskStatus, HistoryEntry, HistoryFact, Submission, SubmissionPhase, SubmissionProgress,
-    },
+    shared_session::{HistoryEntry, HistoryFact, Submission, SubmissionPhase, SubmissionProgress},
     tool_snapshot::ToolSnapshot,
 };
 
@@ -45,7 +43,6 @@ pub(super) struct Transcript {
     clipped: bool,
     turn: bool,
     compacting: Option<String>,
-    tasks: BTreeMap<String, ChildTaskStatus>,
     extensions: BTreeMap<String, String>,
     /// Trusted state root and this transcript's own conversation id.
     source: Option<(Arc<Path>, String)>,
@@ -147,6 +144,7 @@ impl Transcript {
             .take_while(|(_, item)| {
                 bytes += match item {
                     Item::Tool { label, detail, .. } => label.len() + detail.raw.len(),
+                    Item::ChildResult { label, summary, .. } => label.len() + summary.len(),
                     Item::Skill {
                         name,
                         message,
@@ -204,18 +202,6 @@ impl Transcript {
                 )));
             }
         }
-        for task in self.tasks.values() {
-            let phase = if task.retrying {
-                tr("重试中", "Retrying")
-            } else {
-                tr("运行中", "Running")
-            };
-            items.push(Item::Notice(format!(
-                "{} · {phase} · {}",
-                tr("子任务", "Subtask"),
-                task.label
-            )));
-        }
         items.extend(self.extensions.values().cloned().map(Item::Notice));
         decisions.questions(&mut items);
         items
@@ -236,7 +222,7 @@ impl Transcript {
     }
 
     pub fn busy(&self) -> bool {
-        self.turn || self.compacting.is_some() || !self.queue.is_empty() || !self.tasks.is_empty()
+        self.turn || self.compacting.is_some() || !self.queue.is_empty()
     }
 
     pub fn blocked(&self) -> bool {
@@ -280,28 +266,16 @@ impl Transcript {
         self.dirty();
     }
 
-    pub fn child(&mut self, task: ChildTaskStatus) {
-        self.tasks.insert(task.task.clone(), task);
-        self.dirty();
-    }
-
-    pub fn settle(
-        &mut self,
-        task: String,
-        label: String,
-        succeeded: bool,
-        first_line: Option<String>,
-    ) {
-        self.tasks.remove(&task);
-        let status = if succeeded {
-            tr("子任务完成", "Subtask completed")
-        } else {
-            tr("子任务失败", "Subtask failed")
-        };
-        self.notice(format!(
-            "{status} · {label}\n{}",
-            first_line.unwrap_or_default()
+    pub fn settle(&mut self, label: String, succeeded: bool, first_line: Option<String>) {
+        self.rows.push_back((
+            Id::Fixed,
+            Item::ChildResult {
+                label,
+                succeeded,
+                summary: first_line.unwrap_or_default(),
+            },
         ));
+        self.dirty();
     }
 
     pub fn notice(&mut self, text: String) {

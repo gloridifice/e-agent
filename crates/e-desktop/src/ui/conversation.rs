@@ -440,9 +440,83 @@ impl ChatFrame {
                     ),
             );
         }
-        stack.child(composer(k, c, width - 2. * inset, thumbnails, w, cx))
+        stack.children(child_rows(c, cx)).child(composer(
+            k,
+            c,
+            width - 2. * inset,
+            thumbnails,
+            w,
+            cx,
+        ))
     }
 }
+
+fn child_rows(c: &Chat, cx: &Cx) -> Option<Div> {
+    if c.children.is_empty() {
+        return None;
+    }
+    let colors = crate::theme::colors(cx);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut rows = column()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(8.))
+        .text_size(type_size(12.));
+    for child in &c.children {
+        let task = &child.task;
+        let (state, color) = if child.waiting {
+            (tr("等待输入", "Waiting for input"), colors.error)
+        } else if task.retrying {
+            (tr("重试中", "Retrying"), colors.warning)
+        } else {
+            (tr("运行中", "Running"), colors.text_secondary)
+        };
+        let model = task
+            .model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{} · {}", task.backend.name(), tr("默认", "Default")));
+        rows = rows.child(
+            row()
+                .w_full()
+                .gap(px(8.))
+                .h(type_size(22.))
+                .text_color(rgb(colors.text_secondary))
+                .child(status_icon(
+                    if child.waiting {
+                        Status::Blocked
+                    } else {
+                        Status::Working
+                    },
+                    cx,
+                ))
+                .child(
+                    div()
+                        .max_w(relative(0.35))
+                        .truncate()
+                        .text_color(rgb(colors.text))
+                        .child(task.label.clone()),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(model))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font(mono_font(cx))
+                        .text_size(mono(cx, 11.))
+                        .child(elapsed_label(
+                            now.saturating_sub(task.started_unix_ms) / 1000,
+                        )),
+                )
+                .child(div().flex_shrink_0().text_color(rgb(color)).child(state)),
+        );
+    }
+    Some(rows)
+}
+
 fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: &Cx) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
