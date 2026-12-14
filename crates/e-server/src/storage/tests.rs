@@ -129,6 +129,53 @@ async fn application_branches_keep_the_selected_prefix_without_native_ownership(
 }
 
 #[tokio::test]
+async fn active_task_limit_is_shared_across_conversations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().to_owned();
+    let store = Store::open(Some(root.join("state"))).await?;
+    let create_parent = async || -> Result<(Conversation, BindingId)> {
+        let parent = store
+            .create(ConversationId::random()?, root.clone(), "Parent".into())
+            .await?;
+        let binding = BindingId::random()?;
+        parent
+            .add_binding(Binding {
+                id: binding.clone(),
+                agent_instance: "pi".into(),
+                compatibility: "test".into(),
+                native: None,
+            })
+            .await?;
+        parent
+            .activate(None, binding.clone(), RecordId::random()?)
+            .await?;
+        Ok((parent, binding))
+    };
+    let admission = |binding: &BindingId| -> Result<TaskAdmission> {
+        Ok(TaskAdmission {
+            id: TaskId::random()?,
+            parent_binding: binding.clone(),
+            parent_epoch: 1,
+            parent_run: None,
+            target_agent: "pi".into(),
+            prompt_summary: "Brief".into(),
+            workspace: root.clone(),
+        })
+    };
+    let (first, a) = create_parent().await?;
+    let (second, b) = create_parent().await?;
+    for _ in 0..15 {
+        first.queue_task(admission(&a)?).await?;
+    }
+    second.queue_task(admission(&b)?).await?;
+    assert!(matches!(
+        first.queue_task(admission(&a)?).await,
+        Err(Error::Limit(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Result<()> {
     let dir = tempfile::tempdir()?;
     #[cfg(unix)]

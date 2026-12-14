@@ -12,7 +12,7 @@ use super::{
     RecordContent, RecordId, Result, RunId, Store, TaskId, MAX_SUMMARY_BYTES, PAGE_SIZE,
 };
 
-pub const ACTIVE_TASK_LIMIT: i64 = 3;
+pub const ACTIVE_TASK_LIMIT: i64 = 16;
 const COUNT_ACTIVE: &str =
     "SELECT count(*) FROM app_tasks WHERE child_state IN ('Queued', 'Running', 'Cancelling')";
 const MAX_ERROR_BYTES: usize = 2048;
@@ -280,7 +280,7 @@ impl Conversation {
             }
             let active: i64 = tx.query_row(COUNT_ACTIVE, [], |row| row.get(0))?;
             if active >= ACTIVE_TASK_LIMIT {
-                return Err(Error::Limit("three application tasks are already active"));
+                return Err(Error::Limit("active application task limit reached"));
             }
             // A native continuation can delegate before its first transcript record.
             if let Some(run) = &entry.parent_run {
