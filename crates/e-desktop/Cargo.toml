@@ -18,6 +18,8 @@ anyhow = "1"
 directories = "6"
 ignore = "0.4"
 markdown = "1"
+percent-encoding = "2.3"
+url = "2"
 mermaid-svg = "0.8"
 resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
 async-channel = "2"
