@@ -198,6 +198,8 @@ fn file_tool(label: &str) -> bool {
         )
 }
 
+const ACTIVITY_GROUP_MARGIN: f32 = 8.;
+
 fn activity_row(
     reveal: &Reveal,
     first: usize,
@@ -488,6 +490,15 @@ pub fn transcript(
                 }
             }
             Item::Thinking(_) | Item::Tool { .. } => {
+                let margin = |neighbor: Option<&Item>, prose_gap: f32| match neighbor {
+                    Some(Item::Thinking(_) | Item::Tool { .. }) => 0.,
+                    Some(Item::Answer(_)) => prose_gap + ACTIVITY_GROUP_MARGIN,
+                    _ => ACTIVITY_GROUP_MARGIN,
+                };
+                let visible =
+                    |item: &&Item| !matches!(item, Item::Thinking(s) if s.trim().is_empty());
+                let before = items[..i].iter().rev().find(visible);
+                let after = items[range.end..].iter().find(visible);
                 stack = stack.child(
                     activity_row(
                         reveal,
@@ -498,12 +509,8 @@ pub fn transcript(
                         window,
                         cx,
                     )
-                    .when(i > 0 && matches!(items[i - 1], Item::Answer(_)), |s| {
-                        s.mt(px(6.))
-                    })
-                    .when(matches!(items.get(range.end), Some(Item::Answer(_))), |s| {
-                        s.mb(px(8.))
-                    }),
+                    .mt(px(margin(before, 6.)))
+                    .mb(px(margin(after, 8.))),
                 );
             }
         }
