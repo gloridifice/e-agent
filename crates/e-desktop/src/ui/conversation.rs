@@ -189,6 +189,7 @@ fn chat(
     let frame = ChatFrame {
         k,
         width,
+        thumbnails,
         animate,
         reveal,
         flight,
@@ -200,12 +201,6 @@ fn chat(
         .overflow_hidden()
         .child(frame.reveal.activity_layer(cx))
         .text_size(type_size(13.))
-        .on_drop(cx.listener(move |s, paths: &ExternalPaths, w, cx| {
-            cx.stop_propagation();
-            if s.viewer.is_none() && s.menu.is_none() {
-                s.import_paths(k, paths.paths().to_vec(), w, cx);
-            }
-        }))
         .flex_1()
         .min_h_0()
         .w_full()
@@ -263,9 +258,16 @@ fn chat(
         bottom = bottom.child(queue::strip(k, c, w, cx));
     }
     column()
+        .id(("conversation", k))
         .size_full()
         .min_h_0()
         .items_center()
+        .on_drop(cx.listener(move |s, paths: &ExternalPaths, w, cx| {
+            cx.stop_propagation();
+            if s.viewer.is_none() && s.menu.is_none() {
+                s.import_paths(k, paths.paths().to_vec(), w, cx);
+            }
+        }))
         .child(
             column()
                 .relative()
@@ -292,6 +294,7 @@ fn chat_inset(width: f32) -> f32 {
 struct ChatFrame {
     k: Key,
     width: f32,
+    thumbnails: bool,
     animate: bool,
     reveal: content::Reveal,
     flight: Option<content::BubbleFrame>,
@@ -305,6 +308,7 @@ impl ChatFrame {
         let Self {
             k,
             width,
+            thumbnails,
             animate,
             ref reveal,
             ref flight,
