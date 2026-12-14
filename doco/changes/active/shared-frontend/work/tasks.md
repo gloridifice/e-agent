@@ -1,0 +1,26 @@
+# Execution tasks
+
+- [ ] 1.1 Add the neutral frontend crate and connect both clients.
+  - Design: [implementation](implement.md)
+  - Acceptance: Cargo resolves the new workspace member for both clients without framework or server dependencies in the shared library.
+- [ ] 1.2 Share ANSI, command, JSON, language resolution and grammar highlighting.
+  - Dependencies: 1.1
+  - Acceptance: Both clients consume shared semantic results; exercise plain/colored/reset terminal runs, Unicode ranges, multiline commands, JSON, code and fallback. Preserve text, source copying, theme changes and TUI GPU policy.
+- [ ] 2.1 Extract the action registry and mapping engine, migrate TUI and define common and per-client configuration.
+  - Dependencies: 1.1
+  - Acceptance: Existing TUI maps, inheritance, disabled actions, conflicts, reload behavior and effective help remain correct. Verify client precedence and compatibility with both namespaces present.
+- [ ] 2.2 Route desktop application shortcuts and hints through the resolved mapping.
+  - Dependencies: 2.1
+  - Acceptance: Existing shortcuts and menu defaults remain usable, exact modifiers and focus ownership work, and help and hints reflect overrides.
+- [ ] 2.3 Implement the desktop core conversation actions.
+  - Dependencies: 2.2
+  - Acceptance: Test one-shot Esc, paging/follow in both list modes, top/end, normal and after-turn sends, pickers and help; native editing and modals keep priority.
+- [ ] 2.4 Deliver editable desktop keyboard settings.
+  - Dependencies: 2.2
+  - Acceptance: Find, capture, replace, disable, reset and persist bindings. Verify a conflict is rejected, successful edits apply live and reload, failures preserve file and active mapping, and common and terminal entries survive.
+- [ ] 3.1 Verify integration and synchronize current documents.
+  - Dependencies: 1.2, 2.3, 2.4
+  - Acceptance: Run relevant scoped tests, client builds/checks, formatting, Clippy and Doco validation. Review the final diff and report GUI evidence, unverified paths and any blockers. Document delivered behavior and boundaries only.
+
+## Verification
+Pending execution.
