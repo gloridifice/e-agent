@@ -21,6 +21,12 @@
 - The compaction override is a user-wide route shared by both adapters, persisted separately in `compaction-model.json` beside frontend config. The `e-runtime::CompactionModel` schema owns its version and fields; JSON `null` or a missing file means no override. Writes MUST atomically replace the file without overwriting unrelated settings, and failures MUST NOT report successful configuration.
 - DSH manual/automatic compaction and Pi manual compaction read the latest persisted route; Pi automatic compaction remains native. An active compaction keeps its captured selection. Invalid configuration or an unavailable route MUST NOT silently select a different model.
 
+## Windows environment selection
+
+On Windows the three entry points resolve their environment once from the executable directory. Running directly in a Cargo profile directory (`.cargo-lock` or `.cargo-artifact-lock` present) selects `%LOCALAPPDATA%\e-agent-dev\state` and `%LOCALAPPDATA%\e-agent-dev\config`, including optimized builds. The separate state root gives development a distinct service endpoint and database. On first initialization without a configuration override, development seeds the config directory from the user's `config.toml`, `key_mapping.toml`, `desktop-theme.toml` and `themes/*.toml` if available. There is no ongoing sync or copying of history, attachments, layout or session state.
+
+Setup, `cargo install` and unflagged ZIP installations outside Cargo build directories use the existing production roots and can attach to the same compatible service. Explicit state and configuration overrides apply independently in every environment. Pointing two programs at the same state directory deliberately shares their service. Third-party CLI accounts and workspace files remain external.
+
 ## Portable Windows storage
 
 The Windows portable ZIP contains `portable.bundle`. By default it uses the usual per-user roots. Before launching, create an empty `portable.flag` beside its executables to select private `data/config` and `data/state` directories beside them. Let the application create these directories with owner-only permissions. Unsafe roots fail rather than falling back to the user profile. The state root also determines service identity. Explicit `--state-dir` and absolute `EAGENT_CONFIG_DIR` overrides retain precedence. Exit all bundled processes before changing modes. This switch does not migrate existing data, rewrite workspace paths or relocate external provider credentials.
