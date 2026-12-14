@@ -36,20 +36,11 @@ pub use gestures::Drag;
 pub use menus::Menu;
 pub(crate) use menus::ModelPicker;
 
-const BG: u32 = 0x1b1a1d;
-const PANEL: u32 = 0x232225;
-const DOCK_RADIUS: Pixels = px(16.);
 const CHAT_MIN: f32 = 360.;
 const PREVIEW_MIN: f32 = 160.;
-const ACTION_INSET: Pixels = px(16.);
-pub(crate) const UMBER: u32 = 0x4d424b;
-const RAISED: u32 = 0x302e32;
-const INK: u32 = 0xe8e5e9;
-const DIM: u32 = 0xaba5af;
-const FAINT: u32 = 0x827b86;
-const PEACH: u32 = 0xffbc96;
-const RED: u32 = 0xf28088;
-const GOLD: u32 = 0xf5d76e;
+fn action_inset(radius: crate::theme::Radius) -> Pixels {
+    px(16.).max(px(radius.xl.into()))
+}
 type Cx<'a> = Context<'a, Desktop>;
 fn row() -> Div {
     div().flex().items_center()
@@ -75,14 +66,15 @@ fn tool(
     g: Glyph,
     name: &'static str,
 ) -> IconButton {
+    let colors = crate::theme::colors(cx);
     let id = id.into();
     let (t, change) = hover(&id, w, cx);
-    let bg = rgba(0xffffff10).opacity(t);
+    let bg = rgb(colors.hover).opacity(t);
     let style = ButtonCustomVariant::new(cx)
-        .color(rgb(0xffffff).opacity(t * 0.31).into())
+        .color(rgb(colors.text).opacity(t * 0.31).into())
         .hover(bg.into())
-        .active(rgba(0xffffff19).into())
-        .foreground(mix(DIM, INK, t).into());
+        .active(rgb(colors.active).into())
+        .foreground(mix(colors.text_secondary, colors.text, t).into());
     IconButton::new(id, g, name)
         .icon_only(true)
         .motion(yummy_gpui::IconMotion::None)
@@ -93,6 +85,8 @@ fn tool(
         })
 }
 fn button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     let (button, t) = interactive(id, w, cx);
     button
         .cursor_pointer()
@@ -101,10 +95,10 @@ fn button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
         .px(px(8.))
         .gap(px(6.))
         .text_size(px(13.))
-        .rounded(px(7.))
-        .text_color(mix(DIM, INK, t))
-        .bg(rgba(0xffffff0e).opacity(t))
-        .active(|s| s.bg(rgba(0xffffff19)))
+        .rounded(px(radius.sm.into()))
+        .text_color(mix(colors.text_secondary, colors.text, t))
+        .bg(rgb(colors.hover).opacity(t))
+        .active(|s| s.bg(rgb(colors.active)))
 }
 fn click(
     cx: &Cx,
@@ -123,7 +117,8 @@ fn elapsed_label(seconds: u64) -> String {
         _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
     }
 }
-fn status_icon(state: Status, angle: f32) -> Div {
+fn status_icon(state: Status, angle: f32, cx: &App) -> Div {
+    let colors = crate::theme::colors(cx);
     row()
         .size(px(14.))
         .justify_center()
@@ -132,28 +127,29 @@ fn status_icon(state: Status, angle: f32) -> Div {
             Status::Idle => div()
                 .size(px(4.))
                 .rounded_full()
-                .bg(rgb(0x5d585f))
+                .bg(rgb(colors.text_muted))
                 .into_any_element(),
             Status::Working => glyph(Glyph::LoaderCircle, 13.)
                 .rotate(radians(angle))
-                .text_color(rgb(GOLD))
+                .text_color(rgb(colors.warning))
                 .into_any_element(),
             Status::Blocked => glyph(Glyph::CircleAlert, 13.)
-                .text_color(rgb(RED))
+                .text_color(rgb(colors.error))
                 .into_any_element(),
             Status::Unread => glyph(Glyph::CircleCheck, 13.)
-                .text_color(rgb(0xb1cf99))
+                .text_color(rgb(colors.success))
                 .into_any_element(),
         })
 }
 impl Desktop {
     fn titlebar(&self, w: &mut Window, cx: &Cx) -> Div {
+        let colors = crate::theme::colors(cx);
         let mut bar = row()
             .h(px(36.))
             .w_full()
             .pl(px(8.))
             .gap(px(4.))
-            .text_color(rgb(DIM))
+            .text_color(rgb(colors.text_secondary))
             .child(
                 self.title_button(
                     Menu::Settings,
@@ -183,7 +179,7 @@ impl Desktop {
                 div()
                     .ml(px(10.))
                     .text_size(px(11.))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(colors.text_muted))
                     .child(tr("模拟数据", "Demo")),
             );
         }
@@ -195,6 +191,8 @@ impl Desktop {
         bar
     }
     fn explorer(&mut self, angle: f32, w: &mut Window, cx: &mut Cx) -> Div {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
         const PROJECT_INSET: Pixels = px(4.);
         const CHEVRON: f32 = 12.;
         let q = self.search.read(cx).value();
@@ -205,10 +203,10 @@ impl Desktop {
             .px(px(12.))
             .h(px(36.))
             .flex_shrink_0()
-            .rounded(px(11.))
-            .bg(rgb(RAISED))
+            .rounded(px(radius.lg.into()))
+            .bg(rgb(colors.surface))
             .gap(px(6.))
-            .text_color(rgb(DIM))
+            .text_color(rgb(colors.text_secondary))
             .child(glyph(Glyph::Search, 14.))
             .child(
                 div().min_w_0().flex_1().child(
@@ -239,18 +237,18 @@ impl Desktop {
                 el.child(
                     div()
                         .text_size(px(10.))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(colors.text_muted))
                         .font_family(MONO)
                         .child("Ctrl+K"),
                 )
             });
         let head = row()
             .pl(px(20.))
-            .pr(ACTION_INSET)
+            .pr(action_inset(radius))
             .h(px(30.))
             .flex_shrink_0()
             .justify_between()
-            .text_color(rgb(DIM))
+            .text_color(rgb(colors.text_secondary))
             .text_size(px(12.))
             .child(tr("项目", "Projects"))
             .child(
@@ -321,7 +319,7 @@ impl Desktop {
                         .h_full()
                         .cursor_pointer()
                         .gap(px(8.))
-                        .text_color(rgb(DIM))
+                        .text_color(rgb(colors.text_secondary))
                         .child(glyph(
                             if expanded {
                                 Glyph::ChevronDown
@@ -336,10 +334,10 @@ impl Desktop {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(rgb(INK))
+                                .text_color(rgb(colors.text))
                                 .child(name),
                         )
-                        .child(self.branches.label(path, over))
+                        .child(self.branches.label(path, over, cx))
                         .on_click(click(cx, move |s, _, _| {
                             if !s.collapsed.remove(&p) {
                                 s.collapsed.insert(p.clone());
@@ -386,12 +384,12 @@ impl Desktop {
                     let a = effects::fade(("selected-row", key), self.current == key, 160., w, cx);
                     let (session, over) = interactive(("session", key), w, cx);
                     let ink = if c.status == Status::Unread {
-                        INK
+                        colors.text
                     } else {
-                        0xc1bbc5
+                        colors.text_secondary
                     };
-                    let bg =
-                        mix(PANEL, 0x3a302f, a).blend(rgba(0xffffff0a).opacity(over * (1. - a)));
+                    let bg = mix(colors.panel, colors.active, a)
+                        .blend(rgb(colors.hover).opacity(over * (1. - a)));
                     let elapsed = c.working_seconds();
                     let action_opacity = if c.settled.is_none() { over } else { 0. };
                     let mut action = row()
@@ -406,7 +404,7 @@ impl Desktop {
                                 .mr(px(5.))
                                 .font_family(MONO)
                                 .text_size(px(11.))
-                                .text_color(rgb(FAINT))
+                                .text_color(rgb(colors.text_muted))
                                 .opacity(1. - action_opacity)
                                 .child(elapsed_label(seconds)),
                         );
@@ -441,9 +439,9 @@ impl Desktop {
                             .pr(PROJECT_INSET)
                             .gap(px(9.))
                             .flex_shrink_0()
-                            .rounded(px(9.))
+                            .rounded(px(radius.md.into()))
                             .cursor_pointer()
-                            .text_color(mix(ink, INK, a))
+                            .text_color(mix(ink, colors.text, a))
                             .bg(bg)
                             .when(follow && self.current == key, |row| {
                                 let scroll = self.project_scroll.clone();
@@ -479,7 +477,7 @@ impl Desktop {
                 .h_full()
                 .flex_shrink_0()
                 .justify_center()
-                .child(div().w(px(1.)).h_full().bg(rgb(0x343135)));
+                .child(div().w(px(1.)).h_full().bg(rgb(colors.border)));
             let branch = row()
                 .h(px(height))
                 .overflow_hidden()
@@ -504,12 +502,14 @@ impl Desktop {
                 l.child(
                     div()
                         .p(px(12.))
-                        .text_color(rgb(FAINT))
+                        .text_color(rgb(colors.text_muted))
                         .child(tr("没有匹配的会话", "No matching conversations")),
                 )
             }))
     }
     fn header(&mut self, d: &Dock, angle: f32, w: &mut Window, cx: &mut Cx) -> Div {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
         let id = d.id;
         let key = d.active;
         let handle = self.tab_scroll.entry(id).or_default().clone();
@@ -544,16 +544,16 @@ impl Desktop {
                 .cursor(CursorStyle::Arrow)
                 .flex_shrink_0()
                 .h(px(33.))
-                .rounded(px(10.))
+                .rounded(px(radius.md.into()))
                 .gap(px(7.))
                 .pl(px(10.))
                 .pr(px(6.))
-                .bg(rgba(0xffffff12).opacity(fill + over * 0.42 * (1. - fill)))
-                .text_color(mix(DIM, INK, alpha));
+                .bg(mix(colors.panel, colors.hover, over).blend(rgb(colors.active).opacity(fill)))
+                .text_color(mix(colors.text_secondary, colors.text, alpha));
             if k == 0 {
                 tab = tab.px(px(10.)).child(
                     div()
-                        .text_color(rgb(PEACH))
+                        .text_color(rgb(colors.accent))
                         .text_size(px(25.))
                         .font_family("Georgia")
                         .italic()
@@ -574,10 +574,10 @@ impl Desktop {
                         close
                             .size(px(19.))
                             .justify_center()
-                            .rounded(px(5.))
+                            .rounded(px(radius.sm.into()))
                             .cursor_pointer()
-                            .text_color(mix(FAINT, INK, t))
-                            .bg(rgba(0xffffff14).opacity(t))
+                            .text_color(mix(colors.text_muted, colors.text, t))
+                            .bg(rgb(colors.hover).opacity(t))
                             .child(glyph(Glyph::Close, 12.))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(click(cx, move |s, _, _| s.close(k))),
@@ -600,12 +600,12 @@ impl Desktop {
             if self.tab_motion.opening(k) && k == key {
                 handle.scroll_to_item(index);
             }
-            list = list.child(self.tab_motion.slot(d, index, tab));
+            list = list.child(self.tab_motion.slot(d, index, tab, cx));
         }
         let mut bar = row()
             .h(px(51.))
             .pl(px(12.))
-            .pr(ACTION_INSET)
+            .pr(action_inset(radius))
             .gap(px(5.))
             .flex_shrink_0()
             .child(list);
@@ -675,6 +675,8 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
         zone!("Desktop.Render");
         let size = w.viewport_size();
         let area = Rect {
@@ -718,8 +720,8 @@ impl Render for Desktop {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(BG))
-            .text_color(rgb(INK))
+            .bg(rgb(colors.background))
+            .text_color(rgb(colors.text))
             .text_size(px(13.))
             .child(self.titlebar(w, cx))
             .capture_key_down(cx.listener(|s, e, w, cx| {
@@ -788,8 +790,8 @@ impl Render for Desktop {
                     .id(("dock", id))
                     .flex()
                     .flex_col()
-                    .rounded(DOCK_RADIUS)
-                    .bg(rgb(PANEL))
+                    .rounded(px(radius.xl.into()))
+                    .bg(rgb(colors.panel))
                     .overflow_hidden()
                     .child(head)
                     .child(body)
@@ -809,7 +811,7 @@ impl Render for Desktop {
         for (id, rect) in corners {
             root = root.child(self.corner_handle(id, rect, w, cx));
         }
-        root = self.paint_drag(root, w, !cx.reduce_motion());
+        root = self.paint_drag(root, w, !cx.reduce_motion(), cx);
         if let Some(msg) = self.error.clone() {
             root = root.child(
                 row()
@@ -819,8 +821,8 @@ impl Render for Desktop {
                     .right(px(28.))
                     .p(px(12.))
                     .gap(px(10.))
-                    .rounded(px(10.))
-                    .bg(rgb(0x493237))
+                    .rounded(px(radius.md.into()))
+                    .bg(mix(colors.panel, colors.error, 0.18))
                     .child(div().flex_1().child(msg))
                     .child(
                         button(w, cx, "dismiss")

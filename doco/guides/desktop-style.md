@@ -10,6 +10,8 @@ For example, after a run of file edits, the answer should be easier to spot than
 
 ## Ferra surfaces and color
 
+Use the resolved [desktop theme](../specs/configuration-and-storage.md#desktop-theme) for custom surfaces. The names below refer to Ferra defaults, not fixed colors. Use `xs` for inline details, `sm` for compact controls, `md` for rows and code blocks, `lg` for fields, `xl` for docks and `xxl` for bubbles and the composer.
+
 Let spacing separate surfaces. Use the dark workspace behind borderless, rounded docks. Give the composer, search field and menus a raised surface. Preview shares the conversation dock’s background and tab strip. Avoid framing each section inside another rounded panel.
 
 | Role | Ferra reference | Where to use it |
@@ -33,7 +35,7 @@ Keep the composer in the reading flow. In a narrow split, let Preview yield spac
 
 ## Handles
 
-A **handle** is a visible place to grab. Use a round-ended arc centered on the upper-right dock contour for moving a group. Use a short, centered bar along an edge for resizing or restoring a dock or Preview. A horizontal split gets a horizontal bar. Keep the whole divider draggable, but paint only the bar.
+A **handle** is a visible place to grab. Use a round-ended arc centered on the upper-right dock contour for moving a group. At small or zero radii, use a short elbow so the handle stays visible and grabbable. Use a short, centered bar along an edge for resizing or restoring a dock or Preview. A horizontal split gets a horizontal bar. Keep the whole divider draggable, but paint only the bar.
 
 | State | Color | Stroke |
 | --- | --- | --- |

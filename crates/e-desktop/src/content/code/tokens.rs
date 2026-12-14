@@ -1,6 +1,8 @@
 use yummy_gpui::kit::*;
 
-use super::{MUTED, Spans};
+use super::Spans;
+
+const MUTED: u32 = 0xa09aa5;
 
 const STRING: u32 = 0xbbca9f;
 const KEY: u32 = 0xa6c9d8;
@@ -138,7 +140,8 @@ pub(super) fn command(text: &str) -> Spans {
         } else if ch.is_ascii_digit() {
             NUMBER
         } else {
-            super::super::TEXT
+            executable = false;
+            continue;
         };
         spans.push((start..end, color(tone)));
         executable = assignment;

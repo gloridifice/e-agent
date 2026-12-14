@@ -10,7 +10,7 @@ use yummy_gpui::kit::{
     *,
 };
 
-use super::{MONO, MUTED, TEXT, code};
+use super::{MONO, code};
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 static FERRA: LazyLock<Theme> = LazyLock::new(|| Theme {
@@ -138,14 +138,16 @@ pub(super) fn fence(
 }
 
 impl Render for Fence {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
         let block = v_flex()
             .w_full()
             .min_w_0()
             .flex_none()
             .overflow_hidden()
-            .rounded(px(9.))
-            .bg(rgb(0x1b1a1d))
+            .rounded(px(radius.md.into()))
+            .bg(rgb(colors.background))
             .child(
                 h_flex().w_full().pl(px(14.)).pr(px(34.)).h(px(34.)).child(
                     div()
@@ -153,7 +155,7 @@ impl Render for Fence {
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors.message_secondary))
                         .child(if self.language.is_empty() {
                             crate::i18n::tr("代码", "Code").into()
                         } else {
@@ -170,7 +172,7 @@ impl Render for Fence {
                     .font_family(MONO)
                     .text_size(px(13.))
                     .line_height(px(22.))
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(colors.message))
                     .child(
                         base::SelectableText::new("code", self.display.clone())
                             .highlights(self.spans.iter().cloned()),

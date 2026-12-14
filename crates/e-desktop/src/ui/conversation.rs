@@ -101,6 +101,8 @@ fn chat(
     w: &mut Window,
     cx: &mut Cx,
 ) -> impl IntoElement {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     let animate =
         !std::mem::take(&mut c.manual_scroll) && !c.history_pending && !cx.reduce_motion();
     let reveal = content::Reveal::new(k, std::mem::take(&mut c.history_pending), w, cx);
@@ -150,7 +152,7 @@ fn chat(
                         .font_family("Georgia")
                         .italic()
                         .text_size(px(40.))
-                        .text_color(rgb(PEACH))
+                        .text_color(rgb(colors.accent))
                         .child("e"),
                 )
                 .child(div().text_size(px(16.)).child(if c.connected {
@@ -167,7 +169,7 @@ fn chat(
                     div()
                         .max_w_full()
                         .text_size(px(12.))
-                        .text_color(rgb(DIM))
+                        .text_color(rgb(colors.text_secondary))
                         .truncate()
                         .child(c.info.cwd.display().to_string()),
                 ),
@@ -188,7 +190,11 @@ fn chat(
         let working = c.status == Status::Working;
         let indicator = row()
             .gap(px(8.))
-            .text_color(rgb(if working { GOLD } else { RED }))
+            .text_color(rgb(if working {
+                colors.warning
+            } else {
+                colors.error
+            }))
             .child(status(("chat-status", k), c.status, angle, w, cx))
             .child(if working {
                 tr("工作中", "Working")
@@ -236,8 +242,8 @@ fn chat(
         let nonce = *nonce;
         let mut banner = column()
             .p(px(12.))
-            .bg(rgb(0x413334))
-            .rounded(px(11.))
+            .bg(mix(colors.panel, colors.error, 0.14))
+            .rounded(px(radius.lg.into()))
             .gap(px(8.))
             .flex_shrink_0()
             .child(msg.clone());
@@ -262,7 +268,7 @@ fn chat(
         stack = stack.child(
             div()
                 .flex_shrink_0()
-                .text_color(rgb(RED))
+                .text_color(rgb(colors.error))
                 .child(msg.clone()),
         );
     }
@@ -270,7 +276,7 @@ fn chat(
         stack = stack.child(
             row()
                 .gap(px(8.))
-                .text_color(rgb(DIM))
+                .text_color(rgb(colors.text_secondary))
                 .child(tr(
                     "只读 · 另一个客户端正在控制会话",
                     "Read-only · Another client controls this session",
@@ -301,6 +307,8 @@ fn chat(
         }))
 }
 fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     let busy = c.status == Status::Working && c.controller;
     let sendable = c.connected && c.controller && c.decision.is_none() && c.pending.is_none();
     let route = c.route();
@@ -311,7 +319,7 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
     let mut tools = row()
         .w_full()
         .gap(px(3.))
-        .text_color(rgb(DIM))
+        .text_color(rgb(colors.text_secondary))
         .child(
             tool(
                 w,
@@ -322,7 +330,7 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
             )
             .on_click(click(cx, move |s, w, cx| s.choose(Some(k), w, cx))),
         )
-        .child(div().w(px(1.)).h(px(13.)).mx(px(5.)).bg(rgb(0x4b474c)))
+        .child(div().w(px(1.)).h(px(13.)).mx(px(5.)).bg(rgb(colors.border)))
         .child(
             menus::picker_button(w, cx, ("model", k), Menu::Models(k))
                 .max_w(px((width * 0.46).clamp(78., 220.)))
@@ -362,8 +370,9 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
             .size(px(32.))
             .rounded_full()
             .justify_center()
-            .bg(mix(PEACH, 0xf6a484, t).blend(rgb(0xffccaf).opacity(over * enabled)))
-            .text_color(rgb(BG))
+            .bg(mix(colors.accent, colors.error, t * 0.35)
+                .blend(rgb(colors.text).opacity(over * enabled * 0.22)))
+            .text_color(rgb(colors.background))
             .opacity(0.5 + 0.5 * enabled)
             .when(t < 1., |el| el.child(icon(Glyph::ArrowUp, 1. - t)))
             .when(t > 0., |el| el.child(icon(Glyph::Square, t)))
@@ -377,8 +386,8 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
     );
     column()
         .flex_shrink_0()
-        .rounded(px(20.))
-        .bg(rgb(RAISED))
+        .rounded(px(radius.xxl.into()))
+        .bg(rgb(colors.surface))
         .pt(px(12.))
         .px(px(10.))
         .pb(px(10.))
@@ -399,14 +408,18 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
                 .child(
                     Textarea::new(c.editor.as_ref().unwrap())
                         .context_menu(menus::text_context(cx))
-                        .token(|token, _, _| {
+                        .token(move |token, _, _| {
                             row()
                                 .h(token.line_height())
                                 .max_w(token.available_width())
                                 .px(px(5.))
-                                .rounded(px(5.))
-                                .bg(rgb(if token.is_selected() { 0x715863 } else { UMBER }))
-                                .text_color(rgb(INK))
+                                .rounded(px(radius.sm.into()))
+                                .bg(rgb(if token.is_selected() {
+                                    colors.active
+                                } else {
+                                    colors.activity
+                                }))
+                                .text_color(rgb(colors.text))
                                 .child(div().truncate().child(token.token().label().clone()))
                         })
                         .appearance(false)
@@ -416,6 +429,8 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
         .child(tools)
 }
 fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx) -> Div {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
     zone!("Preview.Render");
     let item = c.prefs.selected.and_then(|idx| c.items.get(idx));
     let mut head = row()
@@ -426,8 +441,8 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         .pr(px(6.))
         .flex_shrink_0()
         .gap(px(5.))
-        .rounded(px(11.))
-        .bg(rgb(0x2a282c));
+        .rounded(px(radius.lg.into()))
+        .bg(mix(colors.panel, colors.surface, 0.5));
     head = head.child(
         div()
             .flex_1()
@@ -527,7 +542,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
             .child(
                 row().px(px(12.)).py(px(7.)).flex_shrink_0().child(
                     button(w, cx, ("source", k))
-                        .text_color(rgb(PEACH))
+                        .text_color(rgb(colors.accent))
                         .child(if c.prefs.source {
                             tr("查看预览", "Show preview")
                         } else {
@@ -545,7 +560,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
             row()
                 .flex_1()
                 .justify_center()
-                .text_color(rgb(FAINT))
+                .text_color(rgb(colors.text_muted))
                 .child(tr(
                     "选择工具调用或消息以预览",
                     "Select a tool call or message to preview",

@@ -73,13 +73,14 @@ impl Op {
             _ => false,
         }
     }
-    fn row(&self, label: String, s: &Desktop) -> PopupOption {
+    fn row(&self, label: String, s: &Desktop, cx: &App) -> PopupOption {
+        let colors = crate::theme::colors(cx);
         let mut item = PopupOption::new(label);
         if let Some(keys) = self.shortcut() {
             item = item.shortcut(keys);
         }
         if self.checked(s) {
-            return item.icon(glyph(Glyph::Check, 15.).text_color(rgb(PEACH)));
+            return item.icon(glyph(Glyph::Check, 15.).text_color(rgb(colors.accent)));
         }
         match self {
             Self::Add => item.icon(Icon::new(Glyph::Folder)),
@@ -172,6 +173,7 @@ impl Desktop {
         trigger: Stateful<Div>,
         cx: &Cx,
     ) -> Stateful<Div> {
+        let colors = crate::theme::colors(cx);
         let active = self.active_menu().filter(|m| m.title_bar());
         let anchor = Rc::new(Cell::new(Point::default()));
         let measured = anchor.clone();
@@ -185,7 +187,7 @@ impl Desktop {
         });
         trigger
             .when(active == Some(menu), |b| {
-                b.bg(rgba(0xffffff19)).text_color(rgb(INK))
+                b.bg(rgb(colors.active)).text_color(rgb(colors.text))
             })
             .on_click(click(cx, move |s, w, cx| {
                 s.popup_at(menu, anchor.get(), w, cx)
@@ -693,6 +695,7 @@ impl Desktop {
         rows
     }
     pub(super) fn overlay(&self, m: Menu, p: Point<Pixels>, w: &mut Window, cx: &Cx) -> AnyElement {
+        let colors = crate::theme::colors(cx);
         match m {
             Menu::Settings => return self.settings_modal(w, cx).into_any_element(),
             Menu::Models(k) => return self.model_popup(k, p, w, cx).into_any_element(),
@@ -701,7 +704,7 @@ impl Desktop {
         let (rows, actions): (Vec<_>, Vec<_>) = self
             .options(m, cx)
             .into_iter()
-            .map(|(label, op)| (op.row(label, self), op))
+            .map(|(label, op)| (op.row(label, self, cx), op))
             .unzip();
         let count = rows.len();
         let opened = self.opened_menu;
@@ -776,7 +779,7 @@ impl Desktop {
                         .id("delete-path")
                         .max_h(px(66.))
                         .overflow_y_scroll()
-                        .text_color(rgb(PEACH))
+                        .text_color(rgb(colors.accent))
                         .child(path),
                 )
                 .child(
@@ -790,7 +793,10 @@ impl Desktop {
                 tr("暂无可用选项", "No options available")
             };
             list = list.header(
-                div().p(px(10.)).text_color(rgb(DIM)).child(message),
+                div()
+                    .p(px(10.))
+                    .text_color(rgb(colors.text_secondary))
+                    .child(message),
                 size(px(150.), px(40.)),
             );
         }

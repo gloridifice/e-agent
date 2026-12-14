@@ -9,20 +9,14 @@ mod live;
 mod motion;
 mod port;
 mod settings;
+mod theme;
 mod ui;
 
 use anyhow::{Context as _, bail};
 use desktop::{Desktop, Startup};
 use settings::Saved;
 use std::path::PathBuf;
-use yummy_gpui::{
-    kit::{
-        self,
-        component::{TitleBar, theme::Theme},
-        *,
-    },
-    theme,
-};
+use yummy_gpui::kit::{self, component::TitleBar, *};
 
 fn main() -> anyhow::Result<()> {
     #[cfg(feature = "tracy")]
@@ -80,22 +74,6 @@ fn main() -> anyhow::Result<()> {
         kit::init(cx);
         component::set_locale("zh-CN");
         theme::install(cx);
-        Theme::update(cx, |t| {
-            t.background = rgb(0x1b1a1d).into();
-            t.foreground = rgb(0xe8e5e9).into();
-            t.muted_foreground = rgb(0xaba5af).into();
-            t.sidebar = rgb(0x232225).into();
-            t.primary = rgb(0xffbc96).into();
-            t.ring = t.primary;
-            t.secondary_hover = rgb(0x3e393f).into();
-            t.secondary_active = rgb(0x484248).into();
-            t.border = rgb(0x49444a).into();
-            t.popover = rgb(0x302e32).into();
-            #[cfg(target_os = "windows")]
-            {
-                t.font_family = "Microsoft YaHei UI".into();
-            }
-        });
         #[cfg(target_os = "windows")]
         yummy_gpui::sync_system_preference(cx);
         cx.on_window_closed(|cx, _| {
