@@ -25,6 +25,7 @@ pub(crate) struct Preferences {
     #[serde(deserialize_with = "scopes")]
     runtime_models: Vec<Scope>,
     pub(super) default_mode: Option<String>,
+    paste_file_bytes: Option<toml::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -100,6 +101,29 @@ impl Preferences {
         Ok(toml::from_str(&read(&path()?)?)?)
     }
 
+    pub(crate) fn paste_limit(&self) -> usize {
+        self.paste_file_bytes
+            .as_ref()
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| n.try_into().ok())
+            .unwrap_or(4096)
+    }
+
+    pub(crate) fn set_paste_limit(&mut self, bytes: usize) -> Result<()> {
+        self.paste_file_bytes = Some(toml::Value::Integer(bytes.try_into()?));
+        Ok(())
+    }
+
+    pub(super) fn save_paste_limit(bytes: usize) -> Result<usize> {
+        Self::save_limit_at(&path()?, bytes)
+    }
+
+    fn save_limit_at(path: &Path, bytes: usize) -> Result<usize> {
+        let mut doc: DocumentMut = read(path)?.parse()?;
+        doc["paste_file_bytes"] = value(i64::try_from(bytes)?);
+        Ok(Self::persist(path, doc)?.paste_limit())
+    }
+
     pub(super) fn save(route: &Route, letter: Option<char>) -> Result<Self> {
         Self::save_at(&path()?, route, letter)
     }
@@ -145,6 +169,10 @@ impl Preferences {
             }
             scopes[index]["model_marks"] = value(marks);
         }
+        Self::persist(path, doc)
+    }
+
+    fn persist(path: &Path, doc: DocumentMut) -> Result<Self> {
         let output = doc.to_string();
         let confirmed = toml::from_str(&output)?;
         let dir = path.parent().context("config.toml")?;
@@ -304,7 +332,9 @@ backend = 'future'
 model_marks = {custom = 'untouched'}
 "#;
         fs::write(&path, read(&path)? + extra)?;
+        assert_eq!(Preferences::save_limit_at(&path, 12345)?, 12345);
         let prefs = Preferences::save_at(&path, &route, Some('a'))?;
+        assert_eq!(prefs.paste_limit(), 12345);
         assert_eq!(prefs.marked('a'), Some(route.clone()));
         assert_eq!(prefs.startup(), Some(route.clone()));
         let prefs = Preferences::save_at(&path, &route, Some('z'))?;

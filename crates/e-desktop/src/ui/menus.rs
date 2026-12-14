@@ -217,7 +217,7 @@ impl Desktop {
             multiple: files,
             prompt: Some(
                 if files {
-                    tr("插入路径", "Insert path")
+                    tr("添加附件", "Attach files")
                 } else {
                     tr("添加项目", "Add project")
                 }
@@ -230,19 +230,8 @@ impl Desktop {
                 match result {
                     Ok(Some(paths)) => {
                         if let Some(key) = attachment {
-                            if let Some(editor) = s.chats.get(&key).and_then(|c| c.editor.as_ref())
-                            {
-                                editor.update(cx, |e, cx| {
-                                    let mut draft = e.value().to_string();
-                                    for p in paths {
-                                        if !draft.is_empty() {
-                                            draft.push(' ');
-                                        }
-                                        draft.push_str(&format!("\"{}\"", p.display()));
-                                    }
-                                    e.set_value(draft, w, cx);
-                                    e.focus(w, cx);
-                                });
+                            if s.chats.contains_key(&key) {
+                                s.import_paths(key, paths, w, cx);
                             }
                         } else if let Some(path) = paths.into_iter().next() {
                             if s.hidden_projects.contains(&path)
@@ -286,6 +275,11 @@ impl Desktop {
             Menu::Project(i) | Menu::ConfirmDelete(i) => self.projects.get(i).cloned(),
             _ => None,
         };
+        if m == Menu::Settings {
+            self.paste_limit.update(cx, |field, cx| {
+                field.set_value(self.paste_file_bytes.to_string(), w, cx)
+            });
+        }
         if let Menu::Models(k) = m {
             let Some(chat) = self.chats.get(&k) else {
                 return;
@@ -369,7 +363,11 @@ impl Desktop {
     }
     fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
         if let Some((target, _)) = self.text_menu.take() {
-            self.menu_index = 0;
+            self.menu_index = if matches!(self.menu, Some((Menu::Settings, _))) {
+                2
+            } else {
+                0
+            };
             w.focus(&target, cx);
         } else {
             self.menu = None;
@@ -498,12 +496,26 @@ impl Desktop {
     pub(crate) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
-        if let Some(Menu::Models(k)) = self.active_menu() {
+        if self.viewer.is_some() {
+            if key == "escape" {
+                self.close_image(w, cx);
+            }
+        } else if let Some(Menu::Models(k)) = self.active_menu() {
             self.model_key(k, e, w, cx);
         } else if self.active_menu() == Some(Menu::Settings) {
             match key {
                 "escape" => self.dismiss_menu(w, cx),
-                "up" | "down" | "tab" => self.menu_index ^= 1,
+                "tab" | "up" | "down" => {
+                    w.focus(&self.focus, cx);
+                    self.menu_index =
+                        (self.menu_index + if key == "up" || m.shift { 2 } else { 1 }) % 3;
+                }
+                "enter" if self.menu_index == 2 => self.apply_paste_limit(cx),
+                _ if self.menu_index == 2
+                    && self.paste_limit.read(cx).focus_handle(cx).is_focused(w) =>
+                {
+                    return;
+                }
                 _ => {}
             }
         } else if key == "escape" {
@@ -590,15 +602,20 @@ impl Desktop {
                 let Some((target, _)) = &self.text_menu else {
                     return rows;
                 };
-                let selected = [&self.rename, &self.search].into_iter().any(|field| {
-                    let field = field.read(cx);
-                    field.focus_handle(cx) == *target && field.is_copyable()
-                }) || self.chats.values().filter_map(|c| c.editor.as_ref()).any(
-                    |field| {
+                let selected = [&self.rename, &self.search, &self.paste_limit]
+                    .into_iter()
+                    .any(|field| {
                         let field = field.read(cx);
                         field.focus_handle(cx) == *target && field.is_copyable()
-                    },
-                );
+                    })
+                    || self
+                        .chats
+                        .values()
+                        .filter_map(|c| c.editor.as_ref())
+                        .any(|field| {
+                            let field = field.read(cx);
+                            field.focus_handle(cx) == *target && field.is_copyable()
+                        });
                 if selected {
                     add(tr("剪切", "Cut"), Op::Text("Ctrl+X", || Box::new(Cut)));
                     add(tr("复制", "Copy"), Op::Text("Ctrl+C", || Box::new(Copy)));

@@ -15,6 +15,7 @@ pub mod prompt_queue;
 pub mod resume;
 pub mod shared_session;
 pub mod side;
+pub mod temp_paste;
 pub mod tool_data;
 pub mod tool_snapshot;
 

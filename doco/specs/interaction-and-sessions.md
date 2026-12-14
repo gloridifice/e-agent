@@ -20,7 +20,7 @@ Desktop sends capture the selected route. Only a matching acceptance clears the 
 
 Right-clicking a project does not activate a session. Hiding it leaves open tabs and running work alone. Restore it from the project dock menu, open a search result or add the directory again. Deleting [shared project history](configuration-and-storage.md#desktop-state) requires a separate confirmation showing the directory, with Cancel selected by default. Close the project's tabs and resolve pending work and drafts first.
 
-Open desktop Settings with the gear, `Ctrl+,` or `/settings`. General switches between Simplified Chinese and English immediately. Appearance controls reduced motion and layout reset. Escape, the close control or clicking outside dismisses the modal.
+Open desktop Settings with the gear, `Ctrl+,` or `/settings`. General switches between Simplified Chinese and English immediately. Appearance controls reduced motion and layout reset. Input edits the [shared paste threshold and local thumbnail preference](configuration-and-storage.md#desktop-state). Escape, the close control or clicking outside dismisses the modal.
 
 In the desktop model picker, use Up/Down in either column, Left/Right between columns and Enter to enter the model list or confirm. Only while the picker is open, an uppercase ASCII letter toggles a focused exact model's [shared mark](configuration-and-storage.md#configuration); lowercase selects the marked catalog route across agents. A missing or ambiguous mark leaves the menu open. Tab toggles the startup model for new conversations. The row's `…` menu also sets or clears the default, captures a lowercase letter to set or change a mark, or removes a mark. Escape cancels capture or dismisses the innermost menu first. Editing preferences does not change the open conversation's selection or effort. Backend defaults cannot be marked. Switching to or from DSH still requires a new conversation.
 
@@ -29,6 +29,14 @@ Start a draft with `/` to find desktop commands and available skills. Desktop ac
 `@` at a word boundary searches project files asynchronously. A directory separator narrows completion to one directory. Up and Down select a candidate. Click, Tab or Enter accepts it without sending; Escape keeps the query and caret. Shift+Enter inserts a newline. Completed skills and files edit as atomic labels but submit as text, quoting paths with spaces. Results for another draft or directory cannot replace the active selection.
 
 Desktop keyboard shortcuts and window menus are native, not terminal input contexts. Settings starts the title menu bar. Hover highlights a title without opening it. While a title menu is open, moving to another title (including Settings) immediately switches the popup and active highlight. Moving off the bar keeps the menu open. Choosing an action, clicking the active title or outside the menu, or pressing Escape ends this mode. Other popups do not activate the bar. The project toggle and history navigation remain available by keyboard. The following input and page contracts describe the terminal client.
+
+### Desktop attachments
+
+In the desktop composer, Ctrl+V and Paste accept clipboard images as temporary PNGs. Ordinary text pastes above `paste_file_bytes` become temporary TXT files; 0 disables conversion. Shorter text and command input stay inline. Add existing files with `+` or drop them into a conversation. These stay at their original paths.
+
+Each open draft numbers its files independently. Adding a file inserts an atomic `[#1]`-style reference at the caret. Click its card to insert another reference. Removing a reference leaves the card; removing the card removes its references without renumbering the others or deleting files. A pending import blocks sending. A failed import reports the error and removes its provisional references.
+
+Ordinary sends can contain just attachments. The submitted text includes the references and a trailing `Attachments:` list mapping each number to one quoted absolute path, even if its inline references were removed. The service does not upload files or grant access. A remote or sandboxed agent may not be able to read them. Slash commands cannot carry attachments. Send errors preserve the draft; acceptance must not clear edits made after submission.
 
 ## Input ownership
 

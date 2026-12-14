@@ -275,16 +275,10 @@ pub(super) fn marker(
     rows
 }
 
-pub(super) fn status(
-    id: impl Into<ElementId>,
-    state: Status,
-    angle: f32,
-    w: &mut Window,
-    cx: &App,
-) -> Div {
+pub(super) fn status(id: impl Into<ElementId>, state: Status, w: &mut Window, cx: &App) -> Div {
     let (old, t) = switch(id, state, 140., w, cx);
     let layer = |state, alpha| {
-        super::status_icon(state, angle)
+        super::status_icon(state)
             .absolute()
             .inset_0()
             .opacity(alpha)

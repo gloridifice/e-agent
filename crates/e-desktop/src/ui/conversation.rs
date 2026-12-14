@@ -1,17 +1,9 @@
 use super::*;
 use crate::i18n::tr;
 use crate::{content, desktop::Chat};
-use std::rc::Rc;
 
 impl Desktop {
-    pub(super) fn conversation(
-        &mut self,
-        k: Key,
-        rect: Rect,
-        angle: f32,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) -> Div {
+    pub(super) fn conversation(&mut self, k: Key, rect: Rect, w: &mut Window, cx: &mut Cx) -> Div {
         let c = self.chats.get_mut(&k).unwrap();
         zone!("Conversation.Render");
         plot!("Desktop.TotalItems", c.items.len());
@@ -46,14 +38,16 @@ impl Desktop {
         if rect.w - width > 1. {
             // GPUI consumes this request once, against the new layout's scroll range.
             if c.at_end() {
-                c.scroll.scroll_to_bottom();
+                if c.list.is_none() {
+                    c.scroll.scroll_to_bottom();
+                }
                 if c.status == Status::Unread && w.is_window_active() {
                     c.status = Status::Idle;
                     w.request_animation_frame();
                 }
             }
             c.manual_scroll |= self.drag.is_some();
-            body = body.child(chat(k, c, rect.w - width, angle, w, cx));
+            body = body.child(chat(k, c, rect.w - width, self.thumbnails, w, cx));
         }
         if width > 1. {
             body = body.child(detail(k, c, width, full, w, cx));
@@ -97,210 +91,269 @@ fn chat(
     k: Key,
     c: &mut Chat,
     width: f32,
-    angle: f32,
+    thumbnails: bool,
     w: &mut Window,
     cx: &mut Cx,
 ) -> impl IntoElement {
     let animate =
         !std::mem::take(&mut c.manual_scroll) && !c.history_pending && !cx.reduce_motion();
-    let reveal = content::Reveal::new(k, std::mem::take(&mut c.history_pending), w, cx);
-    let flight = content::SendFlight::frame(&mut c.flight, &c.items, c.pending.is_some(), w);
-    let inset = (width * 0.05).clamp(14., 42.);
-    let mut stack = column()
-        .w_full()
-        .max_w(px(920.))
-        .min_h_full()
-        .flex_shrink_0()
-        .px(px(inset))
-        .pt(px(9.))
-        .pb(px(24.))
-        .gap(px(14.));
-    if c.older {
-        stack = stack.child(
-            button(w, cx, ("history", k))
-                .justify_center()
-                .child(tr("加载更早的消息", "Load earlier messages"))
-                .on_click(click(cx, move |s, _, _| {
-                    s.chats.get_mut(&k).unwrap().flight = None;
-                    s.dispatch(Command::Older(k));
-                })),
-        );
-    }
-    let view = cx.weak_entity();
-    let preview = Rc::new(
-        move |index: usize, force: bool, _: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |s, cx| {
-                if let Some(c) = s.chats.get_mut(&k) {
-                    c.select(index, force);
-                    cx.notify();
-                }
-            });
-        },
+    let reveal = content::Reveal::new(
+        k,
+        std::mem::take(&mut c.history_pending),
+        std::mem::replace(&mut c.previous_len, c.items.len()),
+        w,
+        cx,
     );
-    if c.items.is_empty() {
-        stack = stack.child(
-            column()
-                .flex_1()
-                .justify_center()
-                .items_center()
-                .gap(px(10.))
-                .min_h(px(100.))
-                .child(
-                    div()
-                        .font_family("Georgia")
-                        .italic()
-                        .text_size(px(40.))
-                        .text_color(rgb(PEACH))
-                        .child("e"),
-                )
-                .child(div().text_size(px(16.)).child(if c.connected {
-                    tr(
-                        "想在这个项目中做些什么？",
-                        "What would you like to do in this project?",
-                    )
-                } else if c.error.is_some() {
-                    tr("无法打开会话", "Could not open session")
-                } else {
-                    tr("正在连接 e-server…", "Connecting to e-server…")
-                }))
-                .child(
-                    div()
-                        .max_w_full()
-                        .text_size(px(12.))
-                        .text_color(rgb(DIM))
-                        .truncate()
-                        .child(c.info.cwd.display().to_string()),
-                ),
-        );
-    } else {
-        let transcript = content::transcript(
-            reveal,
-            &c.items,
-            c.prefs.selected,
-            preview,
-            flight.as_ref(),
-            w,
-            cx,
-        );
-        stack = stack.child(column().flex_shrink_0().child(transcript));
-    }
-    if matches!(c.status, Status::Working | Status::Blocked) {
-        let working = c.status == Status::Working;
-        let indicator = row()
-            .gap(px(8.))
-            .text_color(rgb(if working { GOLD } else { RED }))
-            .child(status(("chat-status", k), c.status, angle, w, cx))
-            .child(if working {
-                tr("工作中", "Working")
-            } else {
-                tr("需要处理", "Needs attention")
-            });
-        if working {
-            let scroll = c.scroll.clone();
-            let mut indicator = indicator.into_any_element();
-            stack = stack.child(
-                canvas(
-                    move |bounds, w, cx| {
-                        // Ease only the visible displacement after automatic scrolling.
-                        let top = scroll.bounds().top();
-                        let target = f32::from(bounds.top() - top);
-                        let y = w.with_global_id(("working-y", k).into(), |id, w| {
-                            w.with_element_state(id, |state, w| {
-                                let mut y = state.unwrap_or_else(|| Transition::new(target));
-                                (y.sample(target, 160., animate, w), y)
-                            })
-                        });
-                        let origin =
-                            point(bounds.left(), top + px(y.clamp(target - 14., target + 14.)));
-                        indicator.prepaint_as_root(
-                            origin,
-                            bounds.size.map(AvailableSpace::Definite),
-                            w,
-                            cx,
-                        );
-                        indicator
-                    },
-                    |_, mut indicator, w, cx| indicator.paint(w, cx),
-                )
-                .h(w.line_height())
-                .flex_shrink_0(),
-            );
-        } else {
-            stack = stack.child(indicator);
-        }
-    }
-    if !c.items.is_empty() {
-        stack = stack.child(div().flex_1());
-    }
-    if let Some((nonce, msg)) = &c.decision {
-        let nonce = *nonce;
-        let mut banner = column()
-            .p(px(12.))
-            .bg(rgb(0x413334))
-            .rounded(px(11.))
-            .gap(px(8.))
-            .flex_shrink_0()
-            .child(msg.clone());
-        if c.controller {
-            let mut actions = row().gap(px(6.));
-            for (allow, label) in [
-                (false, tr("拒绝", "Deny")),
-                (true, tr("允许此次操作", "Allow this action")),
-            ] {
-                actions = actions.child(button(w, cx, (label, k)).child(label).on_click(click(
-                    cx,
-                    move |s, _, _| {
-                        s.dispatch(Command::Decide(k, nonce, allow));
-                    },
-                )));
-            }
-            banner = banner.child(actions);
-        }
-        stack = stack.child(banner);
-    }
-    if let Some(msg) = &c.error {
-        stack = stack.child(
-            div()
-                .flex_shrink_0()
-                .text_color(rgb(RED))
-                .child(msg.clone()),
-        );
-    }
-    if c.connected && !c.controller {
-        stack = stack.child(
-            row()
-                .gap(px(8.))
-                .text_color(rgb(DIM))
-                .child(tr(
-                    "只读 · 另一个客户端正在控制会话",
-                    "Read-only · Another client controls this session",
-                ))
-                .child(
-                    button(w, cx, ("control", k))
-                        .child(tr("接管", "Take control"))
-                        .on_click(click(cx, move |s, _, _| {
-                            s.dispatch(Command::TakeControl(k));
-                        })),
-                ),
-        );
-    }
-    stack = stack.child(composer(k, c, width - 2. * inset, w, cx));
-    column()
+    let flight = content::SendFlight::frame(&mut c.flight, &c.items, c.pending.is_some(), w);
+    let frame = ChatFrame {
+        k,
+        width,
+        thumbnails,
+        animate,
+        reveal,
+        flight,
+        top: c.list.as_ref().map(|list| list.viewport_bounds().top()),
+    };
+    let container = column()
         .id(("chat", k))
+        .on_drop(cx.listener(move |s, paths: &ExternalPaths, w, cx| {
+            cx.stop_propagation();
+            if s.viewer.is_none() && s.menu.is_none() {
+                s.import_paths(k, paths.paths().to_vec(), w, cx);
+            }
+        }))
         .flex_1()
         .h_full()
         .items_center()
-        .overflow_y_scroll()
-        .track_scroll(&c.scroll)
-        .child(stack)
         .on_scroll(cx.listener(move |s, _, _, cx| {
             let c = s.chats.get_mut(&k).unwrap();
             c.manual_scroll = true;
             c.flight = None;
             cx.notify();
-        }))
+        }));
+    if let Some(state) = c.list.clone() {
+        let view = cx.weak_entity();
+        container.child(
+            list(state, move |index, w, cx| {
+                view.update(cx, |s, cx| {
+                    let Some(chat) = s.chats.get(&k) else {
+                        return div().into_any_element();
+                    };
+                    w.with_element_namespace(("chat-row", k), |w| {
+                        w.with_element_namespace(index, |w| {
+                            column()
+                                .w_full()
+                                .items_center()
+                                .child(frame.render(chat, Some(index), w, cx))
+                                .into_any_element()
+                        })
+                    })
+                })
+                .unwrap_or_else(|_| div().into_any_element())
+            })
+            .size_full(),
+        )
+    } else {
+        container
+            .overflow_y_scroll()
+            .track_scroll(&c.scroll)
+            .child(frame.render(c, None, w, cx))
+    }
 }
-fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
+
+struct ChatFrame {
+    k: Key,
+    width: f32,
+    thumbnails: bool,
+    animate: bool,
+    reveal: content::Reveal,
+    flight: Option<content::BubbleFrame>,
+    top: Option<Pixels>,
+}
+
+impl ChatFrame {
+    fn render(&self, c: &Chat, row_index: Option<usize>, w: &mut Window, cx: &mut Cx) -> Div {
+        let Self {
+            k,
+            width,
+            thumbnails,
+            animate,
+            ref reveal,
+            ref flight,
+            top: list_top,
+        } = *self;
+        let inset = (width * 0.05).clamp(14., 42.);
+        let footer = row_index.is_none_or(|i| i == c.rows.len());
+        let first = row_index.is_none_or(|i| i == 0);
+        let mut stack = column()
+            .w_full()
+            .max_w(px(920.))
+            .when(row_index.is_none(), |s| s.min_h_full())
+            .flex_shrink_0()
+            .px(px(inset))
+            .when(first, |s| s.pt(px(9.)))
+            .when(footer, |s| s.pb(px(24.)))
+            .when(footer && !first, |s| s.pt(px(14.)))
+            .gap(px(14.));
+        if first && c.older {
+            stack = stack.child(
+                button(w, cx, ("history", k))
+                    .justify_center()
+                    .child(tr("加载更早的消息", "Load earlier messages"))
+                    .on_click(click(cx, move |s, _, _| {
+                        s.chats.get_mut(&k).unwrap().flight = None;
+                        s.dispatch(Command::Older(k));
+                    })),
+            );
+        }
+        if c.items.is_empty() {
+            stack = stack.child(
+                column()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(10.))
+                    .min_h(px(100.))
+                    .child(
+                        div()
+                            .font_family("Georgia")
+                            .italic()
+                            .text_size(px(40.))
+                            .text_color(rgb(PEACH))
+                            .child("e"),
+                    )
+                    .child(div().text_size(px(16.)).child(if c.connected {
+                        tr(
+                            "想在这个项目中做些什么？",
+                            "What would you like to do in this project?",
+                        )
+                    } else if c.error.is_some() {
+                        tr("无法打开会话", "Could not open session")
+                    } else {
+                        tr("正在连接 e-server…", "Connecting to e-server…")
+                    }))
+                    .child(
+                        div()
+                            .max_w_full()
+                            .text_size(px(12.))
+                            .text_color(rgb(DIM))
+                            .truncate()
+                            .child(c.info.cwd.display().to_string()),
+                    ),
+            );
+        } else if !footer || first {
+            let rows = row_index.map_or(c.rows.as_slice(), |i| &c.rows[i..=i]);
+            let transcript =
+                content::transcript(reveal, c, rows, thumbnails, flight.as_ref(), w, cx);
+            stack = stack.child(column().flex_shrink_0().child(transcript));
+        }
+        if !footer {
+            return stack;
+        }
+        if matches!(c.status, Status::Working | Status::Blocked) {
+            let working = c.status == Status::Working;
+            let indicator = row()
+                .gap(px(8.))
+                .text_color(rgb(if working { GOLD } else { RED }))
+                .child(status(("chat-status", k), c.status, w, cx))
+                .child(if working {
+                    tr("工作中", "Working")
+                } else {
+                    tr("需要处理", "Needs attention")
+                });
+            if working {
+                let scroll = c.scroll.clone();
+                let mut indicator = indicator.into_any_element();
+                stack = stack.child(
+                    canvas(
+                        move |bounds, w, cx| {
+                            // Ease only the visible displacement after automatic scrolling.
+                            let top = list_top.unwrap_or_else(|| scroll.bounds().top());
+                            let target = f32::from(bounds.top() - top);
+                            let y = w.with_global_id(("working-y", k).into(), |id, w| {
+                                w.with_element_state(id, |state, w| {
+                                    let mut y = state.unwrap_or_else(|| Transition::new(target));
+                                    (y.sample(target, 160., animate, w), y)
+                                })
+                            });
+                            let origin =
+                                point(bounds.left(), top + px(y.clamp(target - 14., target + 14.)));
+                            indicator.prepaint_as_root(
+                                origin,
+                                bounds.size.map(AvailableSpace::Definite),
+                                w,
+                                cx,
+                            );
+                            indicator
+                        },
+                        |_, mut indicator, w, cx| indicator.paint(w, cx),
+                    )
+                    .h(w.line_height())
+                    .flex_shrink_0(),
+                );
+            } else {
+                stack = stack.child(indicator);
+            }
+        }
+        if !c.items.is_empty() && row_index.is_none() {
+            stack = stack.child(div().flex_1());
+        }
+        if let Some((nonce, msg)) = &c.decision {
+            let nonce = *nonce;
+            let mut banner = column()
+                .p(px(12.))
+                .bg(rgb(0x413334))
+                .rounded(px(11.))
+                .gap(px(8.))
+                .flex_shrink_0()
+                .child(msg.clone());
+            if c.controller {
+                let mut actions = row().gap(px(6.));
+                for (allow, label) in [
+                    (false, tr("拒绝", "Deny")),
+                    (true, tr("允许此次操作", "Allow this action")),
+                ] {
+                    actions = actions.child(button(w, cx, (label, k)).child(label).on_click(
+                        click(cx, move |s, _, _| {
+                            s.dispatch(Command::Decide(k, nonce, allow));
+                        }),
+                    ));
+                }
+                banner = banner.child(actions);
+            }
+            stack = stack.child(banner);
+        }
+        if let Some(msg) = &c.error {
+            stack = stack.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgb(RED))
+                    .child(msg.clone()),
+            );
+        }
+        if c.connected && !c.controller {
+            stack = stack.child(
+                row()
+                    .gap(px(8.))
+                    .text_color(rgb(DIM))
+                    .child(tr(
+                        "只读 · 另一个客户端正在控制会话",
+                        "Read-only · Another client controls this session",
+                    ))
+                    .child(
+                        button(w, cx, ("control", k))
+                            .child(tr("接管", "Take control"))
+                            .on_click(click(cx, move |s, _, _| {
+                                s.dispatch(Command::TakeControl(k));
+                            })),
+                    ),
+            );
+        }
+        stack.child(composer(k, c, width - 2. * inset, thumbnails, w, cx))
+    }
+}
+fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: &Cx) -> Div {
+    let hovered = c.attachments.hover;
     let busy = c.status == Status::Working && c.controller;
     let sendable = c.connected && c.controller && c.decision.is_none() && c.pending.is_none();
     let route = c.route();
@@ -318,7 +371,7 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
                 cx,
                 ("attach", k),
                 Glyph::Plus,
-                tr("插入本地文件路径", "Insert local file path"),
+                tr("添加附件", "Attach files"),
             )
             .on_click(click(cx, move |s, w, cx| s.choose(Some(k), w, cx))),
         )
@@ -383,6 +436,16 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
         .px(px(10.))
         .pb(px(10.))
         .gap(px(12.))
+        .when(!c.attachments.files.is_empty(), |el| {
+            el.child(files::strip(k, c, thumbnails, cx))
+        })
+        .capture_action(cx.listener(move |s, _: &base::input::Paste, w, cx| {
+            cx.stop_propagation();
+            w.prevent_default();
+            if s.viewer.is_none() {
+                s.paste_attachment(k, w, cx);
+            }
+        }))
         .child(
             div()
                 .min_h(px(40.))
@@ -399,14 +462,28 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
                 .child(
                     Textarea::new(c.editor.as_ref().unwrap())
                         .context_menu(menus::text_context(cx))
-                        .token(|token, _, _| {
+                        .on_token_hover(cx.listener(
+                            move |s, event: &base::input::InlineTokenHoverEvent, _, cx| {
+                                if let Some(id) = files::reference(event.token()) {
+                                    s.hover_file(k, id, event.is_hovered(), cx);
+                                }
+                            },
+                        ))
+                        .token(move |token, _, _| {
+                            let id = files::reference(token.token());
                             row()
                                 .h(token.line_height())
                                 .max_w(token.available_width())
                                 .px(px(5.))
                                 .rounded(px(5.))
-                                .bg(rgb(if token.is_selected() { 0x715863 } else { UMBER }))
-                                .text_color(rgb(INK))
+                                .bg(rgb(
+                                    if token.is_selected() || (id.is_some() && id == hovered) {
+                                        0x715863
+                                    } else {
+                                        UMBER
+                                    },
+                                ))
+                                .text_color(rgb(if id.is_some() { PEACH } else { INK }))
                                 .child(div().truncate().child(token.token().label().clone()))
                         })
                         .appearance(false)
@@ -418,6 +495,9 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
 fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx) -> Div {
     zone!("Preview.Render");
     let item = c.prefs.selected.and_then(|idx| c.items.get(idx));
+    let path = item
+        .filter(|_| c.manual_preview != c.prefs.selected)
+        .and_then(|i| content::restored_read(i, &c.info.cwd));
     let mut head = row()
         .mx(px(12.))
         .mt(px(9.))
@@ -437,9 +517,18 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
             .when(matches!(item, Some(crate::port::Item::Tool { .. })), |s| {
                 s.text_size(px(13.)).line_height(px(13. * 1.25))
             })
-            .children(item.map(content::title)),
+            .when(path.is_some(), |s| s.child(tr("读取", "Read")))
+            .children(item.filter(|_| path.is_none()).map(content::title)),
     );
-    if item.is_some() {
+    if let Some(path) = path.as_ref() {
+        let path = path.clone();
+        head = head.child(
+            tool(w, cx, ("copy", k), Glyph::Copy, tr("复制路径", "Copy path"))
+                .on_click(click(cx, move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))
+                })),
+        );
+    } else if item.is_some() {
         head = head.child(
             tool(
                 w,
@@ -483,6 +572,20 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         .flex_shrink_0()
         .overflow_hidden()
         .child(head);
+    if let Some(path) = path {
+        return panel.child(
+            div()
+                .id(("read-path", k))
+                .flex_1()
+                .min_h_0()
+                .overflow_scroll()
+                .p(px(22.))
+                .font_family(MONO)
+                .text_size(px(13.))
+                .line_height(px(16.25))
+                .child(path),
+        );
+    }
     if let Some(i) = item {
         let ((prev, source), t) = effects::switch(
             ("preview-change", k),
@@ -495,6 +598,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         if t < 1.
             && let Some(previous) = prev.and_then(|idx| c.items.get(idx))
             && content::previewable(previous)
+            && content::restored_read(previous, &c.info.cwd).is_none()
         {
             let old = w.with_element_namespace("outgoing-preview", |w| {
                 content::detail(k, previous, source, w, cx)

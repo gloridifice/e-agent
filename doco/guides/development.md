@@ -72,7 +72,7 @@ To try a scenario, copy the JSON file, edit its sessions and pass the new path t
 
 Live sends use the same [native launch permissions](../specs/runtime-and-adapters.md#interactive-launch-permissions) as the terminal. Review the project and selected agent before sending. Use the native CLI for sign-in. The desktop model picker reads the shared startup route, model marks and cached or attached agent catalogs. On a fresh install a backend's default route may be the only available choice. Non-binary agent questions require opening the conversation in `e -r` and taking control there.
 
-The composer’s file picker inserts quoted local paths, not file uploads. The Help menu lists desktop gestures. Use File to add a project or refresh the conversation list, and View to restore the default workspace. Run `cargo test --locked -p e-desktop` for layout, Preview and isolated service checks.
+The composer’s `+` picker, file drops and clipboard imports create [indexed local references](../specs/interaction-and-sessions.md#desktop-attachments), not file uploads. The Help menu lists desktop gestures. Use File to add a project or refresh the conversation list, and View to restore the default workspace. Run `cargo test --locked -p e-desktop` for layout, Preview and isolated service checks.
 
 ## Pi workflows
 

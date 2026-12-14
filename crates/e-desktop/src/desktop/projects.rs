@@ -52,6 +52,7 @@ impl Desktop {
         let mut chats = self.chats.values().filter(|c| c.info.cwd == path);
         if chats.clone().any(|c| {
             c.pending.is_some()
+                || !c.attachments.files.is_empty()
                 || c.editor
                     .as_ref()
                     .is_some_and(|e| !e.read(cx).value().is_empty())

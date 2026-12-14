@@ -97,6 +97,7 @@ async fn run(
     let endpoint = Arc::new(Endpoint::new(&root)?);
     let snapshots: Arc<std::path::Path> = root.clone().into();
     let store = Store::open(Some(root)).await?;
+    let mut paste_limit = prefs.paste_limit();
     let mut catalog = Catalog::new(&store, prefs).await?;
     let (models, updates) = bounded::<Models>(16);
     let mut peers = HashMap::new();
@@ -120,6 +121,27 @@ async fn run(
             }
         };
         let key = match command {
+            Command::PasteLimit(bytes) => {
+                match tokio::task::spawn_blocking(move || Preferences::save_paste_limit(bytes))
+                    .await?
+                {
+                    Ok(saved) => {
+                        paste_limit = saved;
+                        out.send(Event::PasteLimit(saved)).await?;
+                    }
+                    Err(error) => {
+                        out.send(Event::Error(
+                            None,
+                            format!(
+                                "{}: {error:#}",
+                                tr("保存粘贴阈值失败", "Failed to save paste threshold")
+                            ),
+                        ))
+                        .await?;
+                    }
+                }
+                continue;
+            }
             Command::Preference(route, letter) => {
                 match catalog.preference(&store, route, letter).await {
                     Ok(()) => catalog.publish(&out).await?,
@@ -173,6 +195,7 @@ async fn run(
                         .await?;
                     }
                 }
+                out.send(Event::PasteLimit(paste_limit)).await?;
                 continue;
             }
             Command::Attach {
@@ -554,6 +577,7 @@ impl Client {
             .send(Event::Control(key, control.controller))
             .await?;
         client.publish_directory().await?;
+        client.transcript.finish_restore();
         client.flush().await?;
         Ok(client)
     }
@@ -602,6 +626,12 @@ impl Client {
     }
 
     async fn flush(&mut self) -> Result<()> {
+        if let Some((index, suffix)) = self.transcript.take_append() {
+            self.out
+                .send(Event::StreamAppend(self.key, index, suffix))
+                .await?;
+            return Ok(());
+        }
         let items = self.transcript.items(&self.decisions);
         self.out
             .send(Event::LastAnswer(

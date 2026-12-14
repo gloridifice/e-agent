@@ -1,5 +1,6 @@
 #[macro_use]
 mod profile;
+mod attachments;
 mod content;
 mod demo;
 mod desktop;

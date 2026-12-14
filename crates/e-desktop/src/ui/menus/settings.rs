@@ -2,8 +2,35 @@ use super::*;
 use crate::i18n::Language;
 
 impl Desktop {
+    pub(super) fn apply_paste_limit(&mut self, cx: &mut Cx) {
+        let text = self.paste_limit.read(cx).value();
+        match text.trim().parse::<usize>() {
+            Ok(bytes) if i64::try_from(bytes).is_ok() => {
+                self.dispatch(Command::PasteLimit(bytes));
+            }
+            _ => {
+                self.error = Some(
+                    tr(
+                        "请输入有效的非负整数字节数",
+                        "Enter a valid nonnegative byte count",
+                    )
+                    .into(),
+                );
+            }
+        }
+    }
+
     pub(super) fn settings_modal(&self, w: &mut Window, cx: &Cx) -> Div {
-        let pages = [tr("常规", "General"), tr("外观", "Appearance")];
+        let page = if self.text_menu.is_some() {
+            2
+        } else {
+            self.menu_index
+        };
+        let pages = [
+            tr("常规", "General"),
+            tr("外观", "Appearance"),
+            tr("输入", "Input"),
+        ];
         let mut nav = column()
             .w(relative(0.29))
             .h_full()
@@ -23,22 +50,23 @@ impl Desktop {
                 button(w, cx, ("settings-page", i))
                     .h(px(34.))
                     .child(*label)
-                    .when(i == self.menu_index, |b| {
-                        b.bg(rgb(UMBER)).text_color(rgb(PEACH))
-                    })
-                    .on_click(click(cx, move |s, _, _| s.menu_index = i)),
+                    .when(i == page, |b| b.bg(rgb(UMBER)).text_color(rgb(PEACH)))
+                    .on_click(click(cx, move |s, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.menu_index = i;
+                    })),
             );
         }
         let mut body = column().flex_1().p(px(22.)).gap(px(18.)).child(
             row()
                 .justify_between()
-                .child(div().text_size(px(16.)).child(pages[self.menu_index]))
+                .child(div().text_size(px(16.)).child(pages[page]))
                 .child(
                     tool(w, cx, "close-settings", Glyph::Close, tr("关闭", "Close"))
                         .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx))),
                 ),
         );
-        if self.menu_index == 0 {
+        if page == 0 {
             let mut languages = row().gap(px(6.));
             for (lang, label) in [
                 (Language::Chinese, "简体中文"),
@@ -88,7 +116,7 @@ impl Desktop {
                             )
                         }),
                 );
-        } else {
+        } else if page == 1 {
             let active = self.system_reduced || self.reduced;
             body = body
                 .child(
@@ -125,6 +153,38 @@ impl Desktop {
                             .on_click(click(cx, |s, w, cx| s.execute(Op::Reset, w, cx))),
                     ),
                 );
+        } else {
+            let current = if self.demo {
+                tr("当前值（仅演示）", "Current (demo only)")
+            } else {
+                tr("当前值（与终端共用）", "Current (shared with terminal)")
+            };
+            let editor = Input::new(&self.paste_limit).context_menu(text_context(cx));
+            body = body
+                .child(column().gap(px(9.))
+                    .child(tr("粘贴转文本文件阈值（字节）", "Text file paste threshold (bytes)"))
+                    .child(row().gap(px(8.))
+                        .child(div().w(px(200.)).child(editor))
+                        .child(button(w, cx, "settings-paste-apply")
+                            .bg(rgb(PANEL))
+                            .child(tr("应用", "Apply"))
+                            .on_click(click(cx, |s, _, cx| s.apply_paste_limit(cx)))))
+                    .child(div().text_color(rgb(DIM)).child(tr(
+                        "超过此 UTF-8 字节数的粘贴内容会保存为临时文本文件。0 表示关闭。",
+                        "Pastes above this UTF-8 byte count become temporary text files. Set to 0 to disable.",
+                    )))
+                    .child(div().text_color(rgb(DIM)).child(format!("{current}: {}", self.paste_file_bytes))))
+                .child(row().justify_between()
+                    .child(tr("显示图片缩略图（仅桌面端）", "Image thumbnails (desktop only)"))
+                    .child(button(w, cx, "settings-thumbnails")
+                        .when(self.thumbnails, |b| b.bg(rgb(UMBER)).text_color(rgb(PEACH)).child(glyph(Glyph::Check, 14.)))
+                        .child(if self.thumbnails { tr("开启", "On") } else { tr("关闭", "Off") })
+                        .on_click(click(cx, |s, _, _| s.thumbnails = !s.thumbnails))));
+        }
+        if page == 2
+            && let Some(error) = &self.error
+        {
+            body = body.child(div().text_color(rgb(RED)).child(error.clone()));
         }
         let view = w.viewport_size();
         row()

@@ -34,6 +34,9 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
     assert!(matches!(next(&events).await, Event::Efforts(_)));
     assert!(matches!(next(&events).await, Event::Preferences(None, _)));
     assert!(matches!(next(&events).await, Event::Sessions(_)));
+    assert!(matches!(next(&events).await, Event::PasteLimit(4096)));
+    commands.send(Command::PasteLimit(0)).await?;
+    assert!(matches!(next(&events).await, Event::PasteLimit(0)));
     for letter in [None, Some('c')] {
         commands
             .send(Command::Preference(target.clone(), letter))
@@ -60,6 +63,8 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
     assert!(matches!(next(&events).await, Event::Models(_)));
     assert!(matches!(next(&events).await, Event::Efforts(_)));
     assert!(matches!(next(&events).await, Event::Preferences(None, marks) if marks.is_empty()));
+    assert!(matches!(next(&events).await, Event::Sessions(_)));
+    assert!(matches!(next(&events).await, Event::PasteLimit(4096)));
     Ok(())
 }
 
@@ -101,6 +106,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     drop(conversation);
     let prefs = toml::from_str(
         r#"
+        paste_file_bytes = 12345
         startup_model = { agent = "codex", provider = "provider", model = "desktop" }
         [[runtime_models]]
         backend = "codex"
@@ -175,6 +181,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         panic!("missing history")
     };
     assert_eq!(rows[0].id, id.as_str());
+    assert!(matches!(next(&events).await, Event::PasteLimit(12345)));
     for key in [1, 2] {
         commands
             .send(Command::Attach {

@@ -14,62 +14,105 @@ fn opacity(t: f32) -> f32 {
     1. - (1. - t).powi(2)
 }
 
-#[derive(Clone, Copy)]
+type Reply = (SharedString, Entity<base::TextViewState>);
+type Replies = Rc<std::cell::RefCell<std::collections::VecDeque<(usize, Reply)>>>;
+
 pub(crate) struct Reveal {
+    replies: Replies,
     pub key: u64,
     live: bool,
+    previous_len: usize,
 }
 
 impl Reveal {
-    pub fn new(key: u64, history: bool, window: &mut Window, cx: &App) -> Self {
-        let mounted = window.with_global_id(("visible-chat", key).into(), |id, window| {
-            window.with_element_state(id, |previous: Option<()>, _| (previous.is_some(), ()))
-        });
-        Self {
-            key,
-            live: mounted && !history && !cx.reduce_motion(),
-        }
+    pub fn new(
+        key: u64,
+        history: bool,
+        previous_len: usize,
+        window: &mut Window,
+        cx: &App,
+    ) -> Self {
+        window.with_global_id(("visible-chat", key).into(), |id, window| {
+            window.with_element_state(id, |previous: Option<Replies>, _| {
+                let live = previous.is_some() && !history && !cx.reduce_motion();
+                let replies = previous.filter(|_| !history).unwrap_or_default();
+                (
+                    Self {
+                        key,
+                        live,
+                        previous_len,
+                        replies: replies.clone(),
+                    },
+                    replies,
+                )
+            })
+        })
     }
 
     pub(super) fn reply(
-        self,
+        &self,
         index: usize,
         body: SharedString,
         window: &mut Window,
         cx: &mut App,
     ) -> base::TextView {
-        let state = window.with_element_namespace(("reply-stream", self.key), |window| {
-            window.use_keyed_state(index, cx, |_, cx| base::TextViewState::markdown("", cx))
-        });
         window.with_element_namespace(("reply-last", self.key), |window| {
             window.with_global_id(index.into(), |id, window| {
-                window.with_element_state(id, |last: Option<SharedString>, _| {
-                    if last.as_ref() != Some(&body) {
-                        state.update(cx, |state, cx| {
-                            let mut motion = base::TextViewMotion::default();
-                            if self.live {
-                                motion = motion.with_stream_fade(FADE).with_stream_fade_easing(
-                                    base::motion::Easing::Custom(Rc::new(opacity)),
-                                );
-                            }
-                            state.set_motion(motion);
-                            if self.live && last.as_ref().is_none_or(|s| s.is_empty()) {
-                                state.push_str(&body, cx);
-                            } else {
-                                state.set_text(&body, cx);
-                            }
-                        });
+                window.with_element_state(id, |last: Option<Reply>, window| {
+                    if let Some(reply) = &last
+                        && reply.0 == body
+                    {
+                        return (base::TextView::new(&reply.1), reply.clone());
                     }
-                    ((), body)
+                    let mut replies = self.replies.borrow_mut();
+                    if let Some(pos) = replies.iter().position(|(i, _)| *i == index)
+                        && let Some((_, reply)) = replies.remove(pos)
+                        && last.is_none()
+                        && reply.0 == body
+                    {
+                        replies.push_back((index, reply.clone()));
+                        return (base::TextView::new(&reply.1), reply);
+                    }
+                    let state = last
+                        .as_ref()
+                        .map(|(_, state)| state.clone())
+                        .unwrap_or_else(|| {
+                            window.with_element_namespace(("reply-stream", self.key), |window| {
+                                window.use_keyed_state(index, cx, |_, cx| {
+                                    base::TextViewState::markdown("", cx)
+                                })
+                            })
+                        });
+                    state.update(cx, |state, cx| {
+                        let mut motion = base::TextViewMotion::default();
+                        let animate = self.live && (last.is_some() || index >= self.previous_len);
+                        if animate {
+                            motion = motion.with_stream_fade(FADE).with_stream_fade_easing(
+                                base::motion::Easing::Custom(Rc::new(opacity)),
+                            );
+                        }
+                        state.set_motion(motion);
+                        if animate && last.as_ref().is_none_or(|(s, _)| s.is_empty()) {
+                            state.push_str(&body, cx);
+                        } else {
+                            state.set_text(&body, cx);
+                        }
+                    });
+                    if body.len() <= 8192 {
+                        if replies.len() >= 96 {
+                            replies.pop_front();
+                        }
+                        replies.push_back((index, (body.clone(), state.clone())));
+                    }
+                    (base::TextView::new(&state), (body, state))
                 })
             })
-        });
-        base::TextView::new(&state)
+        })
     }
 
     pub(super) fn label(
-        self,
-        id: impl Into<ElementId>,
+        &self,
+        id: (&'static str, usize),
         text: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut App,
@@ -78,7 +121,10 @@ impl Reveal {
         let state = window.with_element_namespace(("text-batches", self.key), |window| {
             window.use_keyed_state(id, cx, |_, _| Label::default())
         });
-        state.update(cx, |label, cx| label.render(text, self.live, cx))
+        state.update(cx, |label, cx| {
+            let live = self.live && (label.previous.is_some() || id.1 >= self.previous_len);
+            label.render(text, live, cx)
+        })
     }
 }
 

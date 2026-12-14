@@ -17,6 +17,7 @@ use yummy_gpui::kit::{
 };
 
 mod projects;
+use crate::attachments;
 use crate::i18n::{Language, composer_hint, tr};
 
 pub struct Chat {
@@ -27,6 +28,8 @@ pub struct Chat {
     work_elapsed: Duration,
     pub selection: Option<Route>,
     pub pending: Option<String>,
+    pub attachments: attachments::Draft,
+    pub sent_files: attachments::History,
     pub directory: Option<std::sync::Arc<crate::port::Directory>>,
     pub last_answer: Option<usize>,
     pub flight: Option<crate::content::SendFlight>,
@@ -38,6 +41,10 @@ pub struct Chat {
     pub error: Option<String>,
     pub decision: Option<(u64, String)>,
     pub items: Vec<Item>,
+    pub rows: Vec<std::ops::Range<usize>>,
+    pub list: Option<ListState>,
+    pub manual_preview: Option<usize>,
+    pub previous_len: usize,
     pub older: bool,
     pub scroll: ScrollHandle,
     pub detail: ScrollHandle,
@@ -59,6 +66,8 @@ impl Chat {
             work_elapsed: Duration::ZERO,
             selection: None,
             pending: None,
+            attachments: Default::default(),
+            sent_files: Default::default(),
             directory: None,
             last_answer: None,
             flight: None,
@@ -70,6 +79,10 @@ impl Chat {
             error: None,
             decision: None,
             items: vec![],
+            rows: vec![],
+            list: None,
+            manual_preview: None,
+            previous_len: 0,
             older: false,
             scroll: ScrollHandle::new(),
             detail: ScrollHandle::new(),
@@ -103,11 +116,56 @@ impl Chat {
     pub fn route(&self) -> &Route {
         self.selection.as_ref().unwrap_or(&self.info.route)
     }
+    fn update_rows(&mut self, items: &[Item], history: bool) {
+        let rows = crate::content::rows(items);
+        let old = self.rows.len();
+        let count = rows.len();
+        if count == 0 || (items.len() <= 32 && self.list.is_none()) {
+            self.list = None;
+        } else if let Some(list) = &self.list {
+            if history && count > old {
+                list.splice(0..0, count - old);
+            } else if count != old {
+                list.splice(count.min(old)..old, count.saturating_sub(old));
+            }
+            if history {
+                list.remeasure();
+            } else {
+                let unchanged = rows
+                    .iter()
+                    .zip(&self.rows)
+                    .take_while(|(a, b)| a == b && items[(*a).clone()] == self.items[(*b).clone()])
+                    .count();
+                // The next item determines spacing and whether an answer has a copy row.
+                let first = unchanged.saturating_sub(1);
+                list.remeasure_items(first..count + 1);
+            }
+        } else {
+            let list = ListState::new(count + 1, ListAlignment::Bottom, px(120.));
+            list.set_follow_mode(FollowMode::Tail);
+            if old != 0 && !self.at_end() {
+                list.scroll_to(ListOffset {
+                    item_ix: if history {
+                        count.saturating_sub(old)
+                    } else {
+                        0
+                    },
+                    offset_in_item: (-self.scroll.offset().y).max(px(0.)),
+                });
+            }
+            self.list = Some(list);
+        }
+        self.rows = rows;
+    }
     pub fn at_end(&self) -> bool {
+        if let Some(list) = &self.list {
+            return list.is_following_tail();
+        }
         self.scroll.max_offset().y + self.scroll.offset().y.min(px(0.)) <= px(6.)
     }
     pub fn select(&mut self, idx: usize, force: bool) {
         if self.prefs.selected != Some(idx) {
+            self.manual_preview = None;
             self.outgoing_offset = self.detail.offset();
             self.detail = ScrollHandle::new();
             self.prefs.source = false;
@@ -142,6 +200,11 @@ pub struct Desktop {
     pub startup: Option<Route>,
     pub marks: Vec<(char, Route)>,
     pub language: Language,
+    pub paste_file_bytes: usize,
+    pub paste_limit: Entity<InputState>,
+    pub thumbnails: bool,
+    pub viewer: Option<crate::ui::Viewer>,
+    receipts: attachments::Receipts,
     settings_path: PathBuf,
     pub efforts: Vec<(Route, Vec<String>)>,
     pub layout: Layout,
@@ -161,7 +224,6 @@ pub struct Desktop {
     pub menu_project: Option<PathBuf>,
     pub drag: Option<Drag>,
     pub error: Option<String>,
-    pub clock: Instant,
     pub elapsed_tick: Option<Task<()>>,
     pub bounds: HashMap<Id, Transition<Rect>>,
     pub tab_motion: crate::ui::TabMotion,
@@ -204,7 +266,13 @@ impl Desktop {
             cwd,
             path,
         } = start;
-        let initial = Saved::load(&path);
+        let mut initial = Saved::load(&path);
+        let receipts = initial
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.attachment_receipts))
+            .unwrap_or_default();
+        let thumbnails = initial.as_ref().is_none_or(|s| s.thumbnails);
+        let paste_limit = cx.new(|cx| InputState::new(window, cx).default_value("4096"));
         let language = initial.as_ref().map(|s| s.language).unwrap_or_default();
         language.activate();
         if demo {
@@ -300,6 +368,11 @@ impl Desktop {
             startup: None,
             marks: vec![],
             settings_path: path,
+            paste_file_bytes: 4096,
+            thumbnails,
+            paste_limit,
+            receipts,
+            viewer: None,
             language,
             efforts: vec![],
             layout: Layout::new(vec![]),
@@ -319,7 +392,6 @@ impl Desktop {
             menu_project: None,
             drag: None,
             error: None,
-            clock: Instant::now(),
             elapsed_tick: None,
             bounds: HashMap::new(),
             tab_motion: Default::default(),
@@ -407,6 +479,8 @@ impl Desktop {
             aliases: self.aliases.clone(),
             reduced: self.reduced,
             language: self.language,
+            thumbnails: self.thumbnails,
+            attachment_receipts: self.receipts.clone(),
         }
     }
     pub fn title(&self, key: Key) -> String {
@@ -828,6 +902,12 @@ impl Desktop {
                 c.directory = None;
                 c.last_answer = None;
                 c.items.clear();
+                c.rows.clear();
+                c.list = None;
+                c.previous_len = 0;
+                c.manual_preview = None;
+                c.attachments = Default::default();
+                c.sent_files.clear();
                 c.decision = None;
                 if c.status != Status::Blocked {
                     c.set_status(Status::Idle);
@@ -849,11 +929,31 @@ impl Desktop {
         let Some(editor) = c.editor.clone() else {
             return;
         };
-        let text = editor.read(cx).value().to_string();
-        if text.trim().is_empty() || c.pending.is_some() {
+        let body = editor.read(cx).value();
+        if (body.trim().is_empty() && c.attachments.files.is_empty()) || c.pending.is_some() {
             return;
         }
-        let slash = text.trim_start().starts_with('/');
+        let slash = body.trim_start().starts_with('/');
+        if slash && !c.attachments.files.is_empty() {
+            self.error = Some(
+                tr(
+                    "请移除附件后再执行命令",
+                    "Remove attachments before running a command.",
+                )
+                .into(),
+            );
+            return;
+        }
+        let Some(text) = c.attachments.message(&body) else {
+            self.error = Some(
+                tr(
+                    "请等待附件处理完成",
+                    "Wait for attachments to finish importing.",
+                )
+                .into(),
+            );
+            return;
+        };
         if slash && self.local_command(k, &text, w, cx) {
             return;
         }
@@ -881,6 +981,7 @@ impl Desktop {
             c.error = None;
             c.flight = (!slash && !cx.reduce_motion() && c.at_end())
                 .then(|| crate::content::SendFlight::new(&text, &c.items));
+            attachments::remember(&c.attachments, &text, &mut self.receipts, &mut c.sent_files);
             c.pending = Some(text);
         }
     }
@@ -889,6 +990,11 @@ impl Desktop {
         use Event::*;
         match e {
             Sessions(rows) => self.list(rows, w, cx),
+            PasteLimit(limit) => {
+                self.paste_file_bytes = limit;
+                self.paste_limit
+                    .update(cx, |e, cx| e.set_value(limit.to_string(), w, cx));
+            }
             ProjectDeleted(path, result) => self.project_deleted(path, result),
             Models(m) => {
                 self.models = m;
@@ -926,6 +1032,7 @@ impl Desktop {
                     | LastAnswer(k, _)
                     | State(k, _)
                     | Transcript(k, ..)
+                    | StreamAppend(k, ..)
                     | Decision(k, _)
                     | Route(k, _)
                     | Disconnected(k, _)
@@ -960,6 +1067,19 @@ impl Desktop {
                         } else {
                             s
                         });
+                    }
+                    StreamAppend(_, index, suffix) => {
+                        if let Some(Item::Answer(body) | Item::Thinking(body)) =
+                            c.items.get_mut(index)
+                        {
+                            body.push_str(&suffix);
+                            if let Some(list) = &c.list {
+                                let row = c.rows.partition_point(|range| range.end <= index);
+                                if row < c.rows.len() {
+                                    list.remeasure_items(row..row + 1);
+                                }
+                            }
+                        }
                     }
                     Transcript(_, items, older, origin) => {
                         zone!("Session.ApplyTranscript");
@@ -1001,6 +1121,7 @@ impl Desktop {
                                 })
                             {
                                 c.prefs.selected = Some(index + delta);
+                                c.manual_preview = c.manual_preview.map(|i| i + delta);
                             }
                         }
                         if !c
@@ -1009,9 +1130,42 @@ impl Desktop {
                             .and_then(|idx| items.get(idx))
                             .is_some_and(crate::content::previewable)
                         {
+                            c.manual_preview = None;
                             c.prefs.selected = latest;
                             c.prefs.source = false;
                         }
+                        for item in &items {
+                            let Item::User(text) = item else { continue };
+                            let Some((_, mapping)) = attachments::split(text) else {
+                                continue;
+                            };
+                            if c.sent_files.contains_key(mapping) {
+                                continue;
+                            }
+                            let Some(lines) = attachments::receipt(mapping, &self.receipts) else {
+                                continue;
+                            };
+                            let lines = lines.to_vec();
+                            let mapping = mapping.to_owned();
+                            c.sent_files.insert(mapping.clone(), vec![]);
+                            cx.spawn(async move |view, cx| {
+                                let (mapping, cards) = cx
+                                    .background_spawn(async move {
+                                        let cards = attachments::restore(&mapping, &lines)
+                                            .unwrap_or_default();
+                                        (mapping, cards)
+                                    })
+                                    .await;
+                                let _ = view.update(cx, |s, cx| {
+                                    if let Some(c) = s.chats.get_mut(&k) {
+                                        c.sent_files.insert(mapping, cards);
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                        c.update_rows(&items, origin == TranscriptOrigin::History);
                         c.items = items;
                         c.older = older;
                     }
@@ -1019,8 +1173,9 @@ impl Desktop {
                     Accepted(_) => {
                         if let Some(text) = c.pending.take()
                             && let Some(edit) = &c.editor
-                            && edit.read(cx).value().as_ref() == text
+                            && c.attachments.message(&edit.read(cx).value()).as_ref() == Some(&text)
                         {
+                            c.attachments = Default::default();
                             edit.update(cx, |e, cx| e.set_value("", w, cx));
                         }
                     }

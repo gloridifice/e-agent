@@ -20,7 +20,12 @@ use yummy_gpui::{
     },
 };
 mod branches;
+mod files;
+pub(crate) use files::sent_cards;
+mod images;
+mod imports;
 pub(crate) use branches::Branches;
+pub(crate) use images::Viewer;
 mod completion;
 pub(crate) use completion::Completion;
 mod commands;
@@ -123,7 +128,7 @@ fn elapsed_label(seconds: u64) -> String {
         _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
     }
 }
-fn status_icon(state: Status, angle: f32) -> Div {
+fn status_icon(state: Status) -> Div {
     row()
         .size(px(14.))
         .justify_center()
@@ -134,8 +139,16 @@ fn status_icon(state: Status, angle: f32) -> Div {
                 .rounded_full()
                 .bg(rgb(0x5d585f))
                 .into_any_element(),
-            Status::Working => glyph(Glyph::LoaderCircle, 13.)
-                .rotate(radians(angle))
+            Status::Working => svg()
+                .path(Glyph::LoaderCircle.path())
+                .size(px(13.))
+                .with_timed_transformation(
+                    TimedTransformation::rotation(
+                        Duration::from_millis(1257),
+                        Transformation::default(),
+                    )
+                    .with_max_fps(60.),
+                )
                 .text_color(rgb(GOLD))
                 .into_any_element(),
             Status::Blocked => glyph(Glyph::CircleAlert, 13.)
@@ -194,7 +207,7 @@ impl Desktop {
         }
         bar
     }
-    fn explorer(&mut self, angle: f32, w: &mut Window, cx: &mut Cx) -> Div {
+    fn explorer(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         const PROJECT_INSET: Pixels = px(4.);
         const CHEVRON: f32 = 12.;
         let q = self.search.read(cx).value();
@@ -466,7 +479,7 @@ impl Desktop {
                                     .inset_0(),
                                 )
                             })
-                            .child(status(("tree-status", key), c.status, angle, w, cx))
+                            .child(status(("tree-status", key), c.status, w, cx))
                             .child(div().flex_1().min_w_0().truncate().child(self.title(key)))
                             .child(action)
                             .on_click(click(cx, move |s, w, cx| s.activate(key, None, w, cx))),
@@ -509,7 +522,7 @@ impl Desktop {
                 )
             }))
     }
-    fn header(&mut self, d: &Dock, angle: f32, w: &mut Window, cx: &mut Cx) -> Div {
+    fn header(&mut self, d: &Dock, w: &mut Window, cx: &mut Cx) -> Div {
         let id = d.id;
         let key = d.active;
         let handle = self.tab_scroll.entry(id).or_default().clone();
@@ -562,13 +575,7 @@ impl Desktop {
             } else {
                 let (close, t) = interactive(("close-tab", k), w, cx);
                 tab = tab
-                    .child(status(
-                        ("tab-status", k),
-                        self.chats[&k].status,
-                        angle,
-                        w,
-                        cx,
-                    ))
+                    .child(status(("tab-status", k), self.chats[&k].status, w, cx))
                     .child(div().max_w(px(170.)).truncate().child(self.title(k)))
                     .child(
                         close
@@ -692,7 +699,7 @@ impl Render for Desktop {
             .chats
             .values()
             .any(|c| c.status == Status::Working && (c.settled.is_none() || searching));
-        if working && cx.reduce_motion() && self.elapsed_tick.is_none() {
+        if working && self.elapsed_tick.is_none() {
             self.elapsed_tick = Some(cx.spawn(async |view, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = view.update(cx, |s, cx| {
@@ -701,12 +708,6 @@ impl Render for Desktop {
                 });
             }));
         }
-        let angle = if !cx.reduce_motion() && working {
-            w.request_animation_frame();
-            self.clock.elapsed().as_secs_f32() * 5.
-        } else {
-            0.
-        };
         let on_move = cx.listener(|s, e: &MouseMoveEvent, _, cx| s.drag_to(e.position, cx));
         let mut root = div()
             .id("desktop")
@@ -777,11 +778,11 @@ impl Render for Desktop {
             }
             corners.push((id, rect));
             let key = d.active;
-            let head = self.header(&d, angle, w, cx);
+            let head = self.header(&d, w, cx);
             let body = if key == 0 {
-                self.explorer(angle, w, cx)
+                self.explorer(w, cx)
             } else {
-                self.conversation(key, rect, angle, w, cx)
+                self.conversation(key, rect, w, cx)
             };
             root = root.child(
                 place(rect)
@@ -836,6 +837,9 @@ impl Render for Desktop {
         }
         if let Some((_, point)) = &self.text_menu {
             root = root.child(self.overlay(Menu::Text, *point, w, cx));
+        }
+        if self.viewer.is_some() {
+            return root.child(self.image_overlay(w, cx));
         }
         root.child(crate::content::links::overlay(w, cx))
             .child(grab::cursor(

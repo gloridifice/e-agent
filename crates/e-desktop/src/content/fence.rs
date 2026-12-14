@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{collections::VecDeque, rc::Rc, sync::LazyLock};
 
 use syntect::{
     easy::HighlightLines,
@@ -89,11 +89,16 @@ pub(super) fn highlight(language: &str, body: &str) -> code::Spans {
 }
 
 #[derive(Default)]
+struct RecentFences(VecDeque<(SharedString, SharedString, Rc<code::Spans>)>);
+
+impl Global for RecentFences {}
+
+#[derive(Default)]
 struct Fence {
     language: SharedString,
     raw: SharedString,
     display: SharedString,
-    spans: code::Spans,
+    spans: Rc<code::Spans>,
     parse: Option<Task<()>>,
 }
 
@@ -115,11 +120,22 @@ pub(super) fn fence(
                 state.raw.clone()
             };
             if state.language != language || !display.starts_with(state.display.as_str()) {
-                state.spans.clear();
+                state.spans = Rc::default();
             }
             state.language = language.to_owned().into();
             state.display = display.clone();
             let language = state.language.clone();
+            let cache = cx.default_global::<RecentFences>();
+            if let Some((_, _, spans)) = cache
+                .0
+                .iter()
+                .rev()
+                .find(|(lang, text, _)| *lang == language && *text == display)
+            {
+                state.parse = None;
+                state.spans = spans.clone();
+                return;
+            }
             state.parse = (display.len() <= code::MAX_BYTES).then(|| {
                 cx.spawn(async move |view, cx| {
                     let spans = cx
@@ -127,7 +143,21 @@ pub(super) fn fence(
                         .spawn(async move { highlight(&language, &display) })
                         .await;
                     let _ = view.update(cx, |state, cx| {
-                        state.spans = spans;
+                        state.spans = Rc::new(spans);
+                        if state.language.len() <= 64
+                            && state.display.len() <= 4096
+                            && state.spans.len() <= 128
+                        {
+                            let cache = cx.default_global::<RecentFences>();
+                            if cache.0.len() >= 64 {
+                                cache.0.pop_front();
+                            }
+                            cache.0.push_back((
+                                state.language.clone(),
+                                state.display.clone(),
+                                state.spans.clone(),
+                            ));
+                        }
                         cx.notify();
                     });
                 })

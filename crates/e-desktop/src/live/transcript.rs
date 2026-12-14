@@ -38,6 +38,8 @@ pub(super) struct Transcript {
     pub before: Option<u64>,
     pub origin: TranscriptOrigin,
     pub deadline: Option<Instant>,
+    published_bytes: usize,
+    pending_append: Option<(usize, usize)>,
     pub queue: Vec<Submission>,
     rows: VecDeque<(Id, Item)>,
     clipped: bool,
@@ -81,6 +83,7 @@ impl Transcript {
     }
 
     pub fn dirty(&mut self) {
+        self.pending_append = None;
         self.deadline
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(32));
     }
@@ -99,7 +102,7 @@ impl Transcript {
         self.origin = TranscriptOrigin::History;
         self.before = before;
         for entry in entries.into_iter().rev() {
-            let item = match entry.fact {
+            let mut item = match entry.fact {
                 HistoryFact::User(text) => Item::submitted(text),
                 HistoryFact::Assistant(text) => Item::Answer(text),
                 HistoryFact::Tool { tool, summary } => Item::Tool {
@@ -118,15 +121,23 @@ impl Transcript {
                 },
                 HistoryFact::Notice(text) => Item::Notice(text),
             };
+            item.mark_restored();
             self.rows.push_front((Id::Fixed, item));
         }
         self.dirty();
         Ok(())
     }
 
+    pub fn finish_restore(&mut self) {
+        for (_, item) in &mut self.rows {
+            item.mark_restored();
+        }
+    }
+
     pub fn items(&mut self, decisions: &Decisions) -> Vec<Item> {
         zone!("Live.Materialize");
         self.deadline = None;
+        self.pending_append = None;
         let mut bytes = 0;
         let keep = self
             .rows
@@ -148,6 +159,7 @@ impl Transcript {
                 bytes <= MAX_BYTES
             })
             .count();
+        self.published_bytes = bytes;
         if keep < self.rows.len() {
             self.rows.drain(..self.rows.len() - keep);
             self.clipped = true;
@@ -454,6 +466,7 @@ impl Transcript {
             None => &mut missing,
         };
         if let Item::Tool { label, detail, .. } = item {
+            detail.restored = false;
             match state {
                 ActivityState::Failure => label.push_str(tr(" · 失败", " · Failed")),
                 ActivityState::Cancelled => label.push_str(tr(" · 已取消", " · Canceled")),
@@ -496,8 +509,54 @@ impl Transcript {
     }
 
     pub fn append(&mut self, record: TimelineRecord) {
+        // Only a pure extension of an already published stream can skip materialization.
+        let append = match &record.fact {
+            TimelineFact::AssistantChunk {
+                text,
+                reasoning,
+                turn,
+                step,
+                ..
+            } if text.is_empty() != reasoning.is_empty()
+                && self.origin == TranscriptOrigin::Live
+                && (self.deadline.is_none() || self.pending_append.is_some()) =>
+            {
+                let thinking = text.is_empty();
+                let id = Id::Stream(*turn, *step, thinking);
+                self.rows
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, (key, _))| *key == id)
+                    .and_then(|(index, (_, item))| match item {
+                        Item::Answer(body) | Item::Thinking(body) if !body.trim().is_empty() => {
+                            match self.pending_append {
+                                Some((old, start)) => (old == index).then_some((index, start)),
+                                None => Some((index, body.len())),
+                            }
+                        }
+                        _ => None,
+                    })
+            }
+            _ => None,
+        };
         self.dirty();
         self.fact(record.fact);
+        self.pending_append = append;
+    }
+
+    pub fn take_append(&mut self) -> Option<(usize, String)> {
+        let (index, start) = self.pending_append.take()?;
+        let (_, Item::Answer(body) | Item::Thinking(body)) = self.rows.get(index)? else {
+            return None;
+        };
+        let suffix = body.get(start..)?;
+        if self.published_bytes + suffix.len() > MAX_BYTES {
+            return None;
+        }
+        self.published_bytes += suffix.len();
+        self.deadline = None;
+        Some((index + usize::from(self.clipped), suffix.to_owned()))
     }
 
     fn fact(&mut self, fact: TimelineFact) {
@@ -749,6 +808,65 @@ mod tests {
     use e_runtime::{agent::ToolCapability, tool_data::MutationHunk};
 
     use super::*;
+
+    #[test]
+    fn streamed_suffixes_do_not_replace_history_or_hide_other_pending_changes() {
+        let chunk = |s: &str| TimelineRecord {
+            sequence: None,
+            time_ms: None,
+            surface: None,
+            source_sequences: vec![],
+            fact: TimelineFact::AssistantChunk {
+                text: s.into(),
+                reasoning: String::new(),
+                turn: Some(1),
+                step: None,
+                usage: None,
+            },
+        };
+        let mut t = Transcript {
+            origin: TranscriptOrigin::Live,
+            ..Default::default()
+        };
+        t.notice("earlier".into());
+        t.append(chunk("first"));
+        assert_eq!(t.take_append(), None);
+        let decisions = Decisions::default();
+        t.items(&decisions);
+        t.append(chunk(" 中"));
+        t.append(chunk("文"));
+        assert_eq!(t.take_append(), Some((1, " 中文".into())));
+        t.append(chunk("!"));
+        t.notice("other".into());
+        assert_eq!(t.take_append(), None);
+        assert!(
+            matches!(t.items(&decisions).as_slice(), [Item::Notice(_), Item::Answer(s), Item::Notice(n)] if s == "first 中文!" && n == "other")
+        );
+    }
+
+    #[test]
+    fn restored_read_uses_untruncated_metadata_not_the_captured_result() {
+        let mut t = Transcript::default();
+        let path = format!("src/{} file.rs", "子目录/".repeat(80));
+        t.history(
+            vec![HistoryEntry {
+                sequence: 1,
+                fact: HistoryFact::ToolSnapshot {
+                    tool: format!("Read {path}"),
+                    summary: "not a file path".into(),
+                    snapshot: snapshot("session"),
+                },
+            }],
+            None,
+        )
+        .unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let items = t.items(&Decisions::default());
+        assert_eq!(
+            crate::content::restored_read(&items[0], &cwd),
+            Some(cwd.join(path).display().to_string())
+        );
+    }
 
     #[test]
     fn skill_echo_keeps_one_compact_submission_with_message_and_copy_source() {

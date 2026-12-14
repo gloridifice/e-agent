@@ -36,6 +36,8 @@ pub struct Saved {
     pub tabs: HashMap<Key, String>,
     pub preview: HashMap<String, Preview>,
     pub aliases: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub attachment_receipts: crate::attachments::Receipts,
     #[serde(default)]
     pub settled: HashMap<String, Settlement>,
     pub projects: Vec<PathBuf>,
@@ -43,8 +45,14 @@ pub struct Saved {
     pub hidden_projects: HashSet<PathBuf>,
     pub collapsed: HashSet<PathBuf>,
     pub reduced: bool,
+    #[serde(default = "default_thumbnails")]
+    pub thumbnails: bool,
     #[serde(default)]
     pub language: crate::i18n::Language,
+}
+
+fn default_thumbnails() -> bool {
+    true
 }
 
 pub fn config_dir() -> Option<PathBuf> {

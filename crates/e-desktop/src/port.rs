@@ -159,7 +159,7 @@ pub struct Session {
     pub title: String,
     pub route: Route,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
     User(String),
     Skill {
@@ -198,10 +198,12 @@ pub enum Section {
 }
 
 /// Ranges refer to the unmodified copy text. Legacy fixtures supply just that text.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ToolDetail {
     pub raw: String,
+    #[serde(skip)]
+    pub restored: bool,
     #[serde(skip)]
     pub sections: Vec<(std::ops::Range<usize>, Section)>,
     #[serde(skip)]
@@ -235,6 +237,12 @@ impl ToolDetail {
 }
 
 impl Item {
+    pub fn mark_restored(&mut self) {
+        if let Self::Tool { detail, .. } = self {
+            detail.restored = true;
+        }
+    }
+
     pub fn submitted(text: String) -> Self {
         if text.starts_with("/skill:") || text.starts_with("/skill ") {
             let prompt = e_runtime::PromptInput::text(&text);
@@ -277,6 +285,7 @@ pub enum Status {
 pub enum Command {
     List,
     Preference(Route, Option<char>),
+    PasteLimit(usize),
     DeleteProject(PathBuf),
     Attach {
         key: Key,
@@ -305,6 +314,7 @@ pub enum Event {
     ProjectDeleted(PathBuf, Result<(), String>),
     Models(Vec<Route>),
     Preferences(Option<Route>, Vec<(char, Route)>),
+    PasteLimit(usize),
     Efforts(Vec<(Route, Vec<String>)>),
     Attached(Key, Session),
     Control(Key, bool),
@@ -313,6 +323,7 @@ pub enum Event {
     Route(Key, Route),
     State(Key, Status),
     Transcript(Key, Vec<Item>, bool, TranscriptOrigin),
+    StreamAppend(Key, usize, String),
     Decision(Key, Option<(u64, String)>),
     Accepted(Key),
     Rejected(Key, String, String),

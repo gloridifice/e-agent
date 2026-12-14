@@ -8,7 +8,7 @@ mod reveal;
 mod rich;
 mod send;
 pub(crate) use reveal::Reveal;
-use send::BubbleFrame;
+pub(crate) use send::BubbleFrame;
 pub(crate) use send::SendFlight;
 
 use std::{rc::Rc, sync::Arc};
@@ -188,7 +188,7 @@ fn file_tool(label: &str) -> bool {
 }
 
 fn activity_row(
-    reveal: Reveal,
+    reveal: &Reveal,
     first: usize,
     items: &[Item],
     selected: Option<usize>,
@@ -270,34 +270,72 @@ fn activity_row(
     row
 }
 
+pub fn rows(items: &[Item]) -> Vec<std::ops::Range<usize>> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        let first = i;
+        i += 1;
+        if matches!(&items[first], Item::Thinking(s) if s.trim().is_empty()) {
+            continue;
+        }
+        if matches!(&items[first], Item::Tool { label, .. } if foldable_file(label)) {
+            // A long run of file calls must not defeat viewport culling.
+            while i - first < 32
+                && matches!(items.get(i), Some(Item::Tool { label, .. }) if foldable_file(label))
+            {
+                i += 1;
+            }
+        }
+        rows.push(first..i);
+    }
+    rows
+}
+
 pub fn transcript(
-    reveal: Reveal,
-    items: &[Item],
-    selected: Option<usize>,
-    preview: Preview,
+    reveal: &Reveal,
+    chat: &crate::desktop::Chat,
+    rows: &[std::ops::Range<usize>],
+    thumbnails: bool,
     flight: Option<&BubbleFrame>,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<crate::desktop::Desktop>,
 ) -> AnyElement {
     zone!("Content.Transcript");
+    let items = &chat.items;
+    let selected = chat.prefs.selected;
     let key = reveal.key;
+    let view = cx.weak_entity();
+    let preview: Preview = Rc::new(move |index, force, _, cx| {
+        let _ = view.update(cx, |s, cx| {
+            if let Some(chat) = s.chats.get_mut(&key) {
+                chat.select(index, force);
+                chat.manual_preview = Some(index);
+                cx.notify();
+            }
+        });
+    });
     let mut stack = v_flex()
-        .id(("transcript", key))
+        .id(("transcript", rows.first().map_or(0, |row| row.start)))
         .w_full()
         .min_w_0()
         .flex_none()
         .text_size(px(15.))
         .text_color(rgb(TEXT))
         .line_height(px(27.));
-    let mut i = 0;
-    while i < items.len() {
+    for range in rows {
+        let i = range.start;
         let item = &items[i];
-        if matches!(item, Item::Thinking(s) if s.trim().is_empty()) {
-            i += 1;
-            continue;
-        }
         match item {
             Item::User(message) | Item::Skill { message, .. } => {
+                let files = if matches!(item, Item::User(_)) {
+                    crate::attachments::split(message).and_then(|(body, mapping)| {
+                        chat.sent_files.get(mapping).map(|cards| (body, cards))
+                    })
+                } else {
+                    None
+                };
+                let message = files.map_or(message.as_str(), |(body, _)| body);
                 let body = shared_body(format!("message:{key}:{i}"), message, window, cx);
                 let bubble = target(i, &preview)
                     .max_w(relative(0.88))
@@ -330,6 +368,9 @@ pub fn transcript(
                             )
                         },
                     )
+                    .when_some(files, |el, (_, cards)| {
+                        el.child(crate::ui::sent_cards(cards, thumbnails, cx))
+                    })
                     .when(!message.is_empty(), |el| el.child(body));
                 stack = stack.child(
                     h_flex()
@@ -362,36 +403,60 @@ pub fn transcript(
                 }
             }
             Item::Thinking(_) | Item::Tool { .. } => {
-                let first = i;
-                if matches!(item, Item::Tool { label, .. } if foldable_file(label)) {
-                    while matches!(items.get(i + 1), Some(Item::Tool { label, .. }) if foldable_file(label))
-                    {
-                        i += 1;
-                    }
-                }
                 stack = stack.child(
                     activity_row(
                         reveal,
-                        first,
-                        &items[first..=i],
+                        i,
+                        &items[range.clone()],
                         selected,
                         &preview,
                         window,
                         cx,
                     )
-                    .when(
-                        first > 0 && matches!(items[first - 1], Item::Answer(_)),
-                        |s| s.mt(px(6.)),
-                    )
-                    .when(matches!(items.get(i + 1), Some(Item::Answer(_))), |s| {
+                    .when(i > 0 && matches!(items[i - 1], Item::Answer(_)), |s| {
+                        s.mt(px(6.))
+                    })
+                    .when(matches!(items.get(range.end), Some(Item::Answer(_))), |s| {
                         s.mb(px(8.))
                     }),
                 );
             }
         }
-        i += 1;
     }
     stack.into_any_element()
+}
+
+pub fn restored_read(item: &Item, cwd: &std::path::Path) -> Option<String> {
+    let Item::Tool { label, detail, .. } = item else {
+        return None;
+    };
+    if !detail.restored {
+        return None;
+    }
+    let path = if let Section::Source { path, .. } = &detail.result {
+        path.as_str()
+    } else {
+        let (verb, operand) = label
+            .trim()
+            .split_once(char::is_whitespace)
+            .unwrap_or((label, ""));
+        if !matches!(
+            verb.to_ascii_lowercase().as_str(),
+            "read" | "读取" | "read_file" | "readfile" | "view" | "view_file"
+        ) {
+            return None;
+        }
+        let operand = operand.trim_start();
+        if operand.is_empty() {
+            detail.raw.rsplit_once(" · ").map_or("", |(path, _)| path)
+        } else {
+            operand
+        }
+    };
+    if path.is_empty() {
+        return Some(tr("路径不可用", "Path unavailable").to_owned());
+    }
+    Some(cwd.join(path).display().to_string())
 }
 
 pub fn detail(

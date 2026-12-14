@@ -26,7 +26,10 @@ struct Demo {
 }
 
 pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, Status>)> {
-    let rows: Vec<Fixture> = serde_json::from_str(source)?;
+    let mut rows: Vec<Fixture> = serde_json::from_str(source)?;
+    for row in &mut rows {
+        row.items.iter_mut().for_each(Item::mark_restored);
+    }
     let status: HashMap<_, _> = rows.iter().map(|r| (r.info.id.clone(), r.status)).collect();
     anyhow::ensure!(
         status.len() == rows.len() && !status.contains_key(""),
@@ -132,6 +135,12 @@ impl Demo {
                 self.pending = self.pending.drain().map(|(i, n)| (indices[i], n)).collect();
                 batch.push(Event::ProjectDeleted(path, Ok(())));
             }
+            Command::PasteLimit(bytes) => {
+                if let Err(error) = self.prefs.set_paste_limit(bytes) {
+                    return vec![Event::Error(None, error.to_string())];
+                }
+                batch.push(Event::PasteLimit(bytes));
+            }
             Command::List | Command::Preference(..) => {
                 let list = matches!(command, Command::List);
                 if let Command::Preference(route, letter) = command
@@ -199,6 +208,7 @@ impl Demo {
                     batch.push(Event::Sessions(
                         self.rows.iter().map(|r| r.info.clone()).collect(),
                     ));
+                    batch.push(Event::PasteLimit(self.prefs.paste_limit()));
                 }
             }
             Command::Attach {

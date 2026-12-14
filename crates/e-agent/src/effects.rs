@@ -1,6 +1,6 @@
 //! Local clipboard, themes, and Preview effects.
 
-use std::{fs, io::Write, path::Path};
+use std::{fs, path::Path};
 
 use e_tui::{ClipboardPaste, PreviewContent, PreviewRequest, ThemeFile};
 
@@ -67,17 +67,9 @@ pub fn read_clipboard() -> Result<ClipboardPaste, String> {
 }
 
 fn write_temp_clipboard_png(png: &[u8]) -> Result<String, String> {
-    let mut file = tempfile::Builder::new()
-        .prefix("pi-clipboard-")
-        .suffix(".png")
-        .tempfile_in(std::env::temp_dir())
-        .map_err(|error| format!("create clipboard image: {error}"))?;
-    file.write_all(png)
-        .map_err(|error| format!("write clipboard image: {error}"))?;
-    let (_, path) = file
-        .keep()
-        .map_err(|error| format!("keep clipboard image: {}", error.error))?;
-    Ok(path.display().to_string())
+    e_runtime::temp_paste::save_png(png)
+        .map(|path| path.display().to_string())
+        .map_err(|error| format!("save clipboard image: {error}"))
 }
 
 fn encode_clipboard_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, String> {
