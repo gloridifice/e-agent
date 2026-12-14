@@ -34,8 +34,11 @@ mod decisions;
 mod tests;
 mod transcript;
 
-use catalog::{Catalog, Preferences};
+mod preferences;
+use crate::i18n::tr;
+use catalog::Catalog;
 use decisions::Decisions;
+pub(crate) use preferences::Preferences;
 use transcript::Transcript;
 pub(crate) use transcript::snapshot_detail;
 
@@ -64,11 +67,23 @@ pub fn start(state_dir: Option<PathBuf>) -> (Commands, Events) {
                     })
                 });
             if let Err(error) = result {
-                let _ = out.send_blocking(Event::Error(None, format!("桌面服务不可用：{error:#}")));
+                let _ = out.send_blocking(Event::Error(
+                    None,
+                    format!(
+                        "{}: {error:#}",
+                        tr("桌面服务不可用", "Desktop service unavailable")
+                    ),
+                ));
             }
         })
     {
-        let _ = startup_errors.try_send(Event::Error(None, format!("启动 IPC 线程失败：{error}")));
+        let _ = startup_errors.try_send(Event::Error(
+            None,
+            format!(
+                "{}: {error}",
+                tr("启动 IPC 线程失败", "Failed to start IPC thread")
+            ),
+        ));
     }
     (commands, events)
 }
@@ -105,6 +120,22 @@ async fn run(
             }
         };
         let key = match command {
+            Command::Preference(route, letter) => {
+                match catalog.preference(&store, route, letter).await {
+                    Ok(()) => catalog.publish(&out).await?,
+                    Err(error) => {
+                        out.send(Event::Error(
+                            None,
+                            format!(
+                                "{}: {error:#}",
+                                tr("保存模型偏好失败", "Failed to save model preferences")
+                            ),
+                        ))
+                        .await?
+                    }
+                }
+                continue;
+            }
             Command::DeleteProject(path) => {
                 use e_server::storage::Error;
                 let result = store
@@ -112,17 +143,17 @@ async fn run(
                     .await
                     .map_err(|e| match e {
                         Error::Locked | Error::Busy => {
-                            "会话仍被占用，请关闭相关客户端并等待任务结束后重试".into()
+                            tr("会话仍被占用，请关闭相关客户端并等待任务结束后重试", "Session in use. Close connected clients and wait for tasks to finish before retrying.").into()
                         }
                         Error::Conflict("private draft checkpoint exists") => {
-                            "终端客户端留有私有草稿记录（可能为空），为保护草稿，未删除项目历史"
+                            tr("终端客户端留有私有草稿记录（可能为空），为保护草稿，未删除项目历史", "Project history kept to protect a private terminal draft, which may be empty.")
                                 .into()
                         }
                         Error::Conflict("delegated history spans multiple workspaces") => {
-                            "此项目包含其他工作目录的子会话，无法整组删除".into()
+                            tr("此项目包含其他工作目录的子会话，无法整组删除", "Cannot delete this project because it has child sessions in other directories.").into()
                         }
-                        Error::Conflict(_) => "请先处理未完成的任务、消息投递或草稿".into(),
-                        _ => format!("项目历史清理未完成，请检查存储后重试：{e}"),
+                        Error::Conflict(_) => tr("请先处理未完成的任务、消息投递或草稿", "Resolve unfinished tasks, pending deliveries or drafts first.").into(),
+                        _ => format!("{}: {e}", tr("项目历史清理未完成，请检查存储后重试", "Project history deletion incomplete. Check storage and retry")),
                     });
                 out.send(Event::ProjectDeleted(path, result)).await?;
                 continue;
@@ -132,8 +163,14 @@ async fn run(
                 match catalog::recent(&store).await {
                     Ok(rows) => out.send(Event::Sessions(rows)).await?,
                     Err(error) => {
-                        out.send(Event::Error(None, format!("读取会话失败：{error:#}")))
-                            .await?;
+                        out.send(Event::Error(
+                            None,
+                            format!(
+                                "{}: {error:#}",
+                                tr("读取会话失败", "Failed to read sessions")
+                            ),
+                        ))
+                        .await?;
                     }
                 }
                 continue;
@@ -147,7 +184,11 @@ async fn run(
                 if peers.len() >= crate::port::MAX_OPEN_SESSIONS {
                     out.send(Event::Disconnected(
                         key,
-                        "打开的会话过多，请先关闭其他会话".into(),
+                        tr(
+                            "打开的会话过多，请先关闭其他会话",
+                            "Too many sessions open. Close another session first.",
+                        )
+                        .into(),
                     ))
                     .await?;
                     continue;
@@ -171,7 +212,13 @@ async fn run(
                     {
                         rx.close();
                         while let Ok(command) = rx.try_recv() {
-                            reject(&out, key, command, "连接已关闭，未发送").await;
+                            reject(
+                                &out,
+                                key,
+                                command,
+                                tr("连接已关闭，未发送", "Connection closed. Not sent."),
+                            )
+                            .await;
                         }
                         let _ = out
                             .send(Event::Disconnected(key, format!("{error:#}")))
@@ -202,12 +249,21 @@ async fn run(
                     &out,
                     key,
                     error.into_inner(),
-                    "服务繁忙或连接已关闭，未发送",
+                    tr(
+                        "服务繁忙或连接已关闭，未发送",
+                        "Service busy or disconnected. Not sent.",
+                    ),
                 )
                 .await;
             }
         } else {
-            reject(&out, key, command, "未连接到此会话").await;
+            reject(
+                &out,
+                key,
+                command,
+                tr("未连接到此会话", "Not connected to this session"),
+            )
+            .await;
         }
     }
     workers.shutdown().await;
@@ -227,13 +283,16 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
 async fn send(writer: &mut Writer, message: ClientMessage) -> Result<()> {
     timeout(Duration::from_secs(3), writer.send(&message))
         .await
-        .context("写入 e-server 超时")??;
+        .context(tr("写入 e-server 超时", "Timed out writing to e-server"))??;
     Ok(())
 }
 
 async fn receive(reader: &mut Reader) -> Result<ServerMessage> {
     match reader.recv().await?.ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "e-server 已断开连接")
+        std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            tr("e-server 已断开连接", "e-server disconnected"),
+        )
     })? {
         ServerMessage::Error { message } => bail!("e-server: {message}"),
         message => Ok(message),
@@ -252,7 +311,7 @@ async fn subscribe(
     let (mut reader, mut writer) = endpoint
         .connect_or_launch()
         .await
-        .context("连接 e-server 失败")?
+        .context(tr("连接 e-server 失败", "Failed to connect to e-server"))?
         .split();
     send(&mut writer, ClientMessage::Attach { target }).await?;
     let mut client = timeout(
@@ -267,7 +326,7 @@ async fn subscribe(
         ),
     )
     .await
-    .context("打开会话超时")??;
+    .context(tr("打开会话超时", "Timed out opening session"))??;
     loop {
         let connected = std::time::Instant::now();
         let result = client.listen(&mut reader, &mut writer, rx).await;
@@ -279,7 +338,10 @@ async fn subscribe(
             out.send(Event::Decision(key, None)).await?;
         }
         if let Some(text) = client.pending.take().and_then(|request| request.text) {
-            let warning = "连接中断，送达情况未知；请先检查会话，勿重复发送";
+            let warning = tr(
+                "连接中断，送达情况未知；请先检查会话，勿重复发送",
+                "Disconnected. Delivery unknown. Check the session before resending.",
+            );
             out.send(Event::Rejected(key, text, warning.into())).await?;
         }
         if !result.as_ref().is_err_and(|e| e.is::<std::io::Error>()) {
@@ -301,7 +363,13 @@ async fn subscribe(
         (reader, writer) = endpoint.connect_or_launch().await?.split();
         send(&mut writer, ClientMessage::Attach { target }).await?;
         while let Ok(command) = rx.try_recv() {
-            reject(out, key, command, "连接已重置，未发送").await;
+            reject(
+                out,
+                key,
+                command,
+                tr("连接已重置，未发送", "Connection reset. Not sent."),
+            )
+            .await;
         }
         client = timeout(
             Duration::from_secs(15),
@@ -315,7 +383,7 @@ async fn subscribe(
             ),
         )
         .await
-        .context("重新连接超时")??;
+        .context(tr("重新连接超时", "Reconnection timed out"))??;
     }
 }
 
@@ -369,18 +437,24 @@ impl Client {
             ..
         } = receive(reader).await?
         else {
-            bail!("缺少会话标识")
+            bail!(tr("缺少会话标识", "Missing session ID"))
         };
         if let Some(old) = &previous {
-            ensure!(old.session.id == conversation, "重新连接时会话标识不匹配");
+            ensure!(
+                old.session.id == conversation,
+                tr(
+                    "重新连接时会话标识不匹配",
+                    "Session ID mismatch on reconnect"
+                )
+            );
         }
         if matches!(mode, AttachMode::Resume) {
-            let mut client = previous.context("未请求续传")?;
+            let mut client = previous.context(tr("未请求续传", "Resume not requested"))?;
             ensure!(
                 client.stream == stream
                     && client.sequence == sequence
                     && client.transcript.before == before,
-                "续传位置不一致"
+                tr("续传位置不一致", "Resume position mismatch")
             );
             client.control = control;
             client.loading = false;
@@ -397,9 +471,12 @@ impl Client {
             entries,
         } = receive(reader).await?
         else {
-            bail!("缺少初始历史记录")
+            bail!(tr("缺少初始历史记录", "Missing initial history"))
         };
-        ensure!(cursor == before, "历史游标不匹配");
+        ensure!(
+            cursor == before,
+            tr("历史游标不匹配", "History cursor mismatch")
+        );
         let count = match mode {
             AttachMode::Initial => 0,
             AttachMode::Snapshot {
@@ -410,11 +487,11 @@ impl Client {
                     entries
                         .iter()
                         .all(|entry| entry.sequence <= durable_through),
-                    "历史记录超出快照范围"
+                    tr("历史记录超出快照范围", "History outside snapshot range")
                 );
                 state_events
             }
-            AttachMode::Resume => bail!("未请求续传"),
+            AttachMode::Resume => bail!(tr("未请求续传", "Resume not requested")),
         };
         let mut client = Self {
             key,
@@ -465,7 +542,7 @@ impl Client {
                 ServerMessage::SnapshotSubmissions { entries } => {
                     client.transcript.submissions(entries)
                 }
-                _ => bail!("无效的会话快照"),
+                _ => bail!(tr("无效的会话快照", "Invalid session snapshot")),
             }
         }
         client
@@ -578,18 +655,30 @@ impl Client {
         let deciding = matches!(command, Command::Decide(..));
         let blocked = if matches!(&command, Command::Send(_, text, _) | Command::Native(_, text, _) if text.len() > MAX_TEXT_BYTES)
         {
-            Some("消息超过服务允许的长度，未发送")
+            Some(tr(
+                "消息超过服务允许的长度，未发送",
+                "Message exceeds server length limit. Not sent.",
+            ))
         } else if matches!(&command, Command::Native(_, _, directory) if !self.native_available() || !Arc::ptr_eq(directory, &self.directory))
         {
-            Some("命令目录或会话已切换，请重新确认")
+            Some(tr(
+                "命令目录或会话已切换，请重新确认",
+                "Commands or session changed. Confirm again.",
+            ))
         } else if !self.control.controller && !matches!(command, Command::TakeControl(_)) {
-            Some("当前只读，请先接管会话")
+            Some(tr(
+                "当前只读，请先接管会话",
+                "Read-only. Take control of this session first.",
+            ))
         } else if self
             .pending
             .as_ref()
             .is_some_and(|request| !request.recovering || !deciding)
         {
-            Some("请等待上一个请求确认")
+            Some(tr(
+                "请等待上一个请求确认",
+                "Wait for the previous request to be acknowledged.",
+            ))
         } else {
             None
         };
@@ -634,7 +723,13 @@ impl Client {
             Command::TakeControl(_) => None,
             Command::Decide(_, nonce, allow) => {
                 let Some(action) = self.decisions.answer(nonce, allow) else {
-                    reject(&self.out, self.key, command, "此请求已失效").await;
+                    reject(
+                        &self.out,
+                        self.key,
+                        command,
+                        tr("此请求已失效", "This request has expired"),
+                    )
+                    .await;
                     return Ok(());
                 };
                 if matches!(action, Action::ConfirmRecovery { .. }) {
@@ -644,7 +739,7 @@ impl Client {
                             .send(Event::Rejected(
                                 self.key,
                                 original,
-                                "已取消恢复，未发送".into(),
+                                tr("已取消恢复，未发送", "Recovery canceled. Not sent.").into(),
                             ))
                             .await?;
                     }
@@ -653,7 +748,10 @@ impl Client {
             }
             _ => unreachable!(),
         };
-        self.next_id = self.next_id.checked_add(1).context("请求编号耗尽")?;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .context(tr("请求编号耗尽", "Request IDs exhausted"))?;
         let id = self.next_id;
         let generation = self.control.generation;
         self.pending = Some(Request {
@@ -682,7 +780,10 @@ impl Client {
             ServerMessage::Update { sequence, update } => {
                 ensure!(
                     self.sequence.checked_add(1) == Some(sequence),
-                    "会话更新不连续，请重新打开"
+                    tr(
+                        "会话更新不连续，请重新打开",
+                        "Missing updates. Reopen this session."
+                    )
                 );
                 self.sequence = sequence;
                 self.update(update).await?;
@@ -692,9 +793,14 @@ impl Client {
                     .pending
                     .as_mut()
                     .filter(|request| request.id == id && !request.recovering)
-                    .context("无效的恢复请求")?;
-                self.decisions
-                    .recovery(id, request.text.as_deref().context("缺少待恢复输入")?);
+                    .context(tr("无效的恢复请求", "Invalid recovery request"))?;
+                self.decisions.recovery(
+                    id,
+                    request
+                        .text
+                        .as_deref()
+                        .context(tr("缺少待恢复输入", "Missing input to recover"))?,
+                );
                 request.recovering = true;
             }
             ServerMessage::Reply { id, error } => {
@@ -702,7 +808,7 @@ impl Client {
                     self.pending
                         .as_ref()
                         .is_some_and(|request| request.id == id),
-                    "请求编号不匹配"
+                    tr("请求编号不匹配", "Request ID mismatch")
                 );
                 let request = self.pending.take().unwrap();
                 if let Some(error) = error {
@@ -715,7 +821,7 @@ impl Client {
                     self.out.send(Event::Accepted(self.key)).await?;
                 }
             }
-            _ => bail!("意外的会话消息"),
+            _ => bail!(tr("意外的会话消息", "Unexpected session message")),
         }
         Ok(())
     }
@@ -736,7 +842,11 @@ impl Client {
                             .send(Event::Rejected(
                                 key,
                                 text,
-                                "控制权已转移，未恢复发送".into(),
+                                tr(
+                                    "控制权已转移，未恢复发送",
+                                    "Control transferred. Recovered input was not sent.",
+                                )
+                                .into(),
                             ))
                             .await?;
                     }
@@ -846,12 +956,20 @@ impl Client {
             AgentEvent::Interaction(InteractionEvent::CommandResult { outcome, text, .. }) => {
                 match outcome.as_str() {
                     "unconfirmed" => {
-                        self.failure("命令是否结束尚未确认，后续请求仍在等待".into())
-                            .await?
+                        self.failure(
+                            tr(
+                                "命令是否结束尚未确认，后续请求仍在等待",
+                                "Command completion unconfirmed. Later requests are waiting.",
+                            )
+                            .into(),
+                        )
+                        .await?
                     }
                     "error" => {
-                        self.failure(text.unwrap_or_else(|| "命令执行失败".into()))
-                            .await?
+                        self.failure(
+                            text.unwrap_or_else(|| tr("命令执行失败", "Command failed").into()),
+                        )
+                        .await?
                     }
                     _ => {
                         if let Some(text) = text {

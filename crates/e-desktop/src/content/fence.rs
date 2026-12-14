@@ -155,7 +155,7 @@ impl Render for Fence {
                         .text_size(px(12.))
                         .text_color(rgb(MUTED))
                         .child(if self.language.is_empty() {
-                            "代码".into()
+                            crate::i18n::tr("代码", "Code").into()
                         } else {
                             self.language.clone()
                         }),
@@ -176,6 +176,11 @@ impl Render for Fence {
                             .highlights(self.spans.iter().cloned()),
                     ),
             );
-        super::controls::block_copy("code-block", "复制代码", self.raw.clone(), block)
+        super::controls::block_copy(
+            "code-block",
+            || crate::i18n::tr("复制代码", "Copy code"),
+            self.raw.clone(),
+            block,
+        )
     }
 }

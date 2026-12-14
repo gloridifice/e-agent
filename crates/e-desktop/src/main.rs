@@ -3,6 +3,7 @@ mod profile;
 mod content;
 mod demo;
 mod desktop;
+mod i18n;
 mod layout;
 mod live;
 mod motion;
@@ -116,7 +117,7 @@ fn main() -> anyhow::Result<()> {
         options.window_min_size = Some(size(px(560.), px(380.)));
         options.titlebar.get_or_insert_default().title = Some(
             if demo {
-                "e Desktop · 模拟数据"
+                "e Desktop · Demo"
             } else {
                 "e Desktop"
             }

@@ -21,6 +21,49 @@ async fn next(events: &Events) -> Event {
 }
 
 #[tokio::test]
+async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<()> {
+    let (commands, events, _) = crate::demo::start("[]")?;
+    commands.send(Command::List).await?;
+    let Event::Models(models) = next(&events).await else {
+        panic!("missing choices")
+    };
+    let target = models
+        .into_iter()
+        .find(|r| r.backend == BackendId::Codex && r.model.is_some())
+        .unwrap();
+    assert!(matches!(next(&events).await, Event::Efforts(_)));
+    assert!(matches!(next(&events).await, Event::Preferences(None, _)));
+    assert!(matches!(next(&events).await, Event::Sessions(_)));
+    for letter in [None, Some('c')] {
+        commands
+            .send(Command::Preference(target.clone(), letter))
+            .await?;
+        let Event::Models(routes) = next(&events).await else {
+            panic!("missing updated choices")
+        };
+        assert_eq!(routes[0], target);
+        assert!(matches!(next(&events).await, Event::Efforts(_)));
+        let Event::Preferences(startup, marks) = next(&events).await else {
+            panic!("missing preferences")
+        };
+        assert_eq!(startup.as_ref(), Some(&target));
+        assert_eq!(
+            marks,
+            letter
+                .map(|c| (c, target.clone()))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    }
+    let (other, events, _) = crate::demo::start("[]")?;
+    other.send(Command::List).await?;
+    assert!(matches!(next(&events).await, Event::Models(_)));
+    assert!(matches!(next(&events).await, Event::Efforts(_)));
+    assert!(matches!(next(&events).await, Event::Preferences(None, marks) if marks.is_empty()));
+    Ok(())
+}
+
+#[tokio::test]
 async fn shared_history_takeover_and_rejection_without_native_activation() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("state");
@@ -62,6 +105,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         [[runtime_models]]
         backend = "codex"
         model_default_efforts = [{ provider = "provider", model = "desktop", effort = "high" }]
+        model_marks = [{ letter = "d", provider = "provider", model = "desktop" }, { letter = "s", provider = "provider", model = "stale" }]
     "#,
     )?;
     store
@@ -117,6 +161,16 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         panic!("missing efforts")
     };
     assert_eq!(choices, vec![(routes[0].clone(), vec!["high".into()])]);
+    let Event::Preferences(Some(explicit), marks) = next(&events).await else {
+        panic!("missing preferences")
+    };
+    assert_eq!(explicit.model.unwrap().model, "desktop");
+    assert_eq!(marks, vec![('d', routes[0].clone())]);
+    assert!(
+        !routes
+            .iter()
+            .any(|r| r.model.as_ref().is_some_and(|m| m.model == "stale"))
+    );
     let Event::Sessions(rows) = next(&events).await else {
         panic!("missing history")
     };

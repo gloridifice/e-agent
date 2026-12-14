@@ -1,7 +1,7 @@
-use crate::port::*;
+use crate::{i18n::tr, live::Preferences, port::*};
 use e_runtime::{
     BackendId,
-    agent::{CommandDescriptor, Skill},
+    agent::{CommandDescriptor, ModelSelection, Skill},
     prompt_queue::PromptDelivery,
     shared_session::{Action, Route},
 };
@@ -20,6 +20,7 @@ struct Fixture {
 
 struct Demo {
     rows: Vec<Fixture>,
+    prefs: Preferences,
     active: HashMap<Key, usize>,
     pending: HashMap<usize, usize>,
 }
@@ -29,7 +30,10 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
     let status: HashMap<_, _> = rows.iter().map(|r| (r.info.id.clone(), r.status)).collect();
     anyhow::ensure!(
         status.len() == rows.len() && !status.contains_key(""),
-        "模拟会话 id 必须唯一且不能为空"
+        tr(
+            "模拟会话 id 必须唯一且不能为空",
+            "Demo session IDs must be unique and nonempty"
+        )
     );
     let (tx, rx) = async_channel::bounded(64);
     let (out, events) = async_channel::bounded(128);
@@ -41,6 +45,7 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
         .spawn(move || {
             let mut demo = Demo {
                 rows,
+                prefs: Preferences::default(),
                 active: HashMap::new(),
                 pending: HashMap::new(),
             };
@@ -73,13 +78,13 @@ fn directory(key: Key) -> Event {
             Directory {
                 commands: vec![CommandDescriptor {
                     name: "plan".into(),
-                    description: "模拟生成工作计划".into(),
+                    description: tr("模拟生成工作计划", "Generate a demo work plan").into(),
                     input_hint: None,
                 }],
                 skills: [
-                    ("code-review", "检查代码"),
-                    ("doco", "维护项目文档"),
-                    ("debug", "排查问题"),
+                    ("code-review", tr("检查代码", "Review code")),
+                    ("doco", tr("维护项目文档", "Maintain project documentation")),
+                    ("debug", tr("排查问题", "Troubleshoot issues")),
                 ]
                 .into_iter()
                 .map(|(name, description)| Skill {
@@ -106,7 +111,11 @@ impl Demo {
                 }) {
                     return vec![Event::ProjectDeleted(
                         path,
-                        Err("模拟会话仍在使用，请先处理任务并关闭标签页".into()),
+                        Err(tr(
+                            "模拟会话仍在使用，请先处理任务并关闭标签页",
+                            "Demo session in use. Finish tasks and close tabs first.",
+                        )
+                        .into()),
                     )];
                 }
                 let mut indices = Vec::with_capacity(self.rows.len());
@@ -123,22 +132,50 @@ impl Demo {
                 self.pending = self.pending.drain().map(|(i, n)| (indices[i], n)).collect();
                 batch.push(Event::ProjectDeleted(path, Ok(())));
             }
-            Command::List => {
+            Command::List | Command::Preference(..) => {
+                let list = matches!(command, Command::List);
+                if let Command::Preference(route, letter) = command
+                    && let Err(error) = self.prefs.toggle(&route, letter)
+                {
+                    return vec![Event::Error(None, error.to_string())];
+                }
                 let mut models = Vec::new();
-                let defaults =
-                    [BackendId::Pi, BackendId::Codex, BackendId::Antigravity].map(|backend| {
-                        Route {
-                            backend,
-                            model: None,
-                        }
-                    });
+                let defaults = [
+                    BackendId::Pi,
+                    BackendId::Codex,
+                    BackendId::Antigravity,
+                    BackendId::Dsh,
+                ]
+                .map(|backend| Route {
+                    backend,
+                    model: None,
+                });
+                let examples = [
+                    (BackendId::Pi, "openai", "gpt-5.4"),
+                    (BackendId::Pi, "anthropic", "claude-sonnet-4-6"),
+                    (BackendId::Codex, "openai", "gpt-5.4"),
+                    (BackendId::Codex, "openai", "gpt-5.3-codex"),
+                    (BackendId::Antigravity, "google", "gemini-3-pro"),
+                ]
+                .map(|(backend, provider, model)| Route {
+                    backend,
+                    model: Some(ModelSelection {
+                        provider: provider.into(),
+                        model: model.into(),
+                        reasoning_effort: None,
+                    }),
+                });
                 for route in self
                     .rows
                     .iter()
                     .map(|r| r.info.route.clone())
                     .chain(defaults)
+                    .chain(examples)
                 {
-                    if !models.contains(&route) {
+                    if route.backend == BackendId::Dsh && route.model.is_some() {
+                        continue;
+                    }
+                    if !models.iter().any(|r| same_model(r, &route)) {
                         models.push(route);
                     }
                 }
@@ -154,11 +191,15 @@ impl Demo {
                         )
                     })
                     .collect();
+                let prefs = self.prefs.project(&mut models, None);
                 batch.push(Event::Models(models));
                 batch.push(Event::Efforts(efforts));
-                batch.push(Event::Sessions(
-                    self.rows.iter().map(|r| r.info.clone()).collect(),
-                ));
+                batch.push(prefs);
+                if list {
+                    batch.push(Event::Sessions(
+                        self.rows.iter().map(|r| r.info.clone()).collect(),
+                    ));
+                }
             }
             Command::Attach {
                 key,
@@ -168,7 +209,10 @@ impl Demo {
             } => {
                 let i = if let Some(id) = existing {
                     let Some(index) = self.rows.iter().position(|r| r.info.id == id) else {
-                        return vec![Event::Disconnected(key, "未找到此模拟会话".into())];
+                        return vec![Event::Disconnected(
+                            key,
+                            tr("未找到此模拟会话", "Demo session not found").into(),
+                        )];
                     };
                     index
                 } else {
@@ -180,7 +224,7 @@ impl Demo {
                         info: Session {
                             id,
                             cwd,
-                            title: "新会话".into(),
+                            title: tr("新会话", "New session").into(),
                             route,
                         },
                         items: vec![],
@@ -206,7 +250,14 @@ impl Demo {
                 if r.status == Status::Blocked {
                     batch.push(Event::Decision(
                         key,
-                        Some((1, "模拟确认：保留键盘焦点所在面板的滚动位置吗？".into())),
+                        Some((
+                            1,
+                            tr(
+                                "模拟确认：保留键盘焦点所在面板的滚动位置吗？",
+                                "Demo confirmation: Keep the focused panel's scroll position?",
+                            )
+                            .into(),
+                        )),
                     ));
                 }
             }
@@ -219,7 +270,15 @@ impl Demo {
                 };
                 let r = &mut self.rows[i];
                 if matches!(r.status, Status::Working | Status::Blocked) {
-                    return vec![Event::Rejected(key, text, "请等待当前操作完成".into())];
+                    return vec![Event::Rejected(
+                        key,
+                        text,
+                        tr(
+                            "请等待当前操作完成",
+                            "Wait for the current operation to finish",
+                        )
+                        .into(),
+                    )];
                 }
                 match catalog.action(&text, PromptDelivery::Asap) {
                     Ok(Action::SubmitRecord { text, .. }) => {
@@ -227,7 +286,10 @@ impl Demo {
                         return self.command(Command::Send(key, text, route));
                     }
                     Ok(Action::NativeControl { .. }) => {
-                        r.items.push(Item::Notice(format!("模拟执行完成：{text}")));
+                        r.items.push(Item::Notice(format!(
+                            "{}: {text}",
+                            tr("模拟执行完成", "Demo completed")
+                        )));
                         batch.extend([
                             Event::Accepted(key),
                             directory(key),
@@ -244,7 +306,15 @@ impl Demo {
                 };
                 let r = &mut self.rows[i];
                 if matches!(r.status, Status::Working | Status::Blocked) {
-                    batch.push(Event::Rejected(key, text, "请等待当前操作完成".into()));
+                    batch.push(Event::Rejected(
+                        key,
+                        text,
+                        tr(
+                            "请等待当前操作完成",
+                            "Wait for the current operation to finish",
+                        )
+                        .into(),
+                    ));
                 } else {
                     r.info.route = route;
                     r.status = Status::Working;
@@ -272,10 +342,13 @@ impl Demo {
     }
     fn advance(&mut self) -> Vec<Event> {
         let parts = [
-            "已收到。",
-            "这是模拟回复，",
-            "可用于检查流式显示、",
-            "切换会话和后台完成提示。",
+            tr("已收到。", "Received. "),
+            tr("这是模拟回复，", "This demo reply lets you test "),
+            tr("可用于检查流式显示、", "streaming, session switching, "),
+            tr(
+                "切换会话和后台完成提示。",
+                "and background completion notifications.",
+            ),
         ];
         let mut batch = Vec::new();
         self.pending.retain(|i, step| {

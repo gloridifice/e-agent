@@ -21,7 +21,7 @@ fn local_view<T: Render>(
 }
 
 struct CopyButton {
-    label: &'static str,
+    label: fn() -> &'static str,
     block: bool,
     body: SharedString,
     hovered: bool,
@@ -40,14 +40,14 @@ pub(super) fn copy(
     cx: &mut App,
 ) -> impl IntoElement {
     let view = local_view(key, index, window, cx, || {
-        CopyButton::new("复制回复", false)
+        CopyButton::new(|| crate::i18n::tr("复制回复", "Copy reply"), false)
     });
     CopyButton::bind(view, body, cx)
 }
 
 pub(super) fn block_copy(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: fn() -> &'static str,
     body: SharedString,
     content: impl IntoElement,
 ) -> impl IntoElement {
@@ -60,7 +60,7 @@ pub(super) fn block_copy(
 
 #[derive(IntoElement)]
 struct BlockCopy {
-    label: &'static str,
+    label: fn() -> &'static str,
     body: SharedString,
     content: AnyElement,
 }
@@ -93,7 +93,7 @@ impl RenderOnce for BlockCopy {
 }
 
 impl CopyButton {
-    fn new(label: &'static str, block: bool) -> Self {
+    fn new(label: fn() -> &'static str, block: bool) -> Self {
         Self {
             label,
             block,
@@ -128,7 +128,7 @@ impl Render for CopyButton {
         let highlight =
             self.highlight
                 .sample(f32::from(self.hovered), 100., !cx.reduce_motion(), window);
-        let label = self.label;
+        let label = (self.label)();
         let color = if self.block { crate::ui::UMBER } else { BARK };
         let opacity =
             self.opacity

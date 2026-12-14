@@ -20,6 +20,7 @@ use yummy_gpui::kit::{
     *,
 };
 
+use crate::i18n::tr;
 use crate::port::{Item, Section, Snapshot, ToolDetail};
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
@@ -43,11 +44,11 @@ pub fn previewable(item: &Item) -> bool {
 
 pub fn title(item: &Item) -> AnyElement {
     match item {
-        Item::User(_) => "用户消息",
-        Item::Skill { .. } => "技能调用",
-        Item::Answer(_) => "助手回复",
-        Item::Thinking(_) => "思考过程",
-        Item::Notice(_) => "提示",
+        Item::User(_) => tr("用户消息", "User message"),
+        Item::Skill { .. } => tr("技能调用", "Skill invocation"),
+        Item::Answer(_) => tr("助手回复", "Assistant reply"),
+        Item::Thinking(_) => tr("思考过程", "Thinking"),
+        Item::Notice(_) => tr("提示", "Notice"),
         Item::Tool { label, .. } => {
             return code::heading(&label[..label.floor_char_boundary(512)]).into_any_element();
         }
@@ -128,7 +129,9 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
         // A transcript must never load an agent-supplied file or URL on paint.
         .image_source(|_| {
             ImageSource::Custom(Arc::new(|_, _| {
-                Some(Err(ImageCacheError::Asset("未加载图片".into())))
+                Some(Err(ImageCacheError::Asset(
+                    tr("未加载图片", "Image not loaded").into(),
+                )))
             }))
         })
         .on_link_click(|url, _, _, cx| {
@@ -200,7 +203,7 @@ fn activity_row(
         .line_height(px(22.));
     for (offset, item) in items.iter().enumerate() {
         let (verb, arg) = match item {
-            Item::Thinking(_) => ("思考", ""),
+            Item::Thinking(_) => (tr("思考", "Thinking"), ""),
             Item::Tool { label, .. } => tool_parts(label),
             _ => continue,
         };
@@ -470,7 +473,13 @@ impl PreviewRequest {
         };
         let detail = snapshot.load().unwrap_or_else(|error| {
             let mut fallback = self.fallback.clone();
-            fallback.push(Section::Plain, &format!("[无法读取本地快照：{error}]"));
+            fallback.push(
+                Section::Plain,
+                &format!(
+                    "[{}{error}]",
+                    tr("无法读取本地快照：", "Could not read local snapshot: ")
+                ),
+            );
             fallback
         });
         code::Listing::new(&self.label, &detail)

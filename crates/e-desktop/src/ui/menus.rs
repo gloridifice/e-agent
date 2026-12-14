@@ -1,5 +1,9 @@
 use super::*;
+use crate::port::same_model;
+mod models;
+mod settings;
 use e_runtime::{BackendId, shared_session::Route};
+pub(crate) use models::ModelPicker;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 use yummy_gpui::{
     OptionsPopup, PopupOption,
@@ -24,10 +28,7 @@ pub enum Menu {
 }
 impl Menu {
     fn title_bar(self) -> bool {
-        matches!(
-            self,
-            Self::Settings | Self::File | Self::Edit | Self::View | Self::Help
-        )
+        matches!(self, Self::File | Self::Edit | Self::View | Self::Help)
     }
 }
 
@@ -43,7 +44,6 @@ enum Op {
     Side,
     Preview(Key),
     Reset,
-    Motion,
     Max(Id),
     Fold(Id),
     Split(Id, Zone),
@@ -62,8 +62,6 @@ enum Op {
 impl Op {
     fn checked(&self, s: &Desktop) -> bool {
         match self {
-            Self::Motion => s.system_reduced || s.reduced,
-            Self::Model(k, route) => same_model(s.chats[k].route(), route),
             Self::Effort(k, value) => {
                 s.chats[k]
                     .route()
@@ -139,15 +137,6 @@ fn menu_label(text: String, shortcut: Option<&'static str>) -> Div {
 
 const PICKER_HEIGHT: f32 = 28.;
 
-fn same_model(a: &Route, b: &Route) -> bool {
-    a.backend == b.backend
-        && match (&a.model, &b.model) {
-            (None, None) => true,
-            (Some(m), Some(n)) => m.provider == n.provider && m.model == n.model,
-            _ => false,
-        }
-}
-
 pub(super) fn picker_button(
     w: &mut Window,
     cx: &Cx,
@@ -205,7 +194,7 @@ impl Desktop {
                 canvas(
                     move |bounds, _, _| measured.set(bounds.bottom_left()),
                     move |bounds, _, w, _| {
-                        if active.is_some() && active != Some(menu) {
+                        if menu.title_bar() && active.is_some() && active != Some(menu) {
                             // The open popup's dismissal layer occludes the title bar.
                             w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                                 if phase == DispatchPhase::Capture && bounds.contains(&e.position) {
@@ -228,9 +217,9 @@ impl Desktop {
             multiple: files,
             prompt: Some(
                 if files {
-                    "插入路径"
+                    tr("插入路径", "Insert path")
                 } else {
-                    "添加项目"
+                    tr("添加项目", "Add project")
                 }
                 .into(),
             ),
@@ -297,7 +286,13 @@ impl Desktop {
             Menu::Project(i) | Menu::ConfirmDelete(i) => self.projects.get(i).cloned(),
             _ => None,
         };
-        self.menu_index = if matches!(m, Menu::Models(_) | Menu::Effort(_)) {
+        if let Menu::Models(k) = m {
+            let Some(chat) = self.chats.get(&k) else {
+                return;
+            };
+            self.picker = ModelPicker::open(&self.models, chat.route());
+        }
+        self.menu_index = if matches!(m, Menu::Effort(_)) {
             self.options(m, cx)
                 .iter()
                 .position(|(_, op)| op.checked(self))
@@ -455,10 +450,6 @@ impl Desktop {
                     self.layout.open(self.current, None);
                 }
             }
-            Op::Motion => {
-                self.reduced = !self.reduced;
-                cx.set_reduce_motion(self.system_reduced || self.reduced);
-            }
             Op::Max(id) => self.layout.toggle_max(id),
             Op::Fold(id) => {
                 self.layout.toggle_fold(id);
@@ -479,6 +470,12 @@ impl Desktop {
                 }
             }
             Op::Model(k, r) => {
+                let Some(chat) = self.chats.get(&k) else {
+                    return;
+                };
+                if same_model(chat.route(), &r) {
+                    return;
+                }
                 if r.backend == BackendId::Dsh
                     || self.chats[&k].info.route.backend == BackendId::Dsh
                 {
@@ -501,7 +498,15 @@ impl Desktop {
     pub(crate) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
-        if key == "escape" {
+        if let Some(Menu::Models(k)) = self.active_menu() {
+            self.model_key(k, e, w, cx);
+        } else if self.active_menu() == Some(Menu::Settings) {
+            match key {
+                "escape" => self.dismiss_menu(w, cx),
+                "up" | "down" | "tab" => self.menu_index ^= 1,
+                _ => {}
+            }
+        } else if key == "escape" {
             if self.drag.is_some() {
                 self.cancel();
             } else if self.text_menu.is_some() || self.menu.is_some() {
@@ -568,23 +573,16 @@ impl Desktop {
         let mut rows = vec![];
         let mut add = |text: &str, op| rows.push((text.to_owned(), op));
         match menu {
-            Menu::Settings => {
-                add(
-                    if self.system_reduced {
-                        "减少动态效果（系统）"
-                    } else {
-                        "减少动态效果"
-                    },
-                    Op::Motion,
-                );
-                add("恢复默认布局", Op::Reset);
-            }
+            Menu::Settings | Menu::Models(_) => {}
             Menu::File => {
-                add("新建会话", Op::New);
-                add("添加项目文件夹…", Op::Add);
-                add("刷新最近会话", Op::Refresh);
+                add(tr("新建会话", "New conversation"), Op::New);
+                add(tr("添加项目文件夹…", "Add project folder…"), Op::Add);
+                add(
+                    tr("刷新最近会话", "Refresh recent conversations"),
+                    Op::Refresh,
+                );
                 if k != 0 {
-                    add("关闭标签页", Op::Close(k));
+                    add(tr("关闭标签页", "Close tab"), Op::Close(k));
                 }
             }
             Menu::Text => {
@@ -602,30 +600,33 @@ impl Desktop {
                     },
                 );
                 if selected {
-                    add("剪切", Op::Text("Ctrl+X", || Box::new(Cut)));
-                    add("复制", Op::Text("Ctrl+C", || Box::new(Copy)));
+                    add(tr("剪切", "Cut"), Op::Text("Ctrl+X", || Box::new(Cut)));
+                    add(tr("复制", "Copy"), Op::Text("Ctrl+C", || Box::new(Copy)));
                 }
-                add("粘贴", Op::Text("Ctrl+V", || Box::new(Paste)));
-                add("全选", Op::Text("Ctrl+A", || Box::new(SelectAll)));
+                add(tr("粘贴", "Paste"), Op::Text("Ctrl+V", || Box::new(Paste)));
+                add(
+                    tr("全选", "Select all"),
+                    Op::Text("Ctrl+A", || Box::new(SelectAll)),
+                );
             }
             Menu::Edit => {
-                add("搜索会话", Op::Search);
+                add(tr("搜索会话", "Search conversations"), Op::Search);
                 if k != 0 {
-                    add("重命名会话…", Op::Rename(k));
-                    add("复制会话内容", Op::Copy(k));
+                    add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
+                    add(tr("复制会话内容", "Copy conversation"), Op::Copy(k));
                 }
             }
             Menu::View => {
-                add("项目栏", Op::Side);
+                add(tr("项目栏", "Projects"), Op::Side);
                 if k != 0 {
-                    add("切换预览", Op::Preview(k));
+                    add(tr("切换预览", "Toggle preview"), Op::Preview(k));
                 }
-                add("恢复默认布局", Op::Reset);
+                add(tr("恢复默认布局", "Reset layout"), Op::Reset);
             }
             Menu::Help => {}
             Menu::Project(_) => {
-                add("隐藏该项目", Op::Hide);
-                add("删除该项目…", Op::ConfirmDelete);
+                add(tr("隐藏该项目", "Hide project"), Op::Hide);
+                add(tr("删除该项目…", "Delete project…"), Op::ConfirmDelete);
             }
             Menu::HiddenProjects => {
                 for path in self
@@ -634,74 +635,52 @@ impl Desktop {
                     .filter(|p| self.hidden_projects.contains(*p))
                 {
                     add(
-                        &format!("恢复 · {}", path.display()),
+                        &format!("{} · {}", tr("恢复", "Restore"), path.display()),
                         Op::Restore(path.clone()),
                     );
                 }
             }
             Menu::ConfirmDelete(_) => {
-                add("取消", Op::Cancel);
-                add("永久删除历史", Op::Delete);
+                add(tr("取消", "Cancel"), Op::Cancel);
+                add(tr("永久删除历史", "Delete history permanently"), Op::Delete);
             }
-            Menu::Rename(_) => add("保存本地名称", Op::Apply),
+            Menu::Rename(_) => add(tr("保存本地名称", "Save local name"), Op::Apply),
             Menu::Dock(id) => {
                 if let Some(d) = self.layout.dock(id) {
                     let k = d.active;
                     if k != 0 {
-                        add("重命名会话…", Op::Rename(k));
-                        add("复制会话内容", Op::Copy(k));
-                        add("关闭标签页", Op::Close(k));
+                        add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
+                        add(tr("复制会话内容", "Copy conversation"), Op::Copy(k));
+                        add(tr("关闭标签页", "Close tab"), Op::Close(k));
                     }
                     if d.tabs.contains(&0) {
-                        add("已隐藏项目…", Op::HiddenProjects);
+                        add(tr("已隐藏项目…", "Hidden projects…"), Op::HiddenProjects);
                     }
                     if d.tabs.len() > 1 {
-                        add("向右拆分", Op::Split(id, Zone::Right));
-                        add("向下拆分", Op::Split(id, Zone::Bottom));
+                        add(tr("向右拆分", "Split right"), Op::Split(id, Zone::Right));
+                        add(tr("向下拆分", "Split down"), Op::Split(id, Zone::Bottom));
                     }
                     let mut probe = self.layout.clone();
                     probe.toggle_fold(id);
                     if probe.dock(id).is_some_and(|d| d.folded.is_some()) {
-                        add("折叠 Dock", Op::Fold(id));
+                        add(tr("折叠 Dock", "Fold dock"), Op::Fold(id));
                     }
                     add(
                         if self.layout.maximized().is_some() {
-                            "还原 Dock"
+                            tr("还原 Dock", "Restore dock")
                         } else {
-                            "最大化 Dock"
+                            tr("最大化 Dock", "Maximize dock")
                         },
                         Op::Max(id),
                     );
-                    add("恢复默认布局", Op::Reset);
-                }
-            }
-            Menu::Models(k) => {
-                let Some(chat) = self.chats.get(&k) else {
-                    return rows;
-                };
-                let current = chat.route();
-                for r in &self.models {
-                    let mut label = format!(
-                        "{} · {}",
-                        r.backend.name(),
-                        r.model.as_ref().map_or_else(
-                            || "默认".into(),
-                            |m| format!("{} / {}", m.provider, m.model)
-                        )
-                    );
-                    if !same_model(current, r)
-                        && (r.backend == BackendId::Dsh || current.backend == BackendId::Dsh)
-                    {
-                        label.push_str("（新会话）");
-                    }
-                    add(&label, Op::Model(k, r.clone()));
+                    add(tr("恢复默认布局", "Reset layout"), Op::Reset);
                 }
             }
             Menu::Effort(k) => {
                 let Some(chat) = self.chats.get(&k) else {
                     return rows;
                 };
-                add("模型默认", Op::Effort(k, None));
+                add(tr("模型默认", "Model default"), Op::Effort(k, None));
                 let route = chat.route();
                 if let Some((_, options)) = self.efforts.iter().find(|(r, _)| same_model(r, route))
                 {
@@ -713,13 +692,12 @@ impl Desktop {
         }
         rows
     }
-    pub(super) fn overlay(
-        &self,
-        m: Menu,
-        p: Point<Pixels>,
-        _: &mut Window,
-        cx: &Cx,
-    ) -> impl IntoElement {
+    pub(super) fn overlay(&self, m: Menu, p: Point<Pixels>, w: &mut Window, cx: &Cx) -> AnyElement {
+        match m {
+            Menu::Settings => return self.settings_modal(w, cx).into_any_element(),
+            Menu::Models(k) => return self.model_popup(k, p, w, cx).into_any_element(),
+            _ => {}
+        }
         let (rows, actions): (Vec<_>, Vec<_>) = self
             .options(m, cx)
             .into_iter()
@@ -749,36 +727,32 @@ impl Desktop {
             list = list.highlighted(self.menu_index.min(count - 1));
         }
         list = match m {
-            Menu::Models(_) | Menu::Effort(_) => list.above(p, px(PICKER_HEIGHT)),
+            Menu::Effort(_) => list.above(p, px(PICKER_HEIGHT)),
             Menu::ConfirmDelete(_) => list,
             Menu::Project(_) => list.at(p),
             _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),
         };
         if m == Menu::Help {
             let keys = [
-                ("搜索会话", Op::Search.shortcut()),
-                ("切换历史", Some("Alt+← / →")),
-                ("项目栏", Op::Side.shortcut()),
-                ("切换预览", Op::Preview(self.current).shortcut()),
-                ("取消", Some("Esc")),
-                ("发送", Some("Enter")),
-                ("换行", Some("Shift+Enter")),
-                ("命令和技能", Some("/")),
-                ("项目路径", Some("@")),
-                ("接受补全", Some("Tab / Enter")),
+                (
+                    tr("搜索会话", "Search conversations"),
+                    Op::Search.shortcut(),
+                ),
+                (tr("切换历史", "Navigate history"), Some("Alt+← / →")),
+                (tr("项目栏", "Projects"), Op::Side.shortcut()),
+                (
+                    tr("切换预览", "Toggle preview"),
+                    Op::Preview(self.current).shortcut(),
+                ),
+                (tr("取消", "Cancel"), Some("Esc")),
+                (tr("发送", "Send"), Some("Enter")),
+                (tr("换行", "New line"), Some("Shift+Enter")),
+                (tr("命令和技能", "Commands and skills"), Some("/")),
+                (tr("项目路径", "Project paths"), Some("@")),
+                (tr("接受补全", "Accept completion"), Some("Tab / Enter")),
             ];
-            list = list.header(column().p(px(10.)).line_height(px(25.)).child("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。")
-                .children(keys.into_iter().map(|(label, shortcut)|row().h(px(25.)).flex_shrink_0().child(menu_label(label.into(),shortcut)))), size(px(370.), px(377.)));
-        }
-        if m == Menu::Settings {
-            list = list.header(
-                div().p(px(9.)).line_height(px(22.)).child(if self.demo {
-                    "Ferra  ·  模拟数据\n不连接 e-server"
-                } else {
-                    "Ferra  ·  本地 e-server\n与终端共用模型配置"
-                }),
-                size(px(180.), px(64.)),
-            );
+            list = list.header(column().p(px(10.)).line_height(px(25.)).child(tr("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。", "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand."))
+                .children(keys.into_iter().map(|(label, shortcut)|row().h(px(25.)).flex_shrink_0().child(menu_label(label.into(),shortcut)))), size(px(390.), px(403.)));
         }
         if matches!(m, Menu::Rename(_)) {
             list = list.header(
@@ -796,7 +770,7 @@ impl Desktop {
                 .p(px(10.))
                 .gap(px(8.))
                 .line_height(px(22.))
-                .child(div().text_size(px(16.)).child("删除此项目的 e 历史？"))
+                .child(div().text_size(px(16.)).child(tr("删除此项目的 e 历史？", "Delete e history for this project?")))
                 .child(
                     div()
                         .id("delete-path")
@@ -806,20 +780,20 @@ impl Desktop {
                         .child(path),
                 )
                 .child(
-                    "将永久删除此项目的 e 会话历史、附件和快照。此操作不可撤销，不会删除项目文件。",
+                    tr("将永久删除此项目的 e 会话历史、附件和快照。此操作不可撤销，不会删除项目文件。", "This permanently deletes conversation history, attachments and snapshots. Project files are not affected."),
                 );
             list = list.header(warning, size(px(400.), px(176.)));
         } else if count == 0 && m != Menu::Help {
             let message = if m == Menu::HiddenProjects {
-                "暂无已隐藏项目"
+                tr("暂无已隐藏项目", "No hidden projects")
             } else {
-                "暂无可用选项"
+                tr("暂无可用选项", "No options available")
             };
             list = list.header(
                 div().p(px(10.)).text_color(rgb(DIM)).child(message),
                 size(px(150.), px(40.)),
             );
         }
-        list
+        list.into_any_element()
     }
 }

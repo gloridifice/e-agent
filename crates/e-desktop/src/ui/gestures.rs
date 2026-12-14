@@ -421,10 +421,9 @@ impl Desktop {
             }
             let name = tab.map_or_else(
                 || {
-                    format!(
-                        "Dock · {} 个标签页",
-                        self.layout.dock(*from).unwrap().tabs.len()
-                    )
+                    let count = self.layout.dock(*from).unwrap().tabs.len();
+                    let unit = crate::i18n::tr("个标签页", if count == 1 { "tab" } else { "tabs" });
+                    format!("Dock · {count} {unit}")
                 },
                 |k| self.title(k),
             );

@@ -454,7 +454,10 @@ pub(super) fn tool(listing: &Listing, source: bool) -> AnyElement {
                 div()
                     .p(px(16.))
                     .text_color(rgb(MUTED))
-                    .child("预览已截断，复制可获取完整原文"),
+                    .child(crate::i18n::tr(
+                        "预览已截断，复制可获取完整原文",
+                        "Preview truncated. Copy to get the full text.",
+                    )),
             )
         })
         .into_any_element()

@@ -15,6 +15,7 @@ use e_runtime::{
 };
 
 use super::Decisions;
+use crate::i18n::tr;
 use crate::port::{Item, Section, Snapshot, ToolDetail, TranscriptOrigin};
 
 mod tool;
@@ -93,7 +94,7 @@ impl Transcript {
                     .before
                     .is_none_or(|last| before.is_none_or(|next| next < last)
                         && entries.iter().all(|entry| entry.sequence < last)),
-            "历史记录顺序错误"
+            tr("历史记录顺序错误", "History entries are out of order")
         );
         self.origin = TranscriptOrigin::History;
         self.before = before;
@@ -155,14 +156,19 @@ impl Transcript {
         let mut items = Vec::with_capacity(self.rows.len() + 1);
         if self.clipped {
             items.push(Item::Notice(
-                "已达到显示上限，更早内容请用 e history 查看".into(),
+                tr(
+                    "已达到显示上限，更早内容请用 e history 查看",
+                    "Display limit reached. Use e history to view earlier messages.",
+                )
+                .into(),
             ));
         }
         items.extend(self.rows.iter().map(|(_, item)| item.clone()));
         for entry in &self.queue {
             if entry.display.is_none() {
                 items.push(Item::Notice(format!(
-                    "排队中 · {}\n{}",
+                    "{} · {}\n{}",
+                    tr("排队中", "Queued"),
                     entry.route.backend.name(),
                     match e_runtime::PromptInput::text(&entry.text).skill_invocation() {
                         Some((name, message)) if entry.record.is_some() =>
@@ -174,9 +180,9 @@ impl Transcript {
                 && display.failure.is_none()
             {
                 let progress = match display.progress {
-                    SubmissionProgress::Starting => "正在启动",
-                    SubmissionProgress::Switching => "正在切换",
-                    SubmissionProgress::Sending => "正在发送",
+                    SubmissionProgress::Starting => tr("正在启动", "Starting"),
+                    SubmissionProgress::Switching => tr("正在切换", "Switching"),
+                    SubmissionProgress::Sending => tr("正在发送", "Sending"),
                 };
                 items.push(Item::Notice(format!(
                     "{progress} · {}",
@@ -186,11 +192,15 @@ impl Transcript {
         }
         for task in self.tasks.values() {
             let phase = if task.retrying {
-                "重试中"
+                tr("重试中", "Retrying")
             } else {
-                "运行中"
+                tr("运行中", "Running")
             };
-            items.push(Item::Notice(format!("子任务 · {phase} · {}", task.label)));
+            items.push(Item::Notice(format!(
+                "{} · {phase} · {}",
+                tr("子任务", "Subtask"),
+                task.label
+            )));
         }
         items.extend(self.extensions.values().cloned().map(Item::Notice));
         decisions.questions(&mut items);
@@ -269,9 +279,13 @@ impl Transcript {
         first_line: Option<String>,
     ) {
         self.tasks.remove(&task);
-        let status = if succeeded { "完成" } else { "失败" };
+        let status = if succeeded {
+            tr("子任务完成", "Subtask completed")
+        } else {
+            tr("子任务失败", "Subtask failed")
+        };
         self.notice(format!(
-            "子任务{status} · {label}\n{}",
+            "{status} · {label}\n{}",
             first_line.unwrap_or_default()
         ));
     }
@@ -308,8 +322,10 @@ impl Transcript {
             if let Some(error) = &display.failure
                 && old.and_then(|d| d.failure.as_ref()) != Some(error)
             {
-                self.rows
-                    .push_back((Id::Fixed, Item::Notice(format!("发送失败：{error}"))));
+                self.rows.push_back((
+                    Id::Fixed,
+                    Item::Notice(format!("{}{error}", tr("发送失败：", "Send failed: "))),
+                ));
             }
         }
         for old in &self.queue {
@@ -317,8 +333,10 @@ impl Transcript {
                 display.failure.is_none() && display.progress != SubmissionProgress::Sending
             }) && !entries.iter().any(|entry| entry.id == old.id)
             {
-                self.rows
-                    .push_back((Id::Fixed, Item::Notice("已取消排队的消息".into())));
+                self.rows.push_back((
+                    Id::Fixed,
+                    Item::Notice(tr("已取消排队的消息", "Queued message canceled").into()),
+                ));
             }
         }
         self.queue = entries;
@@ -420,7 +438,7 @@ impl Transcript {
     fn finish(&mut self, id: String, state: ActivityState, output: ToolDetail, truncated: bool) {
         let key = Id::Activity(id);
         let mut missing = Item::Tool {
-            label: "工具".into(),
+            label: tr("工具", "Tool").into(),
             detail: ToolDetail::default(),
             snapshot: None,
         };
@@ -437,8 +455,8 @@ impl Transcript {
         };
         if let Item::Tool { label, detail, .. } = item {
             match state {
-                ActivityState::Failure => label.push_str(" · 失败"),
-                ActivityState::Cancelled => label.push_str(" · 已取消"),
+                ActivityState::Failure => label.push_str(tr(" · 失败", " · Failed")),
+                ActivityState::Cancelled => label.push_str(tr(" · 已取消", " · Canceled")),
                 _ => {}
             }
             if !output.sections.is_empty() {
@@ -469,7 +487,7 @@ impl Transcript {
                 detail.push(kind, &output.raw);
             }
             if truncated {
-                detail.push(Section::Plain, "[输出已截断]");
+                detail.push(Section::Plain, tr("[输出已截断]", "[Output truncated]"));
             }
         }
         if absent {
@@ -516,7 +534,7 @@ impl Transcript {
                 let name = source
                     .summary
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "未知技能".into());
+                    .unwrap_or_else(|| tr("未知技能", "Unknown skill").into());
                 let active = self.queue.first().map(|entry| Id::Submission(entry.id));
                 if let Some((_, Item::Skill { original, .. })) = self.rows.iter_mut().rev().find(|(id, item)| {
                     Some(id) == active.as_ref() && matches!(item, Item::Skill { name: submitted, .. } if submitted.eq_ignore_ascii_case(&name))
@@ -557,7 +575,7 @@ impl Transcript {
                 if let Some(error) = error_message.or(error_code) {
                     self.notice(error);
                 } else if reason.as_deref() == Some("cancelled") {
-                    self.notice("已中断".into());
+                    self.notice(tr("已中断", "Interrupted").into());
                 }
             }
             ToolPreparation {
@@ -570,7 +588,12 @@ impl Transcript {
                 Item::Tool {
                     snapshot: None,
                     label: name,
-                    detail: format!("正在准备 · {received_chars} 字符").into(),
+                    detail: format!(
+                        "{} · {received_chars} {}",
+                        tr("正在准备", "Preparing"),
+                        tr("字符", "chars")
+                    )
+                    .into(),
                 },
                 false,
             ),
@@ -641,12 +664,20 @@ impl Transcript {
                 id, retry, reason, ..
             } => self.put(
                 Id::Retry(id),
-                Item::Notice(format!("重试 {retry} · {}", reason.unwrap_or_default())),
+                Item::Notice(format!(
+                    "{} {retry} · {}",
+                    tr("重试", "Retry"),
+                    reason.unwrap_or_default()
+                )),
                 false,
             ),
             RetryPaused { id, reason } => self.put(
                 Id::Retry(id),
-                Item::Notice(format!("重试暂停 · {}", reason.unwrap_or_default())),
+                Item::Notice(format!(
+                    "{} · {}",
+                    tr("重试暂停", "Retry paused"),
+                    reason.unwrap_or_default()
+                )),
                 false,
             ),
             RetryFinished {
@@ -657,14 +688,15 @@ impl Transcript {
             } => self.put(
                 Id::Retry(id),
                 Item::Notice(format!(
-                    "重试结束 · {outcome:?} {}",
+                    "{} · {outcome:?} {}",
+                    tr("重试结束", "Retry finished"),
                     reason.unwrap_or_default()
                 )),
                 true,
             ),
             CompactionStarted { id, .. } | AutoCompactionStarted { id } => {
                 self.compacting = Some(id);
-                self.notice("正在压缩上下文".into());
+                self.notice(tr("正在压缩上下文", "Compacting context").into());
             }
             CompactionSummary { summary, .. }
             | GoalChanged { summary }
@@ -676,12 +708,16 @@ impl Transcript {
                 if self.compacting.as_ref() == Some(&id) {
                     self.compacting = None;
                 }
-                self.notice(error.unwrap_or_else(|| "上下文压缩完成".into()));
+                self.notice(
+                    error.unwrap_or_else(|| tr("上下文压缩完成", "Context compacted").into()),
+                );
             }
-            WorkflowStarted { name, .. } => self.notice(format!("工作流 · {name}")),
+            WorkflowStarted { name, .. } => {
+                self.notice(format!("{} · {name}", tr("工作流", "Workflow")))
+            }
             WorkflowMemberStarted { label, .. } => self.notice(label),
             WorkflowMemberFinished { outcome, .. } | WorkflowFinished { outcome, .. } => {
-                self.notice(format!("工作流 · {outcome:?}"))
+                self.notice(format!("{} · {outcome:?}", tr("工作流", "Workflow")))
             }
             TodoWrite { todos } => self.notice(
                 todos

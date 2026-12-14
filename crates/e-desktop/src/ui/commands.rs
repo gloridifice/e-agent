@@ -1,23 +1,28 @@
 use super::*;
+use crate::i18n::tr;
 use crate::port::{Item, Suggestion};
 
-const LOCAL: &[(&str, &str)] = &[
-    ("/help", "打开帮助"),
-    ("/settings", "打开设置"),
-    ("/new", "在当前项目新建会话"),
-    ("/resume", "搜索会话"),
-    ("/model", "选择模型"),
-    ("/effort", "选择推理强度"),
-    ("/copy", "复制最近完成的回复"),
+const LOCAL: &[(&str, &str, &str)] = &[
+    ("/help", "打开帮助", "Open help"),
+    ("/settings", "打开设置", "Open settings"),
+    ("/new", "在当前项目新建会话", "New session in this project"),
+    ("/resume", "搜索会话", "Search sessions"),
+    ("/model", "选择模型", "Choose a model"),
+    ("/effort", "选择推理强度", "Choose reasoning effort"),
+    (
+        "/copy",
+        "复制最近完成的回复",
+        "Copy the last completed reply",
+    ),
 ];
 
 impl Desktop {
     pub(crate) fn suggestions(&self, k: Key) -> Vec<Suggestion> {
         let mut rows: Vec<_> = LOCAL
             .iter()
-            .map(|&(value, description)| Suggestion {
+            .map(|&(value, zh, en)| Suggestion {
                 value: value.into(),
-                description: description.into(),
+                description: tr(zh, en).into(),
                 skill: false,
             })
             .collect();
@@ -25,7 +30,7 @@ impl Desktop {
             rows.extend(
                 directory
                     .suggestions()
-                    .filter(|row| !LOCAL.iter().any(|&(value, _)| value == row.value)),
+                    .filter(|row| !LOCAL.iter().any(|&(value, ..)| value == row.value)),
             );
         }
         rows
@@ -41,12 +46,15 @@ impl Desktop {
         let Some(name) = text.split_whitespace().next() else {
             return false;
         };
-        if !LOCAL.iter().any(|&(value, _)| value == name) {
+        if !LOCAL.iter().any(|&(value, ..)| value == name) {
             return false;
         }
         let chat = self.chats.get_mut(&k).unwrap();
         if text.trim() != name {
-            chat.error = Some(format!("{name} 不接受参数"));
+            chat.error = Some(format!(
+                "{name} {}",
+                tr("不接受参数", "does not accept arguments")
+            ));
             return true;
         }
         chat.error = None;
@@ -71,7 +79,8 @@ impl Desktop {
             "/copy" => {
                 let Some(Item::Answer(answer)) = chat.last_answer.and_then(|i| chat.items.get(i))
                 else {
-                    chat.error = Some("没有已完成的回复可复制".into());
+                    chat.error =
+                        Some(tr("没有已完成的回复可复制", "No completed reply to copy").into());
                     return true;
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()));

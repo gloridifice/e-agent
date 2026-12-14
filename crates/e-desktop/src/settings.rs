@@ -43,6 +43,8 @@ pub struct Saved {
     pub hidden_projects: HashSet<PathBuf>,
     pub collapsed: HashSet<PathBuf>,
     pub reduced: bool,
+    #[serde(default)]
+    pub language: crate::i18n::Language,
 }
 
 pub fn config_dir() -> Option<PathBuf> {
@@ -65,7 +67,7 @@ impl Saved {
         let dir = state
             .map(Path::to_owned)
             .or_else(config_dir)
-            .ok_or_else(|| anyhow::anyhow!("无法确定配置目录"))?;
+            .ok_or_else(|| anyhow::anyhow!("Cannot locate the configuration directory"))?;
         Ok(dir.join(if demo {
             "desktop-demo-v1.json"
         } else {

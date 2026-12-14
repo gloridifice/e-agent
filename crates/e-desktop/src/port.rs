@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use e_runtime::{
     agent::{CommandDescriptor, Skill},
     prompt_queue::PromptDelivery,
@@ -11,6 +12,15 @@ use std::{
 
 pub const MAX_OPEN_SESSIONS: usize = 64;
 pub type Key = u64;
+
+pub fn same_model(a: &Route, b: &Route) -> bool {
+    a.backend == b.backend
+        && match (&a.model, &b.model) {
+            (None, None) => true,
+            (Some(m), Some(n)) => m.provider == n.provider && m.model == n.model,
+            _ => false,
+        }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
@@ -56,23 +66,26 @@ impl Directory {
     }
 
     pub fn suggestions(&self) -> impl Iterator<Item = Suggestion> {
-        [("/compact", "压缩上下文"), ("/reload", "重新加载 Pi 资源")]
-            .into_iter()
-            .map(|(value, description)| Suggestion {
-                value: value.into(),
-                description: description.into(),
-                skill: false,
-            })
-            .chain(self.extensions().map(|command| Suggestion {
-                value: format!("/{}", command.name),
-                description: command.description.clone(),
-                skill: false,
-            }))
-            .chain(self.skills.iter().map(|skill| Suggestion {
-                value: format!("/skill:{}", skill.name),
-                description: skill.description.clone(),
-                skill: true,
-            }))
+        [
+            ("/compact", tr("压缩上下文", "Compact context")),
+            ("/reload", tr("重新加载 Pi 资源", "Reload Pi resources")),
+        ]
+        .into_iter()
+        .map(|(value, description)| Suggestion {
+            value: value.into(),
+            description: description.into(),
+            skill: false,
+        })
+        .chain(self.extensions().map(|command| Suggestion {
+            value: format!("/{}", command.name),
+            description: command.description.clone(),
+            skill: false,
+        }))
+        .chain(self.skills.iter().map(|skill| Suggestion {
+            value: format!("/skill:{}", skill.name),
+            description: skill.description.clone(),
+            skill: true,
+        }))
     }
 
     pub fn action(&self, line: &str, delivery: PromptDelivery) -> Result<Action, &'static str> {
@@ -80,14 +93,19 @@ impl Directory {
         let mut words = line.split_whitespace();
         let control = match (words.next(), words.next()) {
             (Some("/reload"), None) => NativeControl::Reload,
-            (Some("/reload"), _) => return Err("/reload 不接受参数"),
+            (Some("/reload"), _) => {
+                return Err(tr("/reload 不接受参数", "/reload takes no arguments"));
+            }
             (Some("/compact"), Some("set-model")) => {
                 let Some((provider, model)) = words
                     .next()
                     .and_then(|route| route.split_once('/'))
                     .filter(|(p, m)| !p.is_empty() && !m.is_empty() && words.next().is_none())
                 else {
-                    return Err("用法：/compact set-model <provider/model>");
+                    return Err(tr(
+                        "用法：/compact set-model <provider/model>",
+                        "Usage: /compact set-model <provider/model>",
+                    ));
                 };
                 NativeControl::SetCompactionModel {
                     provider: provider.into(),
@@ -96,7 +114,10 @@ impl Directory {
             }
             (Some("/compact"), Some("unset-model")) => {
                 if words.next().is_some() {
-                    return Err("用法：/compact unset-model");
+                    return Err(tr(
+                        "用法：/compact unset-model",
+                        "Usage: /compact unset-model",
+                    ));
                 }
                 NativeControl::ResetCompactionModel
             }
@@ -114,7 +135,10 @@ impl Directory {
                         .is_some_and(|name| self.extensions().any(|c| c.name == name))
                 };
                 if !known {
-                    return Err("未知或不可用的命令或技能，请检查名称或使用 /reload 刷新");
+                    return Err(tr(
+                        "未知或不可用的命令或技能，请检查名称或使用 /reload 刷新",
+                        "Unknown or unavailable command or skill. Check the name or use /reload.",
+                    ));
                 }
                 return Ok(Action::SubmitRecord {
                     text: line.into(),
@@ -252,6 +276,7 @@ pub enum Status {
 
 pub enum Command {
     List,
+    Preference(Route, Option<char>),
     DeleteProject(PathBuf),
     Attach {
         key: Key,
@@ -279,6 +304,7 @@ pub enum Event {
     Sessions(Vec<Session>),
     ProjectDeleted(PathBuf, Result<(), String>),
     Models(Vec<Route>),
+    Preferences(Option<Route>, Vec<(char, Route)>),
     Efforts(Vec<(Route, Vec<String>)>),
     Attached(Key, Session),
     Control(Key, bool),

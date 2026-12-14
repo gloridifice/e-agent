@@ -82,7 +82,10 @@ pub(super) fn call(tool: &ToolActivity) -> ToolDetail {
     {
         detail.push(Section::Terminal, output);
         if *truncated {
-            detail.push(Section::Plain, "[输出已截断]");
+            detail.push(
+                Section::Plain,
+                crate::i18n::tr("[输出已截断]", "[Output truncated]"),
+            );
         }
     }
     if detail.raw.trim().is_empty() {

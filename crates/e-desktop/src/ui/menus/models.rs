@@ -1,0 +1,464 @@
+use super::*;
+
+#[derive(Default)]
+pub(crate) struct ModelPicker {
+    groups: Vec<Vec<usize>>,
+    provider: usize,
+    model: usize,
+    focused: Option<Route>,
+    in_models: bool,
+    actions: Option<(Point<Pixels>, usize)>,
+    capture: bool,
+    providers_scroll: ScrollHandle,
+    models_scroll: ScrollHandle,
+}
+
+fn provider(r: &Route) -> Option<&str> {
+    r.model.as_ref().map(|m| m.provider.as_str())
+}
+
+fn step(i: usize, n: usize, up: bool) -> usize {
+    if up { (i + n - 1) % n } else { (i + 1) % n }
+}
+
+impl ModelPicker {
+    pub(super) fn open(routes: &[Route], current: &Route) -> Self {
+        let mut picker = Self {
+            focused: Some(current.clone()),
+            in_models: true,
+            ..Default::default()
+        };
+        picker.refresh(routes);
+        picker
+    }
+
+    pub(crate) fn refresh(&mut self, routes: &[Route]) {
+        self.groups.clear();
+        for backend in [
+            BackendId::Pi,
+            BackendId::Codex,
+            BackendId::Antigravity,
+            BackendId::Dsh,
+        ] {
+            let mut providers = std::collections::BTreeMap::<_, Vec<usize>>::new();
+            for (i, r) in routes
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.backend == backend)
+            {
+                providers.entry(provider(r)).or_default().push(i);
+            }
+            for mut group in providers.into_values() {
+                group.sort_by_key(|&i| routes[i].model.as_ref().map(|m| &m.model));
+                self.groups.push(group);
+            }
+        }
+        let found = self.groups.iter().enumerate().find_map(|(i, g)| {
+            g.iter()
+                .position(|&j| {
+                    self.focused
+                        .as_ref()
+                        .is_some_and(|r| same_model(r, &routes[j]))
+                })
+                .map(|j| (i, j))
+        });
+        if found.is_none() {
+            self.actions = None;
+            self.capture = false;
+            self.in_models = false;
+        }
+        if !self.groups.is_empty() {
+            let (i, j) = found.unwrap_or_else(|| {
+                let i = self
+                    .groups
+                    .iter()
+                    .position(|g| {
+                        self.focused
+                            .as_ref()
+                            .is_some_and(|r| routes[g[0]].backend == r.backend)
+                    })
+                    .unwrap_or_default();
+                (i, 0)
+            });
+            self.focus(routes, i, j);
+        }
+    }
+
+    fn focus(&mut self, routes: &[Route], i: usize, j: usize) {
+        self.provider = i;
+        self.model = j;
+        self.focused = self
+            .groups
+            .get(i)
+            .and_then(|g| g.get(j))
+            .map(|&index| routes[index].clone());
+        self.providers_scroll.scroll_to_item(i);
+        self.models_scroll.scroll_to_item(j);
+    }
+}
+
+impl Desktop {
+    fn mark_for(&self, route: &Route) -> Option<char> {
+        self.marks
+            .iter()
+            .find(|(_, r)| same_model(r, route))
+            .map(|(letter, _)| *letter)
+    }
+
+    fn preference(&mut self, letter: Option<char>) {
+        if let Some(r) = self.picker.focused.clone().filter(|r| r.model.is_some()) {
+            self.dispatch(Command::Preference(r, letter));
+        }
+    }
+
+    fn model_action(&mut self, i: usize) {
+        self.picker.actions = None;
+        match i {
+            0 => self.preference(None),
+            1 => self.picker.capture = true,
+            2 => {
+                if let Some(letter) = self.picker.focused.as_ref().and_then(|r| self.mark_for(r)) {
+                    self.preference(Some(letter))
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn model_key(&mut self, k: Key, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        let key = e.keystroke.key.as_str();
+        let mods = e.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt || e.is_held && !matches!(key, "up" | "down") {
+            return;
+        }
+        if key == "escape" {
+            if self.picker.capture {
+                self.picker.capture = false;
+            } else if self.picker.actions.take().is_none() {
+                self.dismiss_menu(w, cx);
+            }
+            return;
+        }
+        if self.picker.groups.is_empty() {
+            return;
+        }
+        let Some(route) = self.picker.focused.clone() else {
+            return;
+        };
+        let mark = self.mark_for(&route);
+        if let Some((_, i)) = &mut self.picker.actions {
+            match key {
+                "up" | "down" => *i = step(*i, 2 + usize::from(mark.is_some()), key == "up"),
+                "enter" => {
+                    let selected = *i;
+                    self.model_action(selected);
+                }
+                _ => {}
+            }
+            return;
+        }
+        if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() {
+            let letter = (key.as_bytes()[0] as char).to_ascii_lowercase();
+            let upper = mods.shift
+                || key.as_bytes()[0].is_ascii_uppercase()
+                || e.keystroke
+                    .key_char
+                    .as_deref()
+                    .is_some_and(|c| c.as_bytes().first().is_some_and(u8::is_ascii_uppercase));
+            if self.picker.capture {
+                if !upper {
+                    self.picker.capture = false;
+                    if mark != Some(letter) {
+                        self.preference(Some(letter));
+                    }
+                }
+            } else if upper {
+                if self.picker.in_models {
+                    self.preference(Some(letter));
+                }
+            } else if let Some((_, target)) = self.marks.iter().find(|(c, _)| *c == letter)
+                && let Some(r) = self.models.iter().find(|r| same_model(r, target))
+            {
+                self.execute(Op::Model(k, r.clone()), w, cx);
+            }
+            return;
+        }
+        if self.picker.capture {
+            return;
+        }
+        let p = &mut self.picker;
+        match key {
+            "up" | "down" => {
+                if p.in_models {
+                    p.focus(
+                        &self.models,
+                        p.provider,
+                        step(p.model, p.groups[p.provider].len(), key == "up"),
+                    );
+                } else {
+                    p.focus(
+                        &self.models,
+                        step(p.provider, p.groups.len(), key == "up"),
+                        0,
+                    );
+                }
+            }
+            "left" => p.in_models = false,
+            "enter" if p.in_models => self.execute(Op::Model(k, route), w, cx),
+            "right" | "enter" => p.in_models = true,
+            "tab" if p.in_models && !mods.shift => self.preference(None),
+            _ => {}
+        }
+    }
+
+    pub(super) fn model_popup(
+        &self,
+        k: Key,
+        anchor: Point<Pixels>,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> Div {
+        let p = &self.picker;
+        let current = self.chats.get(&k).map(|c| c.route());
+        let mut providers = column()
+            .id("providers")
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&p.providers_scroll);
+        if p.groups.is_empty() {
+            providers = providers.child(
+                div()
+                    .p(px(9.))
+                    .text_color(rgb(DIM))
+                    .child(tr("暂无可用选项", "No options available")),
+            );
+        }
+        let mut previous = None;
+        for (i, group) in p.groups.iter().enumerate() {
+            let route = &self.models[group[0]];
+            let mut block = column().flex_shrink_0();
+            if previous != Some(route.backend) {
+                block = block.child(
+                    div()
+                        .px(px(9.))
+                        .py(px(6.))
+                        .text_size(px(11.))
+                        .text_color(rgb(FAINT))
+                        .child(route.backend.name().to_ascii_uppercase()),
+                );
+                previous = Some(route.backend);
+            }
+            let label = provider(route).unwrap_or(tr("默认", "Default")).to_owned();
+            providers = providers.child(
+                block.child(
+                    row()
+                        .id(("provider", i))
+                        .h(px(30.))
+                        .rounded(px(7.))
+                        .px(px(9.))
+                        .cursor_pointer()
+                        .when(i == p.provider, |b| {
+                            b.bg(rgb(if p.in_models { PANEL } else { UMBER }))
+                                .text_color(rgb(PEACH))
+                        })
+                        .hover(|b| b.bg(rgba(0xffffff14)))
+                        .child(div().truncate().child(label))
+                        .on_click(click(cx, move |s, _, _| {
+                            if !s.picker.capture && i < s.picker.groups.len() {
+                                s.picker.focus(&s.models, i, 0);
+                                s.picker.in_models = true;
+                            }
+                        })),
+                ),
+            );
+        }
+        let mut models = column()
+            .id("models")
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&p.models_scroll);
+        for (j, &idx) in p.groups.get(p.provider).into_iter().flatten().enumerate() {
+            let r = &self.models[idx];
+            let checked = current.is_some_and(|c| same_model(c, r));
+            let new_chat = !checked
+                && (r.backend == BackendId::Dsh
+                    || current.is_some_and(|c| c.backend == BackendId::Dsh));
+            let label = r.model.as_ref().map_or_else(
+                || tr("后端默认模型", "Backend default").to_owned(),
+                |m| m.model.clone(),
+            );
+            let route = r.clone();
+            let capture = p.capture && j == p.model;
+            let mut line = row()
+                .id(("model-row", j))
+                .flex_shrink_0()
+                .h(px(32.))
+                .gap(px(6.))
+                .px(px(5.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .when(p.in_models && j == p.model, |b| b.bg(rgb(UMBER)))
+                .hover(|b| b.bg(rgba(0xffffff14)))
+                .child(div().w(px(15.)).flex_shrink_0().when(checked, |b| {
+                    b.child(glyph(Glyph::Check, 14.).text_color(rgb(PEACH)))
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when(new_chat, |b| b.child(note(tr("新会话", "New chat"), DIM)))
+                .on_click(click(cx, move |s, w, cx| {
+                    if !s.picker.capture
+                        && let Some(r) = s.models.iter().find(|r| same_model(r, &route))
+                    {
+                        s.execute(Op::Model(k, r.clone()), w, cx);
+                    }
+                }));
+            if capture {
+                line = line.child(note(tr("按下 a–z", "Press a–z"), PEACH));
+            } else if r.model.is_some() {
+                if let Some(effort) = r.model.as_ref().and_then(|m| m.reasoning_effort.as_ref()) {
+                    line = line.child(note(effort.clone(), DIM));
+                }
+                if self.startup.as_ref().is_some_and(|s| same_model(s, r)) {
+                    line = line.child(note(tr("默认", "Default"), PEACH));
+                }
+                if let Some(letter) = self.mark_for(r) {
+                    line = line.child(note(format!("[{letter}]"), INK).font_family(MONO));
+                }
+                let target = r.clone();
+                line = line.child(
+                    row()
+                        .id(("model-more", j))
+                        .size(px(24.))
+                        .justify_center()
+                        .rounded(px(6.))
+                        .text_color(rgb(DIM))
+                        .aria_label(tr("模型选项", "Model options"))
+                        .hover(|b| b.bg(rgb(PANEL)).text_color(rgb(INK)))
+                        .child(glyph(Glyph::Ellipsis, 16.))
+                        .on_click(click(cx, move |s, w, _| {
+                            let p = &mut s.picker;
+                            if !p.capture
+                                && let Some(j) = p.groups.get(p.provider).and_then(|g| {
+                                    g.iter()
+                                        .position(|&idx| same_model(&s.models[idx], &target))
+                                })
+                            {
+                                p.focus(&s.models, p.provider, j);
+                                p.in_models = true;
+                                p.actions = Some((w.mouse_position(), 0));
+                            }
+                        })),
+                );
+            }
+            models = models.child(line);
+        }
+        let header = |label| {
+            div()
+                .flex_shrink_0()
+                .h(px(29.))
+                .px(px(9.))
+                .text_color(rgb(DIM))
+                .child(label)
+        };
+        let columns = row()
+            .items_start()
+            .min_h_0()
+            .flex_1()
+            .gap(px(7.))
+            .child(
+                column()
+                    .h_full()
+                    .w(relative(0.31))
+                    .child(header(tr("供应商", "Providers")))
+                    .child(providers),
+            )
+            .child(div().h_full().w(px(1.)).bg(rgba(0xffffff14)))
+            .child(
+                column()
+                    .h_full()
+                    .flex_1()
+                    .child(header(tr("模型", "Models")))
+                    .child(models),
+            );
+        let content = column().size_full().p(px(5.)).child(columns).child(
+            div()
+                .mt(px(7.))
+                .px(px(9.))
+                .text_size(px(12.))
+                .text_color(rgb(DIM))
+                .truncate()
+                .child(if p.capture {
+                    tr(
+                        "按小写字母设置标记  ·  Esc 取消",
+                        "Press a lowercase letter to assign  ·  Esc to cancel",
+                    )
+                } else {
+                    tr(
+                        "A–Z 标记  ·  a–z 切换  ·  Tab 默认",
+                        "A–Z mark  ·  a–z switch  ·  Tab default",
+                    )
+                }),
+        );
+        let height = (anchor
+            .y
+            .max(w.viewport_size().height - anchor.y - px(PICKER_HEIGHT))
+            - px(24.))
+        .clamp(px(110.), px(360.));
+        let list = OptionsPopup::new("model-picker", vec![])
+            .opened_at(self.opened_menu)
+            .above(anchor, px(PICKER_HEIGHT))
+            .header(content, size(px(570.), height))
+            .on_dismiss(cx.listener(|s, _, w, cx| {
+                if s.picker.capture {
+                    s.picker.capture = false;
+                    cx.notify();
+                } else {
+                    s.dismiss_menu(w, cx);
+                }
+            }));
+        let mut root = div().absolute().inset_0().child(list);
+        if let Some((pos, i)) = p.actions
+            && let Some(r) = &p.focused
+        {
+            let default = self.startup.as_ref().is_some_and(|s| same_model(s, r));
+            let marked = self.mark_for(r).is_some();
+            let mut rows = vec![
+                PopupOption::new(if default {
+                    tr("取消默认", "Clear default")
+                } else {
+                    tr("设置为默认", "Set as default")
+                })
+                .shortcut("Tab"),
+                PopupOption::new(if marked {
+                    tr("修改标记", "Change mark")
+                } else {
+                    tr("设置标记", "Set mark")
+                }),
+            ];
+            if marked {
+                rows.push(PopupOption::new(tr("清除标记", "Clear mark")));
+            }
+            root = root.child(
+                OptionsPopup::new("model-actions", rows)
+                    .at(pos)
+                    .highlighted(i)
+                    .on_select(cx.listener(|s, i, _, cx| {
+                        s.model_action(*i);
+                        cx.notify();
+                    }))
+                    .on_dismiss(cx.listener(|s, _, _, cx| {
+                        s.picker.actions = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        root
+    }
+}
+
+fn note(text: impl Into<SharedString>, color: u32) -> Div {
+    div()
+        .flex_shrink_0()
+        .text_size(px(12.))
+        .text_color(rgb(color))
+        .child(text.into())
+}

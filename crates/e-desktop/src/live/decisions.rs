@@ -6,6 +6,7 @@ use e_runtime::{
     shared_session::{Action, ChildDecision, ChildResponse, ChildReview},
 };
 
+use crate::i18n::tr;
 use crate::port::Item;
 
 struct Approval {
@@ -28,17 +29,17 @@ pub(super) struct Decisions {
 
 fn details(label: &str, reason: &str, review: &ApprovalReview) -> String {
     let scope = match review.scope {
-        ApprovalScope::Once => "仅此次",
-        ApprovalScope::Turn => "当前回合",
+        ApprovalScope::Once => tr("仅此次", "Once"),
+        ApprovalScope::Turn => tr("当前回合", "This turn"),
     };
     let action = match review.action {
-        ApprovalAction::Command => "执行命令",
-        ApprovalAction::FileChange => "修改文件",
-        ApprovalAction::Permission => "授予权限",
+        ApprovalAction::Command => tr("执行命令", "Run command"),
+        ApprovalAction::FileChange => tr("修改文件", "Modify files"),
+        ApprovalAction::Permission => tr("授予权限", "Grant permission"),
     };
     let mut lines = vec![format!("{label} · {action} · {scope}")];
     if let Some(task) = &review.child_task {
-        lines.push(format!("子任务：{task}"));
+        lines.push(format!("{}{task}", tr("子任务：", "Subtask: ")));
     }
     if !reason.is_empty() {
         lines.push(reason.into());
@@ -52,13 +53,19 @@ fn details(label: &str, reason: &str, review: &ApprovalReview) -> String {
         review
             .fields
             .iter()
-            .map(|field| format!("{}：{}", field.label, field.value)),
+            .map(|field| format!("{}{}{}", field.label, tr("：", ": "), field.value)),
     );
     lines.join("\n")
 }
 
 fn question_text(questions: &[Question]) -> String {
-    let mut lines = vec!["请在终端用 e -r 打开此会话并接管回答：".to_owned()];
+    let mut lines = vec![
+        tr(
+            "请在终端用 e -r 打开此会话并接管回答：",
+            "Open this session with e -r in a terminal and take control to answer:",
+        )
+        .to_owned(),
+    ];
     for q in questions {
         if let Some(header) = &q.header {
             lines.push(header.clone());
@@ -93,7 +100,11 @@ impl Decisions {
         self.recovery = Some((
             id,
             format!(
-                "先前的输入可能已经执行，结果未知，不会重试。是否新建原生会话并继续处理队列和以下消息？\n\n{text}"
+                "{}\n\n{text}",
+                tr(
+                    "先前的输入可能已经执行，结果未知，不会重试。是否新建原生会话并继续处理队列和以下消息？",
+                    "The previous input may have run. Its outcome is unknown and it won't be retried. Start a new native session and continue with the queue and the message below?"
+                )
             ),
         ));
         self.changed = true;
@@ -120,11 +131,15 @@ impl Decisions {
                 review,
                 ..
             } => {
-                let binding = binding.context("审批请求没有绑定")?;
+                let binding =
+                    binding.context(tr("审批请求没有绑定", "Approval request has no binding"))?;
                 self.approval = Some(if let Some(review) = review {
                     ensure!(
                         review.key.binding == binding && review.is_reviewable(&label),
-                        "审批内容无法完整展示"
+                        tr(
+                            "审批内容无法完整展示",
+                            "Cannot display the full approval request"
+                        )
                     );
                     Approval {
                         text: details(&label, &reason, &review),
@@ -132,14 +147,24 @@ impl Decisions {
                         confirmation_session: None,
                     }
                 } else {
-                    ensure!(backend == BackendId::Pi, "缺少审批详情");
+                    ensure!(
+                        backend == BackendId::Pi,
+                        tr("缺少审批详情", "Missing approval details")
+                    );
                     Approval {
-                        text: format!("Pi 扩展确认 · {label}\n{reason}"),
+                        text: format!(
+                            "{} · {label}\n{reason}",
+                            tr("Pi 扩展确认", "Pi extension confirmation")
+                        ),
                         key: ApprovalKey {
                             binding,
                             request_id: id,
                         },
-                        confirmation_session: Some(self.session.clone().context("缺少 Pi 会话")?),
+                        confirmation_session: Some(
+                            self.session
+                                .clone()
+                                .context(tr("缺少 Pi 会话", "Missing Pi session"))?,
+                        ),
                     }
                 });
             }
@@ -184,7 +209,8 @@ impl Decisions {
         for child in &self.children {
             if let ChildReview::Questions { questions, .. } = &child.review {
                 items.push(Item::Notice(format!(
-                    "子任务 {}\n{}",
+                    "{} {}\n{}",
+                    tr("子任务", "Subtask"),
                     child.task,
                     question_text(questions)
                 )));
@@ -221,7 +247,12 @@ impl Decisions {
             if !review.is_reviewable(label) {
                 return None;
             }
-            format!("子任务 {}\n{}", child.task, details(label, reason, review))
+            format!(
+                "{} {}\n{}",
+                tr("子任务", "Subtask"),
+                child.task,
+                details(label, reason, review)
+            )
         };
         self.nonce = self.nonce.checked_add(1)?;
         self.shown = Some(self.nonce);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::{content, desktop::Chat};
 use std::rc::Rc;
 
@@ -118,7 +119,7 @@ fn chat(
         stack = stack.child(
             button(w, cx, ("history", k))
                 .justify_center()
-                .child("加载更早的消息")
+                .child(tr("加载更早的消息", "Load earlier messages"))
                 .on_click(click(cx, move |s, _, _| {
                     s.chats.get_mut(&k).unwrap().flight = None;
                     s.dispatch(Command::Older(k));
@@ -153,11 +154,14 @@ fn chat(
                         .child("e"),
                 )
                 .child(div().text_size(px(16.)).child(if c.connected {
-                    "想在这个项目中做些什么？"
+                    tr(
+                        "想在这个项目中做些什么？",
+                        "What would you like to do in this project?",
+                    )
                 } else if c.error.is_some() {
-                    "无法打开会话"
+                    tr("无法打开会话", "Could not open session")
                 } else {
-                    "正在连接 e-server…"
+                    tr("正在连接 e-server…", "Connecting to e-server…")
                 }))
                 .child(
                     div()
@@ -186,7 +190,11 @@ fn chat(
             .gap(px(8.))
             .text_color(rgb(if working { GOLD } else { RED }))
             .child(status(("chat-status", k), c.status, angle, w, cx))
-            .child(if working { "工作中" } else { "需要处理" });
+            .child(if working {
+                tr("工作中", "Working")
+            } else {
+                tr("需要处理", "Needs attention")
+            });
         if working {
             let scroll = c.scroll.clone();
             let mut indicator = indicator.into_any_element();
@@ -235,7 +243,10 @@ fn chat(
             .child(msg.clone());
         if c.controller {
             let mut actions = row().gap(px(6.));
-            for (allow, label) in [(false, "拒绝"), (true, "允许此次操作")] {
+            for (allow, label) in [
+                (false, tr("拒绝", "Deny")),
+                (true, tr("允许此次操作", "Allow this action")),
+            ] {
                 actions = actions.child(button(w, cx, (label, k)).child(label).on_click(click(
                     cx,
                     move |s, _, _| {
@@ -260,13 +271,17 @@ fn chat(
             row()
                 .gap(px(8.))
                 .text_color(rgb(DIM))
-                .child("只读 · 另一个客户端正在控制会话")
-                .child(button(w, cx, ("control", k)).child("接管").on_click(click(
-                    cx,
-                    move |s, _, _| {
-                        s.dispatch(Command::TakeControl(k));
-                    },
-                ))),
+                .child(tr(
+                    "只读 · 另一个客户端正在控制会话",
+                    "Read-only · Another client controls this session",
+                ))
+                .child(
+                    button(w, cx, ("control", k))
+                        .child(tr("接管", "Take control"))
+                        .on_click(click(cx, move |s, _, _| {
+                            s.dispatch(Command::TakeControl(k));
+                        })),
+                ),
         );
     }
     stack = stack.child(composer(k, c, width - 2. * inset, w, cx));
@@ -298,8 +313,14 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
         .gap(px(3.))
         .text_color(rgb(DIM))
         .child(
-            tool(w, cx, ("attach", k), Glyph::Plus, "插入本地文件路径")
-                .on_click(click(cx, move |s, w, cx| s.choose(Some(k), w, cx))),
+            tool(
+                w,
+                cx,
+                ("attach", k),
+                Glyph::Plus,
+                tr("插入本地文件路径", "Insert local file path"),
+            )
+            .on_click(click(cx, move |s, w, cx| s.choose(Some(k), w, cx))),
         )
         .child(div().w(px(1.)).h(px(13.)).mx(px(5.)).bg(rgb(0x4b474c)))
         .child(
@@ -318,7 +339,7 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
                     model
                         .reasoning_effort
                         .clone()
-                        .unwrap_or_else(|| "默认".into()),
+                        .unwrap_or_else(|| tr("默认", "Default").into()),
                 )
                 .child(glyph(Glyph::ChevronDown, 11.)),
         );
@@ -420,15 +441,19 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
     );
     if item.is_some() {
         head = head.child(
-            tool(w, cx, ("copy", k), Glyph::Copy, "复制原文").on_click(click(
+            tool(
+                w,
                 cx,
-                move |s, _, cx| {
-                    let c = &s.chats[&k];
-                    if let Some(i) = c.prefs.selected.and_then(|i| c.items.get(i)) {
-                        content::copy(i, cx);
-                    }
-                },
-            )),
+                ("copy", k),
+                Glyph::Copy,
+                tr("复制原文", "Copy original text"),
+            )
+            .on_click(click(cx, move |s, _, cx| {
+                let c = &s.chats[&k];
+                if let Some(i) = c.prefs.selected.and_then(|i| c.items.get(i)) {
+                    content::copy(i, cx);
+                }
+            })),
         );
     }
     head = head.child(
@@ -441,7 +466,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
             } else {
                 Glyph::Maximize
             },
-            "最大化或还原预览",
+            tr("最大化或还原预览", "Maximize or restore Preview"),
         )
         .on_click(click(cx, move |s, _, _| {
             let c = s.chats.get_mut(&k).unwrap();
@@ -504,9 +529,9 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
                     button(w, cx, ("source", k))
                         .text_color(rgb(PEACH))
                         .child(if c.prefs.source {
-                            "查看预览"
+                            tr("查看预览", "Show preview")
                         } else {
-                            "查看源码"
+                            tr("查看源码", "Show source")
                         })
                         .on_click(click(cx, move |s, _, _| {
                             let c = s.chats.get_mut(&k).unwrap();
@@ -521,7 +546,10 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
                 .flex_1()
                 .justify_center()
                 .text_color(rgb(FAINT))
-                .child("选择工具调用或消息以预览"),
+                .child(tr(
+                    "选择工具调用或消息以预览",
+                    "Select a tool call or message to preview",
+                )),
         );
     }
     panel

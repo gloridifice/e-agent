@@ -30,9 +30,11 @@ use effects::{ROW_HEIGHT, hover, interactive, marker, mix, status};
 mod gestures;
 mod grab;
 mod menus;
+use crate::i18n::tr;
 pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
 pub use menus::Menu;
+pub(crate) use menus::ModelPicker;
 
 const BG: u32 = 0x1b1a1d;
 const PANEL: u32 = 0x232225;
@@ -159,16 +161,16 @@ impl Desktop {
                         .w(px(24.))
                         .px_0()
                         .justify_center()
-                        .aria_label("设置")
+                        .aria_label(tr("设置", "Settings"))
                         .child(glyph(Glyph::Settings, 15.)),
                     cx,
                 ),
             );
         for (i, (text, menu)) in [
-            ("文件", Menu::File),
-            ("编辑", Menu::Edit),
-            ("视图", Menu::View),
-            ("帮助", Menu::Help),
+            (tr("文件", "File"), Menu::File),
+            (tr("编辑", "Edit"), Menu::Edit),
+            (tr("视图", "View"), Menu::View),
+            (tr("帮助", "Help"), Menu::Help),
         ]
         .into_iter()
         .enumerate()
@@ -182,7 +184,7 @@ impl Desktop {
                     .ml(px(10.))
                     .text_size(px(11.))
                     .text_color(rgb(FAINT))
-                    .child("模拟数据"),
+                    .child(tr("模拟数据", "Demo")),
             );
         }
         bar = bar.child(chrome::title_drag_space());
@@ -218,15 +220,19 @@ impl Desktop {
             )
             .when(!q.is_empty(), |el| {
                 el.child(
-                    tool(w, cx, "clear-search", Glyph::Close, "清空搜索").on_click(click(
+                    tool(
+                        w,
                         cx,
-                        |s, w, cx| {
-                            s.search.update(cx, |input, cx| {
-                                input.set_value("", w, cx);
-                                input.focus(w, cx);
-                            });
-                        },
-                    )),
+                        "clear-search",
+                        Glyph::Close,
+                        tr("清空搜索", "Clear search"),
+                    )
+                    .on_click(click(cx, |s, w, cx| {
+                        s.search.update(cx, |input, cx| {
+                            input.set_value("", w, cx);
+                            input.focus(w, cx);
+                        });
+                    })),
                 )
             })
             .when(q.is_empty(), |el| {
@@ -246,10 +252,16 @@ impl Desktop {
             .justify_between()
             .text_color(rgb(DIM))
             .text_size(px(12.))
-            .child("项目")
+            .child(tr("项目", "Projects"))
             .child(
-                tool(w, cx, "add-project", Glyph::Folder, "添加项目文件夹")
-                    .on_click(click(cx, |s, w, cx| s.choose(None, w, cx))),
+                tool(
+                    w,
+                    cx,
+                    "add-project",
+                    Glyph::Folder,
+                    tr("添加项目文件夹", "Add project folder"),
+                )
+                .on_click(click(cx, |s, w, cx| s.choose(None, w, cx))),
             );
         let mut list = column()
             .flex_1()
@@ -342,9 +354,18 @@ impl Desktop {
                         .justify_end()
                         .opacity(over)
                         .when(over > 0., |action| {
-                            action.child(tool(w, cx, ("new", i), Glyph::Plus, "新建会话").on_click(
-                                click(cx, move |s, w, cx| s.create(dir.clone(), None, w, cx)),
-                            ))
+                            action.child(
+                                tool(
+                                    w,
+                                    cx,
+                                    ("new", i),
+                                    Glyph::Plus,
+                                    tr("新建会话", "New conversation"),
+                                )
+                                .on_click(click(cx, move |s, w, cx| {
+                                    s.create(dir.clone(), None, w, cx)
+                                })),
+                            )
                         }),
                 );
             let target = if expanded {
@@ -403,7 +424,10 @@ impl Desktop {
                                         cx,
                                         ("settle", key),
                                         Glyph::Minus,
-                                        "收起会话，可通过搜索找回",
+                                        tr(
+                                            "收起会话，可通过搜索找回",
+                                            "Hide conversation; find it again with search",
+                                        ),
                                     )
                                     .on_click(click(cx, move |s, w, cx| s.settle(key, w, cx))),
                                 ),
@@ -481,7 +505,7 @@ impl Desktop {
                     div()
                         .p(px(12.))
                         .text_color(rgb(FAINT))
-                        .child("没有匹配的会话"),
+                        .child(tr("没有匹配的会话", "No matching conversations")),
                 )
             }))
     }
@@ -587,23 +611,41 @@ impl Desktop {
             .child(list);
         if key != 0 {
             bar = bar.child(
-                tool(w, cx, ("new-tab", id), Glyph::Plus, "新建会话")
-                    .on_click(click(cx, move |s, w, cx| {
-                        s.create(s.chats[&key].info.cwd.clone(), Some(id), w, cx)
-                    })),
+                tool(
+                    w,
+                    cx,
+                    ("new-tab", id),
+                    Glyph::Plus,
+                    tr("新建会话", "New conversation"),
+                )
+                .on_click(click(cx, move |s, w, cx| {
+                    s.create(s.chats[&key].info.cwd.clone(), Some(id), w, cx)
+                })),
             );
         }
         bar = bar.child(div().flex_1());
         if self.layout.maximized() == Some(id) {
             bar = bar.child(
-                tool(w, cx, ("restore", id), Glyph::Minimize, "还原 Dock")
-                    .on_click(click(cx, move |s, _, _| s.layout.toggle_max(id))),
+                tool(
+                    w,
+                    cx,
+                    ("restore", id),
+                    Glyph::Minimize,
+                    tr("还原 Dock", "Restore dock"),
+                )
+                .on_click(click(cx, move |s, _, _| s.layout.toggle_max(id))),
             );
         }
         if key == 0 {
             bar = bar.child(
-                tool(w, cx, ("side", id), Glyph::PanelLeft, "切换项目栏")
-                    .on_click(click(cx, |s, w, cx| s.sidebar(w, cx))),
+                tool(
+                    w,
+                    cx,
+                    ("side", id),
+                    Glyph::PanelLeft,
+                    tr("切换项目栏", "Toggle projects"),
+                )
+                .on_click(click(cx, |s, w, cx| s.sidebar(w, cx))),
             );
         } else {
             bar = bar.child(
@@ -612,7 +654,7 @@ impl Desktop {
                     cx,
                     ("preview", id),
                     Glyph::PanelRight,
-                    "切换预览  Ctrl+.",
+                    tr("切换预览  Ctrl+.", "Toggle preview  Ctrl+."),
                 )
                 .on_click(click(cx, move |s, _, _| {
                     s.chats.get_mut(&key).unwrap().toggle()
@@ -620,8 +662,14 @@ impl Desktop {
             );
         }
         bar.child(
-            tool(w, cx, ("more", id), Glyph::Ellipsis, "Dock 选项")
-                .on_click(click(cx, move |s, w, cx| s.popup(Menu::Dock(id), w, cx))),
+            tool(
+                w,
+                cx,
+                ("more", id),
+                Glyph::Ellipsis,
+                tr("Dock 选项", "Dock options"),
+            )
+            .on_click(click(cx, move |s, w, cx| s.popup(Menu::Dock(id), w, cx))),
         )
     }
 }
@@ -663,6 +711,10 @@ impl Render for Desktop {
         let mut root = div()
             .id("desktop")
             .track_focus(&self.focus)
+            .when(
+                matches!(self.menu, Some((Menu::Models(_) | Menu::Settings, _))),
+                |root| root.key_context("DesktopPicker"),
+            )
             .relative()
             .size_full()
             .overflow_hidden()
@@ -772,7 +824,7 @@ impl Render for Desktop {
                     .child(div().flex_1().child(msg))
                     .child(
                         button(w, cx, "dismiss")
-                            .child("关闭")
+                            .child(tr("关闭", "Close"))
                             .on_click(click(cx, |s, _, _| s.error = None)),
                     ),
             );

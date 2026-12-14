@@ -17,6 +17,7 @@ use yummy_gpui::kit::{
 };
 
 mod projects;
+use crate::i18n::{Language, composer_hint, tr};
 
 pub struct Chat {
     pub info: Session,
@@ -137,6 +138,11 @@ pub struct Desktop {
     pub demo: bool,
     pub commands: Commands,
     pub models: Vec<Route>,
+    pub picker: crate::ui::ModelPicker,
+    pub startup: Option<Route>,
+    pub marks: Vec<(char, Route)>,
+    pub language: Language,
+    settings_path: PathBuf,
     pub efforts: Vec<(Route, Vec<String>)>,
     pub layout: Layout,
     pub chats: BTreeMap<Key, Chat>,
@@ -199,11 +205,19 @@ impl Desktop {
             path,
         } = start;
         let initial = Saved::load(&path);
+        let language = initial.as_ref().map(|s| s.language).unwrap_or_default();
+        language.activate();
+        if demo {
+            window.set_window_title(tr("e Desktop · 模拟数据", "e Desktop · Demo"));
+        }
         let system_reduced = cx.reduce_motion();
         let reduced = initial.as_ref().is_some_and(|s| s.reduced);
         cx.set_reduce_motion(system_reduced || reduced);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索会话"));
-        let rename = cx.new(|cx| InputState::new(window, cx).placeholder("会话名称"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("搜索会话", "Search conversations"))
+        });
+        let rename = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr("会话名称", "Conversation name")));
         cx.subscribe_in(&search, window, |this, _, ev, w, cx| match ev {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { .. } => {
@@ -235,12 +249,19 @@ impl Desktop {
         .detach();
         cx.on_release(move |s, _| {
             if s.loaded
-                && let Err(e) = s.snapshot().save(&path)
+                && let Err(e) = s.snapshot().save(&s.settings_path)
             {
-                eprintln!("无法保存桌面布局: {e}");
+                eprintln!(
+                    "{}: {e}",
+                    tr("无法保存桌面布局", "Could not save desktop layout")
+                );
             }
         })
         .detach();
+        // Let the overlay handle Tab before GPUI's window focus traversal.
+        cx.bind_keys(
+            ["tab", "shift-tab"].map(|key| KeyBinding::new(key, NoAction, Some("DesktopPicker"))),
+        );
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.spawn_in(window, async move |view, cx| {
@@ -260,8 +281,13 @@ impl Desktop {
                 }
             }
             let _ = view.update(cx, |this, cx| {
-                this.error
-                    .get_or_insert_with(|| "服务连接已关闭，请重新启动客户端".into());
+                this.error.get_or_insert_with(|| {
+                    tr(
+                        "服务连接已关闭，请重新启动客户端",
+                        "Service disconnected. Restart the client.",
+                    )
+                    .into()
+                });
                 cx.notify();
             });
         })
@@ -270,6 +296,11 @@ impl Desktop {
             demo,
             commands,
             models: vec![],
+            picker: Default::default(),
+            startup: None,
+            marks: vec![],
+            settings_path: path,
+            language,
             efforts: vec![],
             layout: Layout::new(vec![]),
             chats: BTreeMap::new(),
@@ -314,6 +345,38 @@ impl Desktop {
         this.dispatch(Command::List);
         this
     }
+    pub fn change_language(&mut self, language: Language, w: &mut Window, cx: &mut Context<Self>) {
+        if self.language == language {
+            return;
+        }
+        if self.loaded {
+            let mut saved = self.snapshot();
+            saved.language = language;
+            if let Err(e) = saved.save(&self.settings_path) {
+                self.error = Some(format!(
+                    "{}: {e}",
+                    tr("语言设置保存失败", "Cannot save language")
+                ));
+                self.menu = None;
+                return;
+            }
+        }
+        self.language = language;
+        language.activate();
+        if self.demo {
+            w.set_window_title(tr("e Desktop · 模拟数据", "e Desktop · Demo"));
+        }
+        self.search.update(cx, |e, cx| {
+            e.set_placeholder(tr("搜索会话", "Search conversations"), w, cx)
+        });
+        self.rename.update(cx, |e, cx| {
+            e.set_placeholder(tr("会话名称", "Conversation name"), w, cx)
+        });
+        for editor in self.chats.values().filter_map(|c| c.editor.as_ref()) {
+            editor.update(cx, |e, cx| e.set_placeholder(composer_hint(), w, cx));
+        }
+        cx.notify();
+    }
     fn snapshot(&self) -> Saved {
         let mut layout = self.layout.clone();
         let mut tabs = HashMap::new();
@@ -343,15 +406,16 @@ impl Desktop {
             collapsed: self.collapsed.clone(),
             aliases: self.aliases.clone(),
             reduced: self.reduced,
+            language: self.language,
         }
     }
     pub fn title(&self, key: Key) -> String {
         let Some(c) = self.chats.get(&key) else {
-            return "项目".into();
+            return tr("项目", "Projects").into();
         };
         let t = self.aliases.get(&c.info.id).unwrap_or(&c.info.title);
         if t.trim().is_empty() || t == e_server::storage::DEFAULT_CONVERSATION_TITLE {
-            "新会话".into()
+            tr("新会话", "New conversation").into()
         } else {
             t.lines()
                 .next()
@@ -377,7 +441,7 @@ impl Desktop {
     }
     pub fn dispatch(&mut self, cmd: Command) -> bool {
         if let Err(e) = self.commands.try_send(cmd) {
-            self.error = Some(format!("命令未发送：{e}"));
+            self.error = Some(format!("{}: {e}", tr("命令未发送", "Command not sent")));
             false
         } else {
             true
@@ -500,7 +564,13 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let Some(route) = self.models.first().cloned() else {
-            self.error = Some("模型目录尚未就绪，请刷新会话".into());
+            self.error = Some(
+                tr(
+                    "模型目录尚未就绪，请刷新会话",
+                    "Model catalog not ready. Refresh conversations.",
+                )
+                .into(),
+            );
             return;
         };
         self.create_with_route(cwd, preferred, route, w, cx);
@@ -523,7 +593,7 @@ impl Desktop {
             k,
             Session {
                 id: String::new(),
-                title: "新会话".into(),
+                title: String::new(),
                 cwd,
                 route,
             },
@@ -538,13 +608,25 @@ impl Desktop {
     }
     fn can_open(&mut self) -> bool {
         if !self.loaded {
-            self.error = Some("会话列表尚未就绪，请稍后刷新".into());
+            self.error = Some(
+                tr(
+                    "会话列表尚未就绪，请稍后刷新",
+                    "Conversation list not ready. Refresh later.",
+                )
+                .into(),
+            );
             return false;
         }
         if self.chats.values().filter(|c| c.editor.is_some()).count()
             >= crate::port::MAX_OPEN_SESSIONS
         {
-            self.error = Some("打开的会话过多，请先关闭其他会话".into());
+            self.error = Some(
+                tr(
+                    "打开的会话过多，请先关闭其他会话",
+                    "Too many open conversations. Close one first.",
+                )
+                .into(),
+            );
             return false;
         }
         true
@@ -554,7 +636,7 @@ impl Desktop {
             TextareaState::new(w, cx)
                 .auto_grow(1, 7)
                 .submit_on_enter(true)
-                .placeholder("输入消息，Enter 发送，Shift + Enter 换行")
+                .placeholder(composer_hint())
         });
         let mut selection = 0..0;
         cx.observe_in(&edit, w, move |this, editor, w, cx| {
@@ -593,7 +675,13 @@ impl Desktop {
                 c.editor = None;
                 c.settled = None;
             }
-            c.error = Some("连接请求未发送，请重新打开会话".into());
+            c.error = Some(
+                tr(
+                    "连接请求未发送，请重新打开会话",
+                    "Connection request failed. Reopen this conversation.",
+                )
+                .into(),
+            );
         }
     }
     pub fn activate(&mut self, key: Key, dock: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
@@ -775,7 +863,13 @@ impl Desktop {
         }
         let command = if slash {
             let Some(directory) = c.directory.clone() else {
-                c.error = Some("命令不可用；原生命令和技能需要已激活的 Pi 会话".into());
+                c.error = Some(
+                    tr(
+                        "命令不可用；原生命令和技能需要已激活的 Pi 会话",
+                        "Native commands and skills require an active Pi conversation.",
+                    )
+                    .into(),
+                );
                 return;
             };
             Command::Native(k, text.clone(), directory)
@@ -796,7 +890,16 @@ impl Desktop {
         match e {
             Sessions(rows) => self.list(rows, w, cx),
             ProjectDeleted(path, result) => self.project_deleted(path, result),
-            Models(m) => self.models = m,
+            Models(m) => {
+                self.models = m;
+                if matches!(self.menu, Some((Menu::Models(_), _))) {
+                    self.picker.refresh(&self.models);
+                }
+            }
+            Preferences(startup, marks) => {
+                self.startup = startup;
+                self.marks = marks;
+            }
             Efforts(data) => self.efforts = data,
             Error(None, msg) => self.error = Some(msg),
             Attached(k, mut info) => {

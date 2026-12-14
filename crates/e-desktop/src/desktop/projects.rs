@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 
 impl Desktop {
     pub fn hide_project(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
@@ -20,7 +21,13 @@ impl Desktop {
 
     pub(super) fn project_busy(&mut self, path: &std::path::Path) -> bool {
         if self.deleting_project.as_deref() == Some(path) {
-            self.error = Some("正在删除此项目的会话，请稍后再试".into());
+            self.error = Some(
+                tr(
+                    "正在删除此项目的会话，请稍后再试",
+                    "Deleting this project's sessions. Try again later.",
+                )
+                .into(),
+            );
             return true;
         }
         false
@@ -33,7 +40,13 @@ impl Desktop {
             return;
         };
         if self.deleting_project.is_some() {
-            self.error = Some("请等待上一个项目删除完成".into());
+            self.error = Some(
+                tr(
+                    "请等待上一个项目删除完成",
+                    "Wait for the previous project deletion to finish.",
+                )
+                .into(),
+            );
             return;
         }
         let mut chats = self.chats.values().filter(|c| c.info.cwd == path);
@@ -43,9 +56,21 @@ impl Desktop {
                     .as_ref()
                     .is_some_and(|e| !e.read(cx).value().is_empty())
         }) {
-            self.error = Some("项目中有未发送的草稿或待确认的消息，请先处理".into());
+            self.error = Some(
+                tr(
+                    "项目中有未发送的草稿或待确认的消息，请先处理",
+                    "Resolve unsent drafts and pending messages in this project first.",
+                )
+                .into(),
+            );
         } else if chats.any(|c| c.editor.is_some() || c.connected || c.decision.is_some()) {
-            self.error = Some("请先等待项目任务结束并关闭该项目的所有标签页".into());
+            self.error = Some(
+                tr(
+                    "请先等待项目任务结束并关闭该项目的所有标签页",
+                    "Wait for project tasks to finish and close all tabs for this project first.",
+                )
+                .into(),
+            );
         } else if self.dispatch(Command::DeleteProject(path.clone())) {
             self.deleting_project = Some(path);
         }
@@ -57,7 +82,7 @@ impl Desktop {
         }
         self.deleting_project = None;
         if let Err(message) = result {
-            self.error = Some(format!("{}：{message}", path.display()));
+            self.error = Some(format!("{}{}{message}", path.display(), tr("：", ": ")));
             return;
         }
         // Project menus use indices. Invalidate them before compacting the vector.

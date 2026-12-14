@@ -145,7 +145,12 @@ impl MarkdownPlugin for Table {
         let offset = node.source_range().map_or(0, |range| range.start);
         let table = markdown(base::TextView::markdown(("table", offset), raw.clone()), cx)
             .markdown_extensions(inner_extensions());
-        controls::block_copy(("table-block", offset), "复制表格", raw, table)
+        controls::block_copy(
+            ("table-block", offset),
+            || crate::i18n::tr("复制表格", "Copy table"),
+            raw,
+            table,
+        )
     }
 }
 
@@ -153,7 +158,7 @@ fn formula(node: &MarkdownNode) -> AnyElement {
     let offset = node.source_range().map_or(0, |range| range.start);
     controls::block_copy(
         ("formula", offset),
-        "复制公式",
+        || crate::i18n::tr("复制公式", "Copy formula"),
         node.as_text().to_owned().into(),
         Graphic::Formula {
             source: node.as_text().to_owned().into(),
@@ -201,7 +206,7 @@ impl MarkdownPlugin for Block {
                 let source: SharedString = node.as_text().to_owned().into();
                 return controls::block_copy(
                     id,
-                    "复制 Mermaid 源码",
+                    || crate::i18n::tr("复制 Mermaid 源码", "Copy Mermaid source"),
                     source.clone(),
                     Graphic::Mermaid(source),
                 )
