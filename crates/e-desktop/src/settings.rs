@@ -51,6 +51,8 @@ pub struct Saved {
     pub language: crate::i18n::Language,
     #[serde(default)]
     pub theme: crate::theme::Preset,
+    #[serde(default)]
+    pub typography: crate::typography::Typography,
 }
 
 fn default_thumbnails() -> bool {

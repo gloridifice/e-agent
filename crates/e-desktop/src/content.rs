@@ -7,6 +7,8 @@ pub(crate) mod links;
 mod mermaid;
 mod reveal;
 mod rich;
+mod rows;
+pub use rows::{Row, rows};
 mod send;
 pub(crate) use reveal::Reveal;
 pub(crate) use send::BubbleFrame;
@@ -25,7 +27,7 @@ use crate::i18n::tr;
 use crate::port::{Item, Section, Snapshot, ToolDetail};
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
-pub(crate) const MONO: &str = "Consolas";
+use crate::typography::{code_size, mono, mono_font, text as type_size};
 
 pub fn auto_preview(item: &Item) -> bool {
     match item {
@@ -45,7 +47,7 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
         Item::Skill { .. } => tr("技能调用", "Skill invocation"),
         Item::Answer(_) => tr("助手回复", "Assistant reply"),
         Item::Thinking(_) => tr("思考过程", "Thinking"),
-        Item::Notice(_) => tr("提示", "Notice"),
+        Item::Notice(_) | Item::TurnOutcome(_) => tr("提示", "Notice"),
         Item::Tool { label, .. } => {
             return code::heading(
                 &label[..label.floor_char_boundary(512)],
@@ -59,7 +61,11 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
 
 pub fn text(item: &Item) -> &str {
     match item {
-        Item::User(s) | Item::Answer(s) | Item::Thinking(s) | Item::Notice(s) => s,
+        Item::User(s)
+        | Item::Answer(s)
+        | Item::Thinking(s)
+        | Item::Notice(s)
+        | Item::TurnOutcome(s) => s,
         Item::Skill { original, .. } => original,
         Item::Tool { detail, .. } => &detail.raw,
     }
@@ -112,11 +118,14 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
         .with_code_block(
             StyleRefinement::default()
                 .rounded(px(radius.md.into()))
-                .text_size(px(13.)),
+                .font(mono_font(cx))
+                .text_size(code_size(cx, 13.))
+                .line_height(code_size(cx, 22.)),
         )
         .with_inline_code_style(
             StyleRefinement::default()
-                .font_family(MONO)
+                .font(mono_font(cx))
+                .text_size(mono(cx, 13.))
                 .text_color(rgb(colors.accent))
                 .bg(rgb(colors.hover).opacity(0.55))
                 .px(px(4.))
@@ -143,8 +152,8 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
             }
         })
         .w_full()
-        .text_size(px(15.))
-        .line_height(px(27.))
+        .text_size(type_size(15.))
+        .line_height(type_size(27.))
 }
 
 fn target(index: usize, preview: &Preview) -> Stateful<Div> {
@@ -204,8 +213,9 @@ fn activity_row(
     let mut row = h_flex()
         .min_w_0()
         .flex_wrap()
-        .text_size(px(13.))
-        .line_height(px(22.));
+        .font(mono_font(cx))
+        .text_size(mono(cx, 13.))
+        .line_height(relative(1.65));
     for (offset, item) in items.iter().enumerate() {
         let (verb, arg) = match item {
             Item::Thinking(_) => (tr("思考", "Thinking"), ""),
@@ -223,84 +233,69 @@ fn activity_row(
         } else {
             format!("{verb} {arg}")
         };
-        row =
-            row.child(
-                target(index, preview)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .max_w_full()
-                    .h(px(23.))
-                    .gap(px(4.))
-                    .rounded(px(radius.sm.into()))
-                    .pr(px(5.))
-                    .child(controls::selection(
-                        reveal.key,
-                        index,
-                        selected == Some(index),
+        row = row.child(
+            target(index, preview)
+                .relative()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .max_w_full()
+                .min_h(mono(cx, 23.))
+                .group("activity")
+                .gap(px(4.))
+                .rounded(px(radius.sm.into()))
+                .pr(px(5.))
+                .child(controls::selection(
+                    reveal.key,
+                    index,
+                    selected == Some(index),
+                    window,
+                    cx,
+                ))
+                .text_color(rgb(if selected == Some(index) {
+                    colors.message
+                } else {
+                    colors.activity
+                }))
+                .hover(|style| style.bg(rgb(colors.hover)).text_color(rgb(colors.message)))
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .child(
+                    div()
+                        .w(mono(cx, 14.))
+                        .flex_none()
+                        .text_center()
+                        .child(if offset == 0 { "•" } else { ";" }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
+                        .truncate()
+                        .text_color(rgb(if selected == Some(index) {
+                            colors.message_secondary
+                        } else {
+                            colors.activity_detail
+                        }))
+                        .group_hover("activity", |s| s.text_color(rgb(colors.message_secondary)))
+                        .child(reveal.label(("verb", index), verb.to_owned(), window, cx)),
+                )
+                .when(!operand.is_empty(), |this| {
+                    this.child(div().min_w_0().truncate().child(reveal.label(
+                        ("operand", index),
+                        operand.to_owned(),
                         window,
                         cx,
-                    ))
-                    .text_color(rgb(if selected == Some(index) {
-                        colors.message
-                    } else {
-                        colors.message_secondary
-                    }))
-                    .hover(|style| style.bg(rgb(colors.hover)).text_color(rgb(colors.message)))
-                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .flex_none()
-                            .text_center()
-                            .text_color(rgb(colors.activity_detail))
-                            .child(if offset == 0 { "•" } else { ";" }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w_full()
-                            .truncate()
-                            .text_color(rgb(colors.message_secondary))
-                            .child(reveal.label(("verb", index), verb.to_owned(), window, cx)),
-                    )
-                    .when(!operand.is_empty(), |this| {
-                        this.child(div().min_w_0().truncate().font_family(MONO).child(
-                            reveal.label(("operand", index), operand.to_owned(), window, cx),
-                        ))
-                    }),
-            );
+                    )))
+                }),
+        );
     }
     row
-}
-
-pub fn rows(items: &[Item]) -> Vec<std::ops::Range<usize>> {
-    let mut rows = Vec::new();
-    let mut i = 0;
-    while i < items.len() {
-        let first = i;
-        i += 1;
-        if matches!(&items[first], Item::Thinking(s) if s.trim().is_empty()) {
-            continue;
-        }
-        if matches!(&items[first], Item::Tool { label, .. } if foldable_file(label)) {
-            // A long run of file calls must not defeat viewport culling.
-            while i - first < 32
-                && matches!(items.get(i), Some(Item::Tool { label, .. }) if foldable_file(label))
-            {
-                i += 1;
-            }
-        }
-        rows.push(first..i);
-    }
-    rows
 }
 
 pub fn transcript(
     reveal: &Reveal,
     chat: &crate::desktop::Chat,
-    rows: &[std::ops::Range<usize>],
+    rows: &[Row],
     thumbnails: bool,
     flight: Option<&BubbleFrame>,
     window: &mut Window,
@@ -323,15 +318,40 @@ pub fn transcript(
         });
     });
     let mut stack = v_flex()
-        .id(("transcript", rows.first().map_or(0, |row| row.start)))
+        .id(("transcript", rows.first().map_or(0, |row| row.items.start)))
         .w_full()
         .min_w_0()
         .flex_none()
-        .text_size(px(15.))
+        .text_size(type_size(15.))
         .text_color(rgb(colors.message))
-        .line_height(px(27.));
-    for range in rows {
+        .line_height(type_size(27.));
+    for row in rows {
+        let range = &row.items;
         let i = range.start;
+        if let Some(count) = row.fold {
+            let label = if range.is_empty() {
+                tr("⌃ 收起", "⌃ Collapse").to_owned()
+            } else {
+                format!("… {} {count} {}", tr("展开", "Show"), tr("行", "more"))
+            };
+            stack = stack.child(
+                div()
+                    .id(("fold", i))
+                    .cursor_pointer()
+                    .text_size(type_size(13.))
+                    .line_height(type_size(23.))
+                    .text_color(rgb(colors.activity_detail))
+                    .hover(|s| s.text_color(rgb(colors.message)))
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(chat) = s.chats.get_mut(&key) {
+                            chat.toggle_fold(i);
+                            cx.notify();
+                        }
+                    })),
+            );
+            continue;
+        }
         let item = &items[i];
         match item {
             Item::User(message) | Item::Skill { message, .. } => {
@@ -369,7 +389,7 @@ pub fn transcript(
                         |el, name| {
                             el.child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(type_size(13.))
                                     .text_color(rgb(colors.message_secondary))
                                     .child(format!("[skill] {name}")),
                             )
@@ -387,12 +407,12 @@ pub fn transcript(
                         .child(bubble),
                 );
             }
-            Item::Notice(notice) => {
+            Item::Notice(notice) | Item::TurnOutcome(notice) => {
                 stack = stack.child(
                     div()
                         .my(px(8.))
                         .text_center()
-                        .text_size(px(13.))
+                        .text_size(type_size(13.))
                         .text_color(rgb(colors.message_secondary))
                         .child(notice.clone()),
                 );
@@ -404,7 +424,9 @@ pub fn transcript(
                 stack = stack.child(div().w_full().min_w_0().child(markdown(reply, cx)));
                 if matches!(
                     items.get(i + 1),
-                    None | Some(Item::User(_) | Item::Skill { .. } | Item::Notice(_))
+                    None | Some(
+                        Item::User(_) | Item::Skill { .. } | Item::Notice(_) | Item::TurnOutcome(_)
+                    )
                 ) {
                     stack = stack.child(controls::copy(key, i, body, window, cx));
                 }
@@ -500,14 +522,14 @@ pub fn detail(
         .min_w_0()
         .flex_none()
         .p(px(22.))
-        .text_size(px(15.))
+        .text_size(type_size(15.))
         .text_color(rgb(colors.message))
-        .line_height(px(27.));
+        .line_height(type_size(27.));
     if source {
         container
-            .font_family(MONO)
-            .text_size(px(13.))
-            .line_height(px(24.))
+            .font(mono_font(cx))
+            .text_size(mono(cx, 13.))
+            .line_height(mono(cx, 24.))
             .child(body)
     } else if matches!(item, Item::Thinking(_)) {
         let prose = rich::prose(body, ("preview-tex", key), window, cx);

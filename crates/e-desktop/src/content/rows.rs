@@ -1,0 +1,101 @@
+use super::{Item, auto_preview, foldable_file};
+use std::{collections::HashSet, ops::Range};
+
+const EDGE: usize = 3;
+
+#[derive(PartialEq)]
+pub struct Row {
+    pub items: Range<usize>,
+    pub fold: Option<usize>,
+}
+
+pub fn rows(items: &[Item], expanded: &HashSet<usize>) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut run = 0;
+    let mut i = 0;
+    while i < items.len() {
+        let first = i;
+        let item = &items[i];
+        i += 1;
+        if matches!(item, Item::Thinking(s) if s.trim().is_empty()) {
+            continue;
+        }
+        if matches!(item, Item::Tool { label, .. } if foldable_file(label)) {
+            // Bound the work per virtualized row even for a long series of reads.
+            while i - first < 32
+                && matches!(items.get(i), Some(Item::Tool { label, .. }) if foldable_file(label))
+            {
+                i += 1;
+            }
+        }
+        if auto_preview(item) {
+            run += 1;
+        } else {
+            if run > EDGE * 2 && matches!(item, Item::Answer(_) | Item::TurnOutcome(_)) {
+                let hidden = run - EDGE * 2;
+                let start = rows.len() - run + EDGE;
+                let end = rows.len() - EDGE;
+                let key = rows[start].items.start;
+                let open = expanded.contains(&key);
+                let limit = if open { key } else { rows[end].items.start };
+                rows.splice(
+                    start..if open { start } else { end },
+                    [Row {
+                        items: key..limit,
+                        fold: Some(hidden),
+                    }],
+                );
+            }
+            run = 0;
+        }
+        rows.push(Row {
+            items: first..i,
+            fold: None,
+        });
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_closed_runs_fold_and_expanding_recovers_original_preview_indices() {
+        let mut items = vec![Item::Thinking("step".into()); 5];
+        for label in ["Read a", "Edit b"] {
+            items.push(Item::Tool {
+                label: label.into(),
+                detail: Default::default(),
+                snapshot: None,
+            });
+        }
+        let closed = HashSet::new();
+        items.push(Item::Answer("first".into()));
+        assert_eq!(rows(&items, &closed).len(), 7);
+        items.pop();
+        items.extend(vec![Item::Thinking("more".into()); 4]);
+        assert_eq!(rows(&items, &closed).len(), 10);
+        items.push(Item::Notice("retry".into()));
+        assert_eq!(rows(&items, &closed).len(), 11);
+        items.pop();
+        for boundary in [
+            Item::Answer("done".into()),
+            Item::TurnOutcome("failed".into()),
+        ] {
+            items.push(boundary);
+            let folded = rows(&items, &closed);
+            assert_eq!(folded.len(), 8);
+            assert_eq!(folded[3].fold, Some(4));
+            assert_eq!(folded[3].items, 3..8);
+            let open = rows(&items, &HashSet::from([3]));
+            assert_eq!(open[6].items, 5..7);
+            assert!(
+                open.iter()
+                    .flat_map(|row| row.items.clone())
+                    .eq(0..items.len())
+            );
+            items.pop();
+        }
+    }
+}

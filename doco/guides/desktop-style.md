@@ -27,9 +27,9 @@ Reserve status colors for meaning. Pair each with a distinct shape: a yellow rin
 
 Use a common inset for related controls. Leave more space between projects than between sessions in one project. Center the branch guide under the disclosure chevron. Anchor the selection marker to the session row instead: the guide shows ancestry, while the marker shows the current location.
 
-Use the interface font for labels and prose. Reserve monospace for code, terminal output and key names. Set tool Preview text at 13 px with 1.25 line spacing. Keep project names at regular weight and use a quiet rounded fill for atomic composer labels.
+Use the interface font for labels and prose. Use the configured monospace font for code, terminal output, key names and the entire tool or thinking row. At rest use `activity_detail` (Bark) for the verb and `activity` (Umber) for operands and separators. Increase contrast on hover and selection. Tool Preview uses the monospace base size with 1.25 line spacing. Apply [desktop zoom](../specs/configuration-and-storage.md#desktop-theme) to text and line metrics together. Keep project names at regular weight and use a quiet rounded fill for atomic composer labels.
 
-Use the shared `OptionsPopup` for menus, pickers and completion. Align icons, left-aligned names and right-aligned Consolas shortcuts across the entire list. Omit a column when no item uses it. Reserve icons for prominent actions, checked choices and destructive items. Mark destructive choices in red. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
+Use the shared `OptionsPopup` for menus, pickers and completion. Align icons, left-aligned names and right-aligned monospace shortcuts across the entire list. Omit a column when no item uses it. Reserve icons for prominent actions, checked choices and destructive items. Mark destructive choices in red. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
 
 Keep the composer in the reading flow. In a narrow split, let Preview yield space before squeezing the conversation. Judge the result at the width of the dock, not just the width of the window.
 

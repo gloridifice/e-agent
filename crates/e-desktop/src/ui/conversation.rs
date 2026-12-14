@@ -38,7 +38,7 @@ impl Desktop {
         if rect.w - width > 1. {
             // GPUI consumes this request once, against the new layout's scroll range.
             if c.at_end() {
-                if c.list.is_none() {
+                if c.list.is_none() && !c.manual_scroll {
                     c.scroll.scroll_to_bottom();
                 }
                 if c.status == Status::Unread && w.is_window_active() {
@@ -47,10 +47,14 @@ impl Desktop {
                 }
             }
             c.manual_scroll |= self.drag.is_some();
-            body = body.child(chat(k, c, rect.w - width, self.thumbnails, w, cx));
+            let transcript = chat(k, c, rect.w - width, self.thumbnails, w, cx);
+            let ty = typography::current(cx);
+            body = body.child(ty.pane(ty.conversation, transcript));
         }
         if width > 1. {
-            body = body.child(detail(k, c, width, full, w, cx));
+            let preview = detail(k, c, width, full, w, cx);
+            let ty = typography::current(cx);
+            body = body.child(ty.pane(ty.preview, preview));
         }
         if !full {
             let held = matches!(self.drag, Some(Drag::Detail { key, .. }) if key == k);
@@ -94,7 +98,7 @@ fn chat(
     thumbnails: bool,
     w: &mut Window,
     cx: &mut Cx,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let animate =
         !std::mem::take(&mut c.manual_scroll) && !c.history_pending && !cx.reduce_motion();
     let reveal = content::Reveal::new(
@@ -116,6 +120,7 @@ fn chat(
     };
     let container = column()
         .id(("chat", k))
+        .text_size(type_size(13.))
         .on_drop(cx.listener(move |s, paths: &ExternalPaths, w, cx| {
             cx.stop_propagation();
             if s.viewer.is_none() && s.menu.is_none() {
@@ -224,7 +229,7 @@ impl ChatFrame {
                             .text_color(rgb(colors.accent))
                             .child("e"),
                     )
-                    .child(div().text_size(px(16.)).child(if c.connected {
+                    .child(div().text_size(type_size(16.)).child(if c.connected {
                         tr(
                             "想在这个项目中做些什么？",
                             "What would you like to do in this project?",
@@ -237,7 +242,7 @@ impl ChatFrame {
                     .child(
                         div()
                             .max_w_full()
-                            .text_size(px(12.))
+                            .text_size(type_size(12.))
                             .text_color(rgb(colors.text_secondary))
                             .truncate()
                             .child(c.info.cwd.display().to_string()),
@@ -294,7 +299,7 @@ impl ChatFrame {
                         },
                         |_, mut indicator, w, cx| indicator.paint(w, cx),
                     )
-                    .h(w.line_height())
+                    .h(type_size(20.))
                     .flex_shrink_0(),
                 );
             } else {
@@ -516,7 +521,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
     let mut head = row()
         .mx(px(12.))
         .mt(px(9.))
-        .h(px(36.))
+        .min_h(px(36.))
         .pl(px(12.))
         .pr(px(6.))
         .flex_shrink_0()
@@ -527,10 +532,11 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         div()
             .flex_1()
             .truncate()
-            .text_size(px(12.))
-            .font_family(MONO)
+            .text_size(type_size(12.))
             .when(matches!(item, Some(crate::port::Item::Tool { .. })), |s| {
-                s.text_size(px(13.)).line_height(px(13. * 1.25))
+                s.font(mono_font(cx))
+                    .text_size(mono(cx, 13.))
+                    .line_height(relative(1.25))
             })
             .when(path.is_some(), |s| s.child(tr("读取", "Read")))
             .children(
@@ -584,6 +590,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         })),
     );
     let mut panel = column()
+        .text_size(type_size(13.))
         .w(px(width))
         .when(!full, |panel| panel.pl(px(10_f32.min(width))))
         .h_full()
@@ -598,9 +605,9 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
                 .min_h_0()
                 .overflow_scroll()
                 .p(px(22.))
-                .font_family(MONO)
-                .text_size(px(13.))
-                .line_height(px(16.25))
+                .font(mono_font(cx))
+                .text_size(mono(cx, 13.))
+                .line_height(relative(1.25))
                 .child(path),
         );
     }

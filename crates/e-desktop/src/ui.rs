@@ -1,9 +1,9 @@
 use crate::{
-    content::MONO,
     desktop::Desktop,
     layout::{Dock, DropTarget, Edge, Id, Layout, Rect, Zone},
     motion::Transition,
     port::{Command, Key, Status},
+    typography::{self, mono, mono_font, text as type_size},
 };
 use std::time::{Duration, Instant};
 use yummy_gpui::{
@@ -31,7 +31,7 @@ pub(crate) use completion::Completion;
 mod commands;
 mod conversation;
 mod effects;
-use effects::{ROW_HEIGHT, hover, interactive, marker, mix, status};
+use effects::{hover, interactive, marker, mix, status};
 mod gestures;
 mod grab;
 mod menus;
@@ -39,7 +39,7 @@ use crate::i18n::tr;
 pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
 pub use menus::Menu;
-pub(crate) use menus::ModelPicker;
+pub(crate) use menus::{FontPicker, ModelPicker};
 
 const CHAT_MIN: f32 = 360.;
 const PREVIEW_MIN: f32 = 160.;
@@ -96,10 +96,11 @@ fn button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
     button
         .cursor_pointer()
         .flex_shrink_0()
-        .h(px(28.))
+        .min_h(px(28.))
         .px(px(8.))
         .gap(px(6.))
-        .text_size(px(13.))
+        .text_size(type_size(13.))
+        .line_height(relative(1.22))
         .rounded(px(radius.sm.into()))
         .text_color(mix(colors.text_secondary, colors.text, t))
         .bg(rgb(colors.hover).opacity(t))
@@ -191,7 +192,7 @@ impl Desktop {
             bar = bar.child(
                 div()
                     .ml(px(10.))
-                    .text_size(px(11.))
+                    .text_size(type_size(11.))
                     .text_color(rgb(colors.text_muted))
                     .child(tr("模拟数据", "Demo")),
             );
@@ -214,7 +215,7 @@ impl Desktop {
             .mt(px(4.))
             .mb(px(12.))
             .px(px(12.))
-            .h(px(36.))
+            .min_h(px(36.))
             .flex_shrink_0()
             .rounded(px(radius.lg.into()))
             .bg(rgb(colors.surface))
@@ -249,9 +250,9 @@ impl Desktop {
             .when(q.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(mono(cx, 10.))
                         .text_color(rgb(colors.text_muted))
-                        .font_family(MONO)
+                        .font(mono_font(cx))
                         .child("Ctrl+K"),
                 )
             });
@@ -262,7 +263,7 @@ impl Desktop {
             .flex_shrink_0()
             .justify_between()
             .text_color(rgb(colors.text_secondary))
-            .text_size(px(12.))
+            .text_size(type_size(12.))
             .child(tr("项目", "Projects"))
             .child(
                 tool(
@@ -379,8 +380,9 @@ impl Desktop {
                             )
                         }),
                 );
+            let row_height = effects::row_height(w);
             let target = if expanded {
-                keys.len() as f32 * ROW_HEIGHT
+                keys.len() as f32 * row_height
             } else {
                 0.
             };
@@ -415,8 +417,8 @@ impl Desktop {
                         action = action.child(
                             div()
                                 .mr(px(5.))
-                                .font_family(MONO)
-                                .text_size(px(11.))
+                                .font(mono_font(cx))
+                                .text_size(mono(cx, 11.))
                                 .text_color(rgb(colors.text_muted))
                                 .opacity(1. - action_opacity)
                                 .child(elapsed_label(seconds)),
@@ -446,7 +448,7 @@ impl Desktop {
                     }
                     rows = rows.child(
                         session
-                            .h(px(ROW_HEIGHT - 1.))
+                            .h(px(row_height - 1.))
                             .mb(px(1.))
                             .pl(px(10.))
                             .pr(PROJECT_INSET)
@@ -711,6 +713,7 @@ impl Render for Desktop {
             }));
         }
         let on_move = cx.listener(|s, e: &MouseMoveEvent, _, cx| s.drag_to(e.position, cx));
+        let zoom = cx.listener(Self::zoom_wheel);
         let mut root = div()
             .id("desktop")
             .track_focus(&self.focus)
@@ -723,7 +726,8 @@ impl Render for Desktop {
             .overflow_hidden()
             .bg(rgb(colors.background))
             .text_color(rgb(colors.text))
-            .text_size(px(13.))
+            .font(typography::regular_font(cx))
+            .text_size(type_size(13.))
             .child(self.titlebar(w, cx))
             .capture_key_down(cx.listener(|s, e, w, cx| {
                 if !w.default_prevented() {
@@ -737,6 +741,11 @@ impl Render for Desktop {
                     move |_, _, w, _| {
                         #[cfg(feature = "tracy")]
                         crate::profile::switch::paint();
+                        w.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
+                            if phase == DispatchPhase::Capture && e.modifiers.control {
+                                zoom(e, w, cx);
+                            }
+                        });
                         w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                             if phase == DispatchPhase::Capture {
                                 on_move(e, w, cx);

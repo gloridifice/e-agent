@@ -173,6 +173,7 @@ pub fn install(preset: Preset, cx: &mut App) {
 
 pub fn apply(preset: Preset, cx: &mut App) {
     cx.global_mut::<Themes>().selected = preset;
+    let typography = crate::typography::current(cx).clone();
     let c = colors(cx);
     let r = radius(cx);
     match preset {
@@ -216,10 +217,7 @@ pub fn apply(preset: Preset, cx: &mut App) {
         t.warning = rgb(c.warning).into();
         t.radius = px(r.sm.into());
         t.radius_lg = px(r.lg.into());
-        #[cfg(target_os = "windows")]
-        {
-            t.font_family = "Microsoft YaHei UI".into();
-        }
+        typography.set_theme(t);
     });
 }
 

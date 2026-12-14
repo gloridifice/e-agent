@@ -152,9 +152,11 @@ impl Transcript {
                         message,
                         original,
                     } => name.len() + message.len() + original.len(),
-                    Item::User(t) | Item::Answer(t) | Item::Thinking(t) | Item::Notice(t) => {
-                        t.len()
-                    }
+                    Item::User(t)
+                    | Item::Answer(t)
+                    | Item::Thinking(t)
+                    | Item::Notice(t)
+                    | Item::TurnOutcome(t) => t.len(),
                 };
                 bytes <= MAX_BYTES
             })
@@ -631,10 +633,13 @@ impl Transcript {
                 error_code,
             } => {
                 self.idle();
-                if let Some(error) = error_message.or(error_code) {
-                    self.notice(error);
-                } else if reason.as_deref() == Some("cancelled") {
-                    self.notice(tr("已中断", "Interrupted").into());
+                let outcome = error_message.or(error_code).or_else(|| {
+                    (reason.as_deref() == Some("cancelled"))
+                        .then(|| tr("已中断", "Interrupted").into())
+                });
+                if let Some(text) = outcome {
+                    self.rows.push_back((Id::Fixed, Item::TurnOutcome(text)));
+                    self.dirty();
                 }
             }
             ToolPreparation {

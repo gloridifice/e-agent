@@ -10,7 +10,7 @@ use yummy_gpui::kit::{
     *,
 };
 
-use super::{MONO, fence, file_tool, tool_parts};
+use super::{fence, file_tool, mono, mono_font, tool_parts};
 use crate::port::{Section, ToolDetail};
 
 mod terminal;
@@ -128,7 +128,7 @@ struct Line {
 }
 
 impl Line {
-    fn render(&self, source: bool, colors: crate::theme::Colors, light: bool) -> Div {
+    fn render(&self, source: bool, colors: crate::theme::Colors, light: bool, cx: &App) -> Div {
         let diff = self.diff && !source;
         let numbered = self.number.is_some() || self.diff;
         let (opacity, fg) = match self.sign {
@@ -138,7 +138,7 @@ impl Line {
         };
         h_flex()
             .items_start()
-            .min_h(px(LEADING))
+            .min_h(mono(cx, LEADING))
             .min_w_0()
             .flex_none()
             .bg(rgb(fg).opacity(opacity))
@@ -148,9 +148,9 @@ impl Line {
                 row.child(
                     div()
                         .flex_none()
-                        .w(px(40.))
+                        .w(mono(cx, 40.))
                         .text_right()
-                        .text_size(px(12.))
+                        .text_size(mono(cx, 12.))
                         .text_color(rgb(fg))
                         .children(self.number.clone()),
                 )
@@ -159,7 +159,7 @@ impl Line {
                 row.child(
                     div()
                         .flex_none()
-                        .w(px(24.))
+                        .w(mono(cx, 24.))
                         .text_center()
                         .text_color(rgb(fg))
                         .child(self.sign),
@@ -464,14 +464,14 @@ pub(super) fn tool(listing: &Listing, source: bool, cx: &App) -> AnyElement {
         .min_w_0()
         .flex_none()
         .py(px(12.))
-        .font_family(MONO)
-        .text_size(px(FONT))
-        .line_height(px(LEADING))
+        .font(mono_font(cx))
+        .text_size(mono(cx, FONT))
+        .line_height(mono(cx, LEADING))
         .text_color(rgb(colors.message))
         .children(
             listing
                 .visible(source)
-                .map(|line| line.render(source, colors, light)),
+                .map(|line| line.render(source, colors, light, cx)),
         )
         .when(listing.clipped, |s| {
             s.child(

@@ -176,6 +176,7 @@ pub enum Item {
         snapshot: Option<Arc<Snapshot>>,
     },
     Notice(String),
+    TurnOutcome(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

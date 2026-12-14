@@ -66,7 +66,7 @@ impl Desktop {
                     .flex_1()
                     .min_w_0()
                     .flex_col()
-                    .h(px(88.))
+                    .min_h(px(88.))
                     .p(px(6.))
                     .rounded(px(radius.md.into()))
                     .border_1()
@@ -122,13 +122,13 @@ impl Desktop {
                 div()
                     .p(px(10.))
                     .mb(px(12.))
-                    .text_size(px(18.))
+                    .text_size(type_size(18.))
                     .child(tr("设置", "Settings")),
             );
         for (i, label) in pages.iter().enumerate() {
             nav = nav.child(
                 button(w, cx, ("settings-page", i))
-                    .h(px(34.))
+                    .min_h(px(34.))
                     .child(*label)
                     .when(i == page, |b| {
                         b.bg(rgb(colors.activity)).text_color(rgb(colors.accent))
@@ -142,7 +142,7 @@ impl Desktop {
         let mut body = column().flex_1().p(px(22.)).gap(px(18.)).child(
             row()
                 .justify_between()
-                .child(div().text_size(px(16.)).child(pages[page]))
+                .child(div().text_size(type_size(16.)).child(pages[page]))
                 .child(
                     tool(w, cx, "close-settings", Glyph::Close, tr("关闭", "Close"))
                         .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx))),
@@ -167,7 +167,7 @@ impl Desktop {
             ] {
                 languages = languages.child(
                     button(w, cx, label)
-                        .h(px(32.))
+                        .min_h(px(32.))
                         .gap(px(8.))
                         .when(lang == self.language, |b| {
                             b.bg(rgb(colors.activity)).text_color(rgb(colors.accent))
@@ -195,7 +195,7 @@ impl Desktop {
                 .child(div().flex_1())
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(type_size(12.))
                         .text_color(rgb(colors.text_muted))
                         .child(format!("{}  ·  {service}", theme::selected(cx).label())),
                 );
@@ -203,6 +203,7 @@ impl Desktop {
             let active = self.system_reduced || self.reduced;
             body = body
                 .child(self.theme_picker(w, cx))
+                .child(self.font_settings(w, cx))
                 .child(
                     row()
                         .justify_between()
@@ -291,15 +292,19 @@ impl Desktop {
             )
             .child(
                 row()
-                    .w(px(620.).min(view.width - px(24.)))
-                    .h(px(346.).min(view.height - px(24.)))
+                    .w(px(800.).min(view.width - px(24.)))
+                    .h(px(660.).min(view.height - px(24.)))
                     .rounded(px(radius.xl.into()))
                     .shadow_lg()
                     .overflow_hidden()
                     .bg(rgb(colors.surface))
                     .occlude()
                     .child(nav)
-                    .child(body.h_full().id("settings-content").overflow_y_scroll()),
+                    .child(
+                        body.h_full()
+                            .id(("settings-content", page))
+                            .overflow_y_scroll(),
+                    ),
             )
     }
 }

@@ -34,7 +34,9 @@ impl RenderOnce for Graphic {
         };
         let content = match image {
             Some((image, _)) => {
-                let size = image.size(0).map(|d| px(d.0 as f32 / SCALE));
+                let size = image
+                    .size(0)
+                    .map(|d| window.rem_size() * (d.0 as f32 / SCALE / 16.));
                 img(image)
                     .w(size.width)
                     .aspect_ratio(size.width / size.height)
@@ -44,7 +46,7 @@ impl RenderOnce for Graphic {
             }
             None => div()
                 .text_color(rgb(crate::theme::colors(cx).message))
-                .text_size(px(15.))
+                .text_size(super::type_size(15.))
                 .child(source.clone())
                 .into_any_element(),
         };
@@ -83,9 +85,10 @@ impl Graphic {
             && key.reserve(window, cx)
             && let Some((image, baseline)) = window.use_asset::<Self>(&key, cx).flatten()
         {
-            let size = image.size(0).map(|d| px(d.0 as f32 / SCALE));
+            let unit = window.rem_size() / 16.;
+            let size = image.size(0).map(|d| unit * (d.0 as f32 / SCALE));
             return base::InlineElement::new(img(image).w(size.width).h(size.height))
-                .with_baseline(px(baseline));
+                .with_baseline(unit * baseline);
         }
         base::InlineElement::new(div().child(source.to_owned()))
     }

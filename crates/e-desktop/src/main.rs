@@ -11,6 +11,7 @@ mod motion;
 mod port;
 mod settings;
 mod theme;
+mod typography;
 mod ui;
 
 use anyhow::{Context as _, bail};
@@ -78,6 +79,18 @@ fn main() -> anyhow::Result<()> {
     application().with_assets(assets::Assets).run(move |cx| {
         kit::init(cx);
         component::set_locale("zh-CN");
+        let mut fonts = cx.text_system().all_font_names();
+        let defaults = typography::Typography::default();
+        fonts.extend([defaults.regular, defaults.mono]);
+        fonts.retain(|name| !name.is_empty() && !name.starts_with('@'));
+        fonts.sort_by_cached_key(|name| name.to_lowercase());
+        fonts.dedup();
+        start
+            .initial
+            .as_ref()
+            .map(|s| s.typography.clone())
+            .unwrap_or_default()
+            .install(&fonts, cx);
         theme::install(preset, cx);
         #[cfg(target_os = "windows")]
         yummy_gpui::sync_system_preference(cx);
@@ -107,7 +120,7 @@ fn main() -> anyhow::Result<()> {
             .into(),
         );
         kit::open_window(options, cx, move |w, cx| {
-            cx.new(|cx| Desktop::new(start, w, cx))
+            cx.new(|cx| Desktop::new(start, fonts, w, cx))
         })
         .expect("open e Desktop");
         cx.activate(true);

@@ -147,7 +147,9 @@ pub(super) fn switch<T: Copy + PartialEq + 'static>(
     })
 }
 
-pub(super) const ROW_HEIGHT: f32 = 30.;
+pub(super) fn row_height(w: &Window) -> f32 {
+    (f32::from(w.rem_size()) * 1.35 + 6.).max(30.)
+}
 
 #[derive(Default)]
 pub(crate) struct TabMotion {
@@ -245,11 +247,12 @@ pub(super) fn marker(
 ) -> Div {
     let colors = crate::theme::colors(cx);
     let (old, progress) = switch(("marker", project), active, 200., w, cx);
+    let height = row_height(w);
     let bar = |index: f32, alpha: f32| {
         div()
             .absolute()
             .left_0()
-            .top(px(index * ROW_HEIGHT + 6.5))
+            .top(px(index * height + (height - 17.) * 0.5))
             .w(px(3.))
             .h(px(16.))
             .rounded_full()

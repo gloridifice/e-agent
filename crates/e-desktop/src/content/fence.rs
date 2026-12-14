@@ -10,7 +10,7 @@ use yummy_gpui::kit::{
     *,
 };
 
-use super::{MONO, code};
+use super::{code, code_size, mono_font, type_size};
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 static FERRA: LazyLock<Theme> = LazyLock::new(|| Theme {
@@ -179,19 +179,24 @@ impl Render for Fence {
             .rounded(px(radius.md.into()))
             .bg(rgb(colors.background))
             .child(
-                h_flex().w_full().pl(px(14.)).pr(px(34.)).h(px(34.)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(colors.message_secondary))
-                        .child(if self.language.is_empty() {
-                            crate::i18n::tr("代码", "Code").into()
-                        } else {
-                            self.language.clone()
-                        }),
-                ),
+                h_flex()
+                    .w_full()
+                    .pl(px(14.))
+                    .pr(px(34.))
+                    .min_h(type_size(34.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(type_size(12.))
+                            .text_color(rgb(colors.message_secondary))
+                            .child(if self.language.is_empty() {
+                                crate::i18n::tr("代码", "Code").into()
+                            } else {
+                                self.language.clone()
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -199,9 +204,9 @@ impl Render for Fence {
                     .min_w_0()
                     .px(px(14.))
                     .pb(px(12.))
-                    .font_family(MONO)
-                    .text_size(px(13.))
-                    .line_height(px(22.))
+                    .font(mono_font(cx))
+                    .text_size(code_size(cx, 13.))
+                    .line_height(code_size(cx, 22.))
                     .text_color(rgb(colors.message))
                     .child(
                         base::SelectableText::new("code", self.display.clone())

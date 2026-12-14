@@ -113,7 +113,7 @@ impl Picture {
         row()
             .size_full()
             .justify_center()
-            .text_size(px(12.))
+            .text_size(super::type_size(12.))
             .text_color(rgb(colors.text_secondary))
             .child(if matches!(self, Self::Loading { .. }) {
                 tr("加载中…", "Loading…")
@@ -205,7 +205,7 @@ impl Desktop {
             .px(px(10.))
             .gap(px(4.))
             .bg(rgb(colors.panel))
-            .text_size(px(13.))
+            .text_size(super::type_size(13.))
             .text_color(rgb(colors.text))
             .child(
                 div()

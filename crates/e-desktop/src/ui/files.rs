@@ -181,8 +181,8 @@ fn badge(id: u64, cx: &Cx) -> Div {
         .px(px(5.))
         .rounded(px(radius.sm.into()))
         .bg(rgb(colors.panel).opacity(0.88))
-        .text_size(px(12.))
-        .line_height(px(19.))
+        .text_size(type_size(12.))
+        .line_height(type_size(19.))
         .text_color(rgb(colors.accent))
         .child(format!("#{id}"))
 }
@@ -213,7 +213,7 @@ pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoEle
                 rgb(colors.activity)
             })
             .bg(rgb(colors.panel))
-            .text_size(px(12.))
+            .text_size(type_size(12.))
             .cursor_pointer()
             .on_hover(cx.listener(move |s, over: &bool, _, cx| s.hover_file(k, id, *over, cx)))
             .on_click(click(cx, move |s, w, cx| {
@@ -290,8 +290,8 @@ pub(crate) fn sent_cards(cards: &[attachments::Card], thumbnails: bool, cx: &Cx)
     let mut list = row()
         .flex_wrap()
         .gap(px(6.))
-        .text_size(px(12.))
-        .line_height(px(20.));
+        .text_size(type_size(12.))
+        .line_height(type_size(20.));
     for card in cards {
         let mut item = row()
             .id(("sent-file", card.id))

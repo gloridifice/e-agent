@@ -126,7 +126,7 @@ impl Branches {
             .justify_end()
             .gap(px(4.))
             .opacity(1. - over)
-            .text_size(px(11.))
+            .text_size(super::type_size(11.))
             .text_color(rgb(colors.text_muted));
         if let Some(branch) = self.values.get(path) {
             label = label.child(div().min_w_0().truncate().child(branch.name.clone()));

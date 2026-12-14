@@ -1,8 +1,10 @@
 use super::*;
 use crate::port::same_model;
+mod fonts;
 mod models;
 mod settings;
 use e_runtime::{BackendId, shared_session::Route};
+pub(crate) use fonts::FontPicker;
 pub(crate) use models::ModelPicker;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 use yummy_gpui::{
@@ -127,13 +129,19 @@ pub(super) fn text_context(
     }
 }
 
-fn menu_label(text: String, shortcut: Option<&'static str>) -> Div {
+fn menu_label(text: String, shortcut: Option<&'static str>, cx: &App) -> Div {
     row()
         .flex_1()
         .min_w_0()
         .gap(px(12.))
         .child(div().flex_1().min_w_0().truncate().child(text))
-        .children(shortcut.map(|keys| div().flex_shrink_0().font_family(MONO).child(keys)))
+        .children(shortcut.map(|keys| {
+            div()
+                .flex_shrink_0()
+                .font(mono_font(cx))
+                .text_size(mono(cx, 13.))
+                .child(keys)
+        }))
 }
 
 const PICKER_HEIGHT: f32 = 28.;
@@ -498,13 +506,32 @@ impl Desktop {
     pub(crate) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
-        if self.viewer.is_some() {
+        if m.control && !m.alt && matches!(key, "+" | "=" | "-" | "0") {
+            self.zoom(
+                match key {
+                    "0" => 0,
+                    "-" => -1,
+                    _ => 1,
+                },
+                cx,
+            );
+        } else if self.viewer.is_some() {
             if key == "escape" {
                 self.close_image(w, cx);
             }
         } else if let Some(Menu::Models(k)) = self.active_menu() {
             self.model_key(k, e, w, cx);
         } else if self.active_menu() == Some(Menu::Settings) {
+            if self.menu_index == 1
+                && !self.focus.is_focused(w)
+                && (key != "escape"
+                    || !self
+                        .fonts
+                        .iter()
+                        .any(|p| p.read(cx).focus_handle(cx).is_focused(w)))
+            {
+                return;
+            }
             match key {
                 "escape" => self.dismiss_menu(w, cx),
                 "tab" | "up" | "down" => {
@@ -764,6 +791,8 @@ impl Desktop {
                     tr("切换预览", "Toggle preview"),
                     Op::Preview(self.current).shortcut(),
                 ),
+                (tr("全局缩放", "Global zoom"), Some("Ctrl + / - / 0")),
+                (tr("滚轮缩放", "Wheel zoom"), Some("Ctrl + Scroll")),
                 (tr("取消", "Cancel"), Some("Esc")),
                 (tr("发送", "Send"), Some("Enter")),
                 (tr("换行", "New line"), Some("Shift+Enter")),
@@ -771,8 +800,8 @@ impl Desktop {
                 (tr("项目路径", "Project paths"), Some("@")),
                 (tr("接受补全", "Accept completion"), Some("Tab / Enter")),
             ];
-            list = list.header(column().p(px(10.)).line_height(px(25.)).child(tr("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。", "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand."))
-                .children(keys.into_iter().map(|(label, shortcut)|row().h(px(25.)).flex_shrink_0().child(menu_label(label.into(),shortcut)))), size(px(390.), px(403.)));
+            list = list.header(column().text_size(type_size(13.)).p(px(10.)).line_height(type_size(25.)).child(tr("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。", "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand."))
+                .children(keys.into_iter().map(|(label, shortcut)|row().h(type_size(25.)).flex_shrink_0().child(menu_label(label.into(),shortcut,cx)))), size(w.rem_size()*25., w.rem_size()*29.));
         }
         if matches!(m, Menu::Rename(_)) {
             list = list.header(
@@ -789,8 +818,9 @@ impl Desktop {
             let warning = column()
                 .p(px(10.))
                 .gap(px(8.))
-                .line_height(px(22.))
-                .child(div().text_size(px(16.)).child(tr("删除此项目的 e 历史？", "Delete e history for this project?")))
+                .text_size(type_size(13.))
+                .line_height(type_size(22.))
+                .child(div().text_size(type_size(16.)).child(tr("删除此项目的 e 历史？", "Delete e history for this project?")))
                 .child(
                     div()
                         .id("delete-path")
@@ -802,7 +832,7 @@ impl Desktop {
                 .child(
                     tr("将永久删除此项目的 e 会话历史、附件和快照。此操作不可撤销，不会删除项目文件。", "This permanently deletes conversation history, attachments and snapshots. Project files are not affected."),
                 );
-            list = list.header(warning, size(px(400.), px(176.)));
+            list = list.header(warning, size(w.rem_size() * 25., w.rem_size() * 11.));
         } else if count == 0 && m != Menu::Help {
             let message = if m == Menu::HiddenProjects {
                 tr("暂无已隐藏项目", "No hidden projects")

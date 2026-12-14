@@ -41,7 +41,8 @@ pub struct Chat {
     pub error: Option<String>,
     pub decision: Option<(u64, String)>,
     pub items: Vec<Item>,
-    pub rows: Vec<std::ops::Range<usize>>,
+    pub rows: Vec<crate::content::Row>,
+    expanded: HashSet<usize>,
     pub list: Option<ListState>,
     pub manual_preview: Option<usize>,
     pub previous_len: usize,
@@ -80,6 +81,7 @@ impl Chat {
             decision: None,
             items: vec![],
             rows: vec![],
+            expanded: HashSet::new(),
             list: None,
             manual_preview: None,
             previous_len: 0,
@@ -116,8 +118,43 @@ impl Chat {
     pub fn route(&self) -> &Route {
         self.selection.as_ref().unwrap_or(&self.info.route)
     }
+    pub fn toggle_fold(&mut self, key: usize) {
+        let Some(index) = self
+            .rows
+            .iter()
+            .position(|r| r.items.start == key && r.fold.is_some())
+        else {
+            return;
+        };
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+        let rows = crate::content::rows(&self.items, &self.expanded);
+        if let Some(list) = &self.list {
+            let old = self.rows.len();
+            // A bottom-aligned list uses the end sentinel rather than its first visible row.
+            if rows.len() > old && list.logical_scroll_top().item_ix > index {
+                list.scroll_by(-list.viewport_bounds().size.height);
+            }
+            list.splice(
+                index + 1..index + 1 + old.saturating_sub(rows.len()),
+                rows.len().saturating_sub(old),
+            );
+            list.remeasure_items(index..index + 1);
+        }
+        self.rows = rows;
+        self.manual_scroll = true;
+    }
     fn update_rows(&mut self, items: &[Item], history: bool) {
-        let rows = crate::content::rows(items);
+        if history && !self.expanded.is_empty() {
+            let delta = items.len().saturating_sub(self.items.len());
+            self.expanded = self
+                .expanded
+                .drain()
+                .filter_map(|i| (items.get(i + delta) == self.items.get(i)).then_some(i + delta))
+                .collect();
+        }
+        let rows = crate::content::rows(items, &self.expanded);
         let old = self.rows.len();
         let count = rows.len();
         if count == 0 || (items.len() <= 32 && self.list.is_none()) {
@@ -134,7 +171,9 @@ impl Chat {
                 let unchanged = rows
                     .iter()
                     .zip(&self.rows)
-                    .take_while(|(a, b)| a == b && items[(*a).clone()] == self.items[(*b).clone()])
+                    .take_while(|(a, b)| {
+                        a == b && items[a.items.clone()] == self.items[b.items.clone()]
+                    })
                     .count();
                 // The next item determines spacing and whether an answer has a copy row.
                 let first = unchanged.saturating_sub(1);
@@ -202,6 +241,8 @@ pub struct Desktop {
     pub language: Language,
     pub paste_file_bytes: usize,
     pub paste_limit: Entity<InputState>,
+    pub fonts: [Entity<crate::ui::FontPicker>; 4],
+    pub zoom_delta: f32,
     pub thumbnails: bool,
     pub viewer: Option<crate::ui::Viewer>,
     receipts: attachments::Receipts,
@@ -258,7 +299,12 @@ pub struct Startup {
 }
 
 impl Desktop {
-    pub fn new(start: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        start: Startup,
+        fonts: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let Startup {
             mut initial,
             demo,
@@ -372,6 +418,8 @@ impl Desktop {
             paste_file_bytes: 4096,
             thumbnails,
             paste_limit,
+            fonts: Self::font_pickers(fonts, window, cx),
+            zoom_delta: 0.,
             receipts,
             viewer: None,
             language,
@@ -450,6 +498,18 @@ impl Desktop {
         }
         cx.notify();
     }
+    pub fn set_typography(&mut self, next: crate::typography::Typography, cx: &mut Context<Self>) {
+        if &next == crate::typography::current(cx) {
+            return;
+        }
+        next.apply(cx);
+        for chat in self.chats.values() {
+            if let Some(list) = &chat.list {
+                list.remeasure();
+            }
+        }
+        cx.notify();
+    }
     pub fn change_theme(&mut self, preset: crate::theme::Preset, cx: &mut Context<Self>) {
         if crate::theme::selected(cx) == preset {
             return;
@@ -499,6 +559,7 @@ impl Desktop {
             reduced: self.reduced,
             language: self.language,
             theme: crate::theme::selected(cx),
+            typography: crate::typography::current(cx).clone(),
             thumbnails: self.thumbnails,
             attachment_receipts: self.receipts.clone(),
         }
@@ -923,6 +984,7 @@ impl Desktop {
                 c.last_answer = None;
                 c.items.clear();
                 c.rows.clear();
+                c.expanded.clear();
                 c.list = None;
                 c.previous_len = 0;
                 c.manual_preview = None;
@@ -1094,7 +1156,7 @@ impl Desktop {
                         {
                             body.push_str(&suffix);
                             if let Some(list) = &c.list {
-                                let row = c.rows.partition_point(|range| range.end <= index);
+                                let row = c.rows.partition_point(|row| row.items.end <= index);
                                 if row < c.rows.len() {
                                     list.remeasure_items(row..row + 1);
                                 }

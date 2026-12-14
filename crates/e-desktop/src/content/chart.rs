@@ -70,7 +70,7 @@ impl Chart {
             .rounded(px(r.md.into()))
             .bg(rgb(c.panel))
             .text_color(rgb(c.text_secondary))
-            .text_size(px(12.))
+            .text_size(super::type_size(12.))
             .child(
                 div()
                     .w_full()

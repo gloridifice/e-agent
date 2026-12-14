@@ -244,7 +244,7 @@ impl Desktop {
                     div()
                         .px(px(9.))
                         .py(px(6.))
-                        .text_size(px(11.))
+                        .text_size(type_size(11.))
                         .text_color(rgb(colors.text_muted))
                         .child(route.backend.name().to_ascii_uppercase()),
                 );
@@ -255,7 +255,7 @@ impl Desktop {
                 block.child(
                     row()
                         .id(("provider", i))
-                        .h(px(30.))
+                        .min_h(px(30.))
                         .rounded(px(radius.sm.into()))
                         .px(px(9.))
                         .cursor_pointer()
@@ -298,7 +298,7 @@ impl Desktop {
             let mut line = row()
                 .id(("model-row", j))
                 .flex_shrink_0()
-                .h(px(32.))
+                .min_h(px(32.))
                 .gap(px(6.))
                 .px(px(5.))
                 .rounded(px(radius.sm.into()))
@@ -329,7 +329,11 @@ impl Desktop {
                     line = line.child(note(tr("默认", "Default"), colors.accent));
                 }
                 if let Some(letter) = self.mark_for(r) {
-                    line = line.child(note(format!("[{letter}]"), colors.text).font_family(MONO));
+                    line = line.child(
+                        note(format!("[{letter}]"), colors.text)
+                            .font(mono_font(cx))
+                            .text_size(mono(cx, 12.)),
+                    );
                 }
                 let target = r.clone();
                 line = line.child(
@@ -387,25 +391,30 @@ impl Desktop {
                     .child(header(tr("模型", "Models")))
                     .child(models),
             );
-        let content = column().size_full().p(px(5.)).child(columns).child(
-            div()
-                .mt(px(7.))
-                .px(px(9.))
-                .text_size(px(12.))
-                .text_color(rgb(colors.text_secondary))
-                .truncate()
-                .child(if p.capture {
-                    tr(
-                        "按小写字母设置标记  ·  Esc 取消",
-                        "Press a lowercase letter to assign  ·  Esc to cancel",
-                    )
-                } else {
-                    tr(
-                        "A–Z 标记  ·  a–z 切换  ·  Tab 默认",
-                        "A–Z mark  ·  a–z switch  ·  Tab default",
-                    )
-                }),
-        );
+        let content = column()
+            .text_size(type_size(13.))
+            .size_full()
+            .p(px(5.))
+            .child(columns)
+            .child(
+                div()
+                    .mt(px(7.))
+                    .px(px(9.))
+                    .text_size(type_size(12.))
+                    .text_color(rgb(colors.text_secondary))
+                    .truncate()
+                    .child(if p.capture {
+                        tr(
+                            "按小写字母设置标记  ·  Esc 取消",
+                            "Press a lowercase letter to assign  ·  Esc to cancel",
+                        )
+                    } else {
+                        tr(
+                            "A–Z 标记  ·  a–z 切换  ·  Tab 默认",
+                            "A–Z mark  ·  a–z switch  ·  Tab default",
+                        )
+                    }),
+            );
         let height = (anchor
             .y
             .max(w.viewport_size().height - anchor.y - px(PICKER_HEIGHT))
@@ -466,7 +475,7 @@ impl Desktop {
 fn note(text: impl Into<SharedString>, color: u32) -> Div {
     div()
         .flex_shrink_0()
-        .text_size(px(12.))
+        .text_size(type_size(12.))
         .text_color(rgb(color))
         .child(text.into())
 }
