@@ -2,6 +2,8 @@
 mod db;
 pub(crate) mod error;
 pub(crate) mod model;
+mod portable;
+pub use portable::{config_root, initialize_portable};
 pub(crate) mod root;
 mod tasks;
 #[cfg(test)]

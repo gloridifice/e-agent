@@ -13,13 +13,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 pub fn user_config_dir() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|dirs| {
-        if cfg!(target_os = "macos") {
-            dirs.home_dir().join(".config/e")
-        } else {
-            dirs.config_dir().join("e")
-        }
-    })
+    e_server::storage::config_root()
 }
 
 pub fn config_path() -> PathBuf {

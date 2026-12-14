@@ -35,6 +35,7 @@ async fn run() -> io::Result<()> {
         }
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     };
+    crate::storage::initialize_portable().map_err(io::Error::other)?;
     let endpoint = Endpoint::new(path)?;
     let mut listener = endpoint.listen()?;
     let service = Service::new(
