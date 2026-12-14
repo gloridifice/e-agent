@@ -56,6 +56,7 @@ try {
         Copy-Item -LiteralPath $crt -Destination $stage
         Copy-Item LICENSE-MIT, LICENSE-APACHE, crates/e-tui/assets/licenses/*.txt "$stage/licenses"
         Copy-Item crates/e-desktop/assets/fonts/OFL.txt "$stage/licenses/JetBrainsMono-OFL.txt"
+        Copy-Item crates/e-desktop/assets/agents/LICENSE-LobeHub "$stage/licenses/LobeHub-MIT.txt"
         if ($Mode -ne 'local') {
             python tools/windows/release.py prepare $stage $out $version $Mode
             if ($LASTEXITCODE) { throw 'Component preparation failed' }

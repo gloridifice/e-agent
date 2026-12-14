@@ -320,6 +320,7 @@ pub enum Event {
     Attached(Key, Session),
     Control(Key, bool),
     Directory(Key, Option<Arc<Directory>>),
+    ContextUsage(Key, Option<String>),
     LastAnswer(Key, Option<usize>),
     Route(Key, Route),
     State(Key, Status),

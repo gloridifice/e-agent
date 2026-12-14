@@ -27,6 +27,7 @@ pub struct Chat {
     work_since: Instant,
     work_elapsed: Duration,
     pub selection: Option<Route>,
+    pub context: Option<String>,
     pub pending: Option<String>,
     pub attachments: attachments::Draft,
     pub sent_files: attachments::History,
@@ -66,6 +67,7 @@ impl Chat {
             work_since: Instant::now(),
             work_elapsed: Duration::ZERO,
             selection: None,
+            context: None,
             pending: None,
             attachments: Default::default(),
             sent_files: Default::default(),
@@ -779,6 +781,37 @@ impl Desktop {
         };
         self.create_with_route(cwd, preferred, route, w, cx);
     }
+    pub fn new_from_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+        let chat = &self.chats[&k];
+        let cwd = chat.info.cwd.clone();
+        let route = chat.route().clone();
+        let Some(dock) = self
+            .layout
+            .docks()
+            .into_iter()
+            .find(|d| d.tabs.contains(&k))
+            .map(|d| d.id)
+        else {
+            return;
+        };
+        if !matches!(chat.status, Status::Idle | Status::Unread)
+            || chat.decision.is_some()
+            || chat.pending.is_some()
+            || !chat.connected
+        {
+            self.create_with_route(cwd, Some(dock), route, w, cx);
+            return;
+        }
+        if self.project_busy(&cwd) || !self.dispatch(Command::Detach(k)) {
+            return;
+        }
+        let next = self.fresh_chat(cwd, route);
+        self.layout.replace_tab(k, next);
+        self.spacing.remove(&k);
+        self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Hidden);
+        self.retire(k);
+        self.activate(next, Some(dock), w, cx);
+    }
     pub fn create_with_route(
         &mut self,
         cwd: PathBuf,
@@ -790,6 +823,10 @@ impl Desktop {
         if self.project_busy(&cwd) || !self.can_open() {
             return;
         }
+        let k = self.fresh_chat(cwd, route);
+        self.activate(k, preferred, w, cx);
+    }
+    fn fresh_chat(&mut self, cwd: PathBuf, route: Route) -> Key {
         self.hidden_projects.remove(&cwd);
         self.collapsed.remove(&cwd);
         let k = self.alloc();
@@ -803,7 +840,7 @@ impl Desktop {
             },
             Preview::default(),
         );
-        self.activate(k, preferred, w, cx);
+        k
     }
     pub fn cwd(&self) -> PathBuf {
         self.chats
@@ -1030,6 +1067,7 @@ impl Desktop {
                 c.controller = false;
                 c.pending = None;
                 c.directory = None;
+                c.context = None;
                 c.last_answer = None;
                 c.items.clear();
                 c.rows.clear();
@@ -1166,6 +1204,7 @@ impl Desktop {
                 let k = match &other {
                     Control(k, _)
                     | Directory(k, _)
+                    | ContextUsage(k, _)
                     | LastAnswer(k, _)
                     | State(k, _)
                     | Transcript(k, ..)
@@ -1191,6 +1230,7 @@ impl Desktop {
                 match other {
                     Control(_, b) => c.controller = b,
                     Directory(_, directory) => c.directory = directory,
+                    ContextUsage(_, usage) => c.context = usage,
                     LastAnswer(_, index) => c.last_answer = index,
                     Route(_, route) => {
                         if c.selection.as_ref() == Some(&route) {

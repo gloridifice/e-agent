@@ -183,6 +183,14 @@ impl Layout {
         }
     }
 
+    pub fn replace_tab(&mut self, old: Key, new: Key) {
+        let id = self.root.find(|d| d.tabs.contains(&old)).unwrap().id;
+        let dock = self.root.dock_mut(id).unwrap();
+        let slot = dock.tabs.iter_mut().find(|k| **k == old).unwrap();
+        *slot = new;
+        dock.active = new;
+    }
+
     pub fn close(&mut self, key: Key) {
         if key == PROJECTS {
             return;

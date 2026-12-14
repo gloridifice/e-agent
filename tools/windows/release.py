@@ -154,7 +154,7 @@ def validate(out, finalize=False):
     records = {name: info((out / name).read_bytes()) for name in assets.values()}
     for kind, members in [('client', CLIENT), ('update', FILES), ('portable', FILES)]:
         with ZipFile(out / assets[kind]) as archive:
-            expected = set(members) | {'licenses/' + n for n in ('LICENSE-MIT', 'LICENSE-APACHE', 'KaTeX-OFL.txt', 'gpu-lexer-MIT.txt')}
+            expected = set(members) | {'licenses/' + n for n in ('LICENSE-MIT', 'LICENSE-APACHE', 'KaTeX-OFL.txt', 'gpu-lexer-MIT.txt', 'JetBrainsMono-OFL.txt', 'LobeHub-MIT.txt')}
             if kind == 'portable':
                 expected.add('portable.bundle')
             actual = [n.replace('\\', '/') for n in archive.namelist() if not n.endswith('/')]

@@ -12,7 +12,7 @@ use e_runtime::{
     BackendId, Binding,
     agent::{
         AgentEvent, AgentStatus, CatalogEvent, InteractionEvent, ModelProvider, SessionEvent,
-        TimelineEvent,
+        TimelineEvent, TimelineFact, TokenUsage,
     },
     local_ipc::{Endpoint, Reader, Writer},
     prompt_queue::PromptDelivery,
@@ -431,6 +431,9 @@ struct Client {
     loading: bool,
     transcript: Transcript,
     decisions: Decisions,
+    context_window: Option<u64>,
+    usage: Option<TokenUsage>,
+    published_context: Option<(u64, Option<u64>)>,
     status: Option<Status>,
     agent: AgentStatus,
     barrier: bool,
@@ -539,11 +542,19 @@ impl Client {
             loading: false,
             transcript: Transcript::default(),
             decisions: Decisions::default(),
+            context_window: None,
+            usage: entries.is_empty().then(TokenUsage::default),
+            published_context: None,
             status: None,
             agent: AgentStatus::Idle,
             barrier: false,
         };
         if let Some(old) = previous {
+            client.published_context = old.published_context;
+            if old.binding == client.binding {
+                client.context_window = old.context_window;
+                client.usage = old.usage;
+            }
             client.decisions = old.decisions;
             client.decisions.retire();
         }
@@ -651,6 +662,14 @@ impl Client {
     }
 
     async fn publish_state(&mut self) -> Result<()> {
+        let context = self
+            .context_window
+            .map(|window| (window, self.usage.map(|u| u.context_percent(window))));
+        if self.published_context != context {
+            self.published_context = context;
+            let label = context.map(|(window, percent)| e_frontend::context_label(percent, window));
+            self.out.send(Event::ContextUsage(self.key, label)).await?;
+        }
         if self.decisions.changed {
             let review = self.decisions.publish(self.control.controller);
             self.out.send(Event::Decision(self.key, review)).await?;
@@ -898,6 +917,8 @@ impl Client {
             Update::Binding(binding) => {
                 if self.binding != binding {
                     self.binding = binding;
+                    self.context_window = None;
+                    self.usage = None;
                     self.directory = Arc::default();
                     self.publish_directory().await?;
                     self.agent = AgentStatus::Idle;
@@ -968,7 +989,22 @@ impl Client {
                     .send(Event::Attached(self.key, self.session.clone()))
                     .await?;
             }
-            AgentEvent::Timeline(TimelineEvent::Append(record)) => self.transcript.append(record),
+            AgentEvent::Timeline(TimelineEvent::Append(record)) => {
+                match &record.fact {
+                    TimelineFact::AssistantChunk {
+                        usage: Some(sample),
+                        ..
+                    }
+                    | TimelineFact::AssistantMessage {
+                        usage: Some(sample),
+                        ..
+                    } if *sample != TokenUsage::default() => self.usage = Some(*sample),
+                    TimelineFact::CompactionFinished { error: None, .. }
+                    | TimelineFact::AutoCompactionFinished { error: None, .. } => self.usage = None,
+                    _ => {}
+                }
+                self.transcript.append(record);
+            }
             AgentEvent::Catalog(CatalogEvent::Commands(commands)) => {
                 Arc::make_mut(&mut self.directory).commands = commands;
                 self.publish_directory().await?;
@@ -977,7 +1013,20 @@ impl Client {
                 Arc::make_mut(&mut self.directory).skills = skills;
                 self.publish_directory().await?;
             }
-            AgentEvent::Catalog(CatalogEvent::Models { providers, .. }) => {
+            AgentEvent::Catalog(CatalogEvent::Models { providers, current }) => {
+                self.context_window = current
+                    .as_ref()
+                    .or(self.session.route.model.as_ref())
+                    .and_then(|model| {
+                        providers
+                            .iter()
+                            .find(|p| p.id == model.provider)?
+                            .models
+                            .iter()
+                            .find(|m| m.id == model.model)?
+                            .context_window
+                            .filter(|n| *n > 0)
+                    });
                 self.models
                     .send((self.session.route.backend, providers))
                     .await?;

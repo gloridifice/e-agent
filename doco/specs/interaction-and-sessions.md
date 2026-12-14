@@ -12,6 +12,8 @@ All live interactive entry points use `e-server`. The desktop fixture driver is 
 
 ## Desktop sessions
 
+The desktop `/new` command starts a fresh conversation in the same workspace with the selected agent, model and effort. It replaces the idle tab in place and hides the old conversation from the unfiltered project tree without deleting its searchable history. If the tab is working, needs attention or still has an unresolved send or queue edit, keep it open and create another tab. Menu and shortcut actions for new conversations always open a separate tab.
+
 The desktop lists resumable conversations across projects. Each open conversation has one service subscription. Switching tabs does not detach. Closing a tab with × detaches its subscription without deleting history or interrupting accepted work. A separate subscriber may observe or take control.
 
 The project tree’s minus action settles a conversation locally: it closes the tab and hides the row from the unfiltered tree. Searching across projects still finds settled conversations. Opening a result restores its row. Settling during work keeps the subscription until the work finishes or needs attention. Normal completion leaves the row hidden. A new block or failed connection brings it back without selecting it. Background subscriptions count toward the same limit as open tabs.

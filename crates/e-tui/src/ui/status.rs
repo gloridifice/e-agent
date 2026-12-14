@@ -21,16 +21,6 @@ fn working_indicator_spans(label: &str, theme: &Theme, phase: f64) -> Vec<Span<'
         .collect()
 }
 
-fn format_tokens(count: u64) -> String {
-    match count {
-        0..=999 => count.to_string(),
-        1_000..=9_999 => format!("{:.1}k", count as f64 / 1_000.0),
-        10_000..=999_999 => format!("{}k", count.saturating_add(500) / 1_000),
-        1_000_000..=9_999_999 => format!("{:.1}M", count as f64 / 1_000_000.0),
-        _ => format!("{}M", count.saturating_add(500_000) / 1_000_000),
-    }
-}
-
 pub(super) fn render_input_header(
     frame: &mut Frame,
     area: ratatui::layout::Rect,
@@ -220,15 +210,9 @@ pub(super) fn render_status(
         .then(|| state.catalogs.current_model_context_window())
         .flatten()
     {
-        let percent = if state.session.context_usage_unknown {
-            "?".to_owned()
-        } else {
-            state
-                .session
-                .context_usage_percent(context_window)
-                .to_string()
-        };
-        metrics.push(format!("{percent}%/{}", format_tokens(context_window)));
+        let percent = (!state.session.context_usage_unknown)
+            .then(|| state.session.context_usage_percent(context_window));
+        metrics.push(e_frontend::context_label(percent, context_window));
     }
     if let Some(cost) = (!drafting).then_some(state.session.cost_usd).flatten() {
         metrics.push(format!("${cost:.2}"));

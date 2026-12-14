@@ -68,11 +68,9 @@ impl Desktop {
                 cx.focus_view(&self.search, w);
             }
             "/new" => {
-                let cwd = chat.info.cwd.clone();
-                let route = chat.route().clone();
                 let previous = self.current;
-                self.create_with_route(cwd, None, route, w, cx);
-                if previous == self.current {
+                self.new_from_tab(k, w, cx);
+                if previous == self.current || !self.chats.contains_key(&k) {
                     return true;
                 }
             }

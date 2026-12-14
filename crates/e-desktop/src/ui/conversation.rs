@@ -472,7 +472,12 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         .child(
             menus::picker_button(w, cx, ("model", k), Menu::Models(k))
                 .max_w(px((width * 0.46).clamp(78., 220.)))
-                .child(glyph(Glyph::Cpu, 14.))
+                .child(
+                    svg()
+                        .path(format!("agents/{}.svg", route.backend.name()))
+                        .size(px(15.))
+                        .flex_shrink_0(),
+                )
                 .child(div().truncate().child(model))
                 .child(glyph(Glyph::ChevronDown, 11.)),
         );
@@ -501,27 +506,38 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
             .opacity(opacity)
             .child(glyph(g, 18.))
     };
-    tools = tools.child(div().flex_1()).child(
-        send.relative()
-            .cursor_pointer()
-            .flex_shrink_0()
-            .size(px(32.))
-            .rounded_full()
-            .justify_center()
-            .bg(mix(colors.accent, colors.error, t * 0.35)
-                .blend(rgb(colors.text).opacity(over * enabled * 0.22)))
-            .text_color(rgb(colors.background))
-            .opacity(0.5 + 0.5 * enabled)
-            .when(t < 1., |el| el.child(icon(Glyph::ArrowUp, 1. - t)))
-            .when(t > 0., |el| el.child(icon(Glyph::Square, t)))
-            .on_click(click(cx, move |s, w, cx| {
-                if busy {
-                    s.dispatch(Command::Interrupt(k));
-                } else {
-                    s.send(k, e_runtime::prompt_queue::PromptDelivery::Asap, w, cx);
-                }
-            })),
-    );
+    tools = tools
+        .child(div().flex_1())
+        .when_some(c.context.clone(), |tools, label| {
+            tools.child(
+                div()
+                    .flex_shrink_0()
+                    .mr(px(6.))
+                    .text_size(type_size(12.))
+                    .child(label),
+            )
+        })
+        .child(
+            send.relative()
+                .cursor_pointer()
+                .flex_shrink_0()
+                .size(px(32.))
+                .rounded_full()
+                .justify_center()
+                .bg(mix(colors.accent, colors.error, t * 0.35)
+                    .blend(rgb(colors.text).opacity(over * enabled * 0.22)))
+                .text_color(rgb(colors.background))
+                .opacity(0.5 + 0.5 * enabled)
+                .when(t < 1., |el| el.child(icon(Glyph::ArrowUp, 1. - t)))
+                .when(t > 0., |el| el.child(icon(Glyph::Square, t)))
+                .on_click(click(cx, move |s, w, cx| {
+                    if busy {
+                        s.dispatch(Command::Interrupt(k));
+                    } else {
+                        s.send(k, e_runtime::prompt_queue::PromptDelivery::Asap, w, cx);
+                    }
+                })),
+        );
     column()
         .flex_shrink_0()
         .rounded(px(radius.xxl.into()))

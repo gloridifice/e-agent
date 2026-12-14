@@ -31,8 +31,16 @@ fn press(handle: AnyWindowHandle, cx: &mut TestAppContext, key: &'static str, re
     cx.run_until_parked();
 }
 
-#[gpui::test]
-fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
+struct OpenDesktop {
+    _dir: tempfile::TempDir,
+    handle: AnyWindowHandle,
+    view: gpui::Entity<Desktop>,
+    tx: async_channel::Sender<Event>,
+    rx: async_channel::Receiver<Command>,
+    k: crate::port::Key,
+}
+
+fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
     let dir = tempfile::tempdir().unwrap();
     let (commands, rx) = async_channel::unbounded();
     let (tx, events) = async_channel::unbounded();
@@ -92,6 +100,85 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         tx.try_send(event).unwrap();
     }
     cx.run_until_parked();
+    OpenDesktop {
+        _dir: dir,
+        handle,
+        view,
+        tx,
+        rx,
+        k,
+    }
+}
+
+#[gpui::test]
+fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppContext) {
+    let OpenDesktop {
+        _dir,
+        handle,
+        view,
+        tx,
+        rx,
+        k,
+    } = open_desktop(cx);
+    let run_new = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, w, cx| {
+            view.update(cx, |s, cx| {
+                s.activate(k, None, w, cx);
+                s.chats[&k]
+                    .editor
+                    .clone()
+                    .unwrap()
+                    .update(cx, |e, cx| e.set_value("/new", w, cx));
+                s.send(k, PromptDelivery::Asap, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    run_new(cx);
+    let Command::Attach {
+        key: other, route, ..
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("working tab detached")
+    };
+    tx.try_send(Event::State(k, Status::Idle)).unwrap();
+    cx.run_until_parked();
+    run_new(cx);
+    assert!(matches!(rx.try_recv(), Ok(Command::Detach(old)) if old == k));
+    let Command::Attach {
+        key: fresh,
+        route: selected,
+        existing: None,
+        ..
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("expected a fresh session")
+    };
+    assert_eq!(selected, route);
+    cx.update(|cx| {
+        let s = view.read(cx);
+        assert_eq!(s.current, fresh);
+        assert_eq!(
+            s.layout.dock(s.layout.focused()).unwrap().tabs,
+            [fresh, other]
+        );
+        let old = s.chats.iter().find(|(_, c)| c.info.id == "test").unwrap().0;
+        assert!(!s.matches(*old, ""));
+        assert!(s.matches(*old, "Example"));
+    });
+}
+
+#[gpui::test]
+fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
+    let OpenDesktop {
+        _dir,
+        handle,
+        view,
+        tx,
+        rx,
+        k,
+    } = open_desktop(cx);
     let editor = cx.update(|cx| view.read(cx).chats[&k].editor.clone().unwrap());
     cx.update_window(handle, |_, w, cx| {
         editor.update(cx, |e, cx| {

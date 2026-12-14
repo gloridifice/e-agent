@@ -23,10 +23,27 @@ use yummy_gpui::kit::{self, component::TitleBar, *};
 
 assets::icon_assets!(SettingsIcons, [TextCursor, Keyboard, RotateCcw]);
 
+// Monochrome marks from @lobehub/icons-static-svg 1.107.0 (assets/agents/LICENSE-LobeHub).
+const AGENT_MARKS: &[(&str, &[u8])] = &[
+    ("agents/pi.svg", include_bytes!("../assets/agents/pi.svg")),
+    ("agents/dsh.svg", include_bytes!("../assets/agents/dsh.svg")),
+    (
+        "agents/codex.svg",
+        include_bytes!("../assets/agents/codex.svg"),
+    ),
+    (
+        "agents/antigravity.svg",
+        include_bytes!("../assets/agents/antigravity.svg"),
+    ),
+];
+
 struct DesktopAssets;
 
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = AGENT_MARKS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
+        }
         match SettingsIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => assets::Assets.load(path),
@@ -36,6 +53,12 @@ impl AssetSource for DesktopAssets {
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         let mut names = assets::Assets.list(path)?;
         names.extend(SettingsIcons.list(path)?);
+        names.extend(
+            AGENT_MARKS
+                .iter()
+                .filter(|(name, _)| name.starts_with(path))
+                .map(|(name, _)| SharedString::from(*name)),
+        );
         Ok(names)
     }
 }

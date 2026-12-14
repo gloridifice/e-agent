@@ -35,6 +35,19 @@ pub struct TokenUsage {
     pub cache_write_tokens: u64,
 }
 
+impl TokenUsage {
+    pub fn context_percent(self, window: u64) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
+            .saturating_mul(100)
+            .saturating_add(window / 2)
+            .checked_div(window)
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LifecycleOutcome {
     Success,
