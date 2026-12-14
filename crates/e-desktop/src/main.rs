@@ -55,6 +55,7 @@ fn main() -> anyhow::Result<()> {
             _ => bail!("unknown argument: {}", arg.to_string_lossy()),
         }
     }
+    e_server::storage::initialize_portable()?;
     let demo = source.is_some();
     let path = Saved::path(demo, state.as_deref())?;
     let (commands, events, statuses) = if let Some(source) = source {

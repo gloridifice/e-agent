@@ -56,18 +56,7 @@ fn default_thumbnails() -> bool {
 }
 
 pub fn config_dir() -> Option<PathBuf> {
-    std::env::var_os("EAGENT_CONFIG_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            directories::BaseDirs::new().map(|dirs| {
-                if cfg!(target_os = "macos") {
-                    dirs.home_dir().join(".config/e")
-                } else {
-                    dirs.config_dir().join("e")
-                }
-            })
-        })
+    e_server::storage::config_root()
 }
 
 impl Saved {

@@ -1,0 +1,75 @@
+name: Windows desktop packages
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || '' }}
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+      BOOTSTRAP_TAG: ${{ vars.UPDATE_BOOTSTRAP_TAG }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-desktop-x64
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          $file = "$env:RUNNER_TEMP\innosetup.exe"
+          $dir = "$env:RUNNER_TEMP\iscc"
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $file
+          if ((Get-FileHash $file).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Compiler digest mismatch' }
+          $p = Start-Process $file -ArgumentList "/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -Wait -PassThru
+          if ($p.ExitCode -or !(Test-Path "$dir\ISCC.exe")) { throw 'Compiler installation failed' }
+      - name: Check release contracts
+        run: python -m unittest discover -s tools/windows -p 'test_*.py'
+      - name: Build and verify Windows packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $mode = if ($env:RELEASE_TAG) { 'stable' } else { 'manual' }
+          ./tools/windows/package.ps1 -Compiler "$env:RUNNER_TEMP\iscc\ISCC.exe" -Mode $mode
+          $out = "target/windows-pack/$mode"
+          python tools/windows/release.py verify $out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($mode -eq 'manual') {
+            node tools/windows/sign.mjs test-sign $out
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $env:UPDATE_PUBLIC_KEY = Get-Content "$out/test-public-key.txt" -Raw
+            node tools/windows/sign.mjs verify $out
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Get-ChildItem "$out/*" -File | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" } | Set-Content "$out/SHA256SUMS" -Encoding ascii
+          }
+      - name: Exercise packaged programs on the runner
+        run: ./tools/windows/smoke.ps1 -Directory "target/windows-pack/${{ inputs.release_tag && 'stable' || 'manual' }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.release_tag && 'release-desktop-windows-x64' || 'test-desktop-windows-x64' }}
+          path: target/windows-pack/${{ inputs.release_tag && 'stable' || 'manual' }}/*
+          if-no-files-found: error
+          retention-days: 7

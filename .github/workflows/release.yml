@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: stable-release
   cancel-in-progress: false
 
 jobs:
@@ -105,9 +105,44 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  desktop:
+    needs: validate
+    uses: ./.github/workflows/windows-desktop.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+
+  sign:
+    name: Sign verified desktop manifest
+    needs: [build, desktop]
+    environment: release-signing
+    runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-desktop-windows-x64
+          path: dist
+      - name: Validate component and asset hashes
+        run: python3 tools/windows/release.py verify dist
+      - name: Sign exact manifest bytes
+        env:
+          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
+        run: node tools/windows/sign.mjs sign dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-signature
+          path: dist/latest.json.sig
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: sign
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -134,11 +169,24 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: dist
-      - name: Generate checksums
-        working-directory: dist
-        run: sha256sum *.tar.gz *.zip > SHA256SUMS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify release set and generate checksums
+        env:
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          node tools/windows/sign.mjs verify dist
+          python tools/windows/release.py verify dist
+          cd dist
+          test -s "e-$RELEASE_TAG-x86_64-pc-windows-msvc.zip"
+          test -s "e-$RELEASE_TAG-x86_64-unknown-linux-gnu.tar.gz"
+          sha256sum *.tar.gz *.zip *.exe latest.json latest.json.sig > SHA256SUMS
       - name: Upload and publish release
         run: |
           gh release create "$RELEASE_TAG" dist/* \
             --verify-tag --draft --title "$RELEASE_TAG" --notes-file RELEASE_NOTES.md
-          gh release edit "$RELEASE_TAG" --draft=false
+          gh release download "$RELEASE_TAG" --dir uploaded
+          cmp dist/SHA256SUMS uploaded/SHA256SUMS
+          (cd uploaded && sha256sum --check SHA256SUMS)
+          gh release edit "$RELEASE_TAG" --draft=false --latest

@@ -55,6 +55,7 @@ fn main() -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn run() -> anyhow::Result<()> {
+    e_agent::storage::initialize_portable()?;
     let mut args = std::env::args().skip(1).peekable();
     let state_dir = if args.peek().is_some_and(|arg| arg == "--state-dir") {
         args.next();

@@ -74,6 +74,12 @@ Live sends use the same [native launch permissions](../specs/runtime-and-adapter
 
 The composer’s `+` picker, file drops and clipboard imports create [indexed local references](../specs/interaction-and-sessions.md#desktop-attachments), not file uploads. The Help menu lists desktop gestures. Use File to add a project or refresh the conversation list, and View to restore the default workspace. Run `cargo test --locked -p e-desktop` for layout, Preview and isolated service checks.
 
+### Local Windows packaging
+
+On Windows x64 with PowerShell 7.2+ and Inno Setup 6.7.4, run `pwsh -File tools/windows/package.ps1 -Compiler 'C:\path\to\ISCC.exe'` (omit `-Compiler` if ISCC is on PATH). The script builds the locked release binaries and writes a per-user Setup and portable ZIP under the Cargo target directory in `windows-pack/dist/`. Use `-SkipBuild` only with a known matching local build. These are unsigned local packages, not GitHub updates. Do not publish them over an existing tag.
+
+Setup installs Desktop, `e` and the sibling server for the current user. PATH and a desktop shortcut are optional. Exit the programs before reinstalling. Extract the portable archive into a separate directory; see [portable storage](../specs/configuration-and-storage.md#portable-windows-storage).
+
 ## Pi workflows
 
 Sign in and out using the native agent CLI (for Pi, run `pi` and use its `/login` or `/logout`). `e` uses the native agent's credentials without managing them. Reopening an e conversation is not a native fork or clone. See [interactive availability](../specs/interaction-and-sessions.md#interactive-availability) for the controls not exposed by the service.
@@ -120,7 +126,17 @@ Never use `--allow-dirty` or `--no-verify` for an executed release. Uncommitted 
 
 Pushing a stable `vX.Y.Z` tag triggers [the release workflow](../../.github/workflows/release.yml). The tag must match every Rust workspace package version; prerelease tags are not accepted. The workflow checks generated bridge assets and protocol artifacts, runs bridge tests, then builds `e` and `e-server` for Windows x64 (MSVC) and Linux x64 (GNU, built on Ubuntu 22.04).
 
-Each platform archive contains both executables, the `e` README, the project license files, and the license notices for the embedded KaTeX fonts and gpu-lexer model. After all builds succeed, the workflow uses git-cliff to generate release notes for the checked-out tag, uploads the archives and `SHA256SUMS` to a draft GitHub Release, and publishes it with those notes. It uses the repository's `GITHUB_TOKEN` with release-job-only write permission; no additional publishing secret is needed. If publication fails after draft creation, inspect the draft and either finish publishing it or delete it before rerunning the publish job.
+Each CLI archive contains both executables, the `e` README, the project license files, and the license notices for the embedded KaTeX fonts and gpu-lexer model. The [Windows package workflow](../../.github/workflows/windows-desktop.yml) checks out the public pinned GPUI submodule and builds Desktop separately. Its installer and portable ZIP include both clients, the service and app-local Visual C++ runtime. A client update ZIP excludes the service and shared runtime; the full update ZIP includes them. These archives provide distribution inputs, not an installed update engine.
+
+Use **Actions → Windows desktop packages → Run workflow** to rehearse builds without publishing. The manual artifact uses revisions 1/1 and an ephemeral Ed25519 test key. It includes the test public key, signed manifest and checksums. Do not trust this key in production. The workflow tests portable storage, Setup, reinstallation, PATH ownership and uninstall on a disposable hosted runner.
+
+Before the first stable desktop tag:
+
+1. Protect stable tags and the `release-signing` GitHub environment with reviewer approval. Generate an Ed25519 key pair offline. Set repository variable `UPDATE_PUBLIC_KEY` to base64 SPKI DER and environment secret `UPDATE_PRIVATE_KEY` to base64 PKCS#8 DER (single lines, not PEM). Keep the private key out of source, logs and build jobs. The signing step checks the key pair. Coordinate the public key with the client trust anchor before distributing an updater.
+2. Set repository variable `UPDATE_BOOTSTRAP_TAG` to the exact first stable desktop tag, for example `v2.2.0`, only when the previous stable release predates signed manifests. Remove it after publication. Missing or invalid prior metadata otherwise stops the release. Publish one stable tag at a time.
+3. Review the signed release inputs before approving the signing environment. The stable job compares each component's build inputs against the last stable signed `latest.json`. It preserves the revision and verified prior bytes of unchanged components. The client includes both `e` and `e-desktop`; both link the server library, so shared library edits can advance both revisions. The shared runtime DLL belongs to the service for replacement purposes. The package version identifies the release; `builtVersion` identifies the original component build.
+
+The publish job alone gets repository write permission. It verifies the signature and package digests, generates release notes and `SHA256SUMS`, uploads a draft, downloads and checks its contents, then publishes. On failure inspect the draft; do not make an unverified draft public. Rerun the publication job with the same signed artifacts after removing a failed draft.
 
 The existing cargo-release flow pushes the shared tag and therefore triggers binary publication automatically. To publish binaries without publishing to crates.io, commit synchronized package versions and `Cargo.lock`, then push the corresponding tag manually:
 

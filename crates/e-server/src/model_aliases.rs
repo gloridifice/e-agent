@@ -67,19 +67,7 @@ impl Preferences {
 }
 
 pub(crate) fn config_dir() -> PathBuf {
-    std::env::var_os("EAGENT_CONFIG_DIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            directories::BaseDirs::new().map(|dirs| {
-                if cfg!(target_os = "macos") {
-                    dirs.home_dir().join(".config/e")
-                } else {
-                    dirs.config_dir().join("e")
-                }
-            })
-        })
-        .unwrap_or_else(|| PathBuf::from(".e"))
+    crate::storage::config_root().unwrap_or_else(|| PathBuf::from(".e"))
 }
 
 pub(crate) struct Snapshot {
