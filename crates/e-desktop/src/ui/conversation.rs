@@ -12,6 +12,8 @@ impl Desktop {
         cx: &mut Cx,
     ) -> Div {
         let c = self.chats.get_mut(&k).unwrap();
+        zone!("Conversation.Render");
+        plot!("Desktop.TotalItems", c.items.len());
         if c.last_width != rect.w {
             if rect.w >= 900. {
                 c.auto_hidden = false;
@@ -85,6 +87,8 @@ impl Desktop {
                 );
             body = body.child(handle);
         }
+        #[cfg(feature = "tracy")]
+        crate::profile::switch::built(k);
         body
     }
 }
@@ -380,6 +384,7 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
         .child(tools)
 }
 fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx) -> Div {
+    zone!("Preview.Render");
     let item = c.prefs.selected.and_then(|idx| c.items.get(idx));
     let mut head = row()
         .mx(px(12.))

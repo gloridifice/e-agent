@@ -1,3 +1,5 @@
+#[macro_use]
+mod profile;
 mod content;
 mod demo;
 mod desktop;
@@ -22,6 +24,9 @@ use yummy_gpui::{
 };
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "tracy")]
+    let _tracy =
+        (std::env::var("EAGENT_TRACY").as_deref() == Ok("1")).then(tracy_client::Client::start);
     let mut args = std::env::args_os().skip(1);
     let mut source = None;
     let mut state = None;

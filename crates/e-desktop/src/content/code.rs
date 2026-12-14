@@ -37,6 +37,7 @@ pub(super) fn fences() -> Highlighter {
 }
 
 pub(super) fn highlight(code: &str) -> Spans {
+    zone!("Content.CodeHighlight");
     let mut spans = Vec::new();
     let mut chars = code.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {

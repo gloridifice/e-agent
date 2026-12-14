@@ -592,6 +592,7 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        zone!("Desktop.Render");
         let size = w.viewport_size();
         let area = Rect {
             x: 8.,
@@ -640,6 +641,8 @@ impl Render for Desktop {
                 canvas(
                     |_, _, _| (),
                     move |_, _, w, _| {
+                        #[cfg(feature = "tracy")]
+                        crate::profile::switch::paint();
                         w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                             if phase == DispatchPhase::Capture {
                                 on_move(e, w, cx);

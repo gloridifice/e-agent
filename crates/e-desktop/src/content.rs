@@ -232,6 +232,7 @@ pub fn transcript(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    zone!("Content.Transcript");
     let key = reveal.key;
     let mut stack = v_flex()
         .id(("transcript", key))

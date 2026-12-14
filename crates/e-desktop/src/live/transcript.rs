@@ -77,6 +77,7 @@ impl Transcript {
     }
 
     pub fn items(&mut self, decisions: &Decisions) -> Vec<Item> {
+        zone!("Live.Materialize");
         self.deadline = None;
         let mut bytes = 0;
         let keep = self
