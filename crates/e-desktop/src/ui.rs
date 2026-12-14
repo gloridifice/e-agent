@@ -19,6 +19,8 @@ use yummy_gpui::{
         *,
     },
 };
+mod branches;
+pub(crate) use branches::Branches;
 mod completion;
 pub(crate) use completion::Completion;
 mod commands;
@@ -151,8 +153,16 @@ impl Desktop {
             .gap(px(4.))
             .text_color(rgb(DIM))
             .child(
-                tool(w, cx, "settings", Glyph::Settings, "设置")
-                    .on_click(click(cx, |s, w, cx| s.popup(Menu::Settings, w, cx))),
+                self.title_button(
+                    Menu::Settings,
+                    button(w, cx, "settings")
+                        .w(px(24.))
+                        .px_0()
+                        .justify_center()
+                        .aria_label("设置")
+                        .child(glyph(Glyph::Settings, 15.)),
+                    cx,
+                ),
             );
         for (i, (text, menu)) in [
             ("文件", Menu::File),
@@ -163,11 +173,8 @@ impl Desktop {
         .into_iter()
         .enumerate()
         {
-            bar = bar.child(
-                button(w, cx, ("main-menu", i))
-                    .child(text)
-                    .on_click(click(cx, move |s, w, cx| s.popup(menu, w, cx))),
-            );
+            bar =
+                bar.child(self.title_button(menu, button(w, cx, ("main-menu", i)).child(text), cx));
         }
         if self.demo {
             bar = bar.child(
@@ -262,7 +269,7 @@ impl Desktop {
                 (previous != Some(self.current), self.current)
             })
         });
-        let mut found = false;
+        let mut visible = Vec::new();
         for (i, path) in self.projects.iter().enumerate() {
             let keys = grouped.remove(path).unwrap_or_default();
             if (keys.is_empty() && !q.is_empty())
@@ -270,7 +277,7 @@ impl Desktop {
             {
                 continue;
             }
-            found = true;
+            visible.push(path);
             let expanded = !self.collapsed.contains(path) || !q.is_empty();
             let p = path.clone();
             let dir = path.clone();
@@ -289,6 +296,7 @@ impl Desktop {
                         cx.notify();
                     }),
                 )
+                .relative()
                 .h(px(33.))
                 .flex_shrink_0()
                 .gap(px(4.))
@@ -311,7 +319,15 @@ impl Desktop {
                             CHEVRON,
                         ))
                         .child(glyph(Glyph::Folder, 15.))
-                        .child(div().truncate().text_color(rgb(INK)).child(name))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(INK))
+                                .child(name),
+                        )
+                        .child(self.branches.label(path, over))
                         .on_click(click(cx, move |s, _, _| {
                             if !s.collapsed.remove(&p) {
                                 s.collapsed.insert(p.clone());
@@ -320,8 +336,9 @@ impl Desktop {
                 )
                 .child(
                     row()
-                        .flex_shrink_0()
-                        .w(px(24.))
+                        .absolute()
+                        .right(PROJECT_INSET)
+                        .h_full()
                         .justify_end()
                         .opacity(over)
                         .when(over > 0., |action| {
@@ -454,11 +471,12 @@ impl Desktop {
                     .child(branch),
             );
         }
+        self.branches.watch(&visible, w, cx);
         column()
             .flex_1()
             .child(input)
             .child(head)
-            .child(list.when(!found, |l| {
+            .child(list.when(visible.is_empty(), |l| {
                 l.child(
                     div()
                         .p(px(12.))

@@ -2,49 +2,46 @@ use std::{collections::VecDeque, sync::Arc};
 
 use ratex_font::FontId;
 use ratex_types::{color::Color, display_item::DisplayItem, math_style::MathStyle};
-use yummy_gpui::kit::*;
+use yummy_gpui::kit::{base, *};
 
 const SCALE: f32 = 2.;
 const MAX_ENTRIES: usize = 64;
-const MAX_PIXELS: u32 = 192 * 1024;
-
-pub(super) fn render(source: &str, display: bool) -> AnyElement {
-    Formula {
-        source: source.to_owned().into(),
-        display,
-    }
-    .into_any_element()
-}
+const MAX_PIXELS: u32 = 512 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Hash, IntoElement)]
-struct Formula {
-    source: SharedString,
-    display: bool,
+pub(super) enum Graphic {
+    Formula { source: SharedString, display: bool },
+    Mermaid(SharedString),
 }
 
-impl RenderOnce for Formula {
+impl RenderOnce for Graphic {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let image = if self.source.len() <= 1024 && self.reserve(window, cx) {
+        let (source, display, limit) = match &self {
+            Self::Formula { source, display } => (source, *display, 1024),
+            Self::Mermaid(source) => (source, true, 8192),
+        };
+        let image = if source.len() <= limit && self.reserve(window, cx) {
             window.use_asset::<Self>(&self, cx).flatten()
         } else {
             None
         };
         let content = match image {
-            Some(image) => {
+            Some((image, _)) => {
                 let size = image.size(0).map(|d| px(d.0 as f32 / SCALE));
                 img(image)
                     .w(size.width)
-                    .h(size.height)
+                    .aspect_ratio(size.width / size.height)
                     .max_w_full()
+                    .object_fit(ObjectFit::Contain)
                     .into_any_element()
             }
             None => div()
                 .text_color(rgb(super::TEXT))
                 .text_size(px(15.))
-                .child(self.source)
+                .child(source.clone())
                 .into_any_element(),
         };
-        if self.display {
+        if display {
             div()
                 .flex()
                 .justify_center()
@@ -62,13 +59,29 @@ impl RenderOnce for Formula {
 
 #[derive(Default)]
 struct Cache {
-    entries: VecDeque<Formula>,
+    entries: VecDeque<Graphic>,
     pinned: usize,
 }
 
 impl Global for Cache {}
 
-impl Formula {
+impl Graphic {
+    pub(super) fn inline(source: &str, window: &mut Window, cx: &mut App) -> base::InlineElement {
+        let key = Self::Formula {
+            source: source.to_owned().into(),
+            display: false,
+        };
+        if source.len() <= 1024
+            && key.reserve(window, cx)
+            && let Some((image, baseline)) = window.use_asset::<Self>(&key, cx).flatten()
+        {
+            let size = image.size(0).map(|d| px(d.0 as f32 / SCALE));
+            return base::InlineElement::new(img(image).w(size.width).h(size.height))
+                .with_baseline(px(baseline));
+        }
+        base::InlineElement::new(div().child(source.to_owned()))
+    }
+
     fn reserve(&self, window: &mut Window, cx: &mut App) -> bool {
         let cache = cx.default_global::<Cache>();
         // Never evict an image used earlier in this draw, even in a very long transcript.
@@ -85,7 +98,7 @@ impl Formula {
         let first = cache.pinned == 1;
         if cache.entries.len() > MAX_ENTRIES {
             let old = cache.entries.pop_back().unwrap();
-            if let Some(Some(image)) = cx.fetch_asset::<Self>(&old) {
+            if let Some(Some((image, _))) = cx.fetch_asset::<Self>(&old) {
                 cx.drop_image(image, Some(window));
             }
             cx.remove_asset::<Self>(&old);
@@ -97,17 +110,22 @@ impl Formula {
     }
 }
 
-impl Asset for Formula {
+impl Asset for Graphic {
     type Source = Self;
-    type Output = Option<Arc<RenderImage>>;
+    type Output = Option<(Arc<RenderImage>, f32)>;
 
     fn load(source: Self, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        let Formula { source, display } = source;
-        async move { std::panic::catch_unwind(|| raster(source.trim(), display)).unwrap_or_default() }
+        let render = move || match source {
+            Self::Formula { source, display } => raster(source.trim(), display),
+            Self::Mermaid(source) => {
+                super::mermaid::raster(source.trim(), SCALE).map(|image| (image, 0.))
+            }
+        };
+        async move { std::panic::catch_unwind(render).unwrap_or_default() }
     }
 }
 
-fn raster(source: &str, display: bool) -> Option<Arc<RenderImage>> {
+fn raster(source: &str, display: bool) -> Option<(Arc<RenderImage>, f32)> {
     if source.is_empty() || !admit(source) {
         return None;
     }
@@ -160,7 +178,11 @@ fn raster(source: &str, display: bool) -> Option<Arc<RenderImage>> {
     for pixel in buffer.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+    let baseline = options.padding + list.height as f32 * options.font_size;
+    Some((
+        Arc::new(RenderImage::new([image::Frame::new(buffer)])),
+        baseline,
+    ))
 }
 
 fn admit(source: &str) -> bool {
@@ -202,4 +224,24 @@ fn admit(source: &str) -> bool {
         }
     }
     depth == 0
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn boxed_rendering_equation_survives_markdown_headings_and_rasterizes() {
+        let tex = r"\boxed{
+L_o(x,\omega_o)
+=
+L_e(x,\omega_o) + \int_{\Omega^+(n)} f_r(x,\omega_i,\omega_o)\, L_i(x,\omega_i)\,
+(\mathbf n\cdot\omega_i)\, \mathrm d\omega_i
+}";
+        let input = format!("渲染方程：\n\n\\[\n{tex}\n\\]\n\n- \\(x\\)：表面上的点");
+        let display = super::super::rich::delimiters(&input);
+        assert_eq!(
+            display,
+            format!("渲染方程：\n\n$$\n{tex}\n$$\n\n- $x$：表面上的点")
+        );
+        assert!(super::raster(tex, true).is_some());
+    }
 }

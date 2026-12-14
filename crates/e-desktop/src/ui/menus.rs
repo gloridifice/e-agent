@@ -22,6 +22,15 @@ pub enum Menu {
     Effort(Key),
     Rename(Key),
 }
+impl Menu {
+    fn title_bar(self) -> bool {
+        matches!(
+            self,
+            Self::Settings | Self::File | Self::Edit | Self::View | Self::Help
+        )
+    }
+}
+
 #[derive(Clone)]
 enum Op {
     Add,
@@ -168,6 +177,49 @@ pub(super) fn picker_button(
 }
 
 impl Desktop {
+    pub(super) fn title_button(
+        &self,
+        menu: Menu,
+        trigger: Stateful<Div>,
+        cx: &Cx,
+    ) -> Stateful<Div> {
+        let active = self.active_menu().filter(|m| m.title_bar());
+        let anchor = Rc::new(Cell::new(Point::default()));
+        let measured = anchor.clone();
+        let switch = cx.listener(move |s, point: &Point<Pixels>, _, cx| {
+            if s.active_menu().is_some_and(|m| m.title_bar() && m != menu) {
+                // Keep the original open time so switching doesn't restart the fade.
+                s.menu = Some((menu, *point));
+                s.menu_index = 0;
+                cx.notify();
+            }
+        });
+        trigger
+            .when(active == Some(menu), |b| {
+                b.bg(rgba(0xffffff19)).text_color(rgb(INK))
+            })
+            .on_click(click(cx, move |s, w, cx| {
+                s.popup_at(menu, anchor.get(), w, cx)
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, _| measured.set(bounds.bottom_left()),
+                    move |bounds, _, w, _| {
+                        if active.is_some() && active != Some(menu) {
+                            // The open popup's dismissal layer occludes the title bar.
+                            w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                                if phase == DispatchPhase::Capture && bounds.contains(&e.position) {
+                                    switch(&bounds.bottom_left(), w, cx);
+                                }
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
+
     pub(super) fn choose(&mut self, attachment: Option<Key>, w: &mut Window, cx: &mut Cx) {
         let files = attachment.is_some();
         let pick = cx.prompt_for_paths(PathPromptOptions {

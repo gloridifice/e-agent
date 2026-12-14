@@ -141,6 +141,7 @@ pub struct Desktop {
     pub layout: Layout,
     pub chats: BTreeMap<Key, Chat>,
     pub projects: Vec<PathBuf>,
+    pub branches: crate::ui::Branches,
     pub hidden_projects: HashSet<PathBuf>,
     deleting_project: Option<PathBuf>,
     pub collapsed: HashSet<PathBuf>,
@@ -222,7 +223,9 @@ impl Desktop {
         })
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
-            if !w.is_window_active() {
+            if w.is_window_active() {
+                s.branches.invalidate();
+            } else {
                 s.cancel();
                 s.menu = None;
                 s.text_menu = None;
@@ -271,6 +274,7 @@ impl Desktop {
             layout: Layout::new(vec![]),
             chats: BTreeMap::new(),
             projects: vec![],
+            branches: Default::default(),
             hidden_projects: HashSet::new(),
             deleting_project: None,
             collapsed: HashSet::new(),

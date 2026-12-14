@@ -24,7 +24,7 @@ Start a draft with `/` to find desktop commands and available skills. Desktop ac
 
 `@` at a word boundary searches project files asynchronously. A directory separator narrows completion to one directory. Up and Down select a candidate. Click, Tab or Enter accepts it without sending; Escape keeps the query and caret. Shift+Enter inserts a newline. Completed skills and files edit as atomic labels but submit as text, quoting paths with spaces. Results for another draft or directory cannot replace the active selection.
 
-Desktop keyboard shortcuts and window menus are native, not terminal input contexts. Settings is at the start of the title bar. The project toggle and history navigation remain available by keyboard. The following input and page contracts describe the terminal client.
+Desktop keyboard shortcuts and window menus are native, not terminal input contexts. Settings starts the title menu bar. Hover highlights a title without opening it. While a title menu is open, moving to another title (including Settings) immediately switches the popup and active highlight. Moving off the bar keeps the menu open. Choosing an action, clicking the active title or outside the menu, or pressing Escape ends this mode. Other popups do not activate the bar. The project toggle and history navigation remain available by keyboard. The following input and page contracts describe the terminal client.
 
 ## Input ownership
 

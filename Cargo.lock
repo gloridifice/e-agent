@@ -1982,12 +1982,14 @@ dependencies = [
  "ignore",
  "image",
  "markdown",
+ "mermaid-svg",
  "ratex-font",
  "ratex-layout",
  "ratex-parser",
  "ratex-render",
  "ratex-types",
  "raw-window-handle",
+ "resvg 0.46.0",
  "serde",
  "serde_json",
  "syntect",
@@ -4842,6 +4844,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mermaid-svg"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "385c3195b4fe882d9f2f383060c9b1cb46511dfc5e2762dc617f132f2bb13543"
+dependencies = [
+ "thiserror 2.0.20",
 ]
 
 [[package]]

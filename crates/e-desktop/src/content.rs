@@ -1,8 +1,9 @@
 mod code;
 mod controls;
 mod fence;
+mod graphics;
 pub(crate) mod links;
-mod math;
+mod mermaid;
 mod reveal;
 mod rich;
 mod send;

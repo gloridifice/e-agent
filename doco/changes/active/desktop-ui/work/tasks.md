@@ -77,6 +77,23 @@
 - [x] 5.5 Improve structured tool Preview.
   - Acceptance: Use Ferra syntax colors and 1.25 line spacing for tool arguments, JSON, terminal output, source and diffs. Preserve on-demand snapshots, original copy, line numbers and normal Markdown leading.
 
+## 6. Markdown graphics
+
+- [x] 6.1 Preserve display equations across Markdown block boundaries and align inline math to the surrounding text baseline.
+  - Acceptance: Render the multiline boxed Kajiya equation including its standalone equals sign. Short symbols and subscripts sit alongside prose without changing code spans.
+- [x] 6.2 Render fenced Mermaid diagrams locally.
+  - Acceptance: Flowcharts and sequence diagrams render in Markdown without a browser or external resources. Preserve source copy and fall back to source on errors.
+
+## 7. Title menus
+
+- [x] 7.1 Switch between open title menus on pointer movement.
+  - Acceptance: Hover alone never opens an inactive bar. Include Settings, retain the active highlight, switch without replaying the opening animation and leave unrelated popups alone. Dismissal ends the interaction.
+
+## 8. Project branch status
+
+- [x] 8.1 Show local Git branch and upstream divergence beside project names.
+  - Acceptance: Show a muted branch, red behind count then cyan ahead count, omit zeros and replace the status with the add button on hover. Never fetch or block the UI while resolving status.
+
 ## Verification
 Verification: On Windows, `cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop` produced sibling executables with `CARGO_PROFILE_DEV_DEBUG=0`. Locked metadata retained `e-agent` as the sole default member. `git submodule status` reported yummy-gpui at f9264763.
 
@@ -104,4 +121,7 @@ Verification: On Windows, `cargo build --locked -p e-agent -p e-desktop --bin e-
 - 5.2: Verified project hover, hidden-list and search recovery, restart, cancellation by default, draft refusal and deletion in disposable state. After closing an isolated live Pi tab and confirming its directory, the SQLite conversation count fell from one to zero. The workspace marker and Pi session file remained. Storage tests covered locks, unresolved tasks, draft checkpoints, unsafe paths, retry, nested directories, attachments, snapshots and cross-worktree delegation.
 - 5.3–5.4: Checked pointer, arrows, Tab, Enter, Escape, separate drafts and atomic deletion in native windows. The real service and Pi CLI sent both skill forms with arguments to an isolated loopback model. The injected marker reached the model and the compact bubbles retained the message. Checked catalog reload, model selection, last-answer copy, an unknown command retaining its draft, fuzzy file search, directory descent and exact Chinese and quoted space-containing paths on the wire.
 - 5.5: Inspected JSON, ANSI, Rust, diff and source views next to normal thinking text. Clipboard content matched the original JSON. A loopback tool turn captured two snapshot blobs and showed numbered Rust source after the assistant reply. Desktop tests (21), storage tests (8), architecture tests (12), workspace formatting, strict desktop Clippy and workspace Clippy passed. Other crates still emit existing warnings.
+- 6.1–6.2: A Windows fixture reproduced the boxed Kajiya equation with a standalone equals sign. Verified the complete display, inline letters and subscripts alongside Chinese text and inline code, a Chinese flowchart, a sequence diagram and malformed Mermaid fallback. The diagram hover action copied the exact source without fences. All 22 desktop tests, workspace formatting and strict desktop Clippy passed.
+- 7.1: Windows fixture captures verified idle hover, switching across all five titles, retained highlight off the bar, dismissal by repeat click, Escape, outside click and search selection, and an unaffected model picker.
+- 8.1: Used disposable Git repositories with diverged (two behind, three ahead), ahead-only, behind-only and synchronized branches alongside a non-repository directory. Confirmed the branch, arrow and count baselines against the title in a magnified Windows capture. Checked hover replacement and new-session creation.
 - Not exercised: physical IME composition, paid inference, end-to-end sessions with the other native agents, non-Windows desktop builds or hosted CI. Non-binary decisions still require terminal takeover.

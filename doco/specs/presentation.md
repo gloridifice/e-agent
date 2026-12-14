@@ -16,7 +16,7 @@ Show a skill as `[skill] name` with its accompanying message. Keep injected inst
 
 The transcript follows new output at the bottom and pauses while the reader scrolls back. The working indicator eases between positions during live updates. Model and effort menus open above the left edge of their controls unless the window lacks space.
 
-Markdown supports inline and display formulas, full link destinations on hover and syntax-colored code blocks. Hovering a table, code block or display formula reveals its copy action in the upper-right corner. It copies the table Markdown, code without the fence or language label, or LaTeX without delimiters, respectively. Inline formulas have no separate action. The reply action still copies the original Markdown.
+Markdown supports inline and display formulas, full link destinations on hover and syntax-colored code blocks. Align inline math at the surrounding text baseline and preserve multiline display equations across Markdown heading markers. Render supported `mermaid` fences locally as static diagrams without scripts or external image loads. Hovering a diagram reveals its source-copy action. Unsupported, invalid or oversized diagrams show their source. Hovering a table, code block or display formula reveals its copy action in the upper-right corner. It copies the table Markdown, code without the fence or language label, or LaTeX without delimiters, respectively. Inline formulas have no separate action. The reply action still copies the original Markdown.
 
 Preview resizing follows the pointer across either pane, including a change of direction. While dragging, only a width below the Preview minimum folds it. Releasing a drag is not a click.
 
@@ -24,7 +24,7 @@ New reply text and activity labels fade in by batch. Previously displayed text s
 
 When a local send is accepted at the end of the conversation, its new bubble fades in and rises a short, fixed distance into place. It keeps its final shape and follows automatic scrolling. Manual scrolling, switching away or enabling reduced motion ends the transition. History, rejected sends and restored conversations do not trigger it.
 
-Project rows reveal their new-session action on hover without shifting the folder name. The project tree shows elapsed time only while a conversation is working. It counts work observed by this client in the current turn, excluding time blocked on input. Hovering a regular row replaces the time with the settle action in the same space. The title stays in place. Reduced motion skips the fade but keeps the clock running.
+Project rows show the current Git branch in muted text. Compare it with the locally known upstream without fetching: show nonzero counts behind (red down arrow) and ahead (cyan up arrow), in that order. Without an upstream, show just the branch. Hover replaces this information with the new-session action without shifting the folder name. The project tree shows elapsed time only while a conversation is working. It counts work observed by this client in the current turn, excluding time blocked on input. Hovering a regular row replaces the time with the settle action in the same space. The title stays in place. Reduced motion skips the fade but keeps the clock running.
 
 See the [desktop style guide](../guides/desktop-style.md) for visual hierarchy, alignment, handle states and motion. The remaining sections describe terminal presentation, not the native desktop renderer.
 

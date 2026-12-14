@@ -1,4 +1,4 @@
-use super::*;
+use super::{graphics::Graphic, *};
 use base::{MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin};
 use markdown::mdast::Node;
 use std::sync::LazyLock;
@@ -39,7 +39,7 @@ pub(super) fn prose(
     cached.read(cx).1.clone()
 }
 
-fn delimiters(body: &str) -> String {
+pub(super) fn delimiters(body: &str) -> String {
     zone!("Content.MarkdownDelimiters");
     let mut result = String::new();
     let mut start = 0;
@@ -59,6 +59,10 @@ fn delimiters(body: &str) -> String {
             if offset > start && body[..offset].ends_with('\\') {
                 offset -= 1;
             }
+            offset = offset.max(start);
+            if offset >= pos.end.offset {
+                continue;
+            }
             let mut rest = &body[offset..pos.end.offset];
             while let Some((_, tail)) = rest.split_once('\\') {
                 rest = tail;
@@ -71,10 +75,39 @@ fn delimiters(body: &str) -> String {
                     }
                     _ => continue,
                 };
-                let Some((tex, after)) = tail[1..].split_once(end) else {
-                    break;
-                };
                 let begin = pos.end.offset - tail.len() - 1;
+                // A standalone '=' or '-' inside display TeX splits mdast into
+                // headings and paragraphs. Pair the delimiters across those nodes.
+                let multiline =
+                    mark == "$$" && body[..begin].rsplit('\n').next().unwrap().trim().is_empty();
+                if multiline
+                    && let Some((tex, _)) =
+                        body[begin + 2..body.floor_char_boundary(begin + 1028)].split_once(end)
+                    && tex.contains('\n')
+                    && body[begin + 4 + tex.len()..]
+                        .split('\n')
+                        .next()
+                        .unwrap()
+                        .trim()
+                        .is_empty()
+                    && !tex.contains('`')
+                    && !tex.contains("~~~")
+                    && !tex.contains(r"\[")
+                {
+                    result.push_str(&body[start..begin]);
+                    result.push_str("$$\n");
+                    result.push_str(tex.trim());
+                    result.push_str("\n$$");
+                    start = begin + 4 + tex.len();
+                    if start >= pos.end.offset {
+                        break;
+                    }
+                    rest = &body[start..pos.end.offset];
+                    continue;
+                }
+                let Some((tex, after)) = tail[1..].split_once(end) else {
+                    continue;
+                };
                 result.push_str(&body[start..begin]);
                 result.push_str(mark);
                 result.push_str(tex);
@@ -122,7 +155,10 @@ fn formula(node: &MarkdownNode) -> AnyElement {
         ("formula", offset),
         "复制公式",
         node.as_text().to_owned().into(),
-        math::render(node.as_text(), true),
+        Graphic::Formula {
+            source: node.as_text().to_owned().into(),
+            display: true,
+        },
     )
     .into_any_element()
 }
@@ -161,6 +197,16 @@ impl MarkdownPlugin for Block {
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if let Some(Some(language)) = node.data::<Option<String>>() {
             let id = ("fence", node.source_range().map_or(0, |range| range.start));
+            if language.eq_ignore_ascii_case("mermaid") {
+                let source: SharedString = node.as_text().to_owned().into();
+                return controls::block_copy(
+                    id,
+                    "复制 Mermaid 源码",
+                    source.clone(),
+                    Graphic::Mermaid(source),
+                )
+                .into_any_element();
+            }
             fence::fence(id.into(), language, node.as_text(), window, cx).into_any_element()
         } else {
             formula(node)
@@ -184,12 +230,18 @@ impl MarkdownPlugin for InlineMath {
                 .markdown(raw.to_owned()),
         )
     }
-    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
-        if node.data::<bool>() == Some(&true) {
-            formula(node)
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        _: &base::InlineRenderContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<base::InlineElement> {
+        Some(if node.data::<bool>() == Some(&true) {
+            base::InlineElement::new(formula(node))
         } else {
-            math::render(node.as_text(), false)
-        }
+            Graphic::inline(node.as_text(), window, cx)
+        })
     }
 }
 
