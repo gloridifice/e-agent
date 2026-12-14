@@ -125,7 +125,7 @@ The observer writes JSON lines with the rendered text in `screen`. Without `--fr
 
 ## Terminal compatibility gate
 
-Binding defaults live in [`default_key_mapping.toml`](../../crates/e-tui/assets/default_key_mapping.toml), not in this checklist. Use the [key mapping guide](key-mapping.md) to configure and reload overrides. Automated routing success does not establish physical shortcut delivery by every terminal.
+Binding defaults live in [`default_key_mapping.toml`](../../crates/e-frontend/assets/default_key_mapping.toml), not in this checklist. Use the [key mapping guide](key-mapping.md) to configure and reload overrides. Automated routing success does not establish physical shortcut delivery by every terminal.
 
 ### Automated gate
 

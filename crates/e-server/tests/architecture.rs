@@ -1165,7 +1165,14 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
         .collect();
     assert_eq!(
         packages.keys().copied().collect::<Vec<_>>(),
-        ["e-agent", "e-desktop", "e-runtime", "e-server", "e-tui"]
+        [
+            "e-agent",
+            "e-desktop",
+            "e-frontend",
+            "e-runtime",
+            "e-server",
+            "e-tui"
+        ]
     );
 
     let mut bins = Vec::new();
@@ -1194,8 +1201,9 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             .collect();
         let expected = match name {
             "e-agent" => BTreeSet::from(["e-runtime", "e-server", "e-tui"]),
-            "e-desktop" => BTreeSet::from(["e-runtime", "e-server"]),
-            "e-runtime" => BTreeSet::new(),
+            "e-desktop" => BTreeSet::from(["e-frontend", "e-runtime", "e-server"]),
+            "e-tui" => BTreeSet::from(["e-frontend", "e-runtime"]),
+            "e-runtime" | "e-frontend" => BTreeSet::new(),
             _ => BTreeSet::from(["e-runtime"]),
         };
         assert_eq!(
@@ -1204,6 +1212,24 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
         );
         let forbidden = match name {
             "e-agent" => &[][..],
+            "e-desktop" => {
+                // Only the Windows native paste adapter reads raw clipboard text.
+                for dep in package["dependencies"].as_array().unwrap() {
+                    if dep["kind"].is_null() && dep["name"] == "arboard" {
+                        assert_eq!(dep["target"], "cfg(windows)");
+                    }
+                }
+                &["crossterm", "ratatui"][..]
+            }
+            "e-frontend" => &[
+                "arboard",
+                "crossterm",
+                "ratatui",
+                "gpui",
+                "gpui-pre",
+                "gpui-kit",
+                "yummy-gpui",
+            ][..],
             "e-tui" => &["arboard", "directories", "tokio-tungstenite"][..],
             _ => &["arboard", "crossterm", "ratatui"][..],
         };

@@ -93,6 +93,7 @@ Cargo uses the official crates.io registry. Add dependencies to the owning packa
 - Native backends and session service: `crates/e-server/Cargo.toml`
 - Application composition, effects, and executable targets: `crates/e-agent/Cargo.toml`
 - Headless contracts and worker infrastructure: `crates/e-runtime/Cargo.toml`
+- Shared highlighting and key bindings: `crates/e-frontend/Cargo.toml`
 - Terminal state or rendering: `crates/e-tui/Cargo.toml`
 - Native desktop, including the `vendor/yummy-gpui` path dependency: `crates/e-desktop/Cargo.toml`
 
@@ -120,7 +121,7 @@ cargo release patch --workspace
 cargo release patch --workspace --execute
 ```
 
-Cargo-release publishes `e-runtime` first, then `e-tui` and `e-server`, then `e-agent`, using one shared `v<version>` tag. The pre-release hook clears cached local-registry sources for each selected package's current version and cleans that package's build artifacts when such sources exist. This prevents repeated dry runs from reusing an older same-version archive; downloaded crates.io sources are left intact, and normal publish verification stays enabled.
+Cargo-release publishes the independent libraries `e-runtime` and `e-frontend` before their dependents `e-tui` and `e-server`, then `e-agent`, using one shared `v<version>` tag. The pre-release hook clears cached local-registry sources for each selected package's current version and cleans that package's build artifacts when such sources exist. This prevents repeated dry runs from reusing an older same-version archive; downloaded crates.io sources are left intact, and normal publish verification stays enabled.
 
 Never use `--allow-dirty` or `--no-verify` for an executed release. Uncommitted changes also make the dry run fail, even if all package builds pass. A crates.io version cannot be overwritten; yank a bad version and publish a new synchronized patch instead.
 

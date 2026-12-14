@@ -24,7 +24,7 @@ pub enum SyntaxHint<'a> {
 static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
 
 fn syntaxes() -> &'static SyntaxSet {
-    SYNTAXES.get_or_init(|| SyntaxSet::load_defaults_newlines())
+    SYNTAXES.get_or_init(SyntaxSet::load_defaults_newlines)
 }
 
 /// Initialize embedded syntax assets before the interactive frame loop. The
@@ -48,15 +48,10 @@ fn resolve_syntax<'a>(set: &'a SyntaxSet, hint: SyntaxHint<'_>) -> Option<&'a Sy
     match hint {
         SyntaxHint::Token(token) => {
             let token = normalize_token(token);
-            (!token.is_empty())
-                .then(|| {
-                    set.find_syntax_by_token(token).or_else(|| {
-                        (token == "typescript")
-                            .then(|| set.find_syntax_by_token("js"))
-                            .flatten()
-                    })
-                })
-                .flatten()
+            if token.is_empty() {
+                return None;
+            }
+            set.find_syntax_by_token(token)
         }
         SyntaxHint::Path(path) => Path::new(path)
             .extension()
@@ -82,7 +77,7 @@ pub fn normalize_token(token: &str) -> &str {
         "c#" | "csharp" => "cs",
         "zsh" | "console" | "shell" | "bash" => "sh",
         "jsx" | "mjs" | "tsx" | "js" => "javascript",
-        "ts" => "typescript",
+        "ts" | "typescript" => "typescript",
         "py" => "python",
         "rb" => "ruby",
         "rs" => "rust",
@@ -105,13 +100,21 @@ pub enum Role {
     Invalid,
 }
 use Role::*;
-const RULES:&[(Role,&str)]=&[
-(Comment,"comment"),(Keyword,"keyword, storage, entity.name.tag"),
-(Type,"entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, support.type, storage.type - storage.type.function"),
-(Function,"entity.name.function, support.function, variable.function, entity.name.function.preprocessor"),
-(String,"string, markup.inserted"),(Constant,"constant, variable.language"),
-(Attribute,"entity.other.attribute-name, meta.annotation, storage.type.annotation, variable.annotation, support.constant"),
-(Escape,"constant.character.escape, punctuation.section.interpolation, meta.interpolation"),(Invalid,"invalid, markup.deleted")];
+
+const RULES: &[(Role, &str)] = &[
+    (Comment, "comment"),
+    (Keyword, "keyword, storage, entity.name.tag"),
+    (Type, "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, \
+            support.type, storage.type - storage.type.function"),
+    (Function, "entity.name.function, support.function, variable.function, entity.name.function.preprocessor"),
+    (String, "string, markup.inserted"),
+    (Constant, "constant, variable.language"),
+    (Attribute, "entity.other.attribute-name, meta.annotation, storage.type.annotation, \
+                 variable.annotation, support.constant"),
+    (Escape, "constant.character.escape, punctuation.section.interpolation, meta.interpolation"),
+    (Invalid, "invalid, markup.deleted"),
+];
+
 // Syntect resolves selector precedence. Its red channel carries a rule index, not paint.
 static ROLES: LazyLock<Theme> = LazyLock::new(|| Theme {
     scopes: RULES

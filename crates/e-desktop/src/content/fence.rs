@@ -9,9 +9,14 @@ use super::{code, code_size, mono_font, type_size};
 pub(super) fn highlight(language: &str, body: &str) -> code::Spans {
     use e_frontend::syntax::{Role::*, SyntaxHint, highlight, normalize_token};
     zone!("Content.FenceHighlight");
-    if body.len() > code::MAX_BYTES || normalize_token(language).eq_ignore_ascii_case("txt") {
+    if body.len() > code::MAX_BYTES {
         return vec![];
     }
+    let language = match normalize_token(language) {
+        "typescript" => "js",
+        token if token.eq_ignore_ascii_case("txt") => return vec![],
+        token => token,
+    };
     let lines = body.split('\n').collect::<Vec<_>>();
     let Ok(rows) = highlight(&lines, SyntaxHint::Token(language)) else {
         return code::highlight(body);

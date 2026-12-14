@@ -14,6 +14,8 @@ e (e-agent) --------> e-tui -------------> e-runtime
                           |
 e-server (e-agent) -------+
 
+e-tui + e-desktop ---> e-frontend (content and bindings)
+
 e-desktop (GPUI) ----> e-runtime + e-server storage
       | same-user IPC
       +--------------> e-server process
@@ -28,6 +30,7 @@ Antigravity ACP <----- JSONL stdio <-> antigravity
 ## Rust workspace
 
 - `e-runtime` owns headless requests, semantic events, capability descriptions, binding and operation envelopes, and bounded worker channels. It has no workspace dependency.
+- `e-frontend` owns shared semantic highlighting, the action registry, binding defaults, parsing, scope resolution, diagnostics and effective key labels. It depends on neither client, their UI frameworks, the runtime nor the server. Native input adaptation, focus, theme resolution, layout, caching, scheduling and effects stay in the clients.
 - `e-tui` owns event projection, frontend state, interaction, rendering, and terminal scheduling. When experimental image display is enabled at startup, the frontend starts terminal graphics negotiation after terminal setup. The frontend input owner handles replies, and the terminal owner composes both formula and image overlays after text-only presentation capture. A bounded worker prepares visible conversation images through an application-owned file loader. Preview effects and presentation deadlines are frontend events, not backend facts. Image and syntax worker completion wakes the frame scheduler; live layouts use results only for matching source.
 - `e-agent` owns the IPC frontend, config, clipboard, local shell, Preview file resolution and terminal-local effects, including Herdr pane status. It can probe adapter model directories independently of conversation workers and keeps the last successful directory per backend in application storage. The frontend keeps the next-send selection separate from the live binding. The session actor schedules submissions with captured agent, model and effort. A qualified cross-agent handoff among Pi, Codex and Antigravity reserves a settled source, prepares a separate candidate, commits the binding and retires the source before sending. Antigravity attaches a fresh session on this path. Binding epochs separate native event ownership from the durable conversation and its transcript. For Git workspaces, project identity is separate from execution location; a worktree switch retires the binding without replacing the conversation.
 - The Pi module owns Pi RPC DTOs, bounded JSONL framing, native worker and process lifecycle, native metadata discovery, fork/clone, and fallback recovery. Pi remains the authority for credential discovery, resource reload, MCP, and native tools. Provider sign-in and sign-out are native CLI workflows, not application operations. Side questions use a separate tool-free request.
