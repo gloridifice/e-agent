@@ -1,4 +1,8 @@
-use e_runtime::shared_session::Route;
+use e_runtime::{
+    agent::{CommandDescriptor, Skill},
+    prompt_queue::PromptDelivery,
+    shared_session::{Action, NativeControl, Route},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -7,6 +11,123 @@ use std::{
 
 pub const MAX_OPEN_SESSIONS: usize = 64;
 pub type Key = u64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    pub value: String,
+    pub description: String,
+    pub skill: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Directory {
+    pub commands: Vec<CommandDescriptor>,
+    pub skills: Vec<Skill>,
+}
+
+impl Directory {
+    fn extensions(&self) -> impl Iterator<Item = &CommandDescriptor> {
+        self.commands.iter().filter(|command| {
+            let name = command.name.as_str();
+            !name.is_empty()
+                && !name.contains(char::is_whitespace)
+                && !name.starts_with(['/', '!'])
+                && !name.starts_with("skill:")
+                && !name.starts_with("__pie_")
+                && !name.starts_with("__e_")
+                && !e_runtime::agent::is_provider_login_command(name)
+                && !matches!(
+                    name,
+                    "skill"
+                        | "fork"
+                        | "clone"
+                        | "thinking"
+                        | "compact"
+                        | "reload"
+                        | "mcp"
+                        | "side"
+                        | "btw"
+                        | "quit"
+                        | "exit"
+                        | "q"
+                        | "agent"
+                )
+        })
+    }
+
+    pub fn suggestions(&self) -> impl Iterator<Item = Suggestion> {
+        [("/compact", "压缩上下文"), ("/reload", "重新加载 Pi 资源")]
+            .into_iter()
+            .map(|(value, description)| Suggestion {
+                value: value.into(),
+                description: description.into(),
+                skill: false,
+            })
+            .chain(self.extensions().map(|command| Suggestion {
+                value: format!("/{}", command.name),
+                description: command.description.clone(),
+                skill: false,
+            }))
+            .chain(self.skills.iter().map(|skill| Suggestion {
+                value: format!("/skill:{}", skill.name),
+                description: skill.description.clone(),
+                skill: true,
+            }))
+    }
+
+    pub fn action(&self, line: &str, delivery: PromptDelivery) -> Result<Action, &'static str> {
+        let line = line.trim_start();
+        let mut words = line.split_whitespace();
+        let control = match (words.next(), words.next()) {
+            (Some("/reload"), None) => NativeControl::Reload,
+            (Some("/reload"), _) => return Err("/reload 不接受参数"),
+            (Some("/compact"), Some("set-model")) => {
+                let Some((provider, model)) = words
+                    .next()
+                    .and_then(|route| route.split_once('/'))
+                    .filter(|(p, m)| !p.is_empty() && !m.is_empty() && words.next().is_none())
+                else {
+                    return Err("用法：/compact set-model <provider/model>");
+                };
+                NativeControl::SetCompactionModel {
+                    provider: provider.into(),
+                    model: model.into(),
+                }
+            }
+            (Some("/compact"), Some("unset-model")) => {
+                if words.next().is_some() {
+                    return Err("用法：/compact unset-model");
+                }
+                NativeControl::ResetCompactionModel
+            }
+            (Some("/compact"), _) => NativeControl::Compact {
+                instructions: line["/compact".len()..].trim().into(),
+            },
+            _ => {
+                let known = if line.starts_with("/skill:") || line.starts_with("/skill ") {
+                    e_runtime::PromptInput::text(line)
+                        .skill_name()
+                        .is_some_and(|name| self.skills.iter().any(|skill| skill.name == name))
+                } else {
+                    line.strip_prefix('/')
+                        .and_then(|body| body.split(' ').next())
+                        .is_some_and(|name| self.extensions().any(|c| c.name == name))
+                };
+                if !known {
+                    return Err("未知或不可用的命令或技能，请检查名称或使用 /reload 刷新");
+                }
+                return Ok(Action::SubmitRecord {
+                    text: line.into(),
+                    state: Default::default(),
+                    restore_route: false,
+                    delivery,
+                });
+            }
+        };
+        Ok(Action::NativeControl { control })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -17,16 +138,94 @@ pub struct Session {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Item {
     User(String),
+    Skill {
+        name: String,
+        message: String,
+        original: String,
+    },
     Answer(String),
     Thinking(String),
     Tool {
         label: String,
-        detail: String,
+        detail: ToolDetail,
         #[serde(skip)]
         snapshot: Option<Arc<Snapshot>>,
     },
     Notice(String),
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Plain,
+    Name,
+    Path,
+    Json,
+    Command,
+    Terminal,
+    Source {
+        path: String,
+        start: usize,
+    },
+    Diff {
+        path: String,
+        start: usize,
+    },
+}
+
+/// Ranges refer to the unmodified copy text. Legacy fixtures supply just that text.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ToolDetail {
+    pub raw: String,
+    #[serde(skip)]
+    pub sections: Vec<(std::ops::Range<usize>, Section)>,
+    #[serde(skip)]
+    pub result: Section,
+}
+
+impl From<String> for ToolDetail {
+    fn from(raw: String) -> Self {
+        Self {
+            raw,
+            ..Self::default()
+        }
+    }
+}
+
+impl ToolDetail {
+    pub fn push(&mut self, kind: Section, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.raw.is_empty() && self.sections.is_empty() {
+            self.sections.push((0..self.raw.len(), Section::Plain));
+        }
+        if !self.raw.is_empty() && !self.raw.ends_with('\n') {
+            self.raw.push('\n');
+        }
+        let start = self.raw.len();
+        self.raw.push_str(text);
+        self.sections.push((start..self.raw.len(), kind));
+    }
+}
+
+impl Item {
+    pub fn submitted(text: String) -> Self {
+        if text.starts_with("/skill:") || text.starts_with("/skill ") {
+            let prompt = e_runtime::PromptInput::text(&text);
+            if let Some((name, message)) = prompt.skill_invocation() {
+                return Self::Skill {
+                    name: name.into(),
+                    message: message.into(),
+                    original: text,
+                };
+            }
+        }
+        Self::User(text)
+    }
+}
+
 /// Trusted locator for a tool's locally retained original facts; only metadata is held.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Snapshot {
@@ -36,7 +235,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// Blocking; call off the UI thread.
-    pub fn load(&self) -> std::io::Result<String> {
+    pub fn load(&self) -> std::io::Result<ToolDetail> {
         let facts = self.value.load(&self.root, &self.value.conversation)?;
         Ok(crate::live::snapshot_detail(facts))
     }
@@ -53,6 +252,7 @@ pub enum Status {
 
 pub enum Command {
     List,
+    DeleteProject(PathBuf),
     Attach {
         key: Key,
         cwd: PathBuf,
@@ -60,6 +260,7 @@ pub enum Command {
         existing: Option<String>,
     },
     Send(Key, String, Route),
+    Native(Key, String, Arc<Directory>),
     Interrupt(Key),
     TakeControl(Key),
     Decide(Key, u64, bool),
@@ -76,10 +277,13 @@ pub enum TranscriptOrigin {
 
 pub enum Event {
     Sessions(Vec<Session>),
+    ProjectDeleted(PathBuf, Result<(), String>),
     Models(Vec<Route>),
     Efforts(Vec<(Route, Vec<String>)>),
     Attached(Key, Session),
     Control(Key, bool),
+    Directory(Key, Option<Arc<Directory>>),
+    LastAnswer(Key, Option<usize>),
     Route(Key, Route),
     State(Key, Status),
     Transcript(Key, Vec<Item>, bool, TranscriptOrigin),

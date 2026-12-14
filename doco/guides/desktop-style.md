@@ -6,7 +6,7 @@ Use this guide when adding or reviewing a surface in `e-desktop`. The [workspace
 
 Give the strongest contrast to the conversation, the draft and anything that needs an answer before work can continue. A user who looks away and comes back should be able to find the active tab, selected session and current Preview without rereading the transcript. Tool activity and secondary actions should be easy to find when needed, but quiet between uses.
 
-For example, after a run of file edits, the answer should be easier to spot than the list of files. Group related operations compactly, keep each one selectable and show the selected operation in Preview. Avoid repeating the agent name and logo above every reply. A subdued copy action is enough below the answer. Keep code blocks borderless and align the language with the code on the left. Tables use a rounded raised header, a transparent body and subtle horizontal rules. Place an Umber copy icon on its own line at the left below each table and code block.
+For example, after a run of file edits, the answer should be easier to spot than the list of files. Group related operations compactly, keep each one selectable and show the selected operation in Preview. Avoid repeating the agent name and logo above every reply. A subdued copy action is enough below the answer. Keep code blocks borderless and align the language with the code on the left. Tables use a rounded raised header, a transparent body and subtle horizontal rules. Place the Umber copy icon inside the upper-right corner of each table, code block and display formula. Fade it in only while the pointer is over that block. Reserve its space so hovering never shifts the content.
 
 ## Ferra surfaces and color
 
@@ -25,7 +25,9 @@ Reserve status colors for meaning. Pair each with a distinct shape: a yellow rin
 
 Use a common inset for related controls. Leave more space between projects than between sessions in one project. Center the branch guide under the disclosure chevron. Anchor the selection marker to the session row instead: the guide shows ancestry, while the marker shows the current location.
 
-Use the interface font for labels and prose. Reserve monospace for code, terminal output and key names. In menus, align actions to the left and shortcuts to the right in a separate column. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
+Use the interface font for labels and prose. Reserve monospace for code, terminal output and key names. Set tool Preview text at 13 px with 1.25 line spacing. Keep project names at regular weight and use a quiet rounded fill for atomic composer labels.
+
+Use the shared `OptionsPopup` for menus, pickers and completion. Align icons, left-aligned names and right-aligned Consolas shortcuts across the entire list. Omit a column when no item uses it. Reserve icons for prominent actions, checked choices and destructive items. Mark destructive choices in red. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
 
 Keep the composer in the reading flow. In a narrow split, let Preview yield space before squeezing the conversation. Judge the result at the width of the dock, not just the width of the window.
 
@@ -39,7 +41,7 @@ A **handle** is a visible place to grab. Use a round-ended arc centered on the u
 | Hover | Peach | Unchanged |
 | Held, including outside the hit area | Peach | Thicker on both sides of the same centerline |
 
-Show an open hand over a tab or dock arc, except over the tab’s close button. Close the hand on press and keep it closed across the window until release or cancellation. Splitters and Preview dividers keep their resize cursors. On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/ui/effects.rs) for new handles. Keep geometry and timing values in the implementation.
+Show an open hand over a dock arc and close it on press. Tabs keep the default arrow until dragging starts. Keep the hand closed throughout the drag, even beyond the source. Splitters and Preview dividers keep their resize cursors. On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/ui/effects.rs) for new handles. Keep geometry and timing values in the implementation.
 
 ## Motion and review
 

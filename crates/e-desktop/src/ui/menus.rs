@@ -1,16 +1,23 @@
 use super::*;
 use e_runtime::{BackendId, shared_session::Route};
-use std::{cell::Cell, rc::Rc};
-use yummy_gpui::kit::base::ElementExt;
+use std::{cell::Cell, path::PathBuf, rc::Rc};
+use yummy_gpui::{
+    OptionsPopup, PopupOption,
+    kit::{base::ElementExt, component::native_menu::NativeMenu},
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
     Settings,
     File,
     Edit,
+    Text,
     View,
     Help,
     Dock(Id),
+    Project(usize),
+    HiddenProjects,
+    ConfirmDelete(usize),
     Models(Key),
     Effort(Key),
     Rename(Key),
@@ -34,11 +41,54 @@ enum Op {
     Model(Key, Route),
     Effort(Key, Option<String>),
     Apply,
+    Text(&'static str, fn() -> Box<dyn Action>),
+    Hide,
+    HiddenProjects,
+    Restore(PathBuf),
+    ConfirmDelete,
+    Delete,
+    Cancel,
 }
 
 impl Op {
+    fn checked(&self, s: &Desktop) -> bool {
+        match self {
+            Self::Motion => s.system_reduced || s.reduced,
+            Self::Model(k, route) => same_model(s.chats[k].route(), route),
+            Self::Effort(k, value) => {
+                s.chats[k]
+                    .route()
+                    .model
+                    .as_ref()
+                    .and_then(|m| m.reasoning_effort.as_ref())
+                    == value.as_ref()
+            }
+            _ => false,
+        }
+    }
+    fn row(&self, label: String, s: &Desktop) -> PopupOption {
+        let mut item = PopupOption::new(label);
+        if let Some(keys) = self.shortcut() {
+            item = item.shortcut(keys);
+        }
+        if self.checked(s) {
+            return item.icon(glyph(Glyph::Check, 15.).text_color(rgb(PEACH)));
+        }
+        match self {
+            Self::Add => item.icon(Icon::new(Glyph::Folder)),
+            Self::New => item.icon(Icon::new(Glyph::Plus)),
+            Self::Search => item.icon(Icon::new(Glyph::Search)),
+            Self::Side => item.icon(Icon::new(Glyph::PanelLeft)),
+            Self::Hide => item.icon(Icon::new(Glyph::EyeOff)),
+            Self::ConfirmDelete | Self::Delete => {
+                item.icon(Icon::new(Glyph::TriangleAlert)).danger()
+            }
+            _ => item,
+        }
+    }
     fn shortcut(&self) -> Option<&'static str> {
         match self {
+            Self::Text(keys, _) => Some(keys),
             Self::New => Some("Ctrl+N"),
             Self::Close(_) => Some("Ctrl+W"),
             Self::Search => Some("Ctrl+K"),
@@ -46,6 +96,26 @@ impl Op {
             Self::Preview(_) => Some("Ctrl+."),
             _ => None,
         }
+    }
+}
+
+// Keep the native input's selection, clipboard and undo handling. Only replace
+// its popup surface; a rename form can remain open underneath it.
+pub(super) fn text_context(
+    cx: &Cx,
+) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + use<> {
+    let desktop = cx.weak_entity();
+    move |empty, w, cx| {
+        if let Some(target) = w.focused(cx) {
+            let _ = desktop.update(cx, |s, cx| {
+                s.text_menu = Some((target, w.mouse_position()));
+                s.menu_index = 0;
+                s.opened_menu = Instant::now();
+                w.focus(&s.focus, cx);
+                cx.notify();
+            });
+        }
+        empty
     }
 }
 
@@ -59,8 +129,15 @@ fn menu_label(text: String, shortcut: Option<&'static str>) -> Div {
 }
 
 const PICKER_HEIGHT: f32 = 28.;
-const OPTION_HEIGHT: f32 = 32.;
-const MENU_PADDING: f32 = 7.;
+
+fn same_model(a: &Route, b: &Route) -> bool {
+    a.backend == b.backend
+        && match (&a.model, &b.model) {
+            (None, None) => true,
+            (Some(m), Some(n)) => m.provider == n.provider && m.model == n.model,
+            _ => false,
+        }
+}
 
 pub(super) fn picker_button(
     w: &mut Window,
@@ -127,7 +204,13 @@ impl Desktop {
                                 });
                             }
                         } else if let Some(path) = paths.into_iter().next() {
-                            s.create(path, None, w, cx);
+                            if s.hidden_projects.contains(&path)
+                                && let Some(i) = s.projects.iter().position(|p| p == &path)
+                            {
+                                s.restore_project(i, w, cx);
+                            } else {
+                                s.create(path, None, w, cx);
+                            }
                         }
                     }
                     Err(e) => s.error = Some(e.to_string()),
@@ -138,11 +221,40 @@ impl Desktop {
         })
         .detach();
     }
-    pub(super) fn popup(&mut self, m: Menu, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn open_picker(&mut self, menu: Menu, w: &mut Window, cx: &mut Cx) {
+        let area = self
+            .layout
+            .geometry(self.viewport)
+            .docks
+            .into_iter()
+            .find(|(id, _)| *id == self.layout.focused())
+            .map_or(self.viewport, |(_, area)| area);
+        // The trigger's prepaint listener refines this fallback on the next frame.
+        self.popup_at(
+            menu,
+            point(px(area.x + 24.), px(area.y + area.h - 56.)),
+            w,
+            cx,
+        );
+    }
+    pub(crate) fn popup(&mut self, m: Menu, w: &mut Window, cx: &mut Cx) {
         self.popup_at(m, w.mouse_position(), w, cx);
     }
-    fn popup_at(&mut self, m: Menu, anchor: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn popup_at(&mut self, m: Menu, anchor: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
+        self.menu_project = match m {
+            Menu::Project(i) | Menu::ConfirmDelete(i) => self.projects.get(i).cloned(),
+            _ => None,
+        };
+        self.menu_index = if matches!(m, Menu::Models(_) | Menu::Effort(_)) {
+            self.options(m, cx)
+                .iter()
+                .position(|(_, op)| op.checked(self))
+                .unwrap_or(0)
+        } else {
+            0
+        };
         self.menu = Some((m, anchor));
+        cx.notify();
         self.opened_menu = Instant::now();
         if let Menu::Rename(key) = m {
             let title = self.title(key);
@@ -201,13 +313,58 @@ impl Desktop {
             self.sync_current();
         }
     }
+    fn active_menu(&self) -> Option<Menu> {
+        if self.text_menu.is_some() {
+            Some(Menu::Text)
+        } else {
+            self.menu.map(|(menu, _)| menu)
+        }
+    }
+    fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some((target, _)) = self.text_menu.take() {
+            self.menu_index = 0;
+            w.focus(&target, cx);
+        } else {
+            self.menu = None;
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
     fn execute(&mut self, op: Op, w: &mut Window, cx: &mut Cx) {
+        if let Op::Text(_, action) = op {
+            self.dismiss_menu(w, cx);
+            w.dispatch_action(action(), cx);
+            return;
+        }
         if matches!(op, Op::Apply) {
             self.apply_name(w, cx);
             return;
         }
-        self.menu = None;
+        let anchor = self
+            .menu
+            .take()
+            .map_or_else(|| w.mouse_position(), |(_, p)| p);
         match op {
+            Op::HiddenProjects => self.popup_at(Menu::HiddenProjects, anchor, w, cx),
+            Op::Restore(path) => {
+                if let Some(i) = self.projects.iter().position(|p| p == &path) {
+                    self.restore_project(i, w, cx);
+                }
+            }
+            Op::Hide | Op::ConfirmDelete | Op::Delete => {
+                // The project index can be replaced while either surface is open.
+                if let Some(path) = self.menu_project.take()
+                    && let Some(i) = self.projects.iter().position(|p| p == &path)
+                {
+                    match op {
+                        Op::Hide => self.hide_project(i, w, cx),
+                        Op::ConfirmDelete => self.popup_at(Menu::ConfirmDelete(i), anchor, w, cx),
+                        Op::Delete => self.delete_project(i, w, cx),
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            Op::Cancel => w.focus(&self.focus, cx),
             Op::Add => self.choose(None, w, cx),
             Op::New => self.create(self.cwd(), None, w, cx),
             Op::Refresh => {
@@ -286,17 +443,17 @@ impl Desktop {
                     c.selection = Some(route);
                 }
             }
-            Op::Apply => unreachable!(),
+            Op::Apply | Op::Text(..) => unreachable!(),
         }
     }
-    pub(super) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         if key == "escape" {
             if self.drag.is_some() {
                 self.cancel();
-            } else if self.menu.take().is_some() {
-                w.focus(&self.focus, cx);
+            } else if self.text_menu.is_some() || self.menu.is_some() {
+                self.dismiss_menu(w, cx);
             } else if self.search.read(cx).focus_handle(cx).is_focused(w) {
                 self.search.update(cx, |e, cx| e.set_value("", w, cx));
                 w.focus(&self.focus, cx);
@@ -309,7 +466,23 @@ impl Desktop {
             } else {
                 return;
             }
-        } else if self.menu.is_some() || self.drag.is_some() {
+        } else if let Some(menu) = self.active_menu() {
+            if matches!(menu, Menu::Rename(_)) {
+                return;
+            }
+            let rows = self.options(menu, cx);
+            let n = rows.len();
+            if n == 0 {
+                return;
+            }
+            self.menu_index = self.menu_index.min(n - 1);
+            match key {
+                "up" => self.menu_index = (self.menu_index + n - 1) % n,
+                "down" => self.menu_index = (self.menu_index + 1) % n,
+                "enter" if !e.is_held => self.execute(rows[self.menu_index].1.clone(), w, cx),
+                _ => return,
+            }
+        } else if self.drag.is_some() {
             return;
         } else if m.control || m.platform {
             match key {
@@ -338,7 +511,7 @@ impl Desktop {
         cx.stop_propagation();
         cx.notify();
     }
-    fn options(&self, menu: Menu) -> Vec<(String, Op)> {
+    fn options(&self, menu: Menu, cx: &App) -> Vec<(String, Op)> {
         let k = self.current;
         let mut rows = vec![];
         let mut add = |text: &str, op| rows.push((text.to_owned(), op));
@@ -346,9 +519,7 @@ impl Desktop {
             Menu::Settings => {
                 add(
                     if self.system_reduced {
-                        "✓ 减少动态效果（系统）"
-                    } else if self.reduced {
-                        "✓ 减少动态效果"
+                        "减少动态效果（系统）"
                     } else {
                         "减少动态效果"
                     },
@@ -363,6 +534,27 @@ impl Desktop {
                 if k != 0 {
                     add("关闭标签页", Op::Close(k));
                 }
+            }
+            Menu::Text => {
+                use base::input::{Copy, Cut, Paste, SelectAll};
+                let Some((target, _)) = &self.text_menu else {
+                    return rows;
+                };
+                let selected = [&self.rename, &self.search].into_iter().any(|field| {
+                    let field = field.read(cx);
+                    field.focus_handle(cx) == *target && field.is_copyable()
+                }) || self.chats.values().filter_map(|c| c.editor.as_ref()).any(
+                    |field| {
+                        let field = field.read(cx);
+                        field.focus_handle(cx) == *target && field.is_copyable()
+                    },
+                );
+                if selected {
+                    add("剪切", Op::Text("Ctrl+X", || Box::new(Cut)));
+                    add("复制", Op::Text("Ctrl+C", || Box::new(Copy)));
+                }
+                add("粘贴", Op::Text("Ctrl+V", || Box::new(Paste)));
+                add("全选", Op::Text("Ctrl+A", || Box::new(SelectAll)));
             }
             Menu::Edit => {
                 add("搜索会话", Op::Search);
@@ -379,6 +571,26 @@ impl Desktop {
                 add("恢复默认布局", Op::Reset);
             }
             Menu::Help => {}
+            Menu::Project(_) => {
+                add("隐藏该项目", Op::Hide);
+                add("删除该项目…", Op::ConfirmDelete);
+            }
+            Menu::HiddenProjects => {
+                for path in self
+                    .projects
+                    .iter()
+                    .filter(|p| self.hidden_projects.contains(*p))
+                {
+                    add(
+                        &format!("恢复 · {}", path.display()),
+                        Op::Restore(path.clone()),
+                    );
+                }
+            }
+            Menu::ConfirmDelete(_) => {
+                add("取消", Op::Cancel);
+                add("永久删除历史", Op::Delete);
+            }
             Menu::Rename(_) => add("保存本地名称", Op::Apply),
             Menu::Dock(id) => {
                 if let Some(d) = self.layout.dock(id) {
@@ -387,6 +599,9 @@ impl Desktop {
                         add("重命名会话…", Op::Rename(k));
                         add("复制会话内容", Op::Copy(k));
                         add("关闭标签页", Op::Close(k));
+                    }
+                    if d.tabs.contains(&0) {
+                        add("已隐藏项目…", Op::HiddenProjects);
                     }
                     if d.tabs.len() > 1 {
                         add("向右拆分", Op::Split(id, Zone::Right));
@@ -409,7 +624,10 @@ impl Desktop {
                 }
             }
             Menu::Models(k) => {
-                let current = self.chats[&k].route();
+                let Some(chat) = self.chats.get(&k) else {
+                    return rows;
+                };
+                let current = chat.route();
                 for r in &self.models {
                     let mut label = format!(
                         "{} · {}",
@@ -419,24 +637,22 @@ impl Desktop {
                             |m| format!("{} / {}", m.provider, m.model)
                         )
                     );
-                    if current == r {
-                        label.insert_str(0, "✓ ");
-                    } else if r.backend == BackendId::Dsh || current.backend == BackendId::Dsh {
+                    if !same_model(current, r)
+                        && (r.backend == BackendId::Dsh || current.backend == BackendId::Dsh)
+                    {
                         label.push_str("（新会话）");
                     }
                     add(&label, Op::Model(k, r.clone()));
                 }
             }
             Menu::Effort(k) => {
+                let Some(chat) = self.chats.get(&k) else {
+                    return rows;
+                };
                 add("模型默认", Op::Effort(k, None));
-                let route = self.chats[&k].route();
-                if let Some((_, options)) = self.efforts.iter().find(|(r, _)| {
-                    r.backend == route.backend
-                        && r.model
-                            .as_ref()
-                            .zip(route.model.as_ref())
-                            .is_some_and(|(m, n)| m.provider == n.provider && m.model == n.model)
-                }) {
+                let route = chat.route();
+                if let Some((_, options)) = self.efforts.iter().find(|(r, _)| same_model(r, route))
+                {
                     for effort in options {
                         add(effort, Op::Effort(k, Some(effort.clone())));
                     }
@@ -449,67 +665,43 @@ impl Desktop {
         &self,
         m: Menu,
         p: Point<Pixels>,
-        w: &mut Window,
+        _: &mut Window,
         cx: &Cx,
     ) -> impl IntoElement {
-        let options = self.options(m);
-        let width: f32 = if matches!(m, Menu::Help | Menu::Models(_)) {
-            380.
+        let (rows, actions): (Vec<_>, Vec<_>) = self
+            .options(m, cx)
+            .into_iter()
+            .map(|(label, op)| (op.row(label, self), op))
+            .unzip();
+        let count = rows.len();
+        let opened = self.opened_menu;
+        let id = if m == Menu::Text {
+            "text-options"
         } else {
-            238.
+            "options"
         };
-        let rows_height = options.len() as f32 * OPTION_HEIGHT;
-        let t = if cx.reduce_motion() {
-            1.
-        } else {
-            (self.opened_menu.elapsed().as_secs_f32() / 0.13).min(1.)
-        };
-        if t < 1. {
-            w.request_animation_frame();
+        let mut list = OptionsPopup::new(id, rows)
+            .opened_at(opened)
+            .on_select(cx.listener(move |s, i: &usize, w, cx| {
+                if s.opened_menu == opened && s.active_menu() == Some(m) {
+                    s.execute(actions[*i].clone(), w, cx);
+                    cx.notify();
+                }
+            }))
+            .on_dismiss(cx.listener(move |s, _, w, cx| {
+                if s.opened_menu == opened && s.active_menu() == Some(m) {
+                    s.dismiss_menu(w, cx);
+                }
+            }));
+        if count > 0 {
+            list = list.highlighted(self.menu_index.min(count - 1));
         }
-        let area = self.viewport;
-        let y = f32::from(p.y);
-        let (width, top, max_h) = if matches!(m, Menu::Models(_) | Menu::Effort(_)) {
-            let gap = 6.;
-            let above = (y - gap - area.y).max(0.);
-            let below_top = y + PICKER_HEIGHT + gap;
-            let below = (area.y + area.h - below_top).max(0.);
-            let height = (rows_height + 2. * MENU_PADDING).min(430.);
-            let width = width.min(area.w);
-            if height <= above || above >= below {
-                let height = height.min(above);
-                (width, y - gap - height, height)
-            } else {
-                (width, below_top, height.min(below))
-            }
-        } else {
-            let max_h = (area.h - 28.).clamp(120., 430.);
-            let extra = match m {
-                Menu::Help => 310.,
-                Menu::Settings => 96.,
-                Menu::Rename(_) => 65.,
-                _ => 16.,
-            };
-            let h = (rows_height + extra).min(max_h);
-            let top = (y + 8.).clamp(36., (area.h + 30. - h).max(36.)) - 4. * (1. - t);
-            (width, top, max_h)
+        list = match m {
+            Menu::Models(_) | Menu::Effort(_) => list.above(p, px(PICKER_HEIGHT)),
+            Menu::ConfirmDelete(_) => list,
+            Menu::Project(_) => list.at(p),
+            _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),
         };
-        let mut list = column()
-            .absolute()
-            .left(px(
-                f32::from(p.x).clamp(area.x, area.x + (area.w - width).max(0.))
-            ))
-            .top(px(top))
-            .opacity(0.5 + 0.5 * t)
-            .bg(rgb(RAISED))
-            .shadow_lg()
-            .w(px(width))
-            .rounded(px(11.))
-            .p(px(MENU_PADDING))
-            .id("options")
-            .max_h(px(max_h))
-            .overflow_y_scroll()
-            .occlude();
         if m == Menu::Help {
             let keys = [
                 ("搜索会话", Op::Search.shortcut()),
@@ -519,43 +711,63 @@ impl Desktop {
                 ("取消", Some("Esc")),
                 ("发送", Some("Enter")),
                 ("换行", Some("Shift+Enter")),
+                ("命令和技能", Some("/")),
+                ("项目路径", Some("@")),
+                ("接受补全", Some("Tab / Enter")),
             ];
-            list = list.child(column().p(px(10.)).line_height(px(25.)).child("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。")
-                .children(keys.into_iter().map(|(label, shortcut)|row().h(px(25.)).flex_shrink_0().child(menu_label(label.into(),shortcut)))));
+            list = list.header(column().p(px(10.)).line_height(px(25.)).child("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。")
+                .children(keys.into_iter().map(|(label, shortcut)|row().h(px(25.)).flex_shrink_0().child(menu_label(label.into(),shortcut)))), size(px(370.), px(377.)));
         }
         if m == Menu::Settings {
-            list = list.child(div().p(px(9.)).line_height(px(22.)).child(if self.demo {
-                "Ferra  ·  模拟数据\n不连接 e-server"
-            } else {
-                "Ferra  ·  本地 e-server\n与终端共用模型配置"
-            }));
-        }
-        if matches!(m, Menu::Rename(_)) {
-            list = list.child(Input::new(&self.rename));
-        }
-        for (i, (text, op)) in options.into_iter().enumerate() {
-            list = list.child(
-                button(w, cx, ("option", i))
-                    .w_full()
-                    .h(px(OPTION_HEIGHT))
-                    .child(menu_label(text, op.shortcut()))
-                    .on_click(click(cx, move |s, w, cx| s.execute(op.clone(), w, cx))),
+            list = list.header(
+                div().p(px(9.)).line_height(px(22.)).child(if self.demo {
+                    "Ferra  ·  模拟数据\n不连接 e-server"
+                } else {
+                    "Ferra  ·  本地 e-server\n与终端共用模型配置"
+                }),
+                size(px(180.), px(64.)),
             );
         }
-        div()
-            .absolute()
-            .inset_0()
-            .id("overlay")
-            .occlude()
-            .child(div().absolute().inset_0().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| {
-                    s.menu = None;
-                    w.focus(&s.focus, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            ))
-            .child(list)
+        if matches!(m, Menu::Rename(_)) {
+            list = list.header(
+                Input::new(&self.rename).context_menu(text_context(cx)),
+                size(px(250.), px(40.)),
+            );
+        }
+        if matches!(m, Menu::ConfirmDelete(_)) {
+            let path = self
+                .menu_project
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let warning = column()
+                .p(px(10.))
+                .gap(px(8.))
+                .line_height(px(22.))
+                .child(div().text_size(px(16.)).child("删除此项目的 e 历史？"))
+                .child(
+                    div()
+                        .id("delete-path")
+                        .max_h(px(66.))
+                        .overflow_y_scroll()
+                        .text_color(rgb(PEACH))
+                        .child(path),
+                )
+                .child(
+                    "将永久删除此项目的 e 会话历史、附件和快照。此操作不可撤销，不会删除项目文件。",
+                );
+            list = list.header(warning, size(px(400.), px(176.)));
+        } else if count == 0 && m != Menu::Help {
+            let message = if m == Menu::HiddenProjects {
+                "暂无已隐藏项目"
+            } else {
+                "暂无可用选项"
+            };
+            list = list.header(
+                div().p(px(10.)).text_color(rgb(DIM)).child(message),
+                size(px(150.), px(40.)),
+            );
+        }
+        list
     }
 }

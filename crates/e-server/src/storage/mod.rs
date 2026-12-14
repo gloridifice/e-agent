@@ -363,6 +363,12 @@ impl Store {
         .await
     }
 
+    /// Deletes application history for one exact execution directory, never a Git scope.
+    pub async fn delete_project(&self, workspace: PathBuf) -> Result<()> {
+        let workspace = workspace_path(&workspace)?;
+        self.request(move |db| db.delete_project(&workspace)).await
+    }
+
     /// Also retries interrupted deletion. Stop native control and drop every lease first.
     pub async fn delete(&self, id: ConversationId) -> Result<()> {
         self.request(move |db| {

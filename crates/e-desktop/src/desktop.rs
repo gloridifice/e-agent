@@ -16,6 +16,8 @@ use yummy_gpui::kit::{
     *,
 };
 
+mod projects;
+
 pub struct Chat {
     pub info: Session,
     pub status: Status,
@@ -24,6 +26,8 @@ pub struct Chat {
     work_elapsed: Duration,
     pub selection: Option<Route>,
     pub pending: Option<String>,
+    pub directory: Option<std::sync::Arc<crate::port::Directory>>,
+    pub last_answer: Option<usize>,
     pub flight: Option<crate::content::SendFlight>,
     pub manual_scroll: bool,
     pub show_empty: bool,
@@ -54,6 +58,8 @@ impl Chat {
             work_elapsed: Duration::ZERO,
             selection: None,
             pending: None,
+            directory: None,
+            last_answer: None,
             flight: None,
             manual_scroll: false,
             show_empty: false,
@@ -135,18 +141,24 @@ pub struct Desktop {
     pub layout: Layout,
     pub chats: BTreeMap<Key, Chat>,
     pub projects: Vec<PathBuf>,
+    pub hidden_projects: HashSet<PathBuf>,
+    deleting_project: Option<PathBuf>,
     pub collapsed: HashSet<PathBuf>,
     pub aliases: HashMap<String, String>,
     pub current: Key,
     pub search: Entity<InputState>,
     pub rename: Entity<InputState>,
     pub menu: Option<(Menu, Point<Pixels>)>,
+    pub text_menu: Option<(FocusHandle, Point<Pixels>)>,
+    pub menu_index: usize,
+    pub menu_project: Option<PathBuf>,
     pub drag: Option<Drag>,
     pub error: Option<String>,
     pub clock: Instant,
     pub elapsed_tick: Option<Task<()>>,
     pub bounds: HashMap<Id, Transition<Rect>>,
     pub tab_motion: crate::ui::TabMotion,
+    pub completion: crate::ui::Completion,
     pub spacing: HashMap<Key, Transition<f32>>,
     pub hint: Option<Transition<Rect>>,
     pub heights: HashMap<PathBuf, Transition<f32>>,
@@ -213,6 +225,7 @@ impl Desktop {
             if !w.is_window_active() {
                 s.cancel();
                 s.menu = None;
+                s.text_menu = None;
             }
             cx.notify();
         })
@@ -258,18 +271,24 @@ impl Desktop {
             layout: Layout::new(vec![]),
             chats: BTreeMap::new(),
             projects: vec![],
+            hidden_projects: HashSet::new(),
+            deleting_project: None,
             collapsed: HashSet::new(),
             aliases: HashMap::new(),
             current: 0,
             search,
             rename,
             menu: None,
+            text_menu: None,
+            menu_index: 0,
+            menu_project: None,
             drag: None,
             error: None,
             clock: Instant::now(),
             elapsed_tick: None,
             bounds: HashMap::new(),
             tab_motion: Default::default(),
+            completion: crate::ui::Completion::new(cx),
             spacing: HashMap::new(),
             hint: None,
             heights: HashMap::new(),
@@ -316,6 +335,7 @@ impl Desktop {
             settled,
             preview,
             projects: self.projects.clone(),
+            hidden_projects: self.hidden_projects.clone(),
             collapsed: self.collapsed.clone(),
             aliases: self.aliases.clone(),
             reduced: self.reduced,
@@ -339,7 +359,8 @@ impl Desktop {
     }
     pub fn matches(&self, key: Key, q: &str) -> bool {
         if q.trim().is_empty() {
-            return self.chats[&key].settled.is_none();
+            let chat = &self.chats[&key];
+            return chat.settled.is_none() && !self.hidden_projects.contains(&chat.info.cwd);
         }
         let hay = format!(
             "{} {}",
@@ -375,8 +396,9 @@ impl Desktop {
             self.collapsed = s.collapsed.clone();
             self.aliases = s.aliases.clone();
             self.projects = s.projects.clone();
+            self.hidden_projects = s.hidden_projects.clone();
         }
-        if !self.demo && !self.projects.contains(&self.default_dir) {
+        if first && saved.is_none() && !self.demo && !self.projects.contains(&self.default_dir) {
             self.projects.insert(0, self.default_dir.clone());
         }
         let mut defaults = vec![];
@@ -450,7 +472,12 @@ impl Desktop {
                 .find(|k| *k != 0)
                 .unwrap_or_default();
         }
-        if self.current == 0 && saved.as_ref().is_none_or(|s| !s.tabs.is_empty()) {
+        if self.current == 0
+            && !self.hidden_projects.contains(&self.default_dir)
+            && saved
+                .as_ref()
+                .is_none_or(|s| !s.tabs.is_empty() && s.projects.contains(&self.default_dir))
+        {
             self.create(self.default_dir.clone(), None, w, cx);
         } else if self.current != 0 {
             self.history.push(self.current);
@@ -482,9 +509,10 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_open() {
+        if self.project_busy(&cwd) || !self.can_open() {
             return;
         }
+        self.hidden_projects.remove(&cwd);
         self.collapsed.remove(&cwd);
         let k = self.alloc();
         self.insert(
@@ -524,10 +552,22 @@ impl Desktop {
                 .submit_on_enter(true)
                 .placeholder("输入消息，Enter 发送，Shift + Enter 换行")
         });
-        cx.subscribe_in(&edit, w, move |this, _, event, w, cx| {
+        let mut selection = 0..0;
+        cx.observe_in(&edit, w, move |this, editor, w, cx| {
+            let next = editor.read(cx).selected_range();
+            if next != selection {
+                selection = next;
+                this.refresh_completion(key, &editor, w, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&edit, w, move |this, editor, event, w, cx| {
             match event {
-                InputEvent::PressEnter { shift: false, .. } => this.send(key, w, cx),
-                InputEvent::Change => {}
+                InputEvent::PressEnter { shift: false, .. } => {
+                    this.composer_enter(key, editor, w, cx)
+                }
+                InputEvent::Change => this.refresh_completion(key, editor, w, cx),
+                InputEvent::Blur => this.dismiss_completion(key, cx),
                 _ => return,
             }
             cx.notify();
@@ -567,12 +607,17 @@ impl Desktop {
             };
             let attach = c.editor.is_none();
             let restore = c.settled.is_some();
-            if attach && !self.can_open() {
+            let cwd = c.info.cwd.clone();
+            if self.project_busy(&cwd) || (attach && !self.can_open()) {
                 cx.notify();
                 return;
             }
             #[cfg(feature = "tracy")]
             crate::profile::switch::begin(key, attach);
+            if !self.search.read(cx).value().trim().is_empty() && self.hidden_projects.remove(&cwd)
+            {
+                self.collapsed.remove(&cwd);
+            }
             if restore {
                 self.reveal(key);
             }
@@ -688,6 +733,8 @@ impl Desktop {
                 c.connected = false;
                 c.controller = false;
                 c.pending = None;
+                c.directory = None;
+                c.last_answer = None;
                 c.items.clear();
                 c.decision = None;
                 if c.status != Status::Blocked {
@@ -705,25 +752,36 @@ impl Desktop {
             }
         }
     }
-    pub fn send(&mut self, k: Key, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn send(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.chats.get(&k) else { return };
         let Some(editor) = c.editor.clone() else {
             return;
         };
         let text = editor.read(cx).value().to_string();
-        if text.trim().is_empty()
-            || !c.controller
-            || !c.connected
-            || c.decision.is_some()
-            || c.pending.is_some()
-        {
+        if text.trim().is_empty() || c.pending.is_some() {
             return;
         }
-        let route = c.route().clone();
-        if self.dispatch(Command::Send(k, text.clone(), route)) {
+        let slash = text.trim_start().starts_with('/');
+        if slash && self.local_command(k, &text, w, cx) {
+            return;
+        }
+        let c = self.chats.get_mut(&k).unwrap();
+        if !c.controller || !c.connected || c.decision.is_some() {
+            return;
+        }
+        let command = if slash {
+            let Some(directory) = c.directory.clone() else {
+                c.error = Some("命令不可用；原生命令和技能需要已激活的 Pi 会话".into());
+                return;
+            };
+            Command::Native(k, text.clone(), directory)
+        } else {
+            Command::Send(k, text.clone(), c.route().clone())
+        };
+        if self.dispatch(command) {
             let c = self.chats.get_mut(&k).unwrap();
             c.error = None;
-            c.flight = (!cx.reduce_motion() && c.at_end())
+            c.flight = (!slash && !cx.reduce_motion() && c.at_end())
                 .then(|| crate::content::SendFlight::new(&text, &c.items));
             c.pending = Some(text);
         }
@@ -733,6 +791,7 @@ impl Desktop {
         use Event::*;
         match e {
             Sessions(rows) => self.list(rows, w, cx),
+            ProjectDeleted(path, result) => self.project_deleted(path, result),
             Models(m) => self.models = m,
             Efforts(data) => self.efforts = data,
             Error(None, msg) => self.error = Some(msg),
@@ -756,6 +815,8 @@ impl Desktop {
             other => {
                 let k = match &other {
                     Control(k, _)
+                    | Directory(k, _)
+                    | LastAnswer(k, _)
                     | State(k, _)
                     | Transcript(k, ..)
                     | Decision(k, _)
@@ -778,6 +839,8 @@ impl Desktop {
                     matches!(other, State(_, Status::Idle | Status::Unread)) && c.pending.is_none();
                 match other {
                     Control(_, b) => c.controller = b,
+                    Directory(_, directory) => c.directory = directory,
+                    LastAnswer(_, index) => c.last_answer = index,
                     Route(_, route) => {
                         if c.selection.as_ref() == Some(&route) {
                             c.selection = None;
@@ -868,6 +931,7 @@ impl Desktop {
                         c.decision = None;
                         c.controller = false;
                         c.connected = false;
+                        c.directory = None;
                         c.set_status(Status::Blocked);
                     }
                     Error(_, msg) => c.error = Some(msg),

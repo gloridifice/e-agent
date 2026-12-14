@@ -1,7 +1,7 @@
 use super::*;
 
-// GPUI on Windows maps both hand styles to the arrow. Use the same clipped
-// hit testing as the tab and corner, with the close button taking precedence.
+// GPUI on Windows maps both hand styles to the arrow. Only the dock
+// corner requests an open hand before a drag begins.
 #[cfg(windows)]
 #[derive(Default)]
 struct Hover(bool);
@@ -9,7 +9,7 @@ struct Hover(bool);
 impl Global for Hover {}
 
 #[cfg(windows)]
-pub(super) fn target(grabbable: bool) -> impl IntoElement {
+pub(super) fn corner() -> impl IntoElement {
     canvas(
         |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hit, w, cx| {
@@ -20,7 +20,7 @@ pub(super) fn target(grabbable: bool) -> impl IntoElement {
                     && hit.bounds.contains(&pointer)
                     && hit.content_mask.bounds.contains(&pointer))
             {
-                cx.default_global::<Hover>().0 = grabbable;
+                cx.default_global::<Hover>().0 = true;
             }
         },
     )
@@ -29,7 +29,7 @@ pub(super) fn target(grabbable: bool) -> impl IntoElement {
 }
 
 #[cfg(not(windows))]
-pub(super) fn target(_: bool) -> impl IntoElement {
+pub(super) fn corner() -> impl IntoElement {
     Empty
 }
 

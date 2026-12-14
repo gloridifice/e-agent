@@ -1,6 +1,165 @@
 use super::*;
 
 #[tokio::test]
+async fn project_delete_preflights_every_lease_and_only_removes_exact_workspace_history(
+) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    let cwd = tmp.path().join("project");
+    let nested = cwd.join("nested");
+    fs::create_dir_all(&nested)?;
+    let source = cwd.join("source");
+    fs::write(&source, "keep")?;
+    let store = Store::open(Some(state.clone())).await?;
+    let a = ConversationId::parse(&"1".repeat(32))?;
+    let b = ConversationId::parse(&"2".repeat(32))?;
+    let other = ConversationId::random()?;
+    store.create(other.clone(), nested, "Nested".into()).await?;
+    let first = store.create(a.clone(), cwd.clone(), "First".into()).await?;
+    let paste = first
+        .create_paste(ArtifactId::random()?, "body".into())
+        .await?;
+    let snapshots = state.join("snapshots").join(a.as_str());
+    fs::create_dir_all(&snapshots)?;
+    fs::write(
+        snapshots.join("0123456789abcdef0123456789abcdef.blob"),
+        "preview",
+    )?;
+    drop(first);
+    let last = store.create(b.clone(), cwd.clone(), "Last".into()).await?;
+    assert!(matches!(
+        store.delete_project(cwd.clone()).await,
+        Err(Error::Locked)
+    ));
+    last.save_draft("draft".into()).await?;
+    drop(last);
+    assert!(matches!(
+        store.delete_project(cwd.clone()).await,
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        store
+            .acquire(a.clone())
+            .await?
+            .read_artifact(paste.id)
+            .await?,
+        "body"
+    );
+    store
+        .acquire(b.clone())
+        .await?
+        .save_draft(String::new())
+        .await?;
+    let private = state.join("private-drafts/client-test");
+    fs::create_dir_all(&private)?;
+    let checkpoint = private.join(format!("{}.json", b.as_str()));
+    fs::write(&checkpoint, "private")?;
+    assert!(matches!(
+        store.delete_project(cwd.clone()).await,
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(fs::read_to_string(&checkpoint)?, "private");
+    fs::remove_file(checkpoint)?;
+    let blocked = state.join("artifacts").join(b.as_str()).join("unexpected");
+    fs::create_dir_all(&blocked)?;
+    assert!(matches!(
+        store.delete_project(cwd.clone()).await,
+        Err(Error::UnsafePath(_))
+    ));
+    store.acquire(a.clone()).await?;
+    assert!(paste.path.exists() && snapshots.exists());
+    // Interrupt a single deletion, then retry its tombstone with the whole project.
+    assert!(matches!(
+        store.delete(b.clone()).await,
+        Err(Error::UnsafePath(_))
+    ));
+    assert!(matches!(
+        store.acquire(b.clone()).await,
+        Err(Error::Missing(_))
+    ));
+    fs::remove_dir(blocked)?;
+    store.delete_project(cwd).await?;
+    assert!(!paste.path.exists() && !snapshots.exists());
+    assert!(!state.join("artifacts").join(b.as_str()).exists());
+    assert_eq!(fs::read_to_string(source)?, "keep");
+    assert!(matches!(store.acquire(a).await, Err(Error::Missing(_))));
+    assert!(matches!(store.acquire(b).await, Err(Error::Missing(_))));
+    store.acquire(other).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_delete_cannot_cascade_across_a_worktree_switch() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::open(Some(tmp.path().join("state"))).await?;
+    let main = tmp.path().join("main");
+    let linked = tmp.path().join("linked");
+    let parent_id = ConversationId::random()?;
+    let parent = store
+        .create(parent_id.clone(), main.clone(), "Parent".into())
+        .await?;
+    parent
+        .remember_project(&GitCheckout {
+            project: GitProject {
+                main: main.clone(),
+                common_dir: main.join(".git"),
+            },
+            root: main.clone(),
+        })
+        .await?;
+    let binding = BindingId::random()?;
+    parent
+        .add_binding(Binding {
+            id: binding.clone(),
+            agent_instance: "pi".into(),
+            compatibility: "test".into(),
+            native: None,
+        })
+        .await?;
+    parent
+        .activate(None, binding.clone(), RecordId::random()?)
+        .await?;
+    let task = TaskId::random()?;
+    let child = parent
+        .queue_task(TaskAdmission {
+            id: task.clone(),
+            parent_binding: binding,
+            parent_epoch: 1,
+            parent_run: None,
+            target_agent: "pi".into(),
+            prompt_summary: "Brief".into(),
+            workspace: main.clone(),
+        })
+        .await?;
+    let child_id = child.id().clone();
+    drop(child);
+    parent.recover_tasks().await?;
+    drop(parent);
+    assert!(matches!(
+        store.delete_project(main.clone()).await,
+        Err(Error::Conflict(_))
+    ));
+    let parent = store.acquire(parent_id.clone()).await?;
+    parent.dismiss_task(task).await?;
+    parent.switch_workspace(&main, &linked).await?;
+    drop(parent);
+    store.delete_project(main.clone()).await?;
+    assert!(matches!(
+        store.delete_project(linked.clone()).await,
+        Err(Error::Conflict(_))
+    ));
+    assert!(store.delegated_watermark(child_id.clone()).await?.is_some());
+    store
+        .acquire(parent_id)
+        .await?
+        .switch_workspace(&linked, &main)
+        .await?;
+    store.delete_project(main).await?;
+    assert_eq!(store.delegated_watermark(child_id).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn application_branches_keep_the_selected_prefix_without_native_ownership() -> Result<()> {
     use e_runtime::shared_session::BranchPoint;
 

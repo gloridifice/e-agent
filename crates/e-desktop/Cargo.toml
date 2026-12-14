@@ -16,6 +16,7 @@ tracy-client = { version = "0.18", optional = true, default-features = false, fe
 ] }
 anyhow = "1"
 directories = "6"
+ignore = "0.4"
 markdown = "1"
 async-channel = "2"
 e-runtime.workspace = true

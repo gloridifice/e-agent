@@ -1,0 +1,87 @@
+use super::*;
+
+impl Desktop {
+    pub fn hide_project(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.projects.get(index) {
+            self.hidden_projects.insert(path.clone());
+        }
+        self.menu = None;
+        cx.notify();
+    }
+
+    pub fn restore_project(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.projects.get(index) {
+            self.hidden_projects.remove(path);
+            self.collapsed.remove(path);
+        }
+        self.menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn project_busy(&mut self, path: &std::path::Path) -> bool {
+        if self.deleting_project.as_deref() == Some(path) {
+            self.error = Some("正在删除此项目的会话，请稍后再试".into());
+            return true;
+        }
+        false
+    }
+
+    pub fn delete_project(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+        let Some(path) = self.projects.get(index).cloned() else {
+            return;
+        };
+        if self.deleting_project.is_some() {
+            self.error = Some("请等待上一个项目删除完成".into());
+            return;
+        }
+        let mut chats = self.chats.values().filter(|c| c.info.cwd == path);
+        if chats.clone().any(|c| {
+            c.pending.is_some()
+                || c.editor
+                    .as_ref()
+                    .is_some_and(|e| !e.read(cx).value().is_empty())
+        }) {
+            self.error = Some("项目中有未发送的草稿或待确认的消息，请先处理".into());
+        } else if chats.any(|c| c.editor.is_some() || c.connected || c.decision.is_some()) {
+            self.error = Some("请先等待项目任务结束并关闭该项目的所有标签页".into());
+        } else if self.dispatch(Command::DeleteProject(path.clone())) {
+            self.deleting_project = Some(path);
+        }
+    }
+
+    pub(super) fn project_deleted(&mut self, path: PathBuf, result: Result<(), String>) {
+        if self.deleting_project.as_ref() != Some(&path) {
+            return;
+        }
+        self.deleting_project = None;
+        if let Err(message) = result {
+            self.error = Some(format!("{}：{message}", path.display()));
+            return;
+        }
+        // Project menus use indices. Invalidate them before compacting the vector.
+        self.menu = None;
+        self.projects.retain(|p| *p != path);
+        self.hidden_projects.remove(&path);
+        self.heights.remove(&path);
+        self.collapsed.remove(&path);
+        self.chats.retain(|_, chat| {
+            if chat.info.cwd != path {
+                return true;
+            }
+            self.aliases.remove(&chat.info.id);
+            self.statuses.remove(&chat.info.id);
+            false
+        });
+        self.position = self
+            .history
+            .iter()
+            .take(self.position)
+            .filter(|key| self.chats.contains_key(key))
+            .count();
+        self.history.retain(|key| self.chats.contains_key(key));
+        self.position = self.position.min(self.history.len().saturating_sub(1));
+        self.dispatch(Command::List);
+    }
+}

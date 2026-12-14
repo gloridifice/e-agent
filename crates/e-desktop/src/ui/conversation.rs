@@ -377,6 +377,17 @@ fn composer(k: Key, c: &Chat, width: f32, w: &mut Window, cx: &Cx) -> Div {
                 )
                 .child(
                     Textarea::new(c.editor.as_ref().unwrap())
+                        .context_menu(menus::text_context(cx))
+                        .token(|token, _, _| {
+                            row()
+                                .h(token.line_height())
+                                .max_w(token.available_width())
+                                .px(px(5.))
+                                .rounded(px(5.))
+                                .bg(rgb(if token.is_selected() { 0x715863 } else { UMBER }))
+                                .text_color(rgb(INK))
+                                .child(div().truncate().child(token.token().label().clone()))
+                        })
                         .appearance(false)
                         .bordered(false),
                 ),
@@ -402,7 +413,10 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
             .truncate()
             .text_size(px(12.))
             .font_family(MONO)
-            .child(item.map(content::title).unwrap_or_default()),
+            .when(matches!(item, Some(crate::port::Item::Tool { .. })), |s| {
+                s.text_size(px(13.)).line_height(px(13. * 1.25))
+            })
+            .children(item.map(content::title)),
     );
     if item.is_some() {
         head = head.child(

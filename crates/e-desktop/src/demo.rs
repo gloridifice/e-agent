@@ -1,5 +1,10 @@
 use crate::port::*;
-use e_runtime::{BackendId, shared_session::Route};
+use e_runtime::{
+    BackendId,
+    agent::{CommandDescriptor, Skill},
+    prompt_queue::PromptDelivery,
+    shared_session::{Action, Route},
+};
 use serde::Deserialize;
 use std::{collections::HashMap, time::Duration};
 
@@ -61,10 +66,63 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
     Ok((tx, events, status))
 }
 
+fn directory(key: Key) -> Event {
+    Event::Directory(
+        key,
+        Some(
+            Directory {
+                commands: vec![CommandDescriptor {
+                    name: "plan".into(),
+                    description: "模拟生成工作计划".into(),
+                    input_hint: None,
+                }],
+                skills: [
+                    ("code-review", "检查代码"),
+                    ("doco", "维护项目文档"),
+                    ("debug", "排查问题"),
+                ]
+                .into_iter()
+                .map(|(name, description)| Skill {
+                    name: name.into(),
+                    description: description.into(),
+                })
+                .collect(),
+            }
+            .into(),
+        ),
+    )
+}
+
 impl Demo {
     fn command(&mut self, command: Command) -> Vec<Event> {
         let mut batch = Vec::new();
         match command {
+            Command::DeleteProject(path) => {
+                if self.rows.iter().enumerate().any(|(i, row)| {
+                    row.info.cwd == path
+                        && (self.active.values().any(|&index| index == i)
+                            || self.pending.contains_key(&i)
+                            || matches!(row.status, Status::Working | Status::Blocked))
+                }) {
+                    return vec![Event::ProjectDeleted(
+                        path,
+                        Err("模拟会话仍在使用，请先处理任务并关闭标签页".into()),
+                    )];
+                }
+                let mut indices = Vec::with_capacity(self.rows.len());
+                let mut next = 0;
+                self.rows.retain(|row| {
+                    indices.push(next);
+                    let keep = row.info.cwd != path;
+                    next += usize::from(keep);
+                    keep
+                });
+                for i in self.active.values_mut() {
+                    *i = indices[*i];
+                }
+                self.pending = self.pending.drain().map(|(i, n)| (indices[i], n)).collect();
+                batch.push(Event::ProjectDeleted(path, Ok(())));
+            }
             Command::List => {
                 let mut models = Vec::new();
                 let defaults =
@@ -135,6 +193,13 @@ impl Demo {
                 batch.extend([
                     Event::Attached(key, r.info.clone()),
                     Event::Control(key, true),
+                    directory(key),
+                    Event::LastAnswer(
+                        key,
+                        r.items.iter().rposition(
+                            |item| matches!(item, Item::Answer(s) if !s.trim().is_empty()),
+                        ),
+                    ),
                     Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::History),
                     Event::State(key, r.status),
                 ]);
@@ -148,6 +213,31 @@ impl Demo {
             Command::Detach(key) => {
                 self.active.remove(&key);
             }
+            Command::Native(key, text, catalog) => {
+                let Some(&i) = self.active.get(&key) else {
+                    return batch;
+                };
+                let r = &mut self.rows[i];
+                if matches!(r.status, Status::Working | Status::Blocked) {
+                    return vec![Event::Rejected(key, text, "请等待当前操作完成".into())];
+                }
+                match catalog.action(&text, PromptDelivery::Asap) {
+                    Ok(Action::SubmitRecord { text, .. }) => {
+                        let route = r.info.route.clone();
+                        return self.command(Command::Send(key, text, route));
+                    }
+                    Ok(Action::NativeControl { .. }) => {
+                        r.items.push(Item::Notice(format!("模拟执行完成：{text}")));
+                        batch.extend([
+                            Event::Accepted(key),
+                            directory(key),
+                            Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::Live),
+                        ]);
+                    }
+                    Err(reason) => batch.push(Event::Rejected(key, text, reason.into())),
+                    _ => unreachable!(),
+                }
+            }
             Command::Send(key, text, route) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
@@ -159,7 +249,7 @@ impl Demo {
                     r.info.route = route;
                     r.status = Status::Working;
                     r.items
-                        .extend([Item::User(text), Item::Answer(String::new())]);
+                        .extend([Item::submitted(text), Item::Answer(String::new())]);
                     self.pending.insert(i, 0);
                     batch.extend([
                         Event::Accepted(key),
@@ -206,6 +296,7 @@ impl Demo {
                     TranscriptOrigin::Live,
                 ));
                 if done {
+                    batch.push(Event::LastAnswer(key, r.items.len().checked_sub(1)));
                     batch.push(Event::State(key, Status::Idle));
                 }
             }

@@ -203,6 +203,152 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
 }
 
 #[tokio::test]
+async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_reply() -> Result<()>
+{
+    use e_runtime::{agent::Skill, shared_session::NativeControl};
+
+    let tmp = tempfile::tempdir()?;
+    let endpoint = Endpoint::new(tmp.path().join("service"))?;
+    let mut listener = endpoint.listen()?;
+    let (commands, rx) = bounded(8);
+    let (out, events) = bounded(16);
+    let snapshots: Arc<std::path::Path> = tmp.path().into();
+    let (models, _updates) = bounded(1);
+    let peer = tokio::spawn(async move {
+        let target = AttachTarget::Existing {
+            conversation: "test".into(),
+            cursor: None,
+        };
+        subscribe(&endpoint, target, 1, &rx, &out, models, snapshots).await
+    });
+    let mut ipc = listener.accept().await?.negotiate().await?;
+    assert!(matches!(
+        ipc.recv().await?,
+        Some(ClientMessage::Attach { .. })
+    ));
+    let binding = Binding {
+        instance: 1,
+        epoch: 5,
+    };
+    ipc.send(&ServerMessage::Attached {
+        conversation: "test".into(),
+        backend: BackendId::Pi,
+        route: None,
+        cwd: tmp.path().into(),
+        title: "test".into(),
+        seed_draft: None,
+        stream: "test".into(),
+        mode: AttachMode::Snapshot {
+            durable_through: 0,
+            state_events: 1,
+        },
+        sequence: 0,
+        control: Control {
+            generation: 7,
+            controller: true,
+        },
+        binding: Some(binding),
+        before: None,
+        worktree_discovery_us: None,
+    })
+    .await?;
+    ipc.send(&ServerMessage::History {
+        before: None,
+        entries: vec![],
+    })
+    .await?;
+    ipc.send(&ServerMessage::SnapshotEvent {
+        event: AgentEvent::Catalog(CatalogEvent::Skills(vec![Skill {
+            name: "review".into(),
+            description: "Review".into(),
+        }])),
+    })
+    .await?;
+    let mut catalog = None;
+    loop {
+        match next(&events).await {
+            Event::Directory(1, directory) => catalog = directory,
+            Event::State(1, Status::Idle) => break,
+            _ => {}
+        }
+    }
+    let catalog = catalog.expect("Pi catalog");
+    for input in ["/unknown", "/skill:missing"] {
+        commands
+            .send(Command::Native(1, input.into(), catalog.clone()))
+            .await?;
+        assert!(matches!(next(&events).await, Event::Rejected(1, text, _) if text == input));
+    }
+    for input in [
+        "/skill:review check\nthis",
+        "/skill review check\nthis",
+        "/reload",
+    ] {
+        commands
+            .send(Command::Native(1, input.into(), catalog.clone()))
+            .await?;
+        let Some(ClientMessage::Act {
+            id,
+            binding: Some(current),
+            generation: 7,
+            action,
+        }) = timeout(Duration::from_secs(5), ipc.recv()).await??
+        else {
+            panic!("expected a fenced mutation")
+        };
+        assert_eq!(current, binding);
+        if input == "/reload" {
+            assert!(matches!(
+                action,
+                Action::NativeControl {
+                    control: NativeControl::Reload
+                }
+            ));
+            ipc.send(&ServerMessage::Reply {
+                id,
+                error: Some("busy".into()),
+            })
+            .await?;
+            assert!(
+                matches!(next(&events).await, Event::Rejected(1, text, reason) if text == input && reason == "busy")
+            );
+        } else {
+            assert!(
+                matches!(action, Action::SubmitRecord { text, restore_route: false, .. } if text == input)
+            );
+            ipc.send(&ServerMessage::Reply { id, error: None }).await?;
+            assert!(matches!(next(&events).await, Event::Accepted(1)));
+        }
+    }
+    ipc.send(&ServerMessage::Update {
+        sequence: 1,
+        update: Update::Binding(Some(Binding {
+            epoch: 6,
+            ..binding
+        })),
+    })
+    .await?;
+    let Event::Directory(1, Some(replacement)) = next(&events).await else {
+        panic!("missing replacement catalog")
+    };
+    assert!(replacement.skills.is_empty());
+    commands
+        .send(Command::Native(1, "/reload".into(), catalog))
+        .await?;
+    loop {
+        tokio::select! {
+            event = next(&events) => if let Event::Rejected(1, text, _) = event {
+                assert_eq!(text, "/reload");
+                break;
+            },
+            _ = ipc.recv::<ClientMessage>() => panic!("a stale command reached the replacement binding"),
+        }
+    }
+    peer.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let endpoint = Endpoint::new(tmp.path().join("service"))?;

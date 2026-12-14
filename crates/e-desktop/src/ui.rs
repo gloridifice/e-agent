@@ -19,6 +19,9 @@ use yummy_gpui::{
         *,
     },
 };
+mod completion;
+pub(crate) use completion::Completion;
+mod commands;
 mod conversation;
 mod effects;
 use effects::{ROW_HEIGHT, hover, interactive, marker, mix, status};
@@ -199,10 +202,12 @@ impl Desktop {
             .text_color(rgb(DIM))
             .child(glyph(Glyph::Search, 14.))
             .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(Input::new(&self.search).appearance(false).small()),
+                div().min_w_0().flex_1().child(
+                    Input::new(&self.search)
+                        .context_menu(menus::text_context(cx))
+                        .appearance(false)
+                        .small(),
+                ),
             )
             .when(!q.is_empty(), |el| {
                 el.child(
@@ -260,7 +265,9 @@ impl Desktop {
         let mut found = false;
         for (i, path) in self.projects.iter().enumerate() {
             let keys = grouped.remove(path).unwrap_or_default();
-            if keys.is_empty() && !q.is_empty() {
+            if (keys.is_empty() && !q.is_empty())
+                || (q.trim().is_empty() && self.hidden_projects.contains(path))
+            {
                 continue;
             }
             found = true;
@@ -272,7 +279,16 @@ impl Desktop {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .to_string();
-            let header = row()
+            let (header, over) = interactive(("project-row", i), w, cx);
+            let header = header
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.popup(Menu::Project(i), w, cx);
+                        cx.notify();
+                    }),
+                )
                 .h(px(33.))
                 .flex_shrink_0()
                 .gap(px(4.))
@@ -295,13 +311,7 @@ impl Desktop {
                             CHEVRON,
                         ))
                         .child(glyph(Glyph::Folder, 15.))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(rgb(INK))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name),
-                        )
+                        .child(div().truncate().text_color(rgb(INK)).child(name))
                         .on_click(click(cx, move |s, _, _| {
                             if !s.collapsed.remove(&p) {
                                 s.collapsed.insert(p.clone());
@@ -309,10 +319,16 @@ impl Desktop {
                         })),
                 )
                 .child(
-                    tool(w, cx, ("new", i), Glyph::Plus, "新建会话")
-                        .on_click(click(cx, move |s, w, cx| {
-                            s.create(dir.clone(), None, w, cx)
-                        })),
+                    row()
+                        .flex_shrink_0()
+                        .w(px(24.))
+                        .justify_end()
+                        .opacity(over)
+                        .when(over > 0., |action| {
+                            action.child(tool(w, cx, ("new", i), Glyph::Plus, "新建会话").on_click(
+                                click(cx, move |s, w, cx| s.create(dir.clone(), None, w, cx)),
+                            ))
+                        }),
                 );
             let target = if expanded {
                 keys.len() as f32 * ROW_HEIGHT
@@ -483,9 +499,7 @@ impl Desktop {
             };
             let mut tab = tab
                 .ml(px(gap))
-                .cursor(CursorStyle::OpenHand)
-                .relative()
-                .child(grab::target(true))
+                .cursor(CursorStyle::Arrow)
                 .flex_shrink_0()
                 .h(px(33.))
                 .rounded(px(10.))
@@ -522,8 +536,6 @@ impl Desktop {
                             .cursor_pointer()
                             .text_color(mix(FAINT, INK, t))
                             .bg(rgba(0xffffff14).opacity(t))
-                            .relative()
-                            .child(grab::target(false))
                             .child(glyph(Glyph::Close, 12.))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(click(cx, move |s, _, _| s.close(k))),
@@ -640,7 +652,11 @@ impl Render for Desktop {
             .text_color(rgb(INK))
             .text_size(px(13.))
             .child(self.titlebar(w, cx))
-            .capture_key_down(cx.listener(Self::key_down))
+            .capture_key_down(cx.listener(|s, e, w, cx| {
+                if !w.default_prevented() {
+                    s.key_down(e, w, cx);
+                }
+            }))
             // An occluding Preview can hide the root hitbox mid-drag.
             .child(
                 canvas(
@@ -745,11 +761,19 @@ impl Render for Desktop {
         }
         if let Some((menu, point)) = self.menu {
             root = root.child(self.overlay(menu, point, w, cx));
+        } else if let Some(popup) = self.completion_overlay(w, cx) {
+            root = root.child(popup);
+        }
+        if let Some((_, point)) = &self.text_menu {
+            root = root.child(self.overlay(Menu::Text, *point, w, cx));
         }
         root.child(crate::content::links::overlay(w, cx))
             .child(grab::cursor(
-                matches!(self.drag, Some(Drag::Tabs { .. })),
-                self.drag.is_none() && self.menu.is_none(),
+                matches!(
+                    self.drag,
+                    Some(Drag::Tabs { tab: None, .. } | Drag::Tabs { at: Some(_), .. })
+                ),
+                self.drag.is_none() && self.menu.is_none() && self.text_menu.is_none(),
             ))
     }
 }

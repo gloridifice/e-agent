@@ -11,12 +11,13 @@ use e_runtime::{
     shared_session::{
         ChildTaskStatus, HistoryEntry, HistoryFact, Submission, SubmissionPhase, SubmissionProgress,
     },
-    tool_data::{MutationHunk, ToolPreviewPrimary, ToolPreviewSecondary},
     tool_snapshot::ToolSnapshot,
 };
 
 use super::Decisions;
-use crate::port::{Item, Snapshot, TranscriptOrigin};
+use crate::port::{Item, Section, Snapshot, ToolDetail, TranscriptOrigin};
+
+mod tool;
 
 const MAX_ITEMS: usize = 4096;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -24,6 +25,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 #[derive(PartialEq)]
 enum Id {
     Stream(Option<u64>, Option<u64>, bool),
+    Incomplete,
     Activity(String),
     Submission(u64),
     Retry(String),
@@ -46,8 +48,7 @@ pub(super) struct Transcript {
     source: Option<(Arc<Path>, String)>,
 }
 
-/// Renders a loaded snapshot's original call/result facts as preview text.
-pub fn snapshot_detail(facts: Vec<TimelineFact>) -> String {
+pub fn snapshot_detail(facts: Vec<TimelineFact>) -> ToolDetail {
     let mut transcript = Transcript::default();
     for fact in facts {
         transcript.fact(fact);
@@ -98,11 +99,11 @@ impl Transcript {
         self.before = before;
         for entry in entries.into_iter().rev() {
             let item = match entry.fact {
-                HistoryFact::User(text) => Item::User(text),
+                HistoryFact::User(text) => Item::submitted(text),
                 HistoryFact::Assistant(text) => Item::Answer(text),
                 HistoryFact::Tool { tool, summary } => Item::Tool {
                     label: tool,
-                    detail: summary,
+                    detail: summary.into(),
                     snapshot: None,
                 },
                 HistoryFact::ToolSnapshot {
@@ -111,7 +112,7 @@ impl Transcript {
                     snapshot,
                 } => Item::Tool {
                     label: tool,
-                    detail: summary,
+                    detail: summary.into(),
                     snapshot: self.snapshot(snapshot),
                 },
                 HistoryFact::Notice(text) => Item::Notice(text),
@@ -133,7 +134,12 @@ impl Transcript {
             .take(MAX_ITEMS)
             .take_while(|(_, item)| {
                 bytes += match item {
-                    Item::Tool { label, detail, .. } => label.len() + detail.len(),
+                    Item::Tool { label, detail, .. } => label.len() + detail.raw.len(),
+                    Item::Skill {
+                        name,
+                        message,
+                        original,
+                    } => name.len() + message.len() + original.len(),
                     Item::User(t) | Item::Answer(t) | Item::Thinking(t) | Item::Notice(t) => {
                         t.len()
                     }
@@ -158,7 +164,11 @@ impl Transcript {
                 items.push(Item::Notice(format!(
                     "排队中 · {}\n{}",
                     entry.route.backend.name(),
-                    entry.text
+                    match e_runtime::PromptInput::text(&entry.text).skill_invocation() {
+                        Some((name, message)) if entry.record.is_some() =>
+                            format!("[skill] {name}\n{message}"),
+                        _ => entry.text.clone(),
+                    }
                 )));
             } else if let Some(display) = &entry.display
                 && display.failure.is_none()
@@ -187,6 +197,20 @@ impl Transcript {
         items
     }
 
+    pub fn last_answer_index(&self) -> Option<usize> {
+        self.rows
+            .iter()
+            .rposition(|(id, item)| {
+                matches!(id, Id::Fixed)
+                    && matches!(item, Item::Answer(text) if !text.trim().is_empty())
+            })
+            .map(|i| i + usize::from(self.clipped))
+    }
+
+    pub fn compacting(&self) -> bool {
+        self.compacting.is_some()
+    }
+
     pub fn busy(&self) -> bool {
         self.turn || self.compacting.is_some() || !self.queue.is_empty() || !self.tasks.is_empty()
     }
@@ -206,7 +230,7 @@ impl Transcript {
         self.turn = false;
         for (key, _) in &mut self.rows {
             if matches!(key, Id::Stream(..)) {
-                *key = Id::Fixed;
+                *key = Id::Incomplete;
             }
         }
     }
@@ -268,8 +292,12 @@ impl Transcript {
                 .find(|old| old.id == entry.id)
                 .and_then(|old| old.display.as_ref());
             if old.is_none() {
-                self.rows
-                    .push_back((Id::Submission(entry.id), Item::User(entry.text.clone())));
+                let item = if entry.record.is_some() {
+                    Item::submitted(entry.text.clone())
+                } else {
+                    Item::User(entry.text.clone())
+                };
+                self.rows.push_back((Id::Submission(entry.id), item));
             }
             if let Some(notice) = &display.notice
                 && old.and_then(|d| d.notice.as_ref()) != Some(notice)
@@ -356,6 +384,7 @@ impl Transcript {
     }
 
     fn call(&mut self, tool: ToolActivity) {
+        let detail = tool::call(&tool);
         let mut label = tool.label;
         if let Some(operand) = tool
             .preview
@@ -377,34 +406,6 @@ impl Transcript {
         {
             label.push_str(&format!(" {operand}"));
         }
-        let mut detail = tool
-            .reference
-            .as_ref()
-            .map(reference)
-            .or_else(|| {
-                tool.preview.as_ref().map(|preview| match &preview.primary {
-                    ToolPreviewPrimary::Command { command, .. } => command.clone(),
-                    ToolPreviewPrimary::Json { source, .. } => source.clone(),
-                    primary => primary.activity_operand().unwrap_or_default(),
-                })
-            })
-            .unwrap_or_default();
-        for item in &tool.items {
-            detail.push_str(&format!("\n{}\n{}", item.label, reference(&item.reference)));
-        }
-        if let Some(ToolPreviewSecondary::Terminal { output, truncated }) =
-            tool.preview.and_then(|preview| preview.secondary)
-            && !detail.ends_with(&output)
-        {
-            detail.push('\n');
-            detail.push_str(&output);
-            if truncated {
-                detail.push_str("\n[输出已截断]");
-            }
-        }
-        if detail.trim().is_empty() {
-            detail = tool.summary;
-        }
         self.put(
             Id::Activity(tool.id),
             Item::Tool {
@@ -416,11 +417,11 @@ impl Transcript {
         );
     }
 
-    fn finish(&mut self, id: String, state: ActivityState, output: String, truncated: bool) {
+    fn finish(&mut self, id: String, state: ActivityState, output: ToolDetail, truncated: bool) {
         let key = Id::Activity(id);
         let mut missing = Item::Tool {
             label: "工具".into(),
-            detail: String::new(),
+            detail: ToolDetail::default(),
             snapshot: None,
         };
         let row = self.rows.iter_mut().rev().find(|(k, _)| k == &key);
@@ -440,21 +441,35 @@ impl Transcript {
                 ActivityState::Cancelled => label.push_str(" · 已取消"),
                 _ => {}
             }
-            if !output.is_empty() && !detail.ends_with(&output) {
-                if ["diff --git ", "@@ ", "--- "]
-                    .iter()
-                    .any(|prefix| output.starts_with(prefix))
+            if !output.sections.is_empty() {
+                let mut patch = output;
+                if let [(_, Section::Diff { path, .. })] = patch.sections.as_mut_slice()
+                    && path.is_empty()
+                    && let Some(hint) =
+                        detail.sections.iter().find_map(|(range, kind)| match kind {
+                            Section::Diff { path, .. } => Some(path.as_str()),
+                            Section::Path => Some(&detail.raw[range.clone()]),
+                            _ => None,
+                        })
                 {
-                    *detail = output;
-                } else {
-                    if !detail.is_empty() {
-                        detail.push('\n');
-                    }
-                    detail.push_str(&output);
+                    path.push_str(hint);
                 }
+                *detail = patch;
+            } else if !output.raw.is_empty()
+                && !detail.sections.iter().any(|(range, kind)| {
+                    matches!(kind, Section::Source { .. } | Section::Terminal)
+                        && detail.raw[range.clone()] == output.raw
+                })
+            {
+                let kind = match (&detail.result, state) {
+                    (Section::Source { .. }, ActivityState::Failure) => Section::Plain,
+                    (Section::Plain, _) if output.raw.contains('\x1b') => Section::Terminal,
+                    (kind, _) => kind.clone(),
+                };
+                detail.push(kind, &output.raw);
             }
             if truncated {
-                detail.push_str("\n[输出已截断]");
+                detail.push(Section::Plain, "[输出已截断]");
             }
         }
         if absent {
@@ -490,6 +505,25 @@ impl Transcript {
                     index.and_then(|index| self.rows.get_mut(index))
                 {
                     *slot = Some(snapshot);
+                }
+            }
+            UserMessage {
+                text,
+                source_kind,
+                source,
+                ..
+            } if source_kind.as_deref() == Some("skill-invocation") => {
+                let name = source
+                    .summary
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "未知技能".into());
+                let active = self.queue.first().map(|entry| Id::Submission(entry.id));
+                if let Some((_, Item::Skill { original, .. })) = self.rows.iter_mut().rev().find(|(id, item)| {
+                    Some(id) == active.as_ref() && matches!(item, Item::Skill { name: submitted, .. } if submitted.eq_ignore_ascii_case(&name))
+                }) {
+                    *original = text;
+                } else {
+                    self.rows.push_back((Id::Fixed, Item::Skill { name, message: String::new(), original: text }));
                 }
             }
             UserMessage { text, .. } => self.rows.push_back((Id::Fixed, Item::User(text))),
@@ -536,25 +570,25 @@ impl Transcript {
                 Item::Tool {
                     snapshot: None,
                     label: name,
-                    detail: format!("正在准备 · {received_chars} 字符"),
+                    detail: format!("正在准备 · {received_chars} 字符").into(),
                 },
                 false,
             ),
             ToolCall(tool) | SubagentStarted { activity: tool, .. } => self.call(tool),
             ToolResult {
                 activity_id,
-                mut output,
+                output,
                 state,
                 output_truncated,
                 mutation_diff,
                 mutation_hunks,
                 ..
             } => {
-                if let Some(diff) = mutation_diff {
-                    output = diff.source;
-                } else if !mutation_hunks.is_empty() {
-                    output = hunks(&mutation_hunks);
-                }
+                let output = if mutation_diff.is_some() || !mutation_hunks.is_empty() {
+                    tool::mutation(mutation_diff, &mutation_hunks)
+                } else {
+                    output.into()
+                };
                 self.finish(activity_id, state, output, output_truncated);
             }
             SubagentFinished {
@@ -574,7 +608,7 @@ impl Transcript {
                     } else {
                         ActivityState::Success
                     },
-                    output,
+                    output.into(),
                     output_truncated,
                 );
             }
@@ -583,7 +617,7 @@ impl Transcript {
                 Item::Tool {
                     snapshot: None,
                     label: name,
-                    detail: args.unwrap_or_default(),
+                    detail: args.unwrap_or_default().into(),
                 },
                 false,
             ),
@@ -594,7 +628,7 @@ impl Transcript {
                 } else {
                     ActivityState::Failure
                 },
-                text.unwrap_or_default(),
+                text.unwrap_or_default().into(),
                 false,
             ),
             RetryScheduled {
@@ -674,46 +708,91 @@ fn operand(value: &ToolReference) -> Option<String> {
     }
 }
 
-fn reference(value: &ToolReference) -> String {
-    match value {
-        ToolReference::Path { path } => path.clone(),
-        ToolReference::Link { url, .. } => url.clone(),
-        ToolReference::Text { text }
-        | ToolReference::PlainText { text }
-        | ToolReference::Diff { diff: text, .. }
-        | ToolReference::Command { command: text }
-        | ToolReference::Markdown { source: text }
-        | ToolReference::Custom { value: text, .. } => text.clone(),
-        ToolReference::Lines { lines, .. } => lines.join("\n"),
-        ToolReference::SearchResult { query, matches } => {
-            format!("{query}\n{}", matches.join("\n"))
-        }
-        ToolReference::Hunks(values) => hunks(values),
-    }
-}
-
-fn hunks(values: &[MutationHunk]) -> String {
-    let mut result = String::new();
-    for value in values {
-        if let Some(path) = &value.path {
-            result.push_str(&format!("--- {path}\n+++ {path}\n"));
-        }
-        for (sign, text) in [('-', &value.old), ('+', &value.new)] {
-            for line in text.iter().flat_map(|text| text.lines()) {
-                result.push(sign);
-                result.push_str(line);
-                result.push('\n');
-            }
-        }
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
-    use e_runtime::agent::ToolCapability;
+    use e_runtime::{agent::ToolCapability, tool_data::MutationHunk};
 
     use super::*;
+
+    #[test]
+    fn skill_echo_keeps_one_compact_submission_with_message_and_copy_source() {
+        use e_runtime::shared_session::{Route, SubmissionDisplay, SubmittedRecord};
+        let mut transcript = Transcript::default();
+        let line = "/skill review 检查这段代码";
+        transcript.submissions(vec![Submission {
+            id: 5,
+            route: Route {
+                backend: e_runtime::BackendId::Pi,
+                model: None,
+            },
+            delivery: e_runtime::prompt_queue::PromptDelivery::Asap,
+            text: line.into(),
+            record: Some(SubmittedRecord {
+                state: Default::default(),
+                restore_route: false,
+                binding: e_runtime::Binding {
+                    instance: 1,
+                    epoch: 5,
+                },
+            }),
+            phase: SubmissionPhase::Dispatched,
+            agent_transition: false,
+            display: Some(SubmissionDisplay {
+                progress: SubmissionProgress::Sending,
+                notice: None,
+                failure: None,
+            }),
+        }]);
+        let injected = "<skill name=\"review\">instructions</skill>";
+        transcript.fact(TimelineFact::UserMessage {
+            text: injected.into(),
+            source_kind: Some("skill-invocation".into()),
+            content: vec![],
+            source: e_runtime::agent::timeline::MessageSource {
+                summary: Some("review".into()),
+                ..Default::default()
+            },
+        });
+        transcript.submissions(vec![]);
+        let items = transcript.items(&Decisions::default());
+        assert!(
+            matches!(items.as_slice(), [Item::Skill { name, message, original }]
+            if name == "review" && message == "检查这段代码" && original == injected)
+        );
+        let mut reopened = Transcript::default();
+        reopened
+            .history(
+                vec![HistoryEntry {
+                    sequence: 1,
+                    fact: HistoryFact::User(line.into()),
+                }],
+                None,
+            )
+            .unwrap();
+        assert!(
+            matches!(reopened.items(&Decisions::default()).as_slice(), [Item::Skill { name, message, original }]
+            if name == "review" && message == "检查这段代码" && original == line)
+        );
+    }
+
+    #[test]
+    fn copy_target_skips_unfinished_answers_even_after_interruption() {
+        let mut transcript = Transcript::default();
+        let check = |transcript: &mut Transcript, expected: &str| {
+            let items = transcript.items(&Decisions::default());
+            assert!(
+                matches!(transcript.last_answer_index().and_then(|i| items.get(i)),
+                Some(Item::Answer(text)) if text == expected)
+            );
+        };
+        transcript.assistant(Some(1), None, false, "complete".into(), true);
+        transcript.assistant(Some(2), None, false, "partial".into(), false);
+        check(&mut transcript, "complete");
+        transcript.idle();
+        check(&mut transcript, "complete");
+        transcript.assistant(Some(3), None, false, "new answer".into(), true);
+        check(&mut transcript, "new answer");
+    }
 
     fn snapshot(conversation: &str) -> ToolSnapshot {
         ToolSnapshot {

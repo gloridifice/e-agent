@@ -51,7 +51,7 @@ impl Desktop {
             .w(ACTION_INSET + BLEED)
             .h(px(28.) + BLEED)
             .cursor(CursorStyle::OpenHand)
-            .child(grab::target(true))
+            .child(grab::corner())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e, _, cx| s.begin_tabs(id, None, e, cx)),

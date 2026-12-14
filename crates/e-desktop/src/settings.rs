@@ -39,6 +39,8 @@ pub struct Saved {
     #[serde(default)]
     pub settled: HashMap<String, Settlement>,
     pub projects: Vec<PathBuf>,
+    #[serde(default)]
+    pub hidden_projects: HashSet<PathBuf>,
     pub collapsed: HashSet<PathBuf>,
     pub reduced: bool,
 }

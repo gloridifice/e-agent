@@ -19,7 +19,7 @@ use yummy_gpui::kit::{
     *,
 };
 
-use crate::port::{Item, Snapshot};
+use crate::port::{Item, Section, Snapshot, ToolDetail};
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 pub(crate) const MONO: &str = "Consolas";
@@ -37,24 +37,28 @@ pub fn auto_preview(item: &Item) -> bool {
 }
 
 pub fn previewable(item: &Item) -> bool {
-    matches!(item, Item::User(_)) || auto_preview(item)
+    matches!(item, Item::User(_) | Item::Skill { .. }) || auto_preview(item)
 }
 
-pub fn title(item: &Item) -> String {
+pub fn title(item: &Item) -> AnyElement {
     match item {
         Item::User(_) => "用户消息",
+        Item::Skill { .. } => "技能调用",
         Item::Answer(_) => "助手回复",
         Item::Thinking(_) => "思考过程",
         Item::Notice(_) => "提示",
-        Item::Tool { label, .. } => &label[..label.floor_char_boundary(512)],
+        Item::Tool { label, .. } => {
+            return code::heading(&label[..label.floor_char_boundary(512)]).into_any_element();
+        }
     }
-    .to_owned()
+    .into_any_element()
 }
 
 pub fn text(item: &Item) -> &str {
     match item {
         Item::User(s) | Item::Answer(s) | Item::Thinking(s) | Item::Notice(s) => s,
-        Item::Tool { detail, .. } => detail,
+        Item::Skill { original, .. } => original,
+        Item::Tool { detail, .. } => &detail.raw,
     }
 }
 
@@ -94,7 +98,8 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
         .with_table_cell(
             StyleRefinement::default()
                 .border_color(transparent_black())
-                .px(px(12.))
+                .pl(px(10.))
+                .pr(px(30.))
                 .py(px(5.)),
         )
         .with_table_row_hover(rgba(0xffbc960a).into())
@@ -115,9 +120,6 @@ fn markdown(view: base::TextView, cx: &App) -> base::TextView {
     view.style(style)
         .markdown_extensions(rich::extensions())
         .link_tooltip(links::tooltip)
-        .table_actions(|table, _, _| {
-            controls::block_copy("复制表格", table.markdown.clone().into())
-        })
         .shared_code_block_highlighter(code::fences())
         .scrollable(false)
         .selectable(true)
@@ -181,7 +183,7 @@ fn file_tool(label: &str) -> bool {
         )
 }
 
-fn tools(
+fn activity_row(
     reveal: Reveal,
     first: usize,
     items: &[Item],
@@ -194,19 +196,24 @@ fn tools(
         .min_w_0()
         .flex_wrap()
         .text_size(px(13.))
-        .line_height(px(24.));
+        .line_height(px(22.));
     for (offset, item) in items.iter().enumerate() {
-        let Item::Tool { label, .. } = item else {
-            continue;
+        let (verb, arg) = match item {
+            Item::Thinking(_) => ("思考", ""),
+            Item::Tool { label, .. } => tool_parts(label),
+            _ => continue,
         };
         let index = first + offset;
-        let (verb, arg) = tool_parts(label);
         let operand = if items.len() > 1 {
             arg.rsplit(['/', '\\']).next().unwrap_or(arg)
         } else {
             arg
         };
-        let tooltip = format!("{verb} {arg}");
+        let tooltip = if arg.is_empty() {
+            verb.to_owned()
+        } else {
+            format!("{verb} {arg}")
+        };
         row =
             row.child(
                 target(index, preview)
@@ -215,10 +222,10 @@ fn tools(
                     .items_center()
                     .min_w_0()
                     .max_w_full()
-                    .h(px(25.))
-                    .gap(px(5.))
+                    .h(px(23.))
+                    .gap(px(4.))
                     .rounded(px(6.))
-                    .pr(px(6.))
+                    .pr(px(5.))
                     .child(controls::selection(
                         reveal.key,
                         index,
@@ -247,17 +254,11 @@ fn tools(
                             .max_w_full()
                             .truncate()
                             .text_color(rgb(0xa097a2))
-                            .child(reveal.label(
-                                ("verb", index),
-                                verb.to_owned(),
-                                true,
-                                window,
-                                cx,
-                            )),
+                            .child(reveal.label(("verb", index), verb.to_owned(), window, cx)),
                     )
                     .when(!operand.is_empty(), |this| {
                         this.child(div().min_w_0().truncate().font_family(MONO).child(
-                            reveal.label(("operand", index), operand.to_owned(), true, window, cx),
+                            reveal.label(("operand", index), operand.to_owned(), window, cx),
                         ))
                     }),
             );
@@ -292,7 +293,7 @@ pub fn transcript(
             continue;
         }
         match item {
-            Item::User(message) => {
+            Item::User(message) | Item::Skill { message, .. } => {
                 let body = shared_body(format!("message:{key}:{i}"), message, window, cx);
                 let bubble = target(i, &preview)
                     .max_w(relative(0.88))
@@ -311,7 +312,21 @@ pub fn transcript(
                             .top(px(32. * (1. - frame.progress)))
                             .opacity(frame.progress)
                     })
-                    .child(body);
+                    .when_some(
+                        match item {
+                            Item::Skill { name, .. } => Some(name),
+                            _ => None,
+                        },
+                        |el, name| {
+                            el.child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("[skill] {name}")),
+                            )
+                        },
+                    )
+                    .when(!message.is_empty(), |el| el.child(body));
                 stack = stack.child(
                     h_flex()
                         .justify_end()
@@ -330,17 +345,6 @@ pub fn transcript(
                         .child(notice.clone()),
                 );
             }
-            Item::Thinking(body) => {
-                stack = stack.child(controls::thinking(
-                    reveal,
-                    i,
-                    body,
-                    selected == Some(i),
-                    &preview,
-                    window,
-                    cx,
-                ));
-            }
             Item::Answer(answer) => {
                 let body = shared_body(format!("reply:{key}:{i}"), answer, window, cx);
                 let prose = rich::prose(body.clone(), format!("tex:{key}:{i}"), window, cx);
@@ -348,21 +352,21 @@ pub fn transcript(
                 stack = stack.child(div().w_full().min_w_0().child(markdown(reply, cx)));
                 if matches!(
                     items.get(i + 1),
-                    None | Some(Item::User(_) | Item::Notice(_))
+                    None | Some(Item::User(_) | Item::Skill { .. } | Item::Notice(_))
                 ) {
                     stack = stack.child(controls::copy(key, i, body, window, cx));
                 }
             }
-            Item::Tool { label, .. } => {
+            Item::Thinking(_) | Item::Tool { .. } => {
                 let first = i;
-                if foldable_file(label) {
+                if matches!(item, Item::Tool { label, .. } if foldable_file(label)) {
                     while matches!(items.get(i + 1), Some(Item::Tool { label, .. }) if foldable_file(label))
                     {
                         i += 1;
                     }
                 }
                 stack = stack.child(
-                    tools(
+                    activity_row(
                         reveal,
                         first,
                         &items[first..=i],
@@ -375,10 +379,9 @@ pub fn transcript(
                         first > 0 && matches!(items[first - 1], Item::Answer(_)),
                         |s| s.mt(px(6.)),
                     )
-                    .when(
-                        matches!(items.get(i + 1), Some(Item::Answer(_) | Item::Thinking(_))),
-                        |s| s.mb(px(8.)),
-                    ),
+                    .when(matches!(items.get(i + 1), Some(Item::Answer(_))), |s| {
+                        s.mb(px(8.))
+                    }),
                 );
             }
         }
@@ -400,23 +403,20 @@ pub fn detail(
         snapshot,
     } = item
     {
-        let loaded = snapshot
-            .as_ref()
-            .map(|snapshot| snapshot_body(key, snapshot, window, cx));
-        return match loaded {
-            Some(Some(Ok(body))) => code::tool(key, label, &body, source, window, cx),
-            Some(Some(Err(error))) => code::tool(
-                key,
-                label,
-                &format!("{detail}\n[无法读取本地快照：{error}]"),
-                source,
-                window,
-                cx,
-            ),
-            _ => code::tool(key, label, detail, source, window, cx),
-        };
+        let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
+            SnapshotBody::start(label, detail, snapshot, window, cx)
+        });
+        if !state.read(cx).request.matches(label, detail, snapshot) {
+            state.update(cx, |state, cx| {
+                *state = SnapshotBody::start(label, detail, snapshot, window, cx);
+            });
+        }
+        return code::tool(&state.read(cx).body, source);
     }
-    let body = shared_body(("preview-body", key), text(item), window, cx);
+    let body = match item {
+        Item::Skill { name, message, .. } if !source => format!("[skill] {name}\n{message}").into(),
+        _ => shared_body(("preview-body", key), text(item), window, cx),
+    };
     let container = div()
         .id(("preview-text", key))
         .w_full()
@@ -444,30 +444,74 @@ pub fn detail(
     .into_any_element()
 }
 
-type Loaded = Option<Result<SharedString, SharedString>>;
+struct PreviewRequest {
+    snapshot: Option<Arc<Snapshot>>,
+    label: String,
+    fallback: ToolDetail,
+}
 
+impl PreviewRequest {
+    fn matches(&self, label: &str, detail: &ToolDetail, snapshot: &Option<Arc<Snapshot>>) -> bool {
+        self.snapshot == *snapshot
+            && self.label == label
+            && self.fallback.raw == Self::prefix(detail)
+            && self.fallback.sections == detail.sections
+    }
+
+    fn prefix(detail: &ToolDetail) -> &str {
+        // Include one extra character so the listing can report clipping.
+        &detail.raw[..detail.raw.ceil_char_boundary(code::MAX_BYTES + 1)]
+    }
+
+    fn load(&self) -> code::Listing {
+        let Some(snapshot) = &self.snapshot else {
+            return code::Listing::new(&self.label, &self.fallback);
+        };
+        let detail = snapshot.load().unwrap_or_else(|error| {
+            let mut fallback = self.fallback.clone();
+            fallback.push(Section::Plain, &format!("[无法读取本地快照：{error}]"));
+            fallback
+        });
+        code::Listing::new(&self.label, &detail)
+    }
+}
+
+// Only the visible Preview owns a job and its bounded, styled rows.
 struct SnapshotBody {
-    snapshot: Arc<Snapshot>,
-    body: Loaded,
+    request: Arc<PreviewRequest>,
+    body: code::Listing,
     _task: Task<()>,
 }
 
 impl SnapshotBody {
-    fn start(snapshot: Arc<Snapshot>, window: &Window, cx: &mut Context<Self>) -> Self {
+    fn start(
+        label: &str,
+        detail: &ToolDetail,
+        snapshot: &Option<Arc<Snapshot>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let handle = window.window_handle();
-        let job = snapshot.clone();
+        let request = Arc::new(PreviewRequest {
+            snapshot: snapshot.clone(),
+            label: label.to_owned(),
+            fallback: ToolDetail {
+                raw: PreviewRequest::prefix(detail).to_owned(),
+                sections: detail.sections.clone(),
+                ..Default::default()
+            },
+        });
+        let job = request.clone();
         let task = cx.spawn(async move |this, cx| {
             let wanted = job.clone();
             let body = cx
                 .background_executor()
                 .spawn(async move { job.load() })
-                .await
-                .map(SharedString::from)
-                .map_err(|error| SharedString::from(error.to_string()));
+                .await;
             let current = this.update(cx, |state, _| {
-                let current = Arc::ptr_eq(&state.snapshot, &wanted);
+                let current = Arc::ptr_eq(&state.request, &wanted);
                 if current {
-                    state.body = Some(body);
+                    state.body = body;
                 }
                 current
             });
@@ -476,26 +520,11 @@ impl SnapshotBody {
             }
         });
         Self {
-            snapshot,
-            body: None,
+            request,
+            body: code::Listing::default(),
             _task: task,
         }
     }
-}
-
-/// Loads a tool's local snapshot off the UI thread. The state lives only while the
-/// preview is rendered, so hiding or switching releases the body and cancels the read.
-fn snapshot_body(key: u64, snapshot: &Arc<Snapshot>, window: &mut Window, cx: &mut App) -> Loaded {
-    let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
-        SnapshotBody::start(snapshot.clone(), window, cx)
-    });
-    if !Arc::ptr_eq(&state.read(cx).snapshot, snapshot) {
-        let snapshot = snapshot.clone();
-        state.update(cx, |state, cx| {
-            *state = SnapshotBody::start(snapshot, window, cx)
-        });
-    }
-    state.read(cx).body.clone()
 }
 
 /// Full original text for copying; snapshot-backed tools load off the UI thread.
@@ -517,7 +546,7 @@ pub fn copy(item: &Item, cx: &mut App) {
             .spawn(async move { snapshot.load() })
             .await
             .unwrap_or(fallback);
-        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(body)));
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(body.raw)));
     })
     .detach();
 }

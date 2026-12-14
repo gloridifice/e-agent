@@ -8,8 +8,9 @@ use rusqlite::{
 use serde::Serialize;
 
 use super::{
-    label, workspace_path, BindingId, Conversation, ConversationId, Error, LocalRecordPage, Record,
-    RecordContent, RecordId, Result, RunId, Store, TaskId, MAX_SUMMARY_BYTES, PAGE_SIZE,
+    db::BLOCKING_TASK, label, workspace_path, BindingId, Conversation, ConversationId, Error,
+    LocalRecordPage, Record, RecordContent, RecordId, Result, RunId, Store, TaskId,
+    MAX_SUMMARY_BYTES, PAGE_SIZE,
 };
 
 pub const ACTIVE_TASK_LIMIT: i64 = 16;
@@ -21,7 +22,6 @@ const COLUMNS: &str =
     child_state, delivery_state, prompt_summary, result_summary, error_reason, created_unix_ms,
     updated_unix_ms, dismissed_unix_ms";
 const CHILD: &str = "(SELECT id FROM conversations WHERE delegated_task = app_tasks.id)";
-const BLOCKING: &str = "dismissed_unix_ms IS NULL AND delivery_state <> 'Consumed'";
 
 macro_rules! state {
     ($name:ident { $($variant:ident),+ }) => {
@@ -243,7 +243,7 @@ impl Conversation {
         self.request(|db, id| {
             Ok(db.sql.query_row(
                 &format!(
-                    "SELECT EXISTS (SELECT 1 FROM app_tasks WHERE conversation = ? AND {BLOCKING})"
+                    "SELECT EXISTS (SELECT 1 FROM app_tasks WHERE conversation = ? AND {BLOCKING_TASK})"
                 ),
                 [id],
                 |row| row.get(0),
@@ -417,7 +417,7 @@ impl super::Database {
         let mut query = self.sql.prepare(&format!(
             "SELECT {columns} FROM app_tasks WHERE conversation = ?
              AND EXISTS (SELECT 1 FROM conversations WHERE id = ?1 AND deleted = 0)
-             ORDER BY ({BLOCKING}) DESC, created_unix_ms DESC, id LIMIT ?"
+             ORDER BY ({BLOCKING_TASK}) DESC, created_unix_ms DESC, id LIMIT ?"
         ))?;
         let rows = query.query_map(params![id, PAGE_SIZE as i64], task_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

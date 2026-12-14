@@ -4,12 +4,18 @@ use markdown::mdast::Node;
 use std::sync::LazyLock;
 
 pub(super) fn extensions() -> MarkdownExtensions {
-    static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+    static EXTENSIONS: LazyLock<MarkdownExtensions> =
+        LazyLock::new(|| inner_extensions().plugin(Table));
+    EXTENSIONS.clone()
+}
+
+fn inner_extensions() -> MarkdownExtensions {
+    static INNER: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
         MarkdownExtensions::default()
             .plugin(Block)
             .plugin(InlineMath)
     });
-    EXTENSIONS.clone()
+    INNER.clone()
 }
 
 // Translate paired TeX escapes only in prose. Fences, code spans, link
@@ -82,6 +88,45 @@ fn delimiters(body: &str) -> String {
     result
 }
 
+// TextView's table_actions hook only supports a footer. Keep its native
+// table layout in a nested view, without reapplying the table wrapper.
+struct Table;
+impl MarkdownPlugin for Table {
+    fn name(&self) -> &str {
+        "desktop-table"
+    }
+    fn is_block(&self) -> bool {
+        true
+    }
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Table(_) = node else { return None };
+        let raw: SharedString = cx.node_source(node)?.to_owned().into();
+        Some(
+            MarkdownNode::new(self.name(), raw.clone())
+                .text(raw.clone())
+                .markdown(raw),
+        )
+    }
+    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let raw = node.data::<SharedString>().unwrap().clone();
+        let offset = node.source_range().map_or(0, |range| range.start);
+        let table = markdown(base::TextView::markdown(("table", offset), raw.clone()), cx)
+            .markdown_extensions(inner_extensions());
+        controls::block_copy(("table-block", offset), "复制表格", raw, table)
+    }
+}
+
+fn formula(node: &MarkdownNode) -> AnyElement {
+    let offset = node.source_range().map_or(0, |range| range.start);
+    controls::block_copy(
+        ("formula", offset),
+        "复制公式",
+        node.as_text().to_owned().into(),
+        math::render(node.as_text(), true),
+    )
+    .into_any_element()
+}
+
 struct Block;
 impl MarkdownPlugin for Block {
     fn name(&self) -> &str {
@@ -118,7 +163,7 @@ impl MarkdownPlugin for Block {
             let id = ("fence", node.source_range().map_or(0, |range| range.start));
             fence::fence(id.into(), language, node.as_text(), window, cx).into_any_element()
         } else {
-            math::render(node.as_text(), true)
+            formula(node)
         }
     }
 }
@@ -140,7 +185,11 @@ impl MarkdownPlugin for InlineMath {
         )
     }
     fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
-        math::render(node.as_text(), node.data::<bool>() == Some(&true))
+        if node.data::<bool>() == Some(&true) {
+            formula(node)
+        } else {
+            math::render(node.as_text(), false)
+        }
     }
 }
 

@@ -24,7 +24,9 @@ use e_runtime::{
 use e_server::storage::{MAX_TEXT_BYTES, Store, resolve_state_root};
 use tokio::{task::JoinSet, time::timeout};
 
-use crate::port::{Command, Commands, Event, Events, Key, Session, Status, TranscriptOrigin};
+use crate::port::{
+    Command, Commands, Directory, Event, Events, Key, Session, Status, TranscriptOrigin,
+};
 
 mod catalog;
 mod decisions;
@@ -103,6 +105,28 @@ async fn run(
             }
         };
         let key = match command {
+            Command::DeleteProject(path) => {
+                use e_server::storage::Error;
+                let result = store
+                    .delete_project(path.clone())
+                    .await
+                    .map_err(|e| match e {
+                        Error::Locked | Error::Busy => {
+                            "会话仍被占用，请关闭相关客户端并等待任务结束后重试".into()
+                        }
+                        Error::Conflict("private draft checkpoint exists") => {
+                            "终端客户端留有私有草稿记录（可能为空），为保护草稿，未删除项目历史"
+                                .into()
+                        }
+                        Error::Conflict("delegated history spans multiple workspaces") => {
+                            "此项目包含其他工作目录的子会话，无法整组删除".into()
+                        }
+                        Error::Conflict(_) => "请先处理未完成的任务、消息投递或草稿".into(),
+                        _ => format!("项目历史清理未完成，请检查存储后重试：{e}"),
+                    });
+                out.send(Event::ProjectDeleted(path, result)).await?;
+                continue;
+            }
             Command::List => {
                 catalog.publish(&out).await?;
                 match catalog::recent(&store).await {
@@ -169,6 +193,7 @@ async fn run(
             | Command::Older(key)
             | Command::Interrupt(key)
             | Command::Decide(key, ..)
+            | Command::Native(key, ..)
             | Command::Send(key, ..) => key,
         };
         if let Some((tx, _)) = peers.get(&key) {
@@ -191,7 +216,9 @@ async fn run(
 
 async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
     let event = match command {
-        Command::Send(_, text, _) => Event::Rejected(key, text, reason.into()),
+        Command::Send(_, text, _) | Command::Native(_, text, _) => {
+            Event::Rejected(key, text, reason.into())
+        }
         _ => Event::Error(Some(key), reason.into()),
     };
     let _ = out.send(event).await;
@@ -258,6 +285,7 @@ async fn subscribe(
         if !result.as_ref().is_err_and(|e| e.is::<std::io::Error>()) {
             return result;
         }
+        out.send(Event::Directory(key, None)).await?;
         out.send(Event::Control(key, false)).await?;
         if connected.elapsed() < Duration::from_secs(2) {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -306,6 +334,7 @@ struct Client {
     sequence: u64,
     control: Control,
     binding: Option<Binding>,
+    directory: Arc<Directory>,
     next_id: u64,
     pending: Option<Request>,
     loading: bool,
@@ -356,6 +385,7 @@ impl Client {
             client.control = control;
             client.loading = false;
             client.decisions.control_changed();
+            client.renew_directory().await?;
             client
                 .out
                 .send(Event::Control(key, control.controller))
@@ -403,6 +433,7 @@ impl Client {
             sequence,
             control,
             binding,
+            directory: Arc::default(),
             next_id: 0,
             pending: None,
             loading: false,
@@ -445,6 +476,7 @@ impl Client {
             .out
             .send(Event::Control(key, control.controller))
             .await?;
+        client.publish_directory().await?;
         client.flush().await?;
         Ok(client)
     }
@@ -474,8 +506,32 @@ impl Client {
         }
     }
 
+    fn native_available(&self) -> bool {
+        self.control.controller
+            && self.binding.is_some()
+            && self.session.route.backend == BackendId::Pi
+    }
+
+    async fn publish_directory(&self) -> Result<()> {
+        let directory = self.native_available().then(|| self.directory.clone());
+        self.out.send(Event::Directory(self.key, directory)).await?;
+        Ok(())
+    }
+
+    async fn renew_directory(&mut self) -> Result<()> {
+        // A queued invocation may not follow a new connection or control generation.
+        self.directory = Arc::new((*self.directory).clone());
+        self.publish_directory().await
+    }
+
     async fn flush(&mut self) -> Result<()> {
         let items = self.transcript.items(&self.decisions);
+        self.out
+            .send(Event::LastAnswer(
+                self.key,
+                self.transcript.last_answer_index(),
+            ))
+            .await?;
         self.out
             .send(Event::Transcript(
                 self.key,
@@ -520,9 +576,12 @@ impl Client {
             return Ok(());
         }
         let deciding = matches!(command, Command::Decide(..));
-        let blocked = if matches!(&command, Command::Send(_, text, _) if text.len() > MAX_TEXT_BYTES)
+        let blocked = if matches!(&command, Command::Send(_, text, _) | Command::Native(_, text, _) if text.len() > MAX_TEXT_BYTES)
         {
             Some("消息超过服务允许的长度，未发送")
+        } else if matches!(&command, Command::Native(_, _, directory) if !self.native_available() || !Arc::ptr_eq(directory, &self.directory))
+        {
+            Some("命令目录或会话已切换，请重新确认")
         } else if !self.control.controller && !matches!(command, Command::TakeControl(_)) {
             Some("当前只读，请先接管会话")
         } else if self
@@ -539,13 +598,31 @@ impl Client {
             return Ok(());
         }
         let mut text = None;
+        let delivery = if self.transcript.compacting() {
+            PromptDelivery::AfterTurn
+        } else {
+            PromptDelivery::Asap
+        };
         let action = match command {
+            Command::Native(_, original, directory) => {
+                let action = match directory.action(&original, delivery) {
+                    Ok(action) => action,
+                    Err(reason) => {
+                        self.out
+                            .send(Event::Rejected(self.key, original, reason.into()))
+                            .await?;
+                        return Ok(());
+                    }
+                };
+                text = Some(original);
+                Some(action)
+            }
             Command::Send(_, original, route) => {
                 text = Some(original.clone());
                 Some(Action::Submit {
                     text: original,
                     route,
-                    delivery: PromptDelivery::Asap,
+                    delivery,
                 })
             }
             Command::Interrupt(_) => Some(
@@ -669,11 +746,18 @@ impl Client {
                         .send(Event::Control(key, control.controller))
                         .await?;
                 }
+                let changed = self.control.generation != control.generation
+                    || self.control.controller != control.controller;
                 self.control = control;
+                if changed {
+                    self.renew_directory().await?;
+                }
             }
             Update::Binding(binding) => {
                 if self.binding != binding {
                     self.binding = binding;
+                    self.directory = Arc::default();
+                    self.publish_directory().await?;
                     self.agent = AgentStatus::Idle;
                     self.barrier = false;
                     self.decisions.retire();
@@ -681,7 +765,12 @@ impl Client {
                 }
             }
             Update::Route(route) => {
+                let switched = self.session.route.backend != route.backend;
                 self.session.route = route.clone();
+                if switched {
+                    self.directory = Arc::default();
+                    self.publish_directory().await?;
+                }
                 self.out.send(Event::Route(key, route)).await?;
             }
             Update::Workspace(cwd) => {
@@ -738,6 +827,14 @@ impl Client {
                     .await?;
             }
             AgentEvent::Timeline(TimelineEvent::Append(record)) => self.transcript.append(record),
+            AgentEvent::Catalog(CatalogEvent::Commands(commands)) => {
+                Arc::make_mut(&mut self.directory).commands = commands;
+                self.publish_directory().await?;
+            }
+            AgentEvent::Catalog(CatalogEvent::Skills(skills)) => {
+                Arc::make_mut(&mut self.directory).skills = skills;
+                self.publish_directory().await?;
+            }
             AgentEvent::Catalog(CatalogEvent::Models { providers, .. }) => {
                 self.models
                     .send((self.session.route.backend, providers))
@@ -746,9 +843,23 @@ impl Client {
             AgentEvent::Interaction(InteractionEvent::Error { message, .. }) => {
                 self.failure(message).await?
             }
-            AgentEvent::Interaction(InteractionEvent::CommandResult {
-                text: Some(text), ..
-            }) => self.transcript.notice(text),
+            AgentEvent::Interaction(InteractionEvent::CommandResult { outcome, text, .. }) => {
+                match outcome.as_str() {
+                    "unconfirmed" => {
+                        self.failure("命令是否结束尚未确认，后续请求仍在等待".into())
+                            .await?
+                    }
+                    "error" => {
+                        self.failure(text.unwrap_or_else(|| "命令执行失败".into()))
+                            .await?
+                    }
+                    _ => {
+                        if let Some(text) = text {
+                            self.transcript.notice(text);
+                        }
+                    }
+                }
+            }
             AgentEvent::Interaction(event) => {
                 self.decisions
                     .observe(event, self.binding, self.session.route.backend)?

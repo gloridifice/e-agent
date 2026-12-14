@@ -15,6 +15,7 @@ use super::{model::*, root, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
 const SCHEMA_VERSION: i64 = 14;
+pub(super) const BLOCKING_TASK: &str = "dismissed_unix_ms IS NULL AND delivery_state <> 'Consumed'";
 
 pub(super) struct Database {
     pub(super) sql: Connection,
@@ -838,6 +839,87 @@ impl Database {
         })
     }
 
+    pub(super) fn delete_project(&mut self, workspace: &str) -> Result<()> {
+        // Freeze membership through admission. A parent's FK cascade must never reach
+        // a child in another checkout. Include tombstones so interrupted cleanup retries.
+        let tx = Transaction::new_unchecked(&self.sql, Immediate)?;
+        let ids = tx
+            .prepare(
+                "WITH RECURSIVE owned(id, workspace) AS (
+                    SELECT id, workspace FROM conversations
+                    WHERE workspace = ? AND delegated_task IS NULL
+                    UNION ALL
+                    SELECT c.id, c.workspace FROM owned p
+                    JOIN app_tasks t ON t.conversation = p.id
+                    JOIN conversations c ON c.delegated_task = t.id
+                 ) SELECT id, workspace FROM owned ORDER BY id",
+            )?
+            .query_map([workspace], |r| {
+                Ok((r.get::<_, ConversationId>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if ids.iter().any(|(_, cwd)| cwd != workspace) {
+            return Err(Error::Conflict(
+                "delegated history spans multiple workspaces",
+            ));
+        }
+        let mut leases = Vec::with_capacity(ids.len());
+        let drafts = self.root.join("private-drafts");
+        let mut clients = Vec::new();
+        if root::check_if_exists(&drafts, true)? {
+            for entry in fs::read_dir(drafts)? {
+                let client = entry?.path();
+                root::check(&client, true)?;
+                clients.push(client);
+            }
+        }
+        let mut blocked = tx.prepare(&format!(
+            "SELECT EXISTS (SELECT 1 FROM app_tasks WHERE conversation = ?1 AND {BLOCKING_TASK})
+             OR EXISTS (SELECT 1 FROM unresolved_deliveries WHERE conversation = ?1)
+             OR EXISTS (SELECT 1 FROM drafts WHERE conversation = ?1 AND body <> '')"
+        ))?;
+        for (id, _) in &ids {
+            leases.push(self.acquire(id)?);
+            if blocked.query_row([id], |r| r.get::<_, bool>(0))? {
+                return Err(Error::Conflict(
+                    "resolve pending tasks, deliveries or drafts first",
+                ));
+            }
+            // Client checkpoints are private. Never decode or remove them here.
+            for client in &clients {
+                if root::check_if_exists(&client.join(format!("{}.json", id.as_str())), false)? {
+                    return Err(Error::Conflict("private draft checkpoint exists"));
+                }
+            }
+            for name in ["artifacts", "snapshots"] {
+                let parent = self.root.join(name);
+                let dir = parent.join(id.as_str());
+                if root::check_if_exists(&parent, true)? && root::check_if_exists(&dir, true)? {
+                    for entry in fs::read_dir(dir)? {
+                        root::check(&entry?.path(), false)?;
+                    }
+                }
+            }
+        }
+        drop(blocked);
+        for (id, _) in &ids {
+            tx.execute("UPDATE conversations SET deleted = 1 WHERE id = ?", [id])?;
+        }
+        tx.commit()?;
+        for (id, _) in &ids {
+            self.remove_files(id)?;
+        }
+        let tx = self.sql.transaction_with_behavior(Immediate)?;
+        for (id, _) in &ids {
+            tx.execute(
+                "DELETE FROM conversations WHERE id = ? AND deleted = 1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(super) fn delete(&mut self, id: &ConversationId) -> Result<()> {
         // Commit the tombstone first: after an interruption, never resume with only some files.
         if self
@@ -847,6 +929,15 @@ impl Database {
         {
             return Err(Error::Missing("conversation not found"));
         }
+        self.remove_files(id)?;
+        self.sql.execute(
+            "DELETE FROM conversations WHERE id = ? AND deleted = 1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    fn remove_files(&self, id: &ConversationId) -> Result<()> {
         e_runtime::tool_snapshot::remove_conversation(&self.root, id.as_str())?;
         let dir = self.artifact_dir(id)?;
         artifacts::reconcile(&dir, |_, _| false)?;
@@ -855,10 +946,6 @@ impl Database {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
         }
-        self.sql.execute(
-            "DELETE FROM conversations WHERE id = ? AND deleted = 1",
-            [id],
-        )?;
         Ok(())
     }
 

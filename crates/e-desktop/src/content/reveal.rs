@@ -71,7 +71,6 @@ impl Reveal {
         self,
         id: impl Into<ElementId>,
         text: impl Into<SharedString>,
-        fade_first: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> StyledText {
@@ -79,9 +78,7 @@ impl Reveal {
         let state = window.with_element_namespace(("text-batches", self.key), |window| {
             window.use_keyed_state(id, cx, |_, _| Label::default())
         });
-        state.update(cx, |label, cx| {
-            label.render(text, self.live, fade_first, cx)
-        })
+        state.update(cx, |label, cx| label.render(text, self.live, cx))
     }
 }
 
@@ -93,13 +90,7 @@ struct Label {
 }
 
 impl Label {
-    fn render(
-        &mut self,
-        text: SharedString,
-        live: bool,
-        fade_first: bool,
-        cx: &mut Context<Self>,
-    ) -> StyledText {
+    fn render(&mut self, text: SharedString, live: bool, cx: &mut Context<Self>) -> StyledText {
         let now = Instant::now();
         if !live {
             self.ranges.clear();
@@ -107,7 +98,7 @@ impl Label {
             let old = self.previous.as_deref().unwrap_or_default();
             if !text.starts_with(old) {
                 self.ranges.clear();
-            } else if (fade_first || self.previous.is_some()) && text.len() > old.len() {
+            } else if text.len() > old.len() {
                 self.ranges.push((old.len()..text.len(), now));
             }
         }

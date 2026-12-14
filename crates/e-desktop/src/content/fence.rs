@@ -48,7 +48,7 @@ static FERRA: LazyLock<Theme> = LazyLock::new(|| Theme {
     ..Default::default()
 });
 
-fn highlight(language: &str, body: &str) -> code::Spans {
+pub(super) fn highlight(language: &str, body: &str) -> code::Spans {
     zone!("Content.FenceHighlight");
     let token = language.to_ascii_lowercase();
     let token = match token.as_str() {
@@ -147,7 +147,7 @@ impl Render for Fence {
             .rounded(px(9.))
             .bg(rgb(0x1b1a1d))
             .child(
-                h_flex().w_full().pl(px(14.)).pr(px(6.)).h(px(34.)).child(
+                h_flex().w_full().pl(px(14.)).pr(px(34.)).h(px(34.)).child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -176,10 +176,6 @@ impl Render for Fence {
                             .highlights(self.spans.iter().cloned()),
                     ),
             );
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .child(block)
-            .child(super::controls::block_copy("复制代码", self.raw.clone()))
+        super::controls::block_copy("code-block", "复制代码", self.raw.clone(), block)
     }
 }

@@ -58,6 +58,25 @@
 - [x] 4.16 Use open and closed hand cursors on tabs and dock arcs.
   - Acceptance: Press closes the hand before movement. Dragging beyond the source preserves the closed hand. Release and Escape restore the cursor at the pointer. Exclude tab close buttons and resize grips.
 
+- [x] 4.17 Render thinking as a compact tool-style row with Preview-only details and soften the selected activity background to Umber.
+  - Acceptance: Thinking and tools share the same selection treatment and click behavior. No arrow or inline disclosure remains; the full reasoning is accessible in Preview.
+
+- [x] 4.18 Move Markdown block copy actions to the upper right and limit the tab hand cursor to dragging.
+  - Acceptance: Only the hovered table, code block or display formula reveals its Umber action. Tabs keep the arrow until movement crosses the drag threshold. Dock arcs retain their open and closed hands.
+
+## 5. Option popups, project history, composer and Preview
+
+- [x] 5.1 Share one reusable yummy-gpui options popup across desktop menus and candidates.
+  - Acceptance: Align sparse icon, name and right-aligned shortcut columns, omit unused columns and use icons selectively. Preserve anchors, edge avoidance, keyboard navigation, dismissal and reduced motion.
+- [x] 5.2 Add project hiding, recovery and confirmed application-history deletion.
+  - Acceptance: The project add button appears on row hover without moving the label. Right-click does not switch sessions. Restore hidden projects from the project dock, search or explicit re-add. Confirm the directory before deletion. Never delete working files, other worktrees or provider-owned history. Refuse busy or unsafe deletion and verify against disposable data only.
+- [x] 5.3 Add command, skill and path completion to the native composer.
+  - Acceptance: Show candidates without submitting. Support keyboard and pointer selection, cancellation, preserving surrounding text, atomic skill/path tokens, bounded background project search and explicit directory descent. Stale results never replace another draft.
+- [x] 5.4 Connect desktop and native commands and skills to the correct owners.
+  - Acceptance: Expose desktop-supported actions and current binding capabilities, accept both skill forms and accompanying text, show compact skill identity and preserve failed drafts. Do not silently downgrade an unsupported invocation to a prompt.
+- [x] 5.5 Improve structured tool Preview.
+  - Acceptance: Use Ferra syntax colors and 1.25 line spacing for tool arguments, JSON, terminal output, source and diffs. Preserve on-demand snapshots, original copy, line numbers and normal Markdown leading.
+
 ## Verification
 Verification: On Windows, `cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop` produced sibling executables with `CARGO_PROFILE_DEV_DEBUG=0`. Locked metadata retained `e-agent` as the sole default member. `git submodule status` reported yummy-gpui at f9264763.
 
@@ -79,4 +98,10 @@ Verification: On Windows, `cargo build --locked -p e-agent -p e-desktop --bin e-
 - 4.12–4.14: Windows captures of a 50-paragraph Pi loopback response showed the working row following output, a stable reading position after scrolling up and resumed following at the bottom. Preview advanced from thinking to a file read and retained it through answer completion. Restoring a saved answer selection fell back to the last tool; clicking answer text and whitespace left Preview unchanged. Checked both picker anchors, rounded tool selection, syntax colors, block copy feedback, the link destination and inline and display math. Eleven desktop and twelve architecture tests passed, along with formatting and Clippy (existing warnings outside the desktop).
 - 4.15: Windows fixture captures showed the rounded table header, row hover, left-aligned actions and corner hover. Clipboard checks passed for code and table Markdown in both chat and Preview. The Windows session kept the system pointer stationary, so the OS cursor shape was not visually verified.
 - 4.16: Queried the native Windows cursor during fixture interactions. The arc, session tab and project tab shared one open hand and a distinct closed hand on press and after moving away. Escape over content restored the arrow; releasing over the project tab restored the open hand. Tab close kept the system pointer.
-- Not exercised: paid inference, end-to-end sessions with the other native agents, non-Windows desktop builds or hosted CI. Non-binary decisions still require terminal takeover.
+- 4.17: Windows fixture captures showed the same compact row and subdued selection for thinking and file reads. Switching between them and double-clicking thinking left the transcript layout unchanged and displayed the full reasoning in Preview. Desktop formatting, Clippy and twelve tests passed.
+- 4.18: Windows captures showed only the hovered block icon changing and identical pixels after leaving. Checked the clipboard for a table in chat and Preview, Rust code and two display formulas. Native cursor queries confirmed the arrow on tab hover and press, a closed hand during movement, and no change to the dock arc.
+- 5.1: Tested the shared popup in Windows title, dock, project, model, effort, search, rename and composer menus. Verified keyboard navigation, pointer selection, reduced motion, picker placement and text selection across cut and paste. The library's long-list test selected the last item at a window edge and dismissed outside. Library formatting, strict Clippy, UI tests and example builds passed at `59782c7`.
+- 5.2: Verified project hover, hidden-list and search recovery, restart, cancellation by default, draft refusal and deletion in disposable state. After closing an isolated live Pi tab and confirming its directory, the SQLite conversation count fell from one to zero. The workspace marker and Pi session file remained. Storage tests covered locks, unresolved tasks, draft checkpoints, unsafe paths, retry, nested directories, attachments, snapshots and cross-worktree delegation.
+- 5.3–5.4: Checked pointer, arrows, Tab, Enter, Escape, separate drafts and atomic deletion in native windows. The real service and Pi CLI sent both skill forms with arguments to an isolated loopback model. The injected marker reached the model and the compact bubbles retained the message. Checked catalog reload, model selection, last-answer copy, an unknown command retaining its draft, fuzzy file search, directory descent and exact Chinese and quoted space-containing paths on the wire.
+- 5.5: Inspected JSON, ANSI, Rust, diff and source views next to normal thinking text. Clipboard content matched the original JSON. A loopback tool turn captured two snapshot blobs and showed numbered Rust source after the assistant reply. Desktop tests (21), storage tests (8), architecture tests (12), workspace formatting, strict desktop Clippy and workspace Clippy passed. Other crates still emit existing warnings.
+- Not exercised: physical IME composition, paid inference, end-to-end sessions with the other native agents, non-Windows desktop builds or hosted CI. Non-binary decisions still require terminal takeover.

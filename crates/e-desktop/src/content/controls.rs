@@ -1,6 +1,6 @@
 use super::*;
 use crate::motion::Transition;
-use std::{f32::consts::FRAC_PI_2, time::Duration};
+use std::time::Duration;
 
 // Keep frame notifications on the control, not on the transcript's owning view.
 fn local_view<T: Render>(
@@ -22,9 +22,11 @@ fn local_view<T: Render>(
 
 struct CopyButton {
     label: &'static str,
-    color: u32,
+    block: bool,
     body: SharedString,
     hovered: bool,
+    visible: bool,
+    opacity: Transition<f32>,
     highlight: Transition<f32>,
     reset: Option<Task<()>>,
     progress: Transition<f32>,
@@ -37,36 +39,68 @@ pub(super) fn copy(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let view = local_view(key, index, window, cx, || CopyButton::new("复制回复", BARK));
+    let view = local_view(key, index, window, cx, || {
+        CopyButton::new("复制回复", false)
+    });
     CopyButton::bind(view, body, cx)
 }
 
-pub(super) fn block_copy(label: &'static str, body: SharedString) -> impl IntoElement {
-    BlockCopy { label, body }
+pub(super) fn block_copy(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    body: SharedString,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    div().id(id).w_full().min_w_0().child(BlockCopy {
+        label,
+        body,
+        content: content.into_any_element(),
+    })
 }
 
 #[derive(IntoElement)]
 struct BlockCopy {
     label: &'static str,
     body: SharedString,
+    content: AnyElement,
 }
 
 impl RenderOnce for BlockCopy {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let view = window.use_keyed_state("block-copy", cx, |_, _| {
-            CopyButton::new(self.label, crate::ui::UMBER)
-        });
-        CopyButton::bind(view, self.body, cx)
+        let view =
+            window.use_keyed_state("block-copy", cx, |_, _| CopyButton::new(self.label, true));
+        let copy = CopyButton::bind(view, self.body, cx);
+        div()
+            .id("block")
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(self.content)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(5.))
+                    .right(px(5.))
+                    .child(copy.clone()),
+            )
+            .on_hover(move |over, _, cx| {
+                copy.update(cx, |button, cx| {
+                    button.visible = *over;
+                    cx.notify();
+                });
+            })
     }
 }
 
 impl CopyButton {
-    fn new(label: &'static str, color: u32) -> Self {
+    fn new(label: &'static str, block: bool) -> Self {
         Self {
             label,
-            color,
+            block,
             body: SharedString::default(),
             hovered: false,
+            visible: !block,
+            opacity: Transition::new(f32::from(!block)),
             highlight: Transition::new(0.),
             reset: None,
             progress: Transition::new(0.),
@@ -95,9 +129,14 @@ impl Render for CopyButton {
             self.highlight
                 .sample(f32::from(self.hovered), 100., !cx.reduce_motion(), window);
         let label = self.label;
+        let color = if self.block { crate::ui::UMBER } else { BARK };
+        let opacity =
+            self.opacity
+                .sample(f32::from(self.visible), 100., !cx.reduce_motion(), window);
         base::Button::new("copy")
             .self_start()
-            .mt(px(4.))
+            .when(!self.block, |button| button.mt(px(4.)))
+            .opacity(opacity)
             .size(px(24.))
             .cursor_pointer()
             .accessibility_label(label)
@@ -124,7 +163,7 @@ impl Render for CopyButton {
                 button.child(
                     Icon::new(IconName::Copy)
                         .with_size(px(14.))
-                        .text_color(rgb(self.color).blend(rgb(0xb29ca4).opacity(highlight)))
+                        .text_color(rgb(color).blend(rgb(0xb29ca4).opacity(highlight)))
                         .opacity(1. - t),
                 )
             })
@@ -175,129 +214,6 @@ impl Render for SelectionFill {
             .inset_0()
             .rounded(px(6.))
             .opacity(t)
-            .bg(rgba(0xffbc9618))
-    }
-}
-
-struct Thinking {
-    reveal: Reveal,
-    index: usize,
-    body: SharedString,
-    preview: Preview,
-    selected: bool,
-    expanded: bool,
-    progress: Transition<f32>,
-}
-
-pub(super) fn thinking(
-    reveal: Reveal,
-    index: usize,
-    body: &str,
-    selected: bool,
-    preview: &Preview,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let view = local_view(reveal.key, index, window, cx, || Thinking {
-        reveal,
-        index,
-        body: body.to_owned().into(),
-        preview: preview.clone(),
-        selected,
-        expanded: false,
-        progress: Transition::new(0.),
-    });
-    view.update(cx, |state, _| {
-        state.selected = selected;
-        state.reveal = reveal;
-        if state.body.as_str() != body {
-            if !body.starts_with(state.body.as_str()) {
-                state.expanded = false;
-                state.progress = Transition::new(0.);
-            }
-            state.body = body.to_owned().into();
-        }
-    });
-    view
-}
-
-impl Render for Thinking {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.progress.sample(
-            if self.expanded { 1. } else { 0. },
-            180.,
-            !cx.reduce_motion(),
-            window,
-        );
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .mb(px(4.))
-            .child(
-                base::Button::new("disclosure")
-                    .self_start()
-                    .gap(px(5.))
-                    .h(px(22.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .text_color(rgb(if self.selected { ACCENT } else { 0x948591 }))
-                    .hover(|style| style.text_color(rgb(TEXT)))
-                    .accessibility_label(if self.expanded {
-                        "收起思考过程"
-                    } else {
-                        "展开思考过程"
-                    })
-                    .tooltip(|window, cx| {
-                        Tooltip::new("单击展开或收起，双击预览").build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                        this.expanded = !this.expanded;
-                        cx.notify();
-                        let force = event.click_count() >= 2;
-                        if force || !this.selected {
-                            (this.preview)(this.index, force, window, cx);
-                        }
-                    }))
-                    .child(self.reveal.label(
-                        ("thinking", self.index),
-                        "思考过程",
-                        true,
-                        window,
-                        cx,
-                    ))
-                    .child(
-                        Icon::new(IconName::ChevronRight)
-                            .with_size(px(12.))
-                            .rotate(radians(FRAC_PI_2 * t)),
-                    ),
-            )
-            .when(self.expanded || t > 0., |row| {
-                let content = div()
-                    .w_full()
-                    .min_w_0()
-                    .my(px(4.))
-                    .pl(px(12.))
-                    .border_l_1()
-                    .border_color(rgb(BARK))
-                    .text_size(px(13.))
-                    .line_height(px(22.))
-                    .text_color(rgb(MUTED))
-                    .child(self.reveal.label(
-                        ("thought", self.index),
-                        self.body.clone(),
-                        false,
-                        window,
-                        cx,
-                    ));
-                if cx.reduce_motion() {
-                    row.child(content)
-                } else {
-                    row.child(base::MotionReveal::new(
-                        "reveal",
-                        t,
-                        content.into_any_element(),
-                    ))
-                }
-            })
+            .bg(rgb(crate::ui::UMBER).opacity(0.32))
     }
 }

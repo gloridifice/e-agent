@@ -49,6 +49,8 @@ impl RenderOnce for Formula {
                 .flex()
                 .justify_center()
                 .w_full()
+                .min_h(px(34.))
+                .px(px(32.))
                 .py(px(6.))
                 .child(content)
                 .into_any_element()

@@ -6,21 +6,25 @@ The GPUI workspace has one project tab and at most one open tab per conversation
 
 Each conversation owns its draft, scroll and Preview. The composer follows the transcript in the same scroll region. Preview is a second scroll region within that tab, never an independent dock. It adapts to the width of its own dock. Space-related collapse can reverse automatically; an explicit collapse persists until the user reopens Preview. A single tool click selects content, a double click can reveal it. Dock corners, splitters, folded docks and Preview use a shared handle interaction. Hover highlights the handle without resizing it. Holding it down adds thickness until release or cancellation, even when the pointer leaves the target. Short bars retain the full splitter hit area. Dragging tracks the pointer directly. Reduced motion skips interpolated transitions.
 
-A conversation opens at its settled Preview width. New thinking and tool rows update Preview without overriding a manual collapse. Selecting an older row keeps it visible until another previewable row arrives. An assistant answer is already displayed in full: neither clicking it, restoring a tab nor following output can select it for Preview. The selected tool uses a muted rounded fill.
+A conversation opens at its settled Preview width. New thinking and tool rows update Preview without overriding a manual collapse. Selecting an older row keeps it visible until another previewable row arrives. An assistant answer is already displayed in full: neither clicking it, restoring a tab nor following output can select it for Preview. Thinking uses the same compact activity row as tools. Its full text appears only in Preview, never as an expandable transcript section. Both row types use a faint rounded Umber fill when selected.
 
 Consecutive read and edit operations can share a line and wrap between calls. Writes and other tools occupy separate rows. Preserve the verb before truncating a command on the right. Tool previews load the captured call and result off the UI thread on demand. Inactive conversation rows retain metadata rather than the loaded body; a missing snapshot must not be replaced by a read of the current workspace file.
 
+Tool Preview distinguishes arguments, paths, JSON, shell commands, terminal output, source and diff hunks. Use captured line coordinates and retain addition and deletion markers in diff mode. Terminal styling must not perform terminal actions. Syntax colors, clipping and source switching never change the original copy text. Keep thinking and conversation Markdown at reading line spacing.
+
+Show a skill as `[skill] name` with its accompanying message. Keep injected instructions out of the conversation body. The source view and copy action use the original available record.
+
 The transcript follows new output at the bottom and pauses while the reader scrolls back. The working indicator eases between positions during live updates. Model and effort menus open above the left edge of their controls unless the window lacks space.
 
-Markdown supports inline and display formulas, full link destinations on hover and syntax-colored code blocks. The copy action below a table copies that table as Markdown with column alignment. Below a code block it copies code without its fence or language label. The reply action still copies the original Markdown.
+Markdown supports inline and display formulas, full link destinations on hover and syntax-colored code blocks. Hovering a table, code block or display formula reveals its copy action in the upper-right corner. It copies the table Markdown, code without the fence or language label, or LaTeX without delimiters, respectively. Inline formulas have no separate action. The reply action still copies the original Markdown.
 
 Preview resizing follows the pointer across either pane, including a change of direction. While dragging, only a width below the Preview minimum folds it. Releasing a drag is not a click.
 
-New reply, thinking and tool text fades in by batch. Previously displayed text stays at full opacity. The fade does not pace incoming content or replay on history loads, tab switches or Preview updates.
+New reply text and activity labels fade in by batch. Previously displayed text stays at full opacity. The fade does not pace incoming content or replay on history loads, tab switches or Preview updates.
 
 When a local send is accepted at the end of the conversation, its new bubble fades in and rises a short, fixed distance into place. It keeps its final shape and follows automatic scrolling. Manual scrolling, switching away or enabling reduced motion ends the transition. History, rejected sends and restored conversations do not trigger it.
 
-The project tree shows elapsed time only while a conversation is working. It counts work observed by this client in the current turn, excluding time blocked on input. Hovering a regular row replaces the time with the settle action in the same space. The title stays in place. Reduced motion skips the fade but keeps the clock running.
+Project rows reveal their new-session action on hover without shifting the folder name. The project tree shows elapsed time only while a conversation is working. It counts work observed by this client in the current turn, excluding time blocked on input. Hovering a regular row replaces the time with the settle action in the same space. The title stays in place. Reduced motion skips the fade but keeps the clock running.
 
 See the [desktop style guide](../guides/desktop-style.md) for visual hierarchy, alignment, handle states and motion. The remaining sections describe terminal presentation, not the native desktop renderer.
 

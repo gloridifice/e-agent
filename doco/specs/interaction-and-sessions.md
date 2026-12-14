@@ -18,6 +18,12 @@ The project tree’s minus action settles a conversation locally: it closes the 
 
 Desktop sends capture the selected route. Only a matching acceptance clears the unchanged draft; rejected or uncertain messages are not automatically resubmitted. An approval click is specific to the displayed request. Non-binary questions are displayed for terminal takeover rather than translated into yes/no approvals.
 
+Right-clicking a project does not activate a session. Hiding it leaves open tabs and running work alone. Restore it from the project dock menu, open a search result or add the directory again. Deleting [shared project history](configuration-and-storage.md#desktop-state) requires a separate confirmation showing the directory, with Cancel selected by default. Close the project's tabs and resolve pending work and drafts first.
+
+Start a draft with `/` to find desktop commands and available skills. Desktop actions such as `/model` and `/copy` run locally; `/copy` uses the last completed answer. An attached Pi controller can also submit advertised commands, `/compact`, `/reload`, `/skill:name` or `/skill name` with an optional message. Catalogs belong to the current binding. Completion never starts an agent, and unsupported commands never become ordinary prompts.
+
+`@` at a word boundary searches project files asynchronously. A directory separator narrows completion to one directory. Up and Down select a candidate. Click, Tab or Enter accepts it without sending; Escape keeps the query and caret. Shift+Enter inserts a newline. Completed skills and files edit as atomic labels but submit as text, quoting paths with spaces. Results for another draft or directory cannot replace the active selection.
+
 Desktop keyboard shortcuts and window menus are native, not terminal input contexts. Settings is at the start of the title bar. The project toggle and history navigation remain available by keyboard. The following input and page contracts describe the terminal client.
 
 ## Input ownership
