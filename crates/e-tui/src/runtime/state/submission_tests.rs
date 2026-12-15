@@ -62,6 +62,29 @@ fn submission_is_visible_and_working_before_echo_then_reconciles_once() {
 }
 
 #[test]
+fn routed_skill_instructions_belong_only_to_the_echoed_submission() {
+    let mut state = RuntimeState::default();
+    state.attach_projection("chat", "stream", None);
+    let line = "/skill:review check";
+    state.show_routed_submission(1, line);
+    state.show_routed_submission(2, line);
+    state.routed_echo(2, echo(1, "full instructions", Some("review")));
+    state.routed_echo(2, echo(2, line, None));
+    let sources: Vec<_> = state
+        .transcript
+        .nodes()
+        .iter()
+        .map(|node| {
+            let DisplayItem::Card(card) = &node.item else {
+                panic!("expected skill or message")
+            };
+            card.copy_source.as_str()
+        })
+        .collect();
+    assert_eq!(sources, [line, "check", "full instructions", "check"]);
+}
+
+#[test]
 fn skill_echo_replaces_local_card_and_keeps_full_copy_source_without_thinking() {
     let mut state = RuntimeState::default();
     state.admit_submission(&PromptInput::text("/skill:review"), true);

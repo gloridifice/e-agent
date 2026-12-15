@@ -293,15 +293,28 @@ impl RuntimeState {
                     self.append_assistant_item(event, item);
                     self.render.transcript_cache.invalidate();
                 }
-                AssistantMutation::UpsertReasoning(block) => {
-                    let (turn, live) = match &event.fact {
-                        TimelineFact::AssistantChunk { turn, text, .. } => (*turn, text.is_empty()),
-                        TimelineFact::AssistantMessage { turn, .. } => (*turn, false),
+                AssistantMutation::UpsertReasoning(mut block) => {
+                    let (turn, step, live) = match &event.fact {
+                        TimelineFact::AssistantChunk {
+                            turn, step, text, ..
+                        } => (*turn, *step, text.is_empty()),
+                        TimelineFact::AssistantMessage { turn, step, .. } => (*turn, *step, false),
                         _ => unreachable!("reasoning projects from assistant output"),
                     };
+                    if let Some(identity) = &mut self.identity {
+                        block.id = identity.assistant(turn, step, true, block.streaming);
+                    }
                     self.upsert_reasoning_store(block, turn, live && !self.replaying);
                 }
-                AssistantMutation::UpsertAnswer(block) => {
+                AssistantMutation::UpsertAnswer(mut block) => {
+                    if let Some(identity) = &mut self.identity {
+                        let (TimelineFact::AssistantChunk { turn, step, .. }
+                        | TimelineFact::AssistantMessage { turn, step, .. }) = &event.fact
+                        else {
+                            unreachable!()
+                        };
+                        block.id = identity.assistant(*turn, *step, false, block.streaming);
+                    }
                     let surface_seq = event.sequence.filter(|_| is_surface_node(&event.fact));
                     self.upsert_answer_store(surface_seq, block);
                 }
@@ -327,6 +340,14 @@ impl RuntimeState {
     }
 
     pub(super) fn append_assistant_item(&mut self, event: &TimelineRecord, mut item: DisplayItem) {
+        if let Some(identity) = &mut self.identity {
+            let id = crate::projection::identity::display("incoming", identity.scope.local());
+            match &mut item {
+                DisplayItem::Block(block) => block.id = id,
+                DisplayItem::Card(card) => card.id = id,
+                _ => (),
+            }
+        }
         match &mut item {
             DisplayItem::Block(block) if block.unit.is_none() => {
                 block.unit = Some(self.allocate_copy_unit(&block.copy_source));
@@ -340,7 +361,7 @@ impl RuntimeState {
             _ => {}
         }
         let surface_seq = event.sequence.filter(|_| is_surface_node(&event.fact));
-        let echoed = if self.replaying {
+        let echoed = if self.replaying || self.identity.is_some() {
             None
         } else if let DisplayItem::Card(card) = &item {
             self.pending_submissions.iter().position(|id| {
@@ -439,13 +460,23 @@ impl RuntimeState {
         } else {
             ActivityState::Success
         };
-        let matching_id = self.transcript.nodes().iter().rev().find_map(|node| {
-            matches!(&node.item, DisplayItem::Thinking(node) if node.turn == turn)
-                .then(|| node.id().clone())
-        });
+        let matching_id = if self.identity.is_some() {
+            self.transcript
+                .get(&incoming.id)
+                .map(|node| node.id().clone())
+        } else {
+            self.transcript.nodes().iter().rev().find_map(|node| {
+                matches!(&node.item, DisplayItem::Thinking(node) if node.turn == turn)
+                    .then(|| node.id().clone())
+            })
+        };
         let Some(id) = matching_id else {
             let mut row = ActivityRow::root(
-                DisplayId::correlated("thinking", &self.next_thinking_id.to_string()),
+                if self.identity.is_some() {
+                    incoming.id
+                } else {
+                    DisplayId::correlated("thinking", &self.next_thinking_id.to_string())
+                },
                 crate::i18n::tr(self.config.language, "transcript.thinking"),
             );
             self.next_thinking_id = self.next_thinking_id.wrapping_add(1);
@@ -635,7 +666,9 @@ impl RuntimeState {
                 let session_cwd = self.session.session_cwd.clone();
                 let read_merge = self.config.read_merge;
                 let live = !self.replaying;
-                self.projector.tool_family.project_call(
+                let timeline = &mut self.tui.timeline;
+                timeline.projector.tool_family.project_call(
+                    timeline.identity.as_ref(),
                     event,
                     session_cwd.as_deref(),
                     read_merge,
@@ -991,7 +1024,8 @@ impl RuntimeState {
         match &event.fact {
             TimelineFact::ToolPreparation { .. } => self.stop_thinking(),
             TimelineFact::ToolCall(activity) => {
-                let preparing_id = DisplayId::correlated("tool-call", &activity.id);
+                let preparing_id =
+                    crate::projection::identity::activity(self.identity.as_ref(), &activity.id);
                 if preparing_id != row.id {
                     if let Some(index) = self.transcript.position(&preparing_id) {
                         self.transcript.remove(index);
@@ -1406,11 +1440,26 @@ impl RuntimeState {
     }
 
     pub fn prepend_local_transcript(&mut self, entries: &[super::LocalTranscriptEntry]) {
-        self.prepend_transcript(|state| {
-            for entry in entries {
-                state.apply_local_transcript_entry(entry);
-            }
-        });
+        if entries.is_empty() {
+            return;
+        }
+        let start = self.transcript.len();
+        let owners = self.projector.owned_seqs();
+        let previous = std::mem::replace(&mut self.replaying, true);
+        #[cfg(test)]
+        let previous_messages = self.msgs.len();
+        for entry in entries {
+            self.apply_local_transcript_entry(entry);
+        }
+        self.replaying = previous;
+        let added = self.transcript.prepend_appended_page(start);
+        #[cfg(test)]
+        self.msgs.rotate_left(previous_messages);
+        self.projector.shift_selected_owners(&owners, added);
+        let cache = &mut self.render.transcript_cache;
+        cache.invalidate();
+        cache.tail_dirty = false;
+        cache.prepend_anchor = Some(cache.display_len());
     }
 
     fn prepend_transcript(&mut self, replay: impl FnOnce(&mut Self)) -> usize {

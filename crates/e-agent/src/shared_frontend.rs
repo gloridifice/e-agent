@@ -595,6 +595,7 @@ async fn new_client(
     } = attached;
     let session_client::Attachment {
         conversation,
+        stream,
         backend,
         route,
         cwd,
@@ -625,6 +626,7 @@ async fn new_client(
     client.subscription = Some(subscription);
     {
         let mut state = client.state.lock().unwrap();
+        state.attach_projection(&conversation, &stream, binding);
         state.session.session_title = Some(title);
         if binding.is_some() {
             state.pending_backend = None;
@@ -905,8 +907,11 @@ impl Client {
             backend: attached.backend,
             model: attached.route,
         });
-        self.state.lock().unwrap().session.session_cwd =
-            Some(self.cwd.to_string_lossy().into_owned());
+        {
+            let mut state = self.state.lock().unwrap();
+            state.attach_projection(&attached.conversation, &attached.stream, attached.binding);
+            state.session.session_cwd = Some(self.cwd.to_string_lossy().into_owned());
+        }
         let page = attached
             .page
             .context("Side attachment omitted its initial history")?;
@@ -947,6 +952,7 @@ impl Client {
 
     async fn install_reconnect(&mut self, attached: Attachment) -> anyhow::Result<()> {
         let session_client::Attachment {
+            stream,
             backend,
             route,
             cwd,
@@ -975,6 +981,7 @@ impl Client {
                 let preview_fullscreen = state.preview.fullscreen;
                 let history_view = state.history_page.take();
                 state.reset_transcript();
+                state.attach_projection(self.conversation.as_str(), &stream, binding);
                 state.reading = reading;
                 state.preview.fullscreen = preview_fullscreen;
                 state.catalogs = Default::default();
@@ -1418,8 +1425,8 @@ impl Client {
                         state.mcp_reload_required = false;
                         if binding.is_none() {
                             state.catalogs = Default::default();
-                            state.retire_binding_projection();
                         }
+                        state.rebind_projection(binding);
                     }
                     self.binding = binding;
                     state.pending_backend = binding.is_none().then_some(self.backend);
@@ -1470,7 +1477,9 @@ impl Client {
                     }
                 }
                 Update::Submissions(entries) => self.install_submissions(entries),
-                Update::SubmissionEcho { .. } => {}
+                Update::SubmissionEcho { submission, record } => {
+                    self.state.lock().unwrap().routed_echo(submission, record);
+                }
                 Update::Notice(message) => self.notice(message),
                 Update::Failure(message) => {
                     self.state.lock().unwrap().starting_backend = false;
@@ -2155,6 +2164,6 @@ fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
             summary,
             snapshot: Some(snapshot),
         },
-        HistoryFact::Notice(text) => LocalTranscriptEntry::CenteredNotice(text),
+        HistoryFact::Notice(text) => LocalTranscriptEntry::CenteredNotice { sequence, text },
     }
 }

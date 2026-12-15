@@ -322,14 +322,34 @@ impl Scheduler {
     }
 
     pub fn take_echo(&mut self, event: &AgentEvent) -> Option<u64> {
-        let (_, _, text) = self.echo.as_ref()?;
-        if matches!(event, AgentEvent::Timeline(TimelineEvent::Append(record))
-            if matches!(&record.fact, e_runtime::agent::TimelineFact::UserMessage { text: actual, source_kind, .. }
-                if actual == text && source_kind.as_deref() == Some("user")))
-        {
-            return self.echo.take().map(|(_, submission, _)| submission);
+        let (_, submission, expected) = self.echo.as_ref()?;
+        let AgentEvent::Timeline(TimelineEvent::Append(record)) = event else {
+            return None;
+        };
+        let e_runtime::agent::TimelineFact::UserMessage {
+            text,
+            source_kind,
+            source,
+            ..
+        } = &record.fact
+        else {
+            return None;
+        };
+        match source_kind.as_deref()? {
+            "user" if text == expected => self.echo.take().map(|(_, id, _)| id),
+            // A skill's instructions and the following user message share one Record.
+            "skill-invocation"
+                if self
+                    .head()
+                    .is_some_and(|head| head.id == *submission && head.record.is_some())
+                    && PromptInput::text(expected)
+                        .skill_name()?
+                        .eq_ignore_ascii_case(source.summary.as_deref()?) =>
+            {
+                Some(*submission)
+            }
+            _ => None,
         }
-        None
     }
 
     pub fn defer_steer(&mut self) -> anyhow::Result<()> {

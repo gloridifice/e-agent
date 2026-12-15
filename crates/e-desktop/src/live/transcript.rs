@@ -6,6 +6,7 @@ use std::{
 };
 
 use e_runtime::{
+    Binding,
     agent::{
         ActivityState, TimelineFact, TimelineRecord, ToolActivity, ToolReference,
         timeline::{LifecycleOutcome, ToolExecutionMetrics},
@@ -15,6 +16,7 @@ use e_runtime::{
         ToolStatus,
     },
     tool_snapshot::ToolSnapshot,
+    transcript_key::{RowKey, Scope},
 };
 
 use super::Decisions;
@@ -38,6 +40,32 @@ enum Id {
     Fixed,
 }
 
+struct Row {
+    key: RowKey,
+    revision: u64,
+    correlation: Id,
+    item: Item,
+}
+
+impl Row {
+    fn new(key: RowKey, correlation: Id, item: Item) -> Self {
+        Self {
+            key,
+            revision: 1,
+            correlation,
+            item,
+        }
+    }
+
+    fn change(&mut self) -> &mut Item {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .expect("source revisions exhausted");
+        &mut self.item
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Transcript {
     pub has_older: bool,
@@ -46,7 +74,8 @@ pub(super) struct Transcript {
     published_bytes: usize,
     pending_append: Option<(usize, usize)>,
     pub queue: Vec<Submission>,
-    rows: VecDeque<(Id, Item)>,
+    scope: Scope,
+    rows: VecDeque<Row>,
     clipped: bool,
     turn: bool,
     pending_answer: bool,
@@ -67,7 +96,7 @@ pub fn snapshot_detail(facts: Vec<TimelineFact>) -> ToolDetail {
         .rows
         .into_iter()
         .rev()
-        .find_map(|(_, item)| match item {
+        .find_map(|row| match row.item {
             Item::Tool { detail, .. } => Some(detail),
             _ => None,
         })
@@ -103,6 +132,40 @@ fn tool_status(state: ActivityState) -> ToolStatus {
 }
 
 impl Transcript {
+    pub fn new(conversation: &str, stream: &str, binding: Option<Binding>) -> Self {
+        Self {
+            scope: Scope::new(conversation, stream, binding),
+            ..Self::default()
+        }
+    }
+
+    fn qualified(&self, id: &Id) -> Option<RowKey> {
+        match id {
+            Id::Stream(turn, step, reasoning) => self.scope.assistant(*turn, *step, *reasoning),
+            Id::Activity(id) => self.scope.activity(id),
+            Id::Submission(id) => Some(self.scope.submission(*id)),
+            _ => None,
+        }
+    }
+
+    fn locate(&self, id: &Id) -> Option<usize> {
+        let key = self.qualified(id);
+        self.rows.iter().rposition(|row| match &key {
+            Some(key) => row.key == *key,
+            None => row.correlation == *id,
+        })
+    }
+
+    fn push(&mut self, id: Id, item: Item, done: bool) {
+        let key = self.qualified(&id).unwrap_or_else(|| self.scope.local());
+        self.rows
+            .push_back(Row::new(key, if done { Id::Fixed } else { id }, item));
+    }
+
+    fn fixed(&mut self, item: Item) {
+        self.push(Id::Fixed, item, true);
+    }
+
     pub fn source(&mut self, root: Arc<Path>, conversation: String) {
         self.source = Some((root, conversation));
     }
@@ -144,15 +207,19 @@ impl Transcript {
                 HistoryFact::Notice(text) => Item::Notice(text),
             };
             item.mark_restored();
-            self.rows.push_front((Id::Fixed, item));
+            self.rows.push_front(Row::new(
+                self.scope.history(entry.sequence),
+                Id::Fixed,
+                item,
+            ));
         }
         self.dirty();
     }
 
     pub fn finish_restore(&mut self) {
         self.restoring = false;
-        for (_, item) in &mut self.rows {
-            item.mark_restored();
+        for row in &mut self.rows {
+            row.item.mark_restored();
         }
     }
 
@@ -166,8 +233,8 @@ impl Transcript {
             .iter()
             .rev()
             .take(MAX_ITEMS)
-            .take_while(|(_, item)| {
-                bytes += match item {
+            .take_while(|row| {
+                bytes += match &row.item {
                     Item::Tool { label, detail, .. } => label.len() + detail.raw.len(),
                     Item::ChildResult { label, summary, .. } => label.len() + summary.len(),
                     Item::Skill {
@@ -200,7 +267,7 @@ impl Transcript {
                 .into(),
             ));
         }
-        items.extend(self.rows.iter().map(|(_, item)| item.clone()));
+        items.extend(self.rows.iter().map(|row| row.item.clone()));
         for entry in &self.queue {
             if let Some(display) = &entry.display
                 && display.failure.is_none()
@@ -224,9 +291,9 @@ impl Transcript {
     pub fn last_answer_index(&self) -> Option<usize> {
         self.rows
             .iter()
-            .rposition(|(id, item)| {
-                matches!(id, Id::Fixed)
-                    && matches!(item, Item::Answer(answer) if !answer.text.trim().is_empty())
+            .rposition(|row| {
+                matches!(row.correlation, Id::Fixed)
+                    && matches!(&row.item, Item::Answer(answer) if !answer.text.trim().is_empty())
             })
             .map(|i| i + usize::from(self.clipped))
     }
@@ -254,38 +321,41 @@ impl Transcript {
         self.turn
             && self.awaiting_model
             && !self.compacting()
-            && !self.rows.iter().rev().any(|(id, item)| {
-                matches!(id, Id::Retry(_))
-                    || matches!(item, Item::Tool { timing, .. } if timing.active())
+            && !self.rows.iter().rev().any(|row| {
+                matches!(row.correlation, Id::Retry(_))
+                    || matches!(&row.item, Item::Tool { timing, .. } if timing.active())
             })
     }
 
     pub fn idle(&mut self) {
         let mut changed = self.awaiting_model;
         if std::mem::take(&mut self.pending_answer)
-            && let Some((Id::Fixed, Item::Answer(answer))) = self
+            && let Some(row) = self
                 .rows
                 .iter_mut()
                 .rev()
-                .find(|(_, item)| !matches!(item, Item::Notice(_) | Item::ChildResult { .. }))
+                .find(|row| !matches!(row.item, Item::Notice(_) | Item::ChildResult { .. }))
+            && matches!(row.correlation, Id::Fixed)
+            && matches!(row.item, Item::Answer(_))
+            && let Item::Answer(answer) = row.change()
         {
             answer.finish();
             changed = true;
         }
         self.turn = false;
         self.awaiting_model = false;
-        for (key, item) in &mut self.rows {
-            if let Item::Tool { timing, .. } = item
-                && timing.active()
+        for row in &mut self.rows {
+            if matches!(&row.item, Item::Tool { timing, .. } if timing.active())
+                && let Item::Tool { timing, .. } = row.change()
             {
                 *timing = ToolTiming::Unknown;
                 changed = true;
             }
-            if matches!(key, Id::Retry(_)) {
-                *key = Id::Fixed;
+            if matches!(row.correlation, Id::Retry(_)) {
+                row.correlation = Id::Fixed;
             }
-            if matches!(key, Id::Stream(..)) {
-                *key = Id::Incomplete;
+            if matches!(row.correlation, Id::Stream(..)) {
+                row.correlation = Id::Incomplete;
             }
         }
         if changed {
@@ -293,13 +363,14 @@ impl Transcript {
         }
     }
 
-    pub fn retire(&mut self) {
+    pub fn rebind(&mut self, binding: Option<Binding>) {
         self.idle();
+        self.scope.bind(binding);
         self.extensions.clear();
         self.compacting = None;
-        for (key, _) in &mut self.rows {
-            if matches!(key, Id::Activity(_)) {
-                *key = Id::Fixed;
+        for row in &mut self.rows {
+            if matches!(row.correlation, Id::Activity(_)) {
+                row.correlation = Id::Fixed;
             }
         }
         self.dirty();
@@ -321,20 +392,17 @@ impl Transcript {
         first_line: Option<String>,
         command_log: Option<std::path::PathBuf>,
     ) {
-        self.rows.push_back((
-            Id::Fixed,
-            Item::ChildResult {
-                command_log,
-                label,
-                succeeded,
-                summary: first_line.unwrap_or_default(),
-            },
-        ));
+        self.fixed(Item::ChildResult {
+            command_log,
+            label,
+            succeeded,
+            summary: first_line.unwrap_or_default(),
+        });
         self.dirty();
     }
 
     pub fn notice(&mut self, text: String) {
-        self.rows.push_back((Id::Fixed, Item::Notice(text)));
+        self.fixed(Item::Notice(text));
         self.dirty();
     }
 
@@ -364,28 +432,31 @@ impl Transcript {
                 .queue
                 .iter()
                 .find(|old| old.id == entry.id)
-                .and_then(|old| old.display.as_ref());
-            if old.is_none() {
+                .and_then(|old| old.display.clone());
+            if old.is_none() && self.locate(&Id::Submission(entry.id)).is_none() {
                 let item = if entry.record.is_some() {
                     Item::submitted(entry.text.clone())
                 } else {
                     Item::User(entry.text.clone())
                 };
-                self.rows.push_back((Id::Submission(entry.id), item));
+                self.push(Id::Submission(entry.id), item, false);
             }
             if let Some(notice) = &display.notice
-                && old.and_then(|d| d.notice.as_ref()) != Some(notice)
+                && old.as_ref().and_then(|d| d.notice.as_ref()) != Some(notice)
             {
-                self.rows
-                    .push_back((Id::Fixed, Item::Notice(notice.text.clone())));
+                self.rows.push_back(Row::new(
+                    self.scope.history(notice.sequence),
+                    Id::Fixed,
+                    Item::Notice(notice.text.clone()),
+                ));
             }
             if let Some(error) = &display.failure
-                && old.and_then(|d| d.failure.as_ref()) != Some(error)
+                && old.as_ref().and_then(|d| d.failure.as_ref()) != Some(error)
             {
-                self.rows.push_back((
-                    Id::Fixed,
-                    Item::Notice(format!("{}{error}", tr("发送失败：", "Send failed: "))),
-                ));
+                self.fixed(Item::Notice(format!(
+                    "{}{error}",
+                    tr("发送失败：", "Send failed: ")
+                )));
             }
         }
         for old in &self.queue {
@@ -393,7 +464,8 @@ impl Transcript {
                 display.failure.is_none() && display.progress != SubmissionProgress::Sending
             }) && !entries.iter().any(|entry| entry.id == old.id)
             {
-                self.rows.push_back((
+                self.rows.push_back(Row::new(
+                    self.scope.local(),
                     Id::Fixed,
                     Item::Notice(tr("已取消排队的消息", "Queued message canceled").into()),
                 ));
@@ -404,17 +476,30 @@ impl Transcript {
     }
 
     pub fn echo(&mut self, submission: u64, record: TimelineRecord) {
-        if !self
-            .rows
-            .iter()
-            .any(|(id, _)| id == &Id::Submission(submission))
-        {
-            self.append(record);
+        let id = Id::Submission(submission);
+        let TimelineFact::UserMessage {
+            text, source_kind, ..
+        } = record.fact
+        else {
+            return self.append(record);
+        };
+        if let Some(index) = self.locate(&id) {
+            if source_kind.as_deref() == Some("skill-invocation")
+                && let Item::Skill { original, .. } = self.rows[index].change()
+            {
+                *original = text;
+                self.dirty();
+            }
+        } else {
+            self.push(id, Item::submitted(text), false);
+            self.dirty();
         }
     }
 
     fn put(&mut self, id: Id, mut item: Item, done: bool) {
-        if let Some((key, old)) = self.rows.iter_mut().rev().find(|(key, _)| *key == id) {
+        if let Some(index) = self.locate(&id) {
+            let row = &mut self.rows[index];
+            let old = row.change();
             if let (
                 Item::Tool {
                     snapshot: kept,
@@ -440,12 +525,9 @@ impl Transcript {
                 }
             }
             *old = item;
-            if done {
-                *key = Id::Fixed;
-            }
+            row.correlation = if done { Id::Fixed } else { id };
         } else {
-            self.rows
-                .push_back((if done { Id::Fixed } else { id }, item));
+            self.push(id, item, done);
         }
     }
 
@@ -462,8 +544,10 @@ impl Transcript {
         }
         let id = Id::Stream(turn, step, thinking);
         if !done
-            && let Some((_, Item::Answer(Answer { text: body, .. }) | Item::Thinking(body))) =
-                self.rows.iter_mut().rev().find(|(key, _)| *key == id)
+            && let Some(index) = self.locate(&id)
+            && self.rows[index].correlation == id
+            && let Item::Answer(Answer { text: body, .. }) | Item::Thinking(body) =
+                self.rows[index].change()
         {
             body.push_str(&text);
             return;
@@ -541,14 +625,14 @@ impl Transcript {
             timing: ToolTiming::Unknown,
             snapshot: None,
         };
-        let row = self.rows.iter_mut().rev().find(|(k, _)| k == &key);
-        let absent = row.is_none();
-        let item = match row {
-            Some((key, item)) => {
+        let index = self.locate(&key);
+        let item = match index {
+            Some(index) => {
+                let row = &mut self.rows[index];
                 if !matches!(state, ActivityState::Running | ActivityState::Waiting) {
-                    *key = Id::Fixed;
+                    row.correlation = Id::Fixed;
                 }
-                item
+                row.change()
             }
             None => &mut missing,
         };
@@ -609,8 +693,8 @@ impl Transcript {
                 detail.push(Section::Plain, tr("[输出已截断]", "[Output truncated]"));
             }
         }
-        if absent {
-            self.rows.push_back((Id::Fixed, missing));
+        if index.is_none() {
+            self.push(key, missing, true);
         }
     }
 
@@ -633,8 +717,8 @@ impl Transcript {
                     .iter()
                     .enumerate()
                     .rev()
-                    .find(|(_, (key, _))| *key == id)
-                    .and_then(|(index, (_, item))| match item {
+                    .find(|(_, row)| row.correlation == id)
+                    .and_then(|(index, row)| match &row.item {
                         Item::Answer(Answer { text: body, .. }) | Item::Thinking(body)
                             if !body.trim().is_empty() =>
                         {
@@ -655,8 +739,8 @@ impl Transcript {
 
     pub fn take_append(&mut self) -> Option<(usize, String)> {
         let (index, start) = self.pending_append.take()?;
-        let (_, Item::Answer(Answer { text: body, .. }) | Item::Thinking(body)) =
-            self.rows.get(index)?
+        let (Item::Answer(Answer { text: body, .. }) | Item::Thinking(body)) =
+            &self.rows.get(index)?.item
         else {
             return None;
         };
@@ -712,17 +796,13 @@ impl Transcript {
                     _ => None,
                 };
                 let key = id.map(Id::Activity);
-                let existing = key
-                    .as_ref()
-                    .and_then(|key| self.rows.iter().rposition(|(k, _)| k == key));
+                let existing = key.as_ref().and_then(|key| self.locate(key));
                 let before = self.rows.len();
                 self.fact(*fact);
-                let Some(snapshot) = self.snapshot(snapshot) else {
-                    return;
-                };
-                let index = existing.or((self.rows.len() > before).then(|| self.rows.len() - 1));
-                if let Some((_, Item::Tool { snapshot: slot, .. })) =
-                    index.and_then(|index| self.rows.get_mut(index))
+                if let Some(snapshot) = self.snapshot(snapshot)
+                    && let Some(index) =
+                        existing.or_else(|| (self.rows.len() > before).then_some(before))
+                    && let Item::Tool { snapshot: slot, .. } = &mut self.rows[index].item
                 {
                     *slot = Some(snapshot);
                 }
@@ -737,16 +817,13 @@ impl Transcript {
                     .summary
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| tr("未知技能", "Unknown skill").into());
-                let active = self.queue.first().map(|entry| Id::Submission(entry.id));
-                if let Some((_, Item::Skill { original, .. })) = self.rows.iter_mut().rev().find(|(id, item)| {
-                    Some(id) == active.as_ref() && matches!(item, Item::Skill { name: submitted, .. } if submitted.eq_ignore_ascii_case(&name))
-                }) {
-                    *original = text;
-                } else {
-                    self.rows.push_back((Id::Fixed, Item::Skill { name, message: String::new(), original: text }));
-                }
+                self.fixed(Item::Skill {
+                    name,
+                    message: String::new(),
+                    original: text,
+                });
             }
-            UserMessage { text, .. } => self.rows.push_back((Id::Fixed, Item::User(text))),
+            UserMessage { text, .. } => self.fixed(Item::User(text)),
             AssistantChunk {
                 text,
                 reasoning,
@@ -779,7 +856,7 @@ impl Transcript {
                         .then(|| tr("已中断", "Interrupted").into())
                 });
                 if let Some(text) = outcome {
-                    self.rows.push_back((Id::Fixed, Item::TurnOutcome(text)));
+                    self.fixed(Item::TurnOutcome(text));
                     self.dirty();
                 }
             }
@@ -969,6 +1046,82 @@ mod tests {
     use e_runtime::{agent::ToolCapability, tool_data::MutationHunk};
 
     use super::*;
+
+    #[test]
+    fn scoped_owners_survive_enrichment_but_not_binding_reuse() {
+        let binding = |epoch| Some(Binding { instance: 3, epoch });
+        let mut transcript = Transcript::new("chat", "stream", binding(1));
+        let history = |sequence| HistoryEntry {
+            sequence,
+            fact: HistoryFact::Assistant("same".into()),
+        };
+        transcript.history(vec![history(2)], true);
+        let chunk = || TimelineFact::AssistantChunk {
+            text: "sa".into(),
+            reasoning: String::new(),
+            turn: Some(1),
+            step: Some(1),
+            usage: None,
+        };
+        transcript.fact(chunk());
+        let answer = transcript.rows[1].key.clone();
+        let version = transcript.rows[1].revision;
+        transcript.fact(TimelineFact::AssistantMessage {
+            text: "same".into(),
+            reasoning: String::new(),
+            content: vec![],
+            turn: Some(1),
+            step: Some(1),
+            usage: None,
+        });
+        transcript.history(vec![history(1)], false);
+        assert_eq!(transcript.rows[0].key.history_sequence(), Some(1));
+        assert_eq!(transcript.rows[1].key.history_sequence(), Some(2));
+        assert_eq!(transcript.rows[2].key, answer);
+        assert!(transcript.rows[2].revision > version);
+        assert!(matches!(&transcript.rows[2].item, Item::Answer(body) if body.text == "same"));
+        let prepare = || TimelineFact::ToolPreparation {
+            id: "call".into(),
+            name: "read".into(),
+            received_chars: 3,
+            state: ActivityState::Running,
+        };
+        transcript.fact(prepare());
+        let tool = transcript.rows[3].key.clone();
+        transcript.fact(TimelineFact::ToolCall(ToolActivity {
+            id: "call".into(),
+            capability: ToolCapability::Read,
+            label: "read".into(),
+            summary: String::new(),
+            state: ActivityState::Running,
+            reference: None,
+            items: vec![],
+            preview: None,
+        }));
+        transcript.fact(TimelineFact::ToolResult {
+            activity_id: "call".into(),
+            output: "body".into(),
+            state: ActivityState::Success,
+            output_truncated: false,
+            execution_metrics: None,
+            starts_thinking: false,
+            mutation_diff: None,
+            mutation_hunks: vec![],
+        });
+        assert_eq!(transcript.rows[3].key, tool);
+        assert!(
+            matches!(&transcript.rows[3].item, Item::Tool { detail, .. } if detail.raw.contains("body") && detail.succeeded)
+        );
+        transcript.rebind(binding(2));
+        transcript.fact(chunk());
+        transcript.fact(prepare());
+        assert_eq!(transcript.rows.len(), 6);
+        assert_ne!(transcript.rows[4].key, answer);
+        assert_ne!(transcript.rows[5].key, tool);
+        let keys: std::collections::HashSet<_> =
+            transcript.rows.iter().map(|row| &row.key).collect();
+        assert_eq!(keys.len(), transcript.rows.len());
+    }
 
     #[test]
     fn scrollback_stream_and_tool_workload_v1() {
@@ -1264,15 +1417,24 @@ mod tests {
             }),
         }]);
         let injected = "<skill name=\"review\">instructions</skill>";
-        transcript.fact(TimelineFact::UserMessage {
-            text: injected.into(),
-            source_kind: Some("skill-invocation".into()),
-            content: vec![],
-            source: e_runtime::agent::timeline::MessageSource {
-                summary: Some("review".into()),
-                ..Default::default()
+        transcript.echo(
+            5,
+            TimelineRecord {
+                sequence: Some(1),
+                time_ms: None,
+                surface: None,
+                source_sequences: vec![],
+                fact: TimelineFact::UserMessage {
+                    text: injected.into(),
+                    source_kind: Some("skill-invocation".into()),
+                    content: vec![],
+                    source: e_runtime::agent::timeline::MessageSource {
+                        summary: Some("review".into()),
+                        ..Default::default()
+                    },
+                },
             },
-        });
+        );
         transcript.submissions(vec![]);
         let items = transcript.items(&Decisions::default());
         assert!(
@@ -1446,7 +1608,7 @@ mod tests {
         let rows: Vec<_> = transcript
             .rows
             .iter()
-            .map(|(_, item)| match item {
+            .map(|row| match &row.item {
                 Item::Tool {
                     label, snapshot, ..
                 } => (label.as_str(), snapshot.is_some()),

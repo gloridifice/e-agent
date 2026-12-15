@@ -859,12 +859,25 @@ async fn check_records(
             settled(client).await;
         } else {
             let mut echoes = 0;
+            let mut skill_owner = None;
             loop {
                 match next(client).await {
                     ServerMessage::Update {
-                        update: Update::SubmissionEcho { record, .. },
+                        update: Update::SubmissionEcho { submission, record },
                         ..
-                    } if matches!(&record.fact, TimelineFact::UserMessage { text: actual, .. } if actual == text) => {
+                    } if matches!(&record.fact, TimelineFact::UserMessage { source_kind, text, .. } if source_kind.as_deref() == Some("skill-invocation") && text.contains("expanded native skill")) =>
+                    {
+                        assert!(skill_owner.replace(submission).is_none());
+                    }
+                    ServerMessage::Update {
+                        update: Update::SubmissionEcho { submission, record },
+                        ..
+                    } if matches!(&record.fact, TimelineFact::UserMessage { text: actual, .. } if actual == text) =>
+                    {
+                        assert_eq!(
+                            skill_owner,
+                            text.starts_with("/skill:").then_some(submission)
+                        );
                         echoes += 1
                     }
                     ServerMessage::Update {

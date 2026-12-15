@@ -549,6 +549,7 @@ impl Client {
     ) -> Result<Self> {
         let Attachment {
             conversation,
+            stream,
             backend,
             route,
             cwd,
@@ -579,7 +580,7 @@ impl Client {
             models,
             session: Session {
                 temporary: false,
-                id: conversation,
+                id: conversation.clone(),
                 cwd,
                 title,
                 route: Route {
@@ -592,7 +593,7 @@ impl Client {
             directory: Arc::default(),
             pending: None,
             history_remaining: HISTORY_BATCH.saturating_sub(entries.len()),
-            transcript: Transcript::default(),
+            transcript: Transcript::new(&conversation, &stream, binding),
             waiting: vec![],
             decisions: Decisions::default(),
             context_window: None,
@@ -1049,7 +1050,7 @@ impl Client {
                     self.agent = AgentStatus::Idle;
                     self.barrier = false;
                     self.decisions.retire();
-                    self.transcript.retire();
+                    self.transcript.rebind(binding);
                 }
             }
             Update::Route(route) => {

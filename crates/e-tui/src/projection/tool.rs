@@ -97,8 +97,9 @@ impl ToolProjectionState {
         self.open_group = None;
     }
 
-    pub fn project_call(
+    pub(crate) fn project_call(
         &mut self,
+        identity: Option<&super::identity::Identity>,
         event: &TimelineRecord,
         session_cwd: Option<&str>,
         merge_files: bool,
@@ -113,7 +114,7 @@ impl ToolProjectionState {
         } = &event.fact
         {
             self.close_group();
-            let row_id = DisplayId::correlated("tool-call", id);
+            let row_id = super::identity::activity(identity, id);
             let call = self
                 .calls
                 .entry(id.clone())
@@ -184,7 +185,17 @@ impl ToolProjectionState {
                     .get(call_id)
                     .map(|call| call.row_id.clone())
                     .unwrap_or_else(|| {
-                        DisplayId::correlated("file-group", &self.next_group.to_string())
+                        identity
+                            .and_then(|identity| identity.scope.activity(call_id))
+                            .map_or_else(
+                                || {
+                                    DisplayId::correlated(
+                                        "file-group",
+                                        &self.next_group.to_string(),
+                                    )
+                                },
+                                |key| super::identity::display("file-group", key),
+                            )
                     });
                 self.next_group = self.next_group.wrapping_add(1);
                 self.groups.insert(
@@ -264,7 +275,7 @@ impl ToolProjectionState {
         } else {
             ActivityKind::Tool
         };
-        let id = DisplayId::correlated("tool-call", call_id);
+        let id = super::identity::activity(identity, call_id);
         let previous = self.calls.get(call_id);
         let start_ms = previous
             .filter(|call| !call.preparing)
@@ -647,6 +658,7 @@ mod tests {
             });
             let ToolMutation::Upsert(row) = projection
                 .project_call(
+                    None,
                     &record(TimelineFact::ToolCall(activity)),
                     cwd,
                     true,
@@ -724,6 +736,7 @@ mod tests {
                     preview: None,
                 };
                 let Some(ToolMutation::Upsert(row)) = projection.project_call(
+                    None,
                     &record(TimelineFact::ToolCall(activity)),
                     Some("/workspace"),
                     true,
@@ -783,6 +796,7 @@ mod tests {
         let mut second = edit_with_hunks(&[Some("b.rs")]);
         second.id = "second".into();
         projection.project_call(
+            None,
             &record(TimelineFact::ToolCall(first)),
             None,
             true,
@@ -790,6 +804,7 @@ mod tests {
             false,
         );
         projection.project_call(
+            None,
             &record(TimelineFact::ToolCall(second)),
             None,
             true,

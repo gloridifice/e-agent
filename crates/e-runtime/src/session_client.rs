@@ -29,6 +29,7 @@ pub struct HistoryPage {
 
 pub struct Attachment {
     pub conversation: String,
+    pub stream: String,
     pub backend: BackendId,
     pub route: Option<ModelSelection>,
     pub cwd: PathBuf,
@@ -181,6 +182,7 @@ async fn preamble(
     }
     let mut attachment = Attachment {
         conversation,
+        stream: stream.clone(),
         backend,
         route,
         cwd,

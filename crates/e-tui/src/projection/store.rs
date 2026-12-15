@@ -66,6 +66,13 @@ impl TranscriptStore {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    pub(crate) fn retire_surfaces(&mut self) {
+        self.surface_owners.clear();
+        for node in &mut self.nodes {
+            node.surface_seq = None;
+        }
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -95,6 +102,15 @@ impl TranscriptStore {
 
     pub fn append(&mut self, item: DisplayItem, surface_seq: Option<u64>) -> usize {
         self.insert(self.nodes.len(), item, surface_seq)
+    }
+
+    pub(crate) fn prepend_appended_page(&mut self, start: usize) -> usize {
+        let count = self.nodes.len().saturating_sub(start);
+        if count > 0 && start > 0 {
+            self.nodes.rotate_right(count);
+            self.reindex();
+        }
+        count
     }
 
     pub fn prepend(&mut self, item: DisplayItem, surface_seq: Option<u64>) -> usize {

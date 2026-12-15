@@ -83,7 +83,10 @@ pub enum LocalTranscriptEntry {
         state: ActivityState,
         snapshot: Option<ToolSnapshot>,
     },
-    CenteredNotice(String),
+    CenteredNotice {
+        sequence: u64,
+        text: String,
+    },
 }
 
 pub use e_runtime::tool_snapshot::ToolSnapshot;
@@ -495,6 +498,10 @@ impl RuntimeState {
         let text = text.into();
         let id = DisplayId::correlated("centered-notice", &self.next_local_display_id.to_string());
         self.next_local_display_id = self.next_local_display_id.wrapping_add(1);
+        self.centered_notice(id, text);
+    }
+
+    fn centered_notice(&mut self, id: DisplayId, text: String) {
         self.transcript.append(
             DisplayItem::Block(TranscriptBlock {
                 id,
@@ -535,17 +542,29 @@ impl RuntimeState {
         self.render.transcript_cache.invalidate();
     }
 
+    fn history_display(&self, sequence: u64) -> DisplayId {
+        self.identity.as_ref().map_or_else(
+            || DisplayId::correlated("local-history", &sequence.to_string()),
+            |identity| {
+                crate::projection::identity::display(
+                    "local-history",
+                    identity.scope.history(sequence),
+                )
+            },
+        )
+    }
+
     fn apply_local_transcript_entry(&mut self, entry: &LocalTranscriptEntry) {
         match entry {
             LocalTranscriptEntry::User { sequence, text } => {
-                let id = DisplayId::correlated("local-history", &sequence.to_string());
+                let id = self.history_display(*sequence);
                 let mut card = assistant::user_card(id, text, self.config.user_input_padding);
                 card.unit = Some(self.allocate_copy_unit(text));
                 self.insert_transcript_item(DisplayItem::Card(card), None, None);
             }
             LocalTranscriptEntry::Assistant { sequence, text } => {
                 let id =
-                    DisplayId::correlated("assistant-answer", &format!("local-history:{sequence}"));
+                    DisplayId::correlated("assistant-answer", &self.history_display(*sequence).0);
                 self.upsert_answer_store(None, assistant::answer_block(id, text, false));
             }
             LocalTranscriptEntry::Tool {
@@ -555,7 +574,7 @@ impl RuntimeState {
                 state,
                 snapshot,
             } => {
-                let id = DisplayId::correlated("local-history", &sequence.to_string());
+                let id = self.history_display(*sequence);
                 let mut row = ActivityRow::tool(id.clone(), label.clone());
                 row.summary = summary.clone();
                 row.state = *state;
@@ -570,18 +589,15 @@ impl RuntimeState {
                     );
                 }
             }
-            LocalTranscriptEntry::CenteredNotice(text) => self.push_centered_notice(text.clone()),
+            LocalTranscriptEntry::CenteredNotice { sequence, text } => {
+                self.centered_notice(self.history_display(*sequence), text.clone());
+            }
         }
     }
 
     /// Replace the row's inline Preview with a lazy reference to the
     /// server-owned snapshot; no original tool payload is retained.
-    pub(super) fn attach_tool_snapshot(
-        &mut self,
-        fact: &TimelineFact,
-        snapshot: &ToolSnapshot,
-        revision: u64,
-    ) {
+    pub(super) fn attach_tool_snapshot(&mut self, fact: &TimelineFact, snapshot: &ToolSnapshot) {
         let activity_id = match fact {
             TimelineFact::ToolCall(activity) => &activity.id,
             TimelineFact::ToolResult { activity_id, .. } => activity_id,
@@ -590,9 +606,10 @@ impl RuntimeState {
         let Some(row_id) = self.projector.tool_calls.get(activity_id).cloned() else {
             return;
         };
-        if self.transcript.position(&row_id).is_none() {
+        let Some(node) = self.transcript.get(&row_id) else {
             return;
-        }
+        };
+        let revision = node.revision();
         self.preview_refs.insert(
             row_id,
             PreviewRef::Deferred {
@@ -815,6 +832,9 @@ impl RuntimeState {
     /// (the Esc-interrupt bug). A dangling streaming tail is finalized into a
     /// regular assistant message so its spinner also stops.
     pub fn settle_turn(&mut self, now_ms: u64, cancelled: bool) {
+        if let Some(identity) = &mut self.identity {
+            identity.settle();
+        }
         if !self.replaying {
             self.session.response_wait.end();
         }
@@ -923,7 +943,27 @@ impl RuntimeState {
 }
 
 impl RuntimeState {
-    pub fn retire_binding_projection(&mut self) {
+    pub fn attach_projection(
+        &mut self,
+        conversation: &str,
+        stream: &str,
+        binding: Option<e_runtime::Binding>,
+    ) {
+        self.identity = Some(crate::projection::identity::Identity::new(
+            conversation,
+            stream,
+            binding,
+        ));
+    }
+
+    pub fn rebind_projection(&mut self, binding: Option<e_runtime::Binding>) {
+        if let Some(identity) = &mut self.identity {
+            if identity.scope.bind(binding).is_none() {
+                return;
+            }
+        }
+        self.transcript.retire_surfaces();
+        self.projector = EventProjector::default();
         self.settle_turn(wall_time_ms(), false);
         self.stop_retry_activities();
         self.session.session_id = None;
@@ -956,6 +996,7 @@ impl RuntimeState {
         #[cfg(test)]
         self.msgs.clear();
         self.projector = EventProjector::default();
+        self.identity = None;
         self.todos.clear();
         self.goal = None;
         self.plan_mode = None;
@@ -1405,6 +1446,62 @@ mod tests {
                 assert_eq!(row.continuations[0].summary, expected);
             }
         }
+    }
+
+    #[test]
+    fn shared_prepend_and_binding_reuse_preserve_distinct_surface_owners() {
+        let mut state = RuntimeState::default();
+        let binding = |epoch| Some(e_runtime::Binding { instance: 1, epoch });
+        state.attach_projection("conversation", "stream", binding(1));
+        let chunk = |text: &str| {
+            record(
+                1,
+                TimelineFact::AssistantChunk {
+                    text: text.into(),
+                    reasoning: String::new(),
+                    turn: Some(1),
+                    step: Some(1),
+                    usage: None,
+                },
+            )
+        };
+        let answer = |turn| {
+            record(
+                2,
+                TimelineFact::AssistantMessage {
+                    text: "same".into(),
+                    reasoning: String::new(),
+                    content: vec![],
+                    turn,
+                    step: Some(1),
+                    usage: None,
+                },
+            )
+        };
+        state.apply_host_event(&chunk("sa"));
+        let id = state.transcript.nodes()[0].id().clone();
+        state.apply_host_event(&answer(Some(1)));
+        assert_eq!(state.transcript.len(), 1);
+        let revision = state.transcript.get(&id).unwrap().revision();
+        state.apply_host_event(&record(3, TimelineFact::ToolCall(edit_call())));
+        let tool = state.projector.tool_calls["edit-1"].clone();
+        state.prepend_local_transcript(&[1, 2].map(|sequence| LocalTranscriptEntry::Assistant {
+            sequence,
+            text: "same".into(),
+        }));
+        assert_eq!(state.transcript.get(&id).unwrap().revision(), revision);
+        assert_eq!(state.transcript.position(&id), Some(2));
+        state.rebind_projection(binding(2));
+        state.apply_host_event(&chunk("again"));
+        state.apply_host_event(&record(3, TimelineFact::ToolCall(edit_call())));
+        assert_ne!(state.projector.tool_calls["edit-1"], tool);
+        assert!(state.transcript.get(&tool).is_some());
+        state.apply_host_event(&answer(None));
+        state.apply_host_event(&answer(None));
+        assert_eq!(state.transcript.len(), 8);
+        assert!(
+            matches!(&state.transcript.get(&id).unwrap().item, DisplayItem::Block(block) if block.copy_source == "same")
+        );
     }
 
     #[test]

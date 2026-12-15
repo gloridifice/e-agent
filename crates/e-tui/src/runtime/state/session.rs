@@ -78,18 +78,65 @@ impl RuntimeState {
         }
     }
 
+    fn routed_id(&self, kind: &str, submission: u64) -> DisplayId {
+        self.identity.as_ref().map_or_else(
+            || DisplayId::correlated(kind, &submission.to_string()),
+            |identity| {
+                crate::projection::identity::display(kind, identity.scope.submission(submission))
+            },
+        )
+    }
+
     pub fn show_routed_submission(&mut self, submission: u64, text: &str) {
-        let id = crate::display::DisplayId::correlated("routed-user", &submission.to_string());
+        let id = self.routed_id("routed-user", submission);
         if self.transcript.get(&id).is_some() {
             return;
         }
         self.fold_shell_output();
-        let mut card = self.submission_card(&crate::PromptInput::text(text));
+        let prompt = crate::PromptInput::text(text);
+        let mut card = self.submission_card(&prompt);
         card.id = id;
-        card.unit = Some(self.allocate_copy_unit(&card.copy_source));
-        self.insert_transcript_item(DisplayItem::Card(card), None, None);
+        let message = Self::submission_message_card(&prompt, &card);
+        for mut card in std::iter::once(card).chain(message) {
+            card.unit = Some(self.allocate_copy_unit(&card.copy_source));
+            self.insert_transcript_item(DisplayItem::Card(card), None, None);
+        }
         self.refresh_link_copy();
         self.projector.tool_family.close_group();
+        self.render.transcript_cache.invalidate();
+    }
+
+    pub fn routed_echo(&mut self, submission: u64, record: TimelineRecord) {
+        use crate::preview::{PreviewContent, PreviewKey, PreviewRef, PreviewRevision};
+        let crate::agent::TimelineFact::UserMessage {
+            text, source_kind, ..
+        } = record.fact
+        else {
+            return;
+        };
+        if source_kind.as_deref() != Some("skill-invocation") {
+            self.show_routed_submission(submission, &text);
+            return;
+        }
+        let id = self.routed_id("routed-user", submission);
+        let Some(DisplayItem::Card(card)) = self.transcript.get_mut(&id).map(|node| &mut node.item)
+        else {
+            return;
+        };
+        card.copy_source.clone_from(&text);
+        if let Some(unit) = card.unit {
+            self.render.units.insert(unit, text.clone());
+        }
+        self.transcript.touch(&id);
+        let revision = PreviewRevision(self.transcript.generation());
+        self.preview_refs.insert(
+            id.clone(),
+            PreviewRef::Inline {
+                key: PreviewKey(format!("context:{}", id.0)),
+                revision,
+                content: PreviewContent::MutedMarkdown(text),
+            },
+        );
         self.render.transcript_cache.invalidate();
     }
 
@@ -99,12 +146,11 @@ impl RuntimeState {
         delivery_error: bool,
         text: Option<String>,
     ) {
-        use crate::display::{DisplayId, DisplayTone, TranscriptBlock, TranscriptFormat};
-        let key = submission.to_string();
-        let user = DisplayId::correlated("routed-user", &key);
-        let notice = DisplayId::correlated("routed-notice", &key);
+        use crate::display::{DisplayTone, TranscriptBlock, TranscriptFormat};
+        let user = self.routed_id("routed-user", submission);
+        let notice = self.routed_id("routed-notice", submission);
         let id = if delivery_error {
-            DisplayId::correlated("routed-delivery-error", &key)
+            self.routed_id("routed-delivery-error", submission)
         } else {
             notice.clone()
         };
@@ -245,7 +291,7 @@ impl RuntimeState {
                 ..event.clone()
             };
             self.apply_host_event(&inner);
-            self.attach_tool_snapshot(&inner.fact, snapshot, event.sequence.unwrap_or_default());
+            self.attach_tool_snapshot(&inner.fact, snapshot);
             return;
         }
         if let Some(seq) = event.sequence {

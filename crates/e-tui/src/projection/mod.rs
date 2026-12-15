@@ -11,6 +11,7 @@ use crate::{
 pub mod activity;
 pub mod assistant;
 pub mod command;
+pub(crate) mod identity;
 pub mod lifecycle;
 pub mod retry;
 mod store;
@@ -59,6 +60,7 @@ pub enum AccessoryStateEffect {
 pub struct TimelineModel {
     pub transcript: TranscriptStore,
     pub projector: EventProjector,
+    pub(crate) identity: Option<identity::Identity>,
     /// Current whole-list todo projection rendered as an input accessory.
     pub todos: Vec<(String, String)>,
     pub goal: Option<String>,
