@@ -10,7 +10,7 @@ mod temporary;
 #[cfg(test)]
 mod tests;
 
-pub use error::{Error, Result};
+pub use error::{ConflictReason, Error, Result};
 pub use model::*;
 pub use tasks::{
     AppTask, TaskAdmission, TaskChildState, TaskDeliveryState, TaskDetails, TaskTranscript,

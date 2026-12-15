@@ -117,6 +117,46 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
 }
 
 #[tokio::test]
+async fn offline_project_refusal_distinguishes_lease_from_empty_private_checkpoint() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("state");
+    let cwd = tmp.path().join("project");
+    std::fs::create_dir(&cwd)?;
+    let store = Store::open(Some(root.clone())).await?;
+    let id = ConversationId::random()?;
+    let lease = store
+        .create(id.clone(), cwd.clone(), "Saved".into())
+        .await?;
+    let drafts = root.join("private-drafts/client-test");
+    std::fs::create_dir_all(&drafts)?;
+    let checkpoint = drafts.join(format!("{}.json", id.as_str()));
+    std::fs::write(&checkpoint, "")?;
+    let (commands, inbox) = bounded(1);
+    let (out, events) = bounded(1);
+    let driver = tokio::spawn(run(root, Preferences::default(), inbox, out));
+    let refusal = async || -> Result<String> {
+        commands.send(Command::DeleteProject(cwd.clone())).await?;
+        let Event::ProjectDeleted(path, Err(message)) = next(&events).await else {
+            panic!("expected a refusal")
+        };
+        assert_eq!(path, cwd);
+        Ok(message)
+    };
+    assert!(refusal().await?.contains(tr("占用", "in use")));
+    drop(lease);
+    assert!(
+        refusal()
+            .await?
+            .contains(tr("私有草稿", "private terminal draft"))
+    );
+    assert!(checkpoint.is_file());
+    store.acquire(id).await?;
+    drop(commands);
+    driver.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_workspace()
 -> Result<()> {
     let tmp = tempfile::tempdir()?;

@@ -11,7 +11,7 @@ use rusqlite::{
 
 use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 
-use super::{model::*, root, Error, Result};
+use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
 const SCHEMA_VERSION: i64 = 16;
@@ -883,8 +883,9 @@ impl Database {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if ids.iter().any(|(_, cwd)| cwd != workspace) {
-            return Err(Error::Conflict(
-                "delegated history spans multiple workspaces",
+            return Err(Error::Maintenance(
+                ConflictReason::CrossWorkspaceDelegation,
+                "cannot remove a delegated conversation in another workspace",
             ));
         }
         if let Some(id) = temporary {
@@ -892,14 +893,15 @@ impl Database {
                 "SELECT EXISTS(SELECT 1 FROM conversations WHERE workspace=? AND delegated_task IS NULL AND id<>?)",
                 params![workspace,id], |r| r.get::<_,bool>(0),
             )? {
-                return Err(Error::Conflict("another conversation uses this workspace"));
+                return Err(Error::Maintenance(ConflictReason::WorkspaceOwnership, "another conversation uses this workspace"));
             }
         } else if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM temporary_sessions WHERE workspace=?)",
             [workspace],
             |r| r.get::<_, bool>(0),
         )? {
-            return Err(Error::Conflict(
+            return Err(Error::Maintenance(
+                ConflictReason::WorkspaceOwnership,
                 "delete temporary conversations individually",
             ));
         }
@@ -921,18 +923,24 @@ impl Database {
         ))?;
         for (id, _) in &ids {
             if blocked.query_row(params![id, temporary.is_none()], |r| r.get::<_, bool>(0))? {
-                return Err(Error::Conflict(if temporary.is_some() {
-                    "resolve pending tasks or deliveries first"
-                } else {
-                    "resolve pending tasks, deliveries or drafts first"
-                }));
+                return Err(Error::Maintenance(
+                    ConflictReason::OutstandingWork,
+                    if temporary.is_some() {
+                        "resolve pending tasks or deliveries first"
+                    } else {
+                        "resolve pending tasks, deliveries or drafts first"
+                    },
+                ));
             }
             leases.push(self.acquire(id)?);
             for client in &clients {
                 let checkpoint = client.join(format!("{}.json", id.as_str()));
                 if root::check_if_exists(&checkpoint, false)? {
                     if temporary.is_none() {
-                        return Err(Error::Conflict("private draft checkpoint exists"));
+                        return Err(Error::Maintenance(
+                            ConflictReason::PrivateCheckpoint,
+                            "a client has a protected composer checkpoint",
+                        ));
                     }
                     checkpoints.push(checkpoint);
                 }

@@ -18,7 +18,7 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 - [ ] 1.5 Migrate the native desktop driver and remove duplicate protocol decisions.
   - Dependencies: 1.3
   - Acceptance: [C1–C4](specs/session-client.md#acceptance-scenarios) pass for desktop, including chart advertisement, deferred history demand, background subscriptions, edits and refinement. Fixture mode remains isolated. Desktop retains its own presentation cadence.
-- [ ] 1.6 Replace text-based conflict handling at the storage and UI boundary.
+- [x] 1.6 Replace text-based conflict handling at the storage and UI boundary.
   - Dependencies: 1.1
   - Acceptance: [H3](specs/storage-and-history.md#h3-conflicts-and-leases) passes with changed diagnostics and localized desktop messages. No destructive action or automatic retry depends on error prose.
 - [ ] 1.7 Deliver typed tool facts, the additive migration and the paired IPC upgrade together.
@@ -94,6 +94,10 @@ Terminal baseline: `CARGO_PROFILE_RELEASE_DEBUG=0 cargo run --release --locked -
 ### 1.2 Decoder and cursors
 
 Verification: `cargo test --locked -p e-runtime --lib -- session_client:: local_ipc::` passed 7 on the Windows host above. Negotiated private endpoint, staged initial, replacement and resume, malformed and truncated sections, frame count, duplicate tasks, unbound decisions, wrong identity, history order and watermark, individual resume mismatches, unsolicited and non-advancing older pages, empty advancing page, gap, uncommitted delivery and transport cancellation. Full populated decision/task/submission, interleaved private results and cross-client checks remain open.
+
+### 1.6 Maintenance refusals (independent of client migration)
+
+Verification: `cargo test --locked -p e-server --lib storage::tests::` 11 passed. Empty private file, changed diagnostics, crossing child history, held lease, pending task, an uncertain input after dropping the transition wait, temporary ownership and replaced directory, tombstone retry. `cargo test --locked -p e-desktop live::tests::` 7 passed with pinned GPUI, including localized refusal through the offline driver and the Windows locked-file retry. Only the pre-existing temporary lease wait retries automatically. `cargo fmt --all --check` passed.
 
 ### Integrated gates
 

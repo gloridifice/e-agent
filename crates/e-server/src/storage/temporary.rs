@@ -109,7 +109,8 @@ pub(super) fn reject_nested(sql: &rusqlite::Connection, path: &Path) -> Result<(
         let path = canonical
             .get_or_insert_with(|| path.canonicalize().unwrap_or_else(|_| path.to_owned()));
         if path.starts_with(owned.canonicalize().unwrap_or(owned)) {
-            return Err(Error::Conflict(
+            return Err(Error::Maintenance(
+                ConflictReason::WorkspaceOwnership,
                 "workspace belongs to a temporary conversation",
             ));
         }
@@ -131,7 +132,10 @@ pub(super) fn remove_workspace(
             |r| r.get(0),
         )
         .optional()?
-        .ok_or(Error::Conflict("not a temporary workspace"))?;
+        .ok_or(Error::Maintenance(
+            ConflictReason::WorkspaceOwnership,
+            "not a temporary workspace",
+        ))?;
     if !path.is_absolute()
         || path.file_name().and_then(|s| s.to_str()) != Some(id.as_str())
         || !ids.iter().any(|(key, _)| key == id)
@@ -160,7 +164,10 @@ pub(super) fn remove_workspace(
         }
         let cwd = Path::new(&cwd);
         if cwd.starts_with(path) || cwd.canonicalize().is_ok_and(|p| p.starts_with(&canonical)) {
-            return Err(Error::Conflict("another conversation uses this workspace"));
+            return Err(Error::Maintenance(
+                ConflictReason::WorkspaceOwnership,
+                "another conversation uses this workspace",
+            ));
         }
     }
     // Hold the verified directory against rename while removing its contents.

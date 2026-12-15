@@ -2,8 +2,17 @@ use std::{fmt, io, path::PathBuf};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConflictReason {
+    PrivateCheckpoint,
+    CrossWorkspaceDelegation,
+    OutstandingWork,
+    WorkspaceOwnership,
+}
+
 #[derive(Debug)]
 pub enum Error {
+    Maintenance(ConflictReason, &'static str),
     Invalid(&'static str),
     Limit(&'static str),
     Missing(&'static str),
@@ -24,9 +33,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid(why) | Self::Limit(why) | Self::Missing(why) | Self::Conflict(why) => {
-                f.write_str(why)
-            }
+            Self::Maintenance(_, why)
+            | Self::Invalid(why)
+            | Self::Limit(why)
+            | Self::Missing(why)
+            | Self::Conflict(why) => f.write_str(why),
             Self::Busy => {
                 f.write_str("history worker is busy; try again after pending work completes")
             }

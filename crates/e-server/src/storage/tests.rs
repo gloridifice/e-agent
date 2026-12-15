@@ -61,7 +61,7 @@ async fn project_delete_preflights_every_lease_and_only_removes_exact_workspace_
     drop(last);
     assert!(matches!(
         store.delete_project(cwd.clone()).await,
-        Err(Error::Conflict(_))
+        Err(Error::Maintenance(ConflictReason::OutstandingWork, _))
     ));
     assert_eq!(
         store
@@ -79,12 +79,12 @@ async fn project_delete_preflights_every_lease_and_only_removes_exact_workspace_
     let private = state.join("private-drafts/client-test");
     fs::create_dir_all(&private)?;
     let checkpoint = private.join(format!("{}.json", b.as_str()));
-    fs::write(&checkpoint, "private")?;
+    fs::write(&checkpoint, "")?;
     assert!(matches!(
         store.delete_project(cwd.clone()).await,
-        Err(Error::Conflict(_))
+        Err(Error::Maintenance(ConflictReason::PrivateCheckpoint, _))
     ));
-    assert_eq!(fs::read_to_string(&checkpoint)?, "private");
+    assert_eq!(fs::read_to_string(&checkpoint)?, "");
     fs::remove_file(checkpoint)?;
     let blocked = state.join("artifacts").join(b.as_str()).join("unexpected");
     fs::create_dir_all(&blocked)?;
@@ -111,6 +111,64 @@ async fn project_delete_preflights_every_lease_and_only_removes_exact_workspace_
     assert!(matches!(store.acquire(a).await, Err(Error::Missing(_))));
     assert!(matches!(store.acquire(b).await, Err(Error::Missing(_))));
     store.acquire(other).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropped_delivery_wait_does_not_authorize_project_deletion() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::open(Some(tmp.path().join("state"))).await?;
+    let workspace = tmp.path().join("project");
+    fs::create_dir(&workspace)?;
+    let id = ConversationId::random()?;
+    let chat = store
+        .create(id.clone(), workspace.clone(), "Pending".into())
+        .await?;
+    let binding = BindingId::random()?;
+    chat.add_binding(Binding {
+        id: binding.clone(),
+        agent_instance: "pi".into(),
+        compatibility: "test".into(),
+        native: None,
+    })
+    .await?;
+    chat.activate(None, binding.clone(), RecordId::random()?)
+        .await?;
+    let operation = OperationId::random()?;
+    chat.prepare_delivery(Delivery {
+        operation: operation.clone(),
+        binding,
+        kind: DeliveryKind::Input {
+            run: RunId::random()?,
+        },
+        state: DeliveryState::Prepared,
+    })
+    .await?;
+    // Hold the worker so the caller drops its wait after enqueue but before commit.
+    let (release, wait) = std::sync::mpsc::channel();
+    let block = store.request(move |_| {
+        wait.recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| Error::Closed)
+    });
+    tokio::pin!(block);
+    tokio::select! {
+        biased;
+        _ = &mut block => panic!("worker barrier released early"),
+        _ = chat.transition_delivery(operation.clone(), DeliveryState::Prepared, DeliveryState::Uncertain) => panic!("transition finished before release"),
+        _ = std::future::ready(()) => (),
+    }
+    drop(chat);
+    release.send(()).unwrap();
+    block.await?;
+    assert!(matches!(
+        store.delete_project(workspace).await,
+        Err(Error::Maintenance(ConflictReason::OutstandingWork, _))
+    ));
+    let preserved = store.acquire(id).await?;
+    assert_eq!(
+        preserved.delivery(operation).await?.unwrap().state,
+        DeliveryState::Uncertain
+    );
     Ok(())
 }
 
@@ -163,7 +221,7 @@ async fn project_delete_cannot_cascade_across_a_worktree_switch() -> Result<()> 
     drop(parent);
     assert!(matches!(
         store.delete_project(main.clone()).await,
-        Err(Error::Conflict(_))
+        Err(Error::Maintenance(ConflictReason::OutstandingWork, _))
     ));
     let parent = store.acquire(parent_id.clone()).await?;
     parent.dismiss_task(task).await?;
@@ -172,7 +230,10 @@ async fn project_delete_cannot_cascade_across_a_worktree_switch() -> Result<()> 
     store.delete_project(main.clone()).await?;
     assert!(matches!(
         store.delete_project(linked.clone()).await,
-        Err(Error::Conflict(_))
+        Err(Error::Maintenance(
+            ConflictReason::CrossWorkspaceDelegation,
+            _
+        ))
     ));
     assert!(store.delegated_watermark(child_id.clone()).await?.is_some());
     store
@@ -559,7 +620,10 @@ async fn temporary_workspace_survives_restart_and_rejects_replacement_until_retr
         .await?
         .iter()
         .any(|row| row.id == id && row.temporary));
-    assert!(store.delete_project(path.clone()).await.is_err());
+    assert!(matches!(
+        store.delete_project(path.clone()).await,
+        Err(Error::Maintenance(ConflictReason::WorkspaceOwnership, _))
+    ));
     assert!(store
         .create(ConversationId::random()?, path.clone(), "Other".into())
         .await

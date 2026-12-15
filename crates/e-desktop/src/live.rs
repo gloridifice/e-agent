@@ -210,22 +210,24 @@ async fn run(
                 continue;
             }
             Command::DeleteProject(path) => {
-                use e_server::storage::Error;
+                use e_server::storage::{ConflictReason, Error};
                 let result = store
                     .delete_project(path.clone())
                     .await
                     .map_err(|e| match e {
-                        Error::Locked | Error::Busy => {
+                        Error::Busy => tr("存储繁忙，请稍后重试", "Storage busy. Try again later.").into(),
+                        Error::Locked => {
                             tr("会话仍被占用，请关闭相关客户端并等待任务结束后重试", "Session in use. Close connected clients and wait for tasks to finish before retrying.").into()
                         }
-                        Error::Conflict("private draft checkpoint exists") => {
+                        Error::Maintenance(ConflictReason::PrivateCheckpoint, _) => {
                             tr("终端客户端留有私有草稿记录（可能为空），为保护草稿，未删除项目历史", "Project history kept to protect a private terminal draft, which may be empty.")
                                 .into()
                         }
-                        Error::Conflict("delegated history spans multiple workspaces") => {
+                        Error::Maintenance(ConflictReason::CrossWorkspaceDelegation, _) => {
                             tr("此项目包含其他工作目录的子会话，无法整组删除", "Cannot delete this project because it has child sessions in other directories.").into()
                         }
-                        Error::Conflict(_) => tr("请先处理未完成的任务、消息投递或草稿", "Resolve unfinished tasks, pending deliveries or drafts first.").into(),
+                        Error::Maintenance(ConflictReason::OutstandingWork, _) => tr("请先处理未完成的任务、消息投递或草稿", "Resolve unfinished tasks, pending deliveries or drafts first.").into(),
+                        Error::Maintenance(ConflictReason::WorkspaceOwnership, _) => tr("请单独删除临时会话", "Delete temporary sessions individually.").into(),
                         _ => format!("{}: {e}", tr("项目历史清理未完成，请检查存储后重试", "Project history deletion incomplete. Check storage and retry")),
                     });
                 out.send(Event::ProjectDeleted(path, result)).await?;
@@ -349,7 +351,7 @@ async fn run(
 }
 
 async fn delete_temporary(store: &Store, id: &str) -> Result<(), String> {
-    use e_server::storage::{ConversationId, Error};
+    use e_server::storage::{ConflictReason, ConversationId, Error};
     let id = ConversationId::parse(id).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
@@ -358,7 +360,24 @@ async fn delete_temporary(store: &Store, id: &str) -> Result<(), String> {
             Err(Error::Locked) if Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(100)).await
             }
-            Err(e @ (Error::Locked | Error::Busy | Error::Conflict(_))) => {
+            Err(Error::Busy) => {
+                return Err(tr("存储繁忙，请稍后重试", "Storage busy. Try again later.").into());
+            }
+            Err(Error::Maintenance(ConflictReason::CrossWorkspaceDelegation, _)) => {
+                return Err(tr(
+                    "此会话包含其他工作目录的子会话，无法删除",
+                    "Cannot delete a session with children in other workspaces.",
+                )
+                .into());
+            }
+            Err(Error::Maintenance(ConflictReason::WorkspaceOwnership, _)) => {
+                return Err(tr(
+                    "无法独占临时工作目录，未删除会话",
+                    "Temporary workspace not exclusively owned. Session kept.",
+                )
+                .into());
+            }
+            Err(e @ (Error::Locked | Error::Maintenance(ConflictReason::OutstandingWork, _))) => {
                 return Err(format!(
                     "{}: {e}",
                     tr(
