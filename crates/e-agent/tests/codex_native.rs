@@ -91,6 +91,8 @@ async fn main() {
         shared_mcp::run().await;
     } else if mode.as_deref() == Some("shared-steering") {
         steering_test().await;
+    } else if mode.as_deref() == Some("background") {
+        shared_children::background().await;
     } else if mode.as_deref() == Some("shared-children") {
         shared_children::scoped_handoff().await;
     } else {
@@ -104,6 +106,7 @@ async fn main() {
         continuation_and_policy().await;
         parent_context().await;
         shared_session_handoff().await;
+        shared_children::background().await;
         shared_children::scoped_handoff().await;
         tokio::time::timeout(Duration::from_secs(30), shared_queue::after_turn())
             .await
@@ -1526,6 +1529,27 @@ fn server() {
             }
             Some("turn/start") => {
                 let text = p["input"][0]["text"].as_str().unwrap();
+                if text == "fixture-background" {
+                    reply(id, json!({"turn":turn("inProgress")}));
+                    notify("turn/started", scoped(&thread, "inProgress"));
+                    wait_for_gate("release-background");
+                    notify("turn/completed", scoped(&thread, "completed"));
+                    continue;
+                }
+                if text.contains("<e_command_result>") {
+                    result_turns += 1;
+                    let key = format!("callback-{result_turns}");
+                    fs::write(&key, text).unwrap();
+                    reply(
+                        id,
+                        json!({"turn":{"id":key,"status":"inProgress","items":[]}}),
+                    );
+                    notify(
+                        "turn/completed",
+                        json!({"threadId":thread,"turn":{"id":key,"status":"completed","items":[]}}),
+                    );
+                    continue;
+                }
                 if text == "fixture-mcp" {
                     reply(id, json!({"turn":turn("inProgress")}));
                     notify("turn/started", scoped(&thread, "inProgress"));

@@ -23,7 +23,7 @@ use tokio::{
 const HEADER_LIMIT: usize = 4096;
 const BODY_LIMIT: usize = 100 * 1024;
 const IO_LIMIT: Duration = Duration::from_secs(5);
-const CONNECTIONS: usize = 8;
+const CONNECTIONS: usize = 8 + 2 * crate::storage::COMMAND_LIMIT as usize;
 
 #[derive(Deserialize)]
 pub(super) struct Call {
@@ -37,6 +37,40 @@ pub(super) struct Call {
 pub enum Action {
     Capabilities,
     RefreshAliases,
+    Command {
+        command: String,
+        cwd: Option<String>,
+        timeout: Option<u64>,
+        label: Option<String>,
+        call_id: String,
+    },
+    CommandStatus {
+        task_id: String,
+        offset: Option<u64>,
+    },
+    CommandCancel {
+        task_id: String,
+    },
+    CommandWatch {
+        task_id: String,
+    },
+    CommandOutput {
+        task_id: String,
+        output: String,
+        #[serde(default)]
+        replace: bool,
+        finished: bool,
+        exit_code: Option<i32>,
+    },
+    SpawnSession {
+        workspace: String,
+        agent: Option<String>,
+        model: String,
+        reasoning_effort: Option<String>,
+        title: Option<String>,
+        prompt: String,
+        call_id: String,
+    },
     Delegate {
         agent: String,
         prompt: String,
@@ -105,6 +139,7 @@ pub struct Bridge {
 enum Scope {
     DefaultRunner,
     SharedMcp,
+    SharedCodex,
     SharedPi,
 }
 
@@ -117,6 +152,10 @@ impl PiAppBridge {
 impl Bridge {
     pub async fn start() -> io::Result<Self> {
         Self::open(Scope::DefaultRunner).await
+    }
+
+    pub(crate) async fn shared_codex() -> io::Result<Self> {
+        Self::open(Scope::SharedCodex).await
     }
 
     pub(crate) async fn shared_mcp() -> io::Result<Self> {
@@ -141,7 +180,7 @@ impl Bridge {
         let auth = format!("Bearer {token}");
         let targets = match scope {
             Scope::DefaultRunner => Targets::default(),
-            Scope::SharedPi | Scope::SharedMcp => Targets::shared(),
+            Scope::SharedPi | Scope::SharedMcp | Scope::SharedCodex => Targets::shared(),
         };
         let server = tokio::spawn(async move {
             let mut sockets = JoinSet::new();
@@ -196,13 +235,22 @@ impl Bridge {
     }
 
     pub fn task_id(&self, run: &RunId, caller: &Caller, call_id: &str) -> anyhow::Result<TaskId> {
+        self.scoped_id(run.as_str(), caller, call_id)
+    }
+
+    pub(crate) fn scoped_id(
+        &self,
+        scope: &str,
+        caller: &Caller,
+        call_id: &str,
+    ) -> anyhow::Result<TaskId> {
         anyhow::ensure!(
             !call_id.is_empty() && call_id.len() <= 512,
             "Invalid application tool call identity"
         );
         let mut hash = Sha256::new();
         hash.update(self.token.as_bytes());
-        hash.update(run.as_str().as_bytes());
+        hash.update(scope.as_bytes());
         hash.update(match caller {
             Caller::Pi { .. } => [0],
             Caller::Mcp => [1],
@@ -230,7 +278,7 @@ async fn serve(
     targets: Targets,
 ) {
     let response = match timeout(IO_LIMIT, parse(&mut socket, &auth)).await {
-        Ok(Ok((Route::Tasks, _))) if scope == Scope::SharedMcp => {
+        Ok(Ok((Route::Tasks, _))) if matches!(scope, Scope::SharedMcp | Scope::SharedCodex) => {
             Response::error(403, "The companion route is available only to Pi parents")
         }
         Ok(Ok((Route::Tasks, body))) => match serde_json::from_slice::<Call>(&body) {
@@ -246,7 +294,15 @@ async fn serve(
             Response::error(403, "MCP is not registered for shared Pi parents")
         }
         Ok(Ok((Route::Mcp, body))) => {
-            match mcp::request(&mut socket, &send, &body, targets).await {
+            match mcp::request(
+                &mut socket,
+                &send,
+                &body,
+                targets,
+                scope == Scope::SharedCodex,
+            )
+            .await
+            {
                 Some(response) => response,
                 None => return,
             }

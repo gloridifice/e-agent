@@ -45,7 +45,7 @@ impl Plan {
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         match backend {
             BackendId::Codex => {
-                let bridge = Bridge::shared_mcp().await?;
+                let bridge = Bridge::shared_codex().await?;
                 let (plan, worker) = codex::Plan::open(
                     lease,
                     cwd,

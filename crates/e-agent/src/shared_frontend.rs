@@ -1391,7 +1391,7 @@ impl Client {
                     )
                     .await?
                     .context("Application task not found in this conversation")?;
-                    task_view::show(details)
+                    task_view::show(state_dir, details).await
                 }
                 .await
             }
@@ -1615,6 +1615,7 @@ impl Client {
                         self.children
                             .replace(decisions, &mut self.state.lock().unwrap());
                     }
+                    Update::SessionCreated(id) => self.notice(format!("New session: {id}")),
                     Update::ChildTask(task) => {
                         project_child_tasks(&mut self.state.lock().unwrap(), [task]);
                     }

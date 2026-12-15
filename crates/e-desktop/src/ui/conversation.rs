@@ -689,7 +689,17 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                 .text_color(rgb(colors.text))
                                 .child(task.label.clone()),
                         )
-                        .child(div().flex_1().min_w_0().truncate().child(model))
+                        .child(div().flex_1().min_w_0().truncate().map(|line| {
+                            if let Some(path) = task.command_log.clone() {
+                                line.id(SharedString::from(format!("command-log-{k}-{id}")))
+                                    .cursor_pointer()
+                                    .child(tr("查看日志", "Open log"))
+                                    .on_click(move |_, _, cx| cx.open_with_system(&path))
+                                    .into_any_element()
+                            } else {
+                                line.child(model).into_any_element()
+                            }
+                        }))
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -710,7 +720,11 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                     Glyph::Square,
                                     format!(
                                         "{}: {}",
-                                        tr("停止子代理", "Stop child agent"),
+                                        if task.command_log.is_some() {
+                                            tr("停止命令", "Stop command")
+                                        } else {
+                                            tr("停止子代理", "Stop child agent")
+                                        },
                                         task.label
                                     ),
                                 )

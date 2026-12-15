@@ -352,7 +352,20 @@ async fn active_task_limit_is_shared_across_conversations() -> Result<()> {
     for _ in 0..15 {
         first.queue_task(admission(&a)?).await?;
     }
+    let command = |binding: &BindingId| -> Result<TaskAdmission> {
+        Ok(TaskAdmission {
+            target_agent: "command".into(),
+            ..admission(binding)?
+        })
+    };
+    for _ in 0..COMMAND_LIMIT {
+        first.queue_command(command(&a)?).await?;
+    }
     second.queue_task(admission(&b)?).await?;
+    assert!(matches!(
+        second.queue_command(command(&b)?).await,
+        Err(Error::Limit(_))
+    ));
     assert!(matches!(
         first.queue_task(admission(&a)?).await,
         Err(Error::Limit(_))

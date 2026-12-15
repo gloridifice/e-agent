@@ -503,6 +503,7 @@ impl Demo {
                 r.items.insert(
                     position,
                     Item::ChildResult {
+                        command_log: None,
                         label: task.label,
                         succeeded: false,
                         summary: tr("已停止", "Stopped").into(),

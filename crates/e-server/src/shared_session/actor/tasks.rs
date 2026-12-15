@@ -1,4 +1,7 @@
+mod session;
+use crate::{delegation::command, storage::RunId};
 use std::path::PathBuf;
+use tokio::sync::watch;
 
 use anyhow::{ensure, Context};
 use e_runtime::{
@@ -25,6 +28,8 @@ use super::Actor;
 
 #[derive(Default)]
 pub(super) struct Tasks {
+    pub(super) start_reply: Option<watch::Sender<session::Startup>>,
+    launches: std::collections::HashMap<TaskId, (RunId, watch::Receiver<session::Startup>)>,
     pub coordinator: Delegation,
     pub decisions: Vec<ChildDecision>,
     pub(super) live: Vec<ChildTaskStatus>,
@@ -38,6 +43,12 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
+    fn command_callback(&self) -> Option<&TaskId> {
+        self.coordinator
+            .command_callback()
+            .or_else(|| self.delivery.as_ref().filter(|d| d.command).map(|d| &d.id))
+    }
+
     pub(super) fn replace_parent(
         &mut self,
         binding: Binding,
@@ -45,6 +56,7 @@ impl Tasks {
         aliases: Option<Snapshot>,
     ) {
         self.coordinator.retire_parent();
+        self.launches.clear();
         self.bridge = bridge.map(|bridge| (binding, bridge));
         self.aliases = aliases;
         self.pi_receipt = None;
@@ -201,6 +213,7 @@ impl Actor {
         if started {
             self.tasks.started = true;
             let status = ChildTaskStatus {
+                command_log: None,
                 task: result["task_id"].as_str().expect("accepted task ID").into(),
                 label,
                 backend,
@@ -215,6 +228,10 @@ impl Actor {
             self.broadcast(Update::ChildTask(status))?;
         }
         Ok(result)
+    }
+
+    fn command_log(&self, id: &TaskId) -> PathBuf {
+        command::log_path(&self.store.root, &self.id, id)
     }
 
     async fn owned_task(&self, parent: &Parent, id: &str) -> anyhow::Result<AppTask> {
@@ -299,14 +316,73 @@ impl Actor {
                 return;
             }
         }
+        if matches!(caller, Caller::Pi { .. }) {
+            match action {
+                Action::CommandWatch { task_id } => {
+                    match TaskId::parse(&task_id)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|id| self.tasks.coordinator.watch_command(&id))
+                    {
+                        Ok(mut rx) => {
+                            tokio::spawn(async move {
+                                let _ = rx.wait_for(|v| *v).await;
+                                let _ = reply.send(Response::ok(json!({"cancel":true})));
+                            });
+                        }
+                        Err(error) => {
+                            let _ = reply.send(Response::error(409, error));
+                        }
+                    }
+                    return;
+                }
+                Action::CommandOutput {
+                    task_id,
+                    output,
+                    replace,
+                    finished,
+                    exit_code,
+                } => {
+                    let result = async {
+                        let id = TaskId::parse(&task_id)?;
+                        let task = self.owned_task(&parent, &task_id).await?;
+                        ensure!(task.target_agent == "command", "Not a command");
+                        self.tasks
+                            .coordinator
+                            .pi_output(&id, output, replace, finished, exit_code)
+                            .await
+                    }
+                    .await;
+                    let _ = reply.send(match result {
+                        Ok(()) => Response::ok(json!({})),
+                        Err(err) => Response::error(409, err),
+                    });
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let callback = self.tasks.command_callback();
+        let is_command = matches!(
+            action,
+            Action::Command { .. } | Action::CommandStatus { .. } | Action::CommandCancel { .. }
+        );
+        let in_callback = self.tasks.coordinator.awaiting_receipt()
+            || callback.is_some()
+            || (self.tasks.delivery.is_some() && matches!(action, Action::SpawnSession { .. }));
+        let continuation = callback.is_some() && is_command;
         if !matches!(
             action,
             Action::Capabilities | Action::Receipt { .. } | Action::RefreshAliases
-        ) && (parent.run.is_none()
-            || !self.log.as_ref().is_some_and(|log| log.admitted())
-            || (matches!(caller, Caller::Pi { .. }) && self.tasks.coordinator.awaiting_receipt()))
+        ) && !continuation
+            && (in_callback
+                || parent.run.is_none()
+                || !self.log.as_ref().is_some_and(|log| log.admitted()))
         {
             let _ = reply.send(Response::run_pending());
+            return;
+        }
+        if matches!(action, Action::SpawnSession { .. }) {
+            self.independent(&parent, &caller, action, reply).await;
             return;
         }
         let response = match self.bridge_action(&parent, &caller, action).await {
@@ -335,7 +411,7 @@ impl Actor {
             }
             Action::Capabilities => {
                 let lease = self.lease.as_ref().expect("committed lease");
-                Ok(bridge.targets.capabilities(
+                let mut result = bridge.targets.capabilities(
                     self.backend,
                     lease.active_task_count().await?,
                     |backend| {
@@ -343,8 +419,90 @@ impl Actor {
                             .child_launch(backend, self.cwd.clone(), None)?
                             .executable_available())
                     },
-                ))
+                );
+                if matches!(self.backend, BackendId::Pi | BackendId::Codex) {
+                    result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
+                    result["session_targets"] = json!(["pi", "codex"]);
+                }
+                Ok(result)
             }
+            Action::Command {
+                command,
+                cwd,
+                timeout,
+                label,
+                call_id,
+            } => {
+                ensure!(
+                    matches!(self.backend, BackendId::Pi | BackendId::Codex),
+                    "Unsupported command owner"
+                );
+                let id = if let Some(callback) = self.tasks.command_callback() {
+                    bridge.scoped_id(&format!("command:{}", callback.as_str()), caller, &call_id)?
+                } else {
+                    bridge.task_id(
+                        parent.run.as_ref().context("No active run")?,
+                        caller,
+                        &call_id,
+                    )?
+                };
+                let cwd = self.cwd.join(cwd.unwrap_or_default()).canonicalize()?;
+                ensure!(cwd.is_dir(), "Command directory does not exist");
+                let label =
+                    delegation::task_label(&id, Some(label.unwrap_or_else(|| "Command".into())))?;
+                let spec = command::Spec {
+                    id: id.clone(),
+                    command,
+                    cwd,
+                    timeout: timeout.unwrap_or(3600),
+                    backend: self.backend,
+                    log: self.command_log(&id),
+                };
+                let (mut result, started) = self
+                    .tasks
+                    .coordinator
+                    .start_command(self.lease.as_ref().expect("task lease"), parent, spec)
+                    .await?;
+                if started {
+                    let status = ChildTaskStatus {
+                        task: id.as_str().into(),
+                        label,
+                        backend: self.backend,
+                        model: None,
+                        command_log: Some(self.command_log(&id)),
+                        started_unix_ms: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64,
+                        retrying: false,
+                    };
+                    self.tasks.started = true;
+                    self.tasks.live.push(status.clone());
+                    self.broadcast(Update::ChildTask(status))?;
+                    if self.backend == BackendId::Pi {
+                        result["execute"] = json!(true);
+                    }
+                }
+                Ok(result)
+            }
+            Action::CommandStatus { task_id, offset } => {
+                let task = self.owned_task(parent, &task_id).await?;
+                ensure!(task.target_agent == "command", "Not a command");
+                let mut result = delegation::status(&task);
+                result["log"] = delegation::command_log(&self.store.root, &task, offset).await?;
+                Ok(result)
+            }
+            Action::CommandCancel { task_id } => {
+                let task = self.owned_task(parent, &task_id).await?;
+                ensure!(task.target_agent == "command", "Not a command");
+                self.tasks
+                    .coordinator
+                    .cancel(self.lease.as_ref().expect("task lease"), &task)
+                    .await
+            }
+            Action::SpawnSession { .. }
+            | Action::CommandWatch { .. }
+            | Action::CommandOutput { .. } => anyhow::bail!("Invalid bridge action"),
             Action::Delegate {
                 agent,
                 prompt,

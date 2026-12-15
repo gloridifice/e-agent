@@ -66,6 +66,21 @@ impl Preferences {
     }
 }
 
+pub(crate) async fn resolve(letter: char) -> anyhow::Result<(String, String, Option<String>)> {
+    let text = tokio::fs::read_to_string(config_dir().join("config.toml")).await?;
+    let prefs: Preferences = toml::from_str(&text)?;
+    let alias = prefs
+        .aliases()
+        .into_iter()
+        .find(|a| a.letter == letter)
+        .ok_or_else(|| anyhow::anyhow!("Missing or ambiguous model letter"))?;
+    Ok((
+        alias.agent.into(),
+        format!("{}/{}", alias.provider, alias.model),
+        alias.thinking.map(str::to_owned),
+    ))
+}
+
 pub(crate) fn config_dir() -> PathBuf {
     crate::storage::config_root().unwrap_or_else(|| PathBuf::from(".e"))
 }

@@ -937,7 +937,7 @@ impl Database {
                     checkpoints.push(checkpoint);
                 }
             }
-            for name in ["artifacts", "snapshots"] {
+            for name in ["artifacts", "snapshots", "command-logs"] {
                 let parent = self.root.join(name);
                 let dir = parent.join(id.as_str());
                 if root::check_if_exists(&parent, true)? && root::check_if_exists(&dir, true)? {
@@ -1001,6 +1001,17 @@ impl Database {
     }
 
     fn remove_files(&self, id: &ConversationId) -> Result<()> {
+        let logs = self.root.join("command-logs");
+        let commands = logs.join(id.as_str());
+        if root::check_if_exists(&logs, true)? && root::check_if_exists(&commands, true)? {
+            for entry in fs::read_dir(&commands)? {
+                let path = entry?.path();
+                root::check(&path, false)?;
+                fs::remove_file(path)?;
+            }
+            fs::remove_dir(&commands)?;
+            root::sync_parent(&commands)?;
+        }
         e_runtime::tool_snapshot::remove_conversation(&self.root, id.as_str())?;
         let dir = self.artifact_dir(id)?;
         artifacts::reconcile(&dir, |_, _| false)?;

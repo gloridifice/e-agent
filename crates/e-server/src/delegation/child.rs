@@ -196,12 +196,6 @@ pub(super) async fn run(
             .append(RecordContent::RunOutcome { outcome })
             .await;
     }
-    if phase == State::Queued && state == State::Cancelled {
-        lease
-            .transition_task_child(task.clone(), phase, State::Cancelling, None, None)
-            .await?;
-        phase = State::Cancelling;
-    }
     let first_line = result
         .as_deref()
         .filter(|text| !text.trim().is_empty())
@@ -222,15 +216,13 @@ pub(super) async fn run(
                 })
                 .collect::<String>()
         });
-    lease
-        .transition_task_child(
-            task,
-            phase,
-            state,
-            result,
-            reason.map(|s| truncate(&s, 2048).into()),
-        )
-        .await?;
+    super::delivery::SessionCallback {
+        state,
+        result,
+        reason,
+    }
+    .enqueue(&lease, task, phase)
+    .await?;
     Ok(ChildOutcome { state, first_line })
 }
 

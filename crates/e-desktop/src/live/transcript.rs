@@ -300,10 +300,17 @@ impl Transcript {
         self.dirty();
     }
 
-    pub fn settle(&mut self, label: String, succeeded: bool, first_line: Option<String>) {
+    pub fn settle(
+        &mut self,
+        label: String,
+        succeeded: bool,
+        first_line: Option<String>,
+        command_log: Option<std::path::PathBuf>,
+    ) {
         self.rows.push_back((
             Id::Fixed,
             Item::ChildResult {
+                command_log,
                 label,
                 succeeded,
                 summary: first_line.unwrap_or_default(),

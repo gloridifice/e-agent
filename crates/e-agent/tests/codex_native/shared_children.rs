@@ -179,6 +179,142 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     fs::write("managed-task", task.as_str().unwrap()).unwrap();
 }
 
+pub(super) async fn background() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("workspace");
+    fs::create_dir(&cwd).unwrap();
+    fs::create_dir(cwd.join("other")).unwrap();
+    fs::write(cwd.join("managed-fixture"), "").unwrap();
+    let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    let (mut server, mut a) = start_shared_server(&endpoint, &temp.path().join("server.log")).await;
+    a.send(&ClientMessage::Attach {
+        target: AttachTarget::NewCodex {
+            cwd: Some(cwd.clone()),
+            executable: Some(std::env::current_exe().unwrap()),
+            route: None,
+        },
+    })
+    .await
+    .unwrap();
+    let ServerMessage::Attached {
+        control,
+        conversation,
+        ..
+    } = shared_message(&mut a).await
+    else {
+        panic!()
+    };
+    request(
+        &mut a,
+        control,
+        None,
+        1,
+        submit("fixture-background", PromptDelivery::Asap),
+        None,
+    )
+    .await;
+    let bridge = loop {
+        let frame = shared_message(&mut a).await;
+        if matches!(
+            frame,
+            ServerMessage::Update {
+                update: Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                    AgentStatus::Running
+                ))),
+                ..
+            }
+        ) {
+            break serde_json::from_slice::<Value>(
+                &fs::read(cwd.join("managed-endpoint.json")).unwrap(),
+            )
+            .unwrap();
+        }
+    };
+    let args = json!({"command":"echo callback-test","label":"Probe"});
+    let (ok, job) = tool(&bridge, 21, "e_command", args.clone());
+    assert!(ok, "{job}");
+    assert_eq!(
+        tool(&bridge, 21, "e_command", args).1["task_id"],
+        job["task_id"]
+    );
+    let (ok, other) = tool(
+        &bridge,
+        22,
+        "e_spawn_session",
+        json!({"workspace":"other","title":"Independent","prompt":"fixture-mcp","agent":"codex","model":"test/fixture-model"}),
+    );
+    assert!(
+        ok && other["submitted"] == true && other["conversation"] != conversation,
+        "{other}"
+    );
+    let slow = if cfg!(windows) {
+        "Start-Sleep -Seconds 60"
+    } else {
+        "sleep 60"
+    };
+    let (ok, second) = tool(&bridge, 23, "e_command", json!({"command":slow}));
+    assert!(ok, "{second}");
+    assert!(
+        tool(
+            &bridge,
+            24,
+            "e_command_cancel",
+            json!({"task_id":second["task_id"]})
+        )
+        .0
+    );
+    let mut outcomes = Vec::new();
+    while outcomes.len() < 2 {
+        if let ServerMessage::Update {
+            update: Update::ChildSettled {
+                task, succeeded, ..
+            },
+            ..
+        } = shared_message(&mut a).await
+        {
+            outcomes.push((task, succeeded));
+        }
+    }
+    assert!(outcomes.contains(&(job["task_id"].as_str().unwrap().into(), true)));
+    assert!(outcomes.contains(&(second["task_id"].as_str().unwrap().into(), false)));
+    let (_, status) = tool(
+        &bridge,
+        25,
+        "e_command_status",
+        json!({"task_id":job["task_id"]}),
+    );
+    assert!(status["log"]["output"]
+        .as_str()
+        .unwrap()
+        .contains("callback-test"));
+    assert_eq!(status["delivery_state"], "Pending");
+    fs::write(cwd.join("release-background"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let tasks = Store::read_task_list(
+                endpoint.state_dir().to_owned(),
+                ConversationId::parse(&conversation).unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(tasks.len(), 2);
+            if tasks.iter().all(|t| {
+                t.delivery_state == TaskDeliveryState::Consumed && t.child_conversation.is_none()
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let callbacks = [1, 2]
+        .map(|i| fs::read_to_string(cwd.join(format!("callback-{i}"))).unwrap())
+        .join("\n");
+    assert!(callbacks.contains("callback-test") && callbacks.contains("Cancelled"));
+    server.kill().await.unwrap();
+}
+
 pub(super) async fn scoped_handoff() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");

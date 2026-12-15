@@ -221,6 +221,8 @@ pub enum Item {
     Notice(String),
     TurnOutcome(String),
     ChildResult {
+        #[serde(skip)]
+        command_log: Option<std::path::PathBuf>,
         label: String,
         succeeded: bool,
         summary: String,
@@ -467,6 +469,7 @@ pub struct ChildRow {
 pub enum Event {
     Title(Key, String),
     Refined(Key, u64, Option<String>),
+    RefreshSessions,
     Sessions(Vec<Session>),
     ProjectDeleted(PathBuf, Result<(), String>),
     TemporaryCreated(Session, Option<crate::layout::Id>),

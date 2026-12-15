@@ -14,8 +14,9 @@ use super::{
 };
 
 pub const ACTIVE_TASK_LIMIT: i64 = 16;
-const COUNT_ACTIVE: &str =
-    "SELECT count(*) FROM app_tasks WHERE child_state IN ('Queued', 'Running', 'Cancelling')";
+pub const COMMAND_LIMIT: i64 = 4;
+const COUNT_ACTIVE: &str = "SELECT count(*) FROM app_tasks WHERE target_agent <> 'command' AND child_state IN ('Queued', 'Running', 'Cancelling')";
+const COUNT_COMMANDS: &str = "SELECT count(*) FROM app_tasks WHERE target_agent = 'command' AND child_state IN ('Queued', 'Running', 'Cancelling')";
 const MAX_ERROR_BYTES: usize = 2048;
 const COLUMNS: &str =
     "id, conversation, parent_binding, parent_epoch, parent_run, target_agent, depth,
@@ -257,9 +258,37 @@ impl Conversation {
             .await
     }
 
+    pub(crate) async fn active_commands(&self) -> Result<i64> {
+        self.request(|db, _| Ok(db.sql.query_row(COUNT_COMMANDS, [], |row| row.get(0))?))
+            .await
+    }
+
+    pub(crate) async fn queue_command(&self, entry: TaskAdmission) -> Result<()> {
+        self.reserve_task(entry, None).await
+    }
+
     /// Reserve a ledger slot before launching work. The caller still owns policy
     /// qualification, authorization and worker lifespan.
     pub async fn queue_task(&self, entry: TaskAdmission) -> Result<TaskTranscript> {
+        let history = TaskTranscript {
+            parent: self.clone(),
+            id: ConversationId::random()?,
+            binding: BindingId::random()?,
+            run: RunId::random()?,
+        };
+        self.reserve_task(entry, Some((history.id.clone(), history.binding.clone())))
+            .await?;
+        Ok(history)
+    }
+
+    async fn reserve_task(
+        &self,
+        entry: TaskAdmission,
+        child: Option<(ConversationId, BindingId)>,
+    ) -> Result<()> {
+        if (entry.target_agent == "command") != child.is_none() {
+            return Err(Error::Invalid("invalid task source"));
+        }
         label(&entry.target_agent, 256)?;
         let workspace = workspace_path(&entry.workspace)?;
         if entry.parent_epoch <= 0
@@ -268,18 +297,16 @@ impl Conversation {
         {
             return Err(Error::Invalid("invalid task epoch or prompt summary"));
         }
-        let child = ConversationId::random()?;
-        let binding = BindingId::random()?;
-        let run = RunId::random()?;
-        let (child_id, child_binding) = (child.clone(), binding.clone());
+
         self.request(move |db, id| {
             let tx = db.sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if tx.query_row("SELECT active_binding FROM conversations WHERE id = ? AND deleted = 0",
                 [id], |row| row.get::<_, Option<BindingId>>(0))? != Some(entry.parent_binding.clone()) {
                 return Err(Error::Conflict("task parent binding is not active"));
             }
-            let active: i64 = tx.query_row(COUNT_ACTIVE, [], |row| row.get(0))?;
-            if active >= ACTIVE_TASK_LIMIT {
+            let (query, limit) = if child.is_some() { (COUNT_ACTIVE,ACTIVE_TASK_LIMIT) } else { (COUNT_COMMANDS,COMMAND_LIMIT) };
+            let active: i64 = tx.query_row(query, [], |row| row.get(0))?;
+            if active >= limit {
                 return Err(Error::Limit("active application task limit reached"));
             }
             // A native continuation can delegate before its first transcript record.
@@ -295,6 +322,7 @@ impl Conversation {
                 params![entry.id, id, entry.parent_binding, entry.parent_epoch, entry.parent_run,
                     entry.target_agent, entry.prompt_summary, workspace],
             )?;
+            if let Some((child_id,child_binding)) = child {
             tx.execute(
                 "INSERT INTO conversations (id, workspace, title, delegated_task) VALUES (?, ?, ?, ?)",
                 params![child_id, workspace, super::DEFAULT_CONVERSATION_TITLE, entry.id],
@@ -303,15 +331,10 @@ impl Conversation {
                 "INSERT INTO bindings (conversation, id, agent_instance, compatibility) VALUES (?, ?, ?, 'delegated')",
                 params![child_id, child_binding, entry.target_agent],
             )?;
+            }
             tx.commit()?;
             Ok(())
-        }).await?;
-        Ok(TaskTranscript {
-            parent: self.clone(),
-            id: child,
-            binding,
-            run,
-        })
+        }).await
     }
 
     /// Persist native outcome before handing the result to the parent.

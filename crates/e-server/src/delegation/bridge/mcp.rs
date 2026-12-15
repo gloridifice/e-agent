@@ -10,6 +10,7 @@ pub(super) async fn request(
     send: &mpsc::Sender<Request>,
     body: &[u8],
     targets: Targets,
+    sessions: bool,
 ) -> Option<Response> {
     let Ok(packet) = serde_json::from_slice::<Value>(body) else {
         return Some(rpc_error(Value::Null, -32700, "Parse error"));
@@ -36,8 +37,8 @@ pub(super) async fn request(
             json!({"protocolVersion": version, "capabilities": {"tools": {}},
                 "serverInfo": {"name": "e-agent", "version": env!("CARGO_PKG_VERSION")}})
         }
-        "tools/list" => json!({"tools": tools(targets)}),
-        "tools/call" => match tool_call(&packet["params"], id) {
+        "tools/list" => json!({"tools": tools(targets,sessions)}),
+        "tools/call" => match tool_call(&packet["params"], id, sessions) {
             Ok(action) => {
                 let response = dispatch(socket, send, Caller::Mcp, action).await?;
                 if response.0 == 200 {
@@ -90,7 +91,7 @@ struct TaskArgs {
     task_id: String,
 }
 
-fn tool_call(params: &Value, id: &Value) -> Result<Action, &'static str> {
+fn tool_call(params: &Value, id: &Value, sessions: bool) -> Result<Action, &'static str> {
     let name = params["name"].as_str().ok_or("Provide a tool name")?;
     let args = params
         .get("arguments")
@@ -98,6 +99,25 @@ fn tool_call(params: &Value, id: &Value) -> Result<Action, &'static str> {
         .unwrap_or_else(|| json!({}));
     if !args.is_object() {
         return Err("Tool arguments must be an object");
+    }
+    if sessions
+        && matches!(
+            name,
+            "e_command" | "e_command_status" | "e_command_cancel" | "e_spawn_session"
+        )
+    {
+        let mut args = args;
+        if args.get("action").is_some() || args.get("call_id").is_some() {
+            return Err("Invalid tool arguments");
+        }
+        args["action"] = json!(&name[2..]);
+        if matches!(name, "e_command" | "e_spawn_session") {
+            if id.is_null() || id.to_string().len() > 512 {
+                return Err("Invalid tool identity");
+            }
+            args["call_id"] = json!(id.to_string());
+        }
+        return serde_json::from_value(args).map_err(|_| "Invalid command or session arguments");
     }
     match name {
         "e_capabilities" => {
@@ -138,7 +158,7 @@ fn tool_call(params: &Value, id: &Value) -> Result<Action, &'static str> {
     }
 }
 
-fn tools(targets: Targets) -> [Value; 4] {
+fn tools(targets: Targets, sessions: bool) -> Vec<Value> {
     let tool = |name, description, properties: Value, required: &[&str]| {
         json!({"name": name, "description": description, "inputSchema": {
             "type": "object", "additionalProperties": false, "properties": properties, "required": required
@@ -154,10 +174,21 @@ fn tools(targets: Targets) -> [Value; 4] {
             "model": {"type": "string", "description": "Exact provider/model-id for the target agent. If omitted, inherits the current parent model for the same agent when available; otherwise uses the target's native selection."},
             "reasoning_effort": {"type": "string", "description": "Native reasoning effort for the specified model, where supported."}
     });
-    [
+    let mut tools=vec![
         tool("e_capabilities", "Report available application delegation targets, their limits, and active task capacity.", json!({}), &[]),
         tool("e_delegate", "Start a fresh native agent session with a self-contained brief. Returns immediately; completion arrives as a follow-up.", delegate_properties, &["agent", "prompt"]),
         tool("e_task_status", "Inspect an application task by ID without consuming its result. Do not poll.", task.clone(), &["task_id"]),
-        tool("e_task_cancel", "Request interruption of an application task by ID. The settled outcome arrives as a follow-up.", task, &["task_id"]),
-    ]
+        tool("e_task_cancel", "Request interruption of an application task by ID. The settled outcome arrives as a follow-up.", task.clone(), &["task_id"]),
+    ];
+    if sessions {
+        let mut status = task.clone();
+        status["offset"] = json!({"type":"integer","minimum":0});
+        tools.extend([
+            tool("e_command",if cfg!(windows){"Run a background PowerShell command. Continue work; do not poll. Completion wakes you."}else{"Run a background /bin/sh command. Continue work; do not poll. Completion wakes you."},json!({"command":{"type":"string"},"cwd":{"type":"string"},"timeout":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds"},"label":{"type":"string"}}),&["command"]),
+            tool("e_command_status","Read a command log by byte offset (default tail); do not poll.",status,&["task_id"]),
+            tool("e_command_cancel","Cancel an owned background command.",task,&["task_id"]),
+            tool("e_spawn_session","Only when the user explicitly requests a separate main session. Starts an independent conversation, no completion callback. Use agent and provider/model-id, or a saved model letter.",json!({"workspace":{"type":"string"},"agent":{"type":"string","enum":["pi","codex"]},"model":{"type":"string"},"reasoning_effort":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"}}),&["workspace","model","prompt"]),
+        ]);
+    }
+    tools
 }

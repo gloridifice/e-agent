@@ -467,6 +467,7 @@ pub fn transcript(
                 );
             }
             Item::ChildResult {
+                command_log,
                 label,
                 succeeded,
                 summary,
@@ -509,7 +510,17 @@ pub fn transcript(
                                 .truncate()
                                 .text_color(rgb(colors.activity_detail))
                                 .child(summary.to_owned()),
-                        ),
+                        )
+                        .when_some(command_log.clone(), |row, path| {
+                            row.child(
+                                div()
+                                    .id(("command-log", i))
+                                    .cursor_pointer()
+                                    .text_color(rgb(colors.activity_detail))
+                                    .child(tr("查看日志", "Open log"))
+                                    .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                            )
+                        }),
                 );
             }
             Item::Notice(notice) | Item::TurnOutcome(notice) => {

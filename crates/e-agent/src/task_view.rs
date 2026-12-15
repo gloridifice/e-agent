@@ -32,8 +32,37 @@ pub(crate) fn list(tasks: &[AppTask]) -> String {
     lines.join("\n")
 }
 
-pub(crate) fn show(TaskDetails { task, history }: TaskDetails) -> anyhow::Result<String> {
+pub(crate) async fn show(
+    state_dir: &std::path::Path,
+    TaskDetails { task, history }: TaskDetails,
+) -> anyhow::Result<String> {
     let mut details = line(&task);
+    if task.target_agent == "command" {
+        details.push_str(&format!("\nCommand: {}", task.prompt_summary));
+        if let Some(result) = task
+            .result_summary
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        {
+            details.push_str(&format!(
+                "\nExit: {} · {} ms\nLog: {}\n{}",
+                result["exit_code"],
+                result["elapsed_ms"],
+                result["log"].as_str().unwrap_or_default(),
+                result["output"].as_str().unwrap_or_default()
+            ));
+        } else if let Ok(log) = e_server::delegation::command_log(state_dir, &task, None).await {
+            details.push_str(&format!(
+                "\nLog: {}\n{}",
+                log["path"].as_str().unwrap_or_default(),
+                log["output"].as_str().unwrap_or_default()
+            ));
+        }
+        if let Some(error) = task.error_reason {
+            details.push_str(&format!("\nError: {error}"));
+        }
+        return Ok(details);
+    }
     if let Some(result) = task.result_summary {
         details.push_str(&format!("\nResult:\n{result}"));
     }

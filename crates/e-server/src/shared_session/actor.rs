@@ -201,8 +201,14 @@ pub(super) async fn run(
         Err(error) => {
             commands.close();
             while let Some(command) = commands.recv().await {
-                if let Command::Join { reply, .. } = command {
-                    let _ = reply.send(Err(error.to_string()));
+                match command {
+                    Command::Join { reply, .. } => {
+                        let _ = reply.send(Err(error.to_string()));
+                    }
+                    Command::Start { reply, .. } => {
+                        reply.send_replace(Some(Err(error.to_string())));
+                    }
+                    _ => {}
                 }
             }
             return;
@@ -320,6 +326,37 @@ pub(super) async fn run(
                 true,
             ),
             Event::Candidate(event) => actor.candidate_event(event).await,
+            Event::Command(Some(Command::SessionCreated(id))) => {
+                let _ = actor.broadcast(Update::SessionCreated(id));
+            }
+            Event::Command(Some(Command::Start {
+                prompt,
+                title,
+                route,
+                reply,
+            })) => {
+                let result = async {
+                    ensure!(
+                        actor.lease.is_none() && actor.queue.is_empty(),
+                        "Session already started"
+                    );
+                    if title.is_some() {
+                        actor.rename(title).await?;
+                    }
+                    actor
+                        .submit_ordinary(0, prompt, route, PromptDelivery::AfterTurn)
+                        .await?;
+                    Ok::<_, anyhow::Error>(())
+                }
+                .await;
+                match result {
+                    Ok(()) => actor.tasks.start_reply = Some(reply),
+                    Err(error) => {
+                        reply.send_replace(Some(Err(error.to_string())));
+                        break;
+                    }
+                }
+            }
             Event::Command(Some(Command::Join {
                 client,
                 charts,
@@ -2206,6 +2243,7 @@ impl Actor {
     }
 
     async fn retire(&mut self, error: &str) {
+        self.finish_start(Some(error));
         self.recovery_request = None;
         if self.backend != BackendId::Dsh {
             self.restart = Restart::AwaitingSend;

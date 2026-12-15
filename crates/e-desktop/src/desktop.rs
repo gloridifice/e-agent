@@ -1395,6 +1395,9 @@ impl Desktop {
         zone!("Desktop.Receive");
         use Event::*;
         match e {
+            RefreshSessions => {
+                self.dispatch(Command::List);
+            }
             Sessions(rows) => self.list(rows, w, cx),
             Title(k, title) => {
                 let old = self.title(k);

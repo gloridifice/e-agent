@@ -433,6 +433,8 @@ pub struct Control {
 #[serde(deny_unknown_fields)]
 pub struct ChildTaskStatus {
     pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_log: Option<PathBuf>,
     pub label: String,
     pub backend: BackendId,
     pub model: Option<String>,
@@ -443,6 +445,7 @@ pub struct ChildTaskStatus {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Update {
+    SessionCreated(String),
     Title(String),
     Workspace(PathBuf),
     Control(Control),

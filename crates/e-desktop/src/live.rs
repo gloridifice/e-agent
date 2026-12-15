@@ -1127,6 +1127,7 @@ impl Client {
                 self.transcript.submissions(entries);
                 self.publish_queue().await?;
             }
+            Update::SessionCreated(_) => self.out.send(Event::RefreshSessions).await?,
             Update::Notice(message) => self.transcript.notice(message),
             Update::Failure(message) => self.failure(message).await?,
             Update::ChildDecisions(decisions) => self.decisions.children(decisions),
@@ -1144,9 +1145,14 @@ impl Client {
                 succeeded,
                 first_line,
             } => {
+                let log = self
+                    .tasks
+                    .iter()
+                    .find(|entry| entry.task == task)
+                    .and_then(|entry| entry.command_log.clone());
                 self.tasks.retain(|entry| entry.task != task);
                 self.tasks_changed = true;
-                self.transcript.settle(label, succeeded, first_line);
+                self.transcript.settle(label, succeeded, first_line, log);
             }
         }
         Ok(())

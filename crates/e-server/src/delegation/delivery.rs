@@ -8,10 +8,64 @@ use tokio::time::Instant;
 
 use crate::storage::{Conversation, TaskDeliveryState, TaskId};
 
-use super::{result_prompt, Parent};
+use super::{result_prompt, truncate, AppTask, Parent, TaskChildState as State};
+
+pub(super) struct SessionCallback {
+    pub state: State,
+    pub result: Option<String>,
+    pub reason: Option<String>,
+}
+
+impl SessionCallback {
+    pub(super) async fn enqueue(
+        self,
+        lease: &Conversation,
+        id: TaskId,
+        mut phase: State,
+    ) -> anyhow::Result<()> {
+        if self.state == State::Cancelled && phase != State::Cancelling {
+            lease
+                .transition_task_child(id.clone(), phase, State::Cancelling, None, None)
+                .await?;
+            phase = State::Cancelling;
+        }
+        // The terminal state makes this row selectable; uncertainty retires it instead.
+        lease
+            .transition_task_child(
+                id,
+                phase,
+                self.state,
+                self.result,
+                self.reason.map(|s| truncate(&s, 2048).into()),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn reserve(
+        lease: &Conversation,
+        owner: &Parent,
+    ) -> anyhow::Result<Option<AppTask>> {
+        let Some(task) = lease
+            .pending_task_result(owner.binding.clone(), owner.epoch as i64)
+            .await?
+        else {
+            return Ok(None);
+        };
+        lease
+            .transition_task_delivery(
+                task.id.clone(),
+                TaskDeliveryState::Pending,
+                TaskDeliveryState::Delivered,
+            )
+            .await?;
+        Ok(Some(task))
+    }
+}
 
 pub struct NativeDelivery {
-    id: TaskId,
+    pub(crate) id: TaskId,
+    pub(crate) command: bool,
     operation: Option<OperationId>,
     completed: bool,
     pub deadline: Instant,
@@ -23,22 +77,13 @@ impl NativeDelivery {
         owner: &Parent,
         managed: bool,
     ) -> anyhow::Result<Option<(Self, PromptInput)>> {
-        let Some(task) = lease
-            .pending_task_result(owner.binding.clone(), owner.epoch as i64)
-            .await?
-        else {
+        let Some(task) = SessionCallback::reserve(lease, owner).await? else {
             return Ok(None);
         };
         let prompt = PromptInput::text(result_prompt(&task, managed));
-        lease
-            .transition_task_delivery(
-                task.id.clone(),
-                TaskDeliveryState::Pending,
-                TaskDeliveryState::Delivered,
-            )
-            .await?;
         Ok(Some((
             Self {
+                command: task.target_agent == "command",
                 id: task.id,
                 operation: None,
                 completed: false,

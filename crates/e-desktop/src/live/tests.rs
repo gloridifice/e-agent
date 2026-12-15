@@ -819,6 +819,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             .send(&ServerMessage::Update {
                 sequence,
                 update: Update::ChildTask(ChildTaskStatus {
+                    command_log: None,
                     task: task.into(),
                     label: "same label".into(),
                     backend: BackendId::Pi,

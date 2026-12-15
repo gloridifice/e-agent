@@ -14,7 +14,7 @@ pub use error::{Error, Result};
 pub use model::*;
 pub use tasks::{
     AppTask, TaskAdmission, TaskChildState, TaskDeliveryState, TaskDetails, TaskTranscript,
-    ACTIVE_TASK_LIMIT,
+    ACTIVE_TASK_LIMIT, COMMAND_LIMIT,
 };
 
 use std::{

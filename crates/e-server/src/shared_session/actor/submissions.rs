@@ -320,6 +320,7 @@ impl Actor {
     }
 
     pub(super) fn fail_submission(&mut self, error: &str, uncertain: bool) {
+        self.finish_start(Some(error));
         let dsh_reply = self.dsh_reply.take();
         if let Some(head) = self.queue.first_mut() {
             let display = head.display.get_or_insert(SubmissionDisplay {
@@ -456,6 +457,7 @@ impl Actor {
             "Unowned submission consumption"
         );
         self.queue.remove(0);
+        self.finish_start(None);
         if let Some((client, id)) = self.dsh_reply.take() {
             self.reply(client, id, None);
         }

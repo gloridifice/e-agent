@@ -65,6 +65,13 @@ struct Session {
 type Wire = Arc<ServerMessage>;
 
 enum Command {
+    SessionCreated(String),
+    Start {
+        prompt: String,
+        title: Option<String>,
+        route: e_runtime::shared_session::Route,
+        reply: watch::Sender<Option<Result<serde_json::Value, String>>>,
+    },
     Join {
         client: u64,
         charts: bool,
