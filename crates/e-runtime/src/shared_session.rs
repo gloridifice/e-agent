@@ -64,6 +64,11 @@ pub enum AttachTarget {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
     },
+    NewClaude {
+        cwd: Option<PathBuf>,
+        executable: Option<PathBuf>,
+        route: Option<ModelSelection>,
+    },
     NewDsh {
         cwd: Option<PathBuf>,
         url: String,

@@ -730,8 +730,67 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+        18
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn catalog_upgrade_preserves_v17_rows_and_reserves_both_names() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    #[cfg(unix)]
+    let root = dir.path().canonicalize()?;
+    #[cfg(not(unix))]
+    let root = dir.path().to_owned();
+    let state = root.join("state");
+    drop(Store::open(Some(state.clone())).await?);
+    let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    sql.execute_batch(
+        "DROP TABLE detached_model_catalogs;
+         CREATE TABLE detached_model_catalogs (
+             backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity')),
+             catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
+         ) STRICT;
+         INSERT INTO detached_model_catalogs VALUES ('antigravity', X'5B5D');
+         PRAGMA user_version=17;",
+    )?;
+    let inspection = Inspection::new(Some(state.clone()));
+    assert_eq!(
+        inspection.detached_model_catalogs().await?,
+        vec![(BackendId::Antigravity, vec![])]
+    );
+    assert_eq!(
+        sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
         17
     );
+    let store = Store::open(Some(state)).await?;
+    store
+        .save_detached_model_catalog(BackendId::Claude, &[])
+        .await?;
+    sql.execute(
+        "INSERT INTO detached_model_catalogs VALUES ('cursor', X'5B5D')",
+        [],
+    )?;
+    assert!(sql
+        .execute(
+            "INSERT INTO detached_model_catalogs VALUES ('unknown', X'5B5D')",
+            []
+        )
+        .is_err());
+    assert!(sql
+        .execute(
+            "UPDATE detached_model_catalogs SET catalog=zeroblob(2097153) WHERE backend='claude'",
+            []
+        )
+        .is_err());
+    let mut ids = inspection
+        .detached_model_catalogs()
+        .await?
+        .into_iter()
+        .map(|(id, _)| id.name())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    assert_eq!(ids, ["antigravity", "claude"]);
     Ok(())
 }
 

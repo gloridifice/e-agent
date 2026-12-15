@@ -1078,8 +1078,12 @@ fn server_production_modules_are_acyclic_and_isolated() {
                 "common backend helpers must not depend on other modules: {edges:?}"
             );
         }
+        if belongs_to(module, "native_process") {
+            assert!(edges.iter().all(|target| belongs_to(target, "native_process")),
+                "native process ownership must not depend on provider or application modules: {module} -> {edges:?}");
+        }
         if belongs_to(module, "native_acp") {
-            assert!(edges.iter().all(|target| belongs_to(target, "native_acp")),
+            assert!(edges.iter().all(|target| belongs_to(target, "native_acp") || belongs_to(target, "native_process")),
                 "shared ACP transport must not depend on provider or application modules: {module} -> {edges:?}");
         }
         let Some(backend) = module.strip_prefix("backends::") else {
@@ -1092,7 +1096,8 @@ fn server_production_modules_are_acyclic_and_isolated() {
                 belongs_to(target, &prefix)
                     || target == "backends"
                     || (matches!(provider, "antigravity" | "dsh")
-                        && belongs_to(target, "native_acp")),
+                        && belongs_to(target, "native_acp"))
+                    || (provider == "claude" && belongs_to(target, "native_process")),
                 "backend module {module} must not depend on {target}"
             );
         }

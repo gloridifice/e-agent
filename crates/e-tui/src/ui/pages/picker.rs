@@ -89,7 +89,7 @@ pub(super) fn render_picker(
                 2 => " ",
                 _ => cursor(focused),
             };
-            let name = label(backend.name(), width.saturating_sub(prefix.width() + 2));
+            let name = label(backend.label(), width.saturating_sub(prefix.width() + 2));
             let padding = width.saturating_sub(prefix.width() + name.width() + 1);
             Line::from(vec![
                 Span::styled(prefix, style),
@@ -219,7 +219,7 @@ pub(super) fn render_picker(
     } else {
         String::new()
     };
-    let mut explanation = format!("{}{current} · {}", page.backend.name(), tr(status));
+    let mut explanation = format!("{}{current} · {}", page.backend.label(), tr(status));
     if let Some(note) = detail.filter(|note| !note.is_empty()) {
         explanation.push_str(": ");
         explanation.push_str(&safe_label(note));

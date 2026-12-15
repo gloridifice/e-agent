@@ -22,22 +22,37 @@ pub enum BackendId {
     Dsh,
     Codex,
     Antigravity,
+    Claude,
 }
 
 impl BackendId {
+    pub const ALL: [Self; 5] = [
+        Self::Pi,
+        Self::Dsh,
+        Self::Codex,
+        Self::Antigravity,
+        Self::Claude,
+    ];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Pi => "pi",
             Self::Dsh => "dsh",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::Claude => "claude",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            _ => self.name(),
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Pi, Self::Dsh, Self::Codex, Self::Antigravity]
-            .into_iter()
-            .find(|backend| backend.name() == name)
+        Self::ALL.into_iter().find(|backend| backend.name() == name)
     }
 }
 

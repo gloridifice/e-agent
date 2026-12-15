@@ -376,7 +376,7 @@ async fn fresh_target(
                 continue;
             }
             (_, "--cwd") => &mut cwd,
-            (BackendId::Codex | BackendId::Antigravity, "--executable")
+            (BackendId::Codex | BackendId::Antigravity | BackendId::Claude, "--executable")
             | (BackendId::Pi, "--pi") => &mut executable,
             _ => bail!("unsupported shared {} option `{arg}`", backend.name()),
         };
@@ -406,6 +406,7 @@ async fn fresh_target(
         BackendId::Pi => "EAGENT_PI_EXECUTABLE",
         BackendId::Codex => "EAGENT_CODEX_EXECUTABLE",
         BackendId::Antigravity => "EAGENT_ANTIGRAVITY_EXECUTABLE",
+        BackendId::Claude => "EAGENT_CLAUDE_EXECUTABLE",
         _ => bail!("Unsupported shared-session backend"),
     };
     let executable = executable
@@ -429,6 +430,11 @@ async fn fresh_target(
             route,
         },
         BackendId::Antigravity => AttachTarget::NewAntigravity {
+            cwd,
+            executable,
+            route,
+        },
+        BackendId::Claude => AttachTarget::NewClaude {
             cwd,
             executable,
             route,
@@ -530,6 +536,9 @@ async fn run(
         AttachTarget::NewAntigravity { executable, .. } => executable
             .clone()
             .map(|path| (BackendId::Antigravity, path)),
+        AttachTarget::NewClaude { executable, .. } => {
+            executable.clone().map(|path| (BackendId::Claude, path))
+        }
         _ => None,
     };
     let attached = attach_timed(&endpoint, target, &mut phases).await?;
@@ -675,12 +684,7 @@ fn project_child_tasks(state: &mut RuntimeState, tasks: impl IntoIterator<Item =
 }
 
 fn frontend(backend: BackendId) -> FrontendKind {
-    match backend {
-        BackendId::Codex => FrontendKind::Codex,
-        BackendId::Pi => FrontendKind::Pi,
-        BackendId::Antigravity => FrontendKind::Antigravity,
-        BackendId::Dsh => FrontendKind::Dsh,
-    }
+    backend.into()
 }
 
 fn route_intent(backend: BackendId, model: Option<ModelSelection>) -> ModelRouteIntent {
@@ -1092,6 +1096,8 @@ impl Client {
                     .queued
                     .first()
                     .is_some_and(|head| head.record.is_some())
+                    || (self.backend == BackendId::Claude
+                        && matches!(self.queued.as_slice(), [head] if head.phase == SubmissionPhase::Dispatched))
                 {
                     self.request(Some(Action::Interrupt), None).await?;
                 } else if !self

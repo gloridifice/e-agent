@@ -1,4 +1,5 @@
 pub mod antigravity;
+pub(crate) mod claude;
 pub mod codex;
 pub mod dsh;
 pub mod pi;

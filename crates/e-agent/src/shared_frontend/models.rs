@@ -34,6 +34,19 @@ async fn discover(
         .detached_model_catalogs()
         .await
         .unwrap_or_default();
+    let claude = catalogs
+        .iter()
+        .find(|(backend, _)| *backend == BackendId::Claude);
+    let status = claude.filter(|(_, providers)| !providers.is_empty()).map_or_else(
+        || ModelDiscovery::Available {
+            providers: Vec::new(),
+            note: Some("Claude Code is checked on first send; the native default uses its existing configuration".into()),
+        },
+        |(_, providers)| ModelDiscovery::Cached { providers: providers.clone(), refresh_error: None },
+    );
+    if updates.send((BackendId::Claude, status)).await.is_err() {
+        return;
+    }
     let refresh = CatalogRefresh::new(Some(root));
     let mut probes = JoinSet::new();
     for backend in BACKENDS {

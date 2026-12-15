@@ -160,6 +160,7 @@ impl Actor {
         }
         self.publish_confirmed_route(ready.route, ready.using_default)?;
         retired?;
+        self.cache_claude_models().await;
         self.broadcast(Update::Binding(Some(binding)))?;
         self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Attached(
             ready.attached,

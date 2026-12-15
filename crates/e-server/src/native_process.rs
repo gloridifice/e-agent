@@ -159,7 +159,7 @@ impl ProcessTree {
             if now >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "ACP process job did not empty",
+                    "Native process job did not empty",
                 ));
             }
             tokio::time::sleep_until((now + Duration::from_millis(10)).min(deadline)).await;

@@ -18,11 +18,12 @@ use anyhow::{bail, Context};
 use e_agent::storage::{ArtifactId, ConversationId, Inspection, TaskId};
 use e_runtime::BackendId;
 
-const HELP: &str = "e [--state-dir <path>] [--agent pi|dsh|codex|antigravity] [native options]\n\n\
+const HELP: &str = "e [--state-dir <path>] [--agent pi|dsh|codex|antigravity|claude] [native options]\n\n\
     Pi (default): --cwd <dir>, --approve | --no-approve, --pi <absolute path>\n\
     DSH:         --url <ws-url>\n\
     Codex:       --cwd <dir>, --executable <absolute path>\n\
-    Antigravity: --cwd <dir>, --executable <absolute path> (requires installed agy; live ACP unverified)\n\n\
+    Antigravity: --cwd <dir>, --executable <absolute path> (requires installed agy; live ACP unverified)\n\
+    Claude Code: e claude [--cwd <dir>] [--executable <absolute path>] (requires native CLI)\n\n\
     Interactive sessions require a compatible local e-server; install both binaries together.\n\
     DSH currently supports one prompt attempt per live conversation; settlement is unconfirmed.\n\
     --state-dir <absolute path>  Override the private application storage root\n\n\
@@ -128,7 +129,11 @@ async fn run() -> anyhow::Result<()> {
     if scratch {
         args.next();
     }
-    let mut agent = None;
+    let mut agent = if args.peek().is_some_and(|arg| arg == "claude") {
+        args.next()
+    } else {
+        None
+    };
     let mut native = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--agent" {

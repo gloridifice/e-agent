@@ -5,12 +5,7 @@ use e_runtime::BackendId;
 use super::*;
 use crate::model_picker::{ModelDiscovery, ModelRouteIntent, ModelRouteTarget};
 
-pub(crate) const BACKENDS: [BackendId; 4] = [
-    BackendId::Pi,
-    BackendId::Dsh,
-    BackendId::Codex,
-    BackendId::Antigravity,
-];
+pub(crate) const BACKENDS: [BackendId; BackendId::ALL.len()] = BackendId::ALL;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Column {
@@ -419,5 +414,49 @@ fn select_route(backend: BackendId, target: ModelRouteTarget) -> PageOutcome {
             backend,
             target,
         })],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_picker_selects_claude_without_a_model_directory() {
+        let backend = BackendId::from_name("claude").unwrap();
+        let mut picker = ModelPicker::new(
+            HashMap::from([(
+                backend,
+                ModelDiscovery::Available {
+                    providers: Vec::new(),
+                    note: None,
+                },
+            )]),
+            BackendId::Pi,
+            None,
+            None,
+            Vec::new(),
+        );
+        for _ in 0..BACKENDS.len() {
+            if picker.backend == backend {
+                break;
+            }
+            picker.move_row(true);
+        }
+        let mut config = Config::default();
+        assert!(
+            !picker
+                .handle_input(Command(Action::Confirm), &mut config)
+                .close
+        );
+        let outcome = picker.handle_input(Command(Action::Confirm), &mut config);
+        assert!(outcome.close);
+        assert!(matches!(
+            outcome.effects.as_slice(),
+            [PageEffect::SelectModelRoute(ModelRouteIntent {
+                backend: BackendId::Claude,
+                target: ModelRouteTarget::BackendDefault,
+            })]
+        ));
     }
 }

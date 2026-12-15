@@ -865,7 +865,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
     let model = route
         .model
         .as_ref()
-        .map_or_else(|| route.backend.name().to_owned(), |m| m.model.clone());
+        .map_or_else(|| route.backend.label().to_owned(), |m| m.model.clone());
     let model_alpha = effects::changed(
         ("composer-model", k),
         (route.backend, model.clone()),
