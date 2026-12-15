@@ -197,6 +197,7 @@ pub(super) fn strip(
 ) -> Option<Stateful<Div>> {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
+    let card_radius = px(f32::from(radius.xxl) / 2.);
     let mut list = row()
         .id(("draft-files", k))
         .max_h(px(144.))
@@ -235,7 +236,7 @@ pub(super) fn strip(
             .w(px(width))
             .flex_shrink_0()
             .overflow_hidden()
-            .rounded(px(radius.md.into()))
+            .rounded(card_radius)
             .border_1()
             .border_color(mix(colors.activity, colors.accent, over))
             .bg(rgb(colors.panel))
@@ -282,7 +283,7 @@ pub(super) fn strip(
                         .text_color(mix(colors.text_secondary, colors.accent, over))
                         .rounded(px(radius.sm.into()))
                         .bg(rgb(colors.panel).opacity(0.88))
-                        .size(px(21.))
+                        .size(px(20.))
                         .justify_center()
                         .aria_label(tr("查看原图", "View image"))
                         .child(glyph(Glyph::Maximize, 13.))
@@ -297,9 +298,9 @@ pub(super) fn strip(
                         .absolute()
                         .top(px(3.))
                         .right(px(3.))
-                        .rounded_full()
+                        .rounded(px(radius.sm.into()))
                         .bg(rgb(colors.panel).opacity(0.88))
-                        .size(px(19.))
+                        .size(px(20.))
                         .justify_center()
                         .text_color(mix(colors.text_secondary, colors.error, over))
                         .aria_label(tr("移除附件", "Remove attachment"))

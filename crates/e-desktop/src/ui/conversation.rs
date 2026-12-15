@@ -645,6 +645,23 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     Some(rows)
 }
 
+const TOOL_INSET: f32 = 12.;
+pub(super) const TOOL_HEIGHT: f32 = 32.;
+
+pub(super) fn composer_button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
+    let radius = f32::from(crate::theme::radius(cx).xxl);
+    button(w, cx, id)
+        .h(px(TOOL_HEIGHT))
+        .rounded(px((radius - TOOL_INSET).max(0.)))
+}
+
+fn icon_button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
+    composer_button(w, cx, id)
+        .w(px(TOOL_HEIGHT))
+        .px_0()
+        .justify_center()
+}
+
 fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: &Cx) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
@@ -682,19 +699,18 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         w,
         cx,
     );
+    let attach_label = tr("添加附件", "Attach files");
+    let size = InputSize::default();
     let mut tools = row()
-        .w_full()
-        .gap(px(3.))
+        .mx(px(TOOL_INSET) - size.input_px())
+        .gap(px(4.))
         .text_color(rgb(colors.text_secondary))
         .child(
-            tool(
-                w,
-                cx,
-                ("attach", k),
-                Glyph::Plus,
-                tr("添加附件", "Attach files"),
-            )
-            .on_click(click(cx, move |s, w, cx| s.choose(Some(k), w, cx))),
+            icon_button(w, cx, ("attach", k))
+                .aria_label(attach_label)
+                .tooltip(move |w, cx| component::tooltip::Tooltip::new(attach_label).build(w, cx))
+                .child(glyph(Glyph::Plus, 16.))
+                .on_click(click(cx, move |s, w, cx| s.choose(Some(k), w, cx))),
         )
         .child(div().w(px(1.)).h(px(13.)).mx(px(5.)).bg(rgb(colors.border)))
         .child(
@@ -751,7 +767,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         })
         .child(div().flex_1())
         .child(
-            button(w, cx, ("dictate", k))
+            icon_button(w, cx, ("dictate", k))
                 .aria_label(tr("语音输入", "Voice input"))
                 .child(glyph(
                     if c.voice_preview.is_some() {
@@ -788,14 +804,14 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                     }
                 })),
         );
-    let editor_inset = px(3.);
     column()
         .flex_shrink_0()
         .rounded(px(radius.xxl.into()))
         .bg(rgb(colors.surface))
         .inset_stroke(cx)
-        .p(px(10.))
-        .gap(px(12.))
+        .px(size.input_px())
+        .py(px(TOOL_INSET))
+        .gap(px(8.))
         .when_some(c.voice_preview.clone(), |el, label| {
             el.child(
                 row()
@@ -803,13 +819,13 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                     .text_color(rgb(colors.text_secondary))
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .child(
-                        button(w, cx, ("cancel-voice", k))
+                        composer_button(w, cx, ("cancel-voice", k))
                             .child(tr("取消", "Cancel"))
                             .on_click(click(cx, |s, _, _| s.cancel_voice())),
                     ),
             )
         })
-        .children(files)
+        .children(files.map(|strip| div().px(size.input_px()).pt(px(8.)).child(strip)))
         .capture_action(cx.listener(move |s, _: &base::input::Paste, w, cx| {
             cx.stop_propagation();
             w.prevent_default();
@@ -819,8 +835,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         }))
         .child(
             div()
-                .min_h(px(40.))
-                .px(editor_inset)
+                .min_h(px(48.))
                 .cursor_text()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -832,13 +847,12 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                 )
                 .relative()
                 .when(editor.read(cx).text().len() == 0, |field| {
-                    let size = InputSize::default();
                     field.child(
                         input_hint(c.composer_hint.clone(), size, cx)
                             .absolute()
                             .top(size.input_py())
-                            .left(size.input_px() + editor_inset)
-                            .right(size.input_px() + editor_inset),
+                            .left(size.input_px())
+                            .right(size.input_px()),
                     )
                 })
                 .child(

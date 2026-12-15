@@ -149,7 +149,7 @@ fn menu_label(text: String, shortcut: Option<String>, cx: &App) -> Div {
         }))
 }
 
-const PICKER_HEIGHT: f32 = 28.;
+use super::conversation::TOOL_HEIGHT as PICKER_HEIGHT;
 
 pub(super) fn picker_button(
     w: &mut Window,
@@ -168,8 +168,9 @@ pub(super) fn picker_button(
             cx.notify();
         }
     });
-    button(w, cx, id)
-        .h(px(PICKER_HEIGHT))
+    conversation::composer_button(w, cx, id)
+        .flex_shrink_1()
+        .min_w_0()
         .on_prepaint(move |bounds, w, cx| {
             measured.set(bounds.origin);
             follow(&bounds.origin, w, cx);
