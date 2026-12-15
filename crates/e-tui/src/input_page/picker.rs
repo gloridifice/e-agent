@@ -5,11 +5,12 @@ use e_runtime::BackendId;
 use super::*;
 use crate::model_picker::{ModelDiscovery, ModelRouteIntent, ModelRouteTarget};
 
-pub(crate) const BACKENDS: [BackendId; 4] = [
+pub(crate) const BACKENDS: [BackendId; 5] = [
     BackendId::Pi,
     BackendId::Dsh,
     BackendId::Codex,
     BackendId::Antigravity,
+    BackendId::Cursor,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,7 +71,8 @@ impl ModelPicker {
                 .filter(|provider| !provider.models.is_empty())
                 .count();
             for provider in &providers {
-                rows = rows.max(provider.models.len());
+                let default_row = usize::from(backend == BackendId::Cursor);
+                rows = rows.max(provider.models.len() + default_row);
             }
             page.list_rows = page.list_rows.max(rows);
         }
@@ -199,7 +201,11 @@ impl ModelPicker {
             if previous.is_some() && self.column == Column::Model {
                 self.column = Column::Agent;
             }
-            self.model = self.models().first().map(|m| m.id.clone());
+            self.model = if self.has_backend_default() {
+                None
+            } else {
+                self.models().first().map(|m| m.id.clone())
+            };
         }
         if self.column == Column::Provider && !self.show_providers() {
             self.column = Column::Agent;
@@ -224,9 +230,14 @@ impl ModelPicker {
             .find(|m| Some(&m.id) == self.model.as_ref())
     }
 
+    pub(crate) fn has_backend_default(&self) -> bool {
+        self.backend == BackendId::Cursor
+            || (self.providers.is_empty()
+                && matches!(self.status(self.backend), ModelDiscovery::Available { .. }))
+    }
+
     pub(crate) fn backend_default(&self) -> bool {
-        self.providers.is_empty()
-            && matches!(self.status(self.backend), ModelDiscovery::Available { .. })
+        self.model.is_none() && self.has_backend_default()
     }
 
     fn move_column(&mut self, right: bool) {
@@ -276,16 +287,17 @@ impl ModelPicker {
                 }
             }
             Column::Model => {
-                if let Some(index) = self
-                    .models()
+                let offset = usize::from(self.has_backend_default());
+                let models = self.models();
+                let position = models
                     .iter()
-                    .position(|m| Some(&m.id) == self.model.as_ref())
-                {
-                    self.model = Some(
-                        self.models()[step(index, self.models().len(), down)]
-                            .id
-                            .clone(),
-                    );
+                    .position(|m| Some(&m.id) == self.model.as_ref());
+                if position.is_some() || offset != 0 {
+                    let index = position.map_or(0, |i| i + offset);
+                    self.model = step(index, models.len() + offset, down)
+                        .checked_sub(offset)
+                        .and_then(|i| models.get(i))
+                        .map(|m| m.id.clone());
                 }
             }
         }

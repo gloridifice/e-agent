@@ -1466,6 +1466,15 @@ impl Actor {
                         }
                     }
                     AgentEvent::Catalog(CatalogEvent::Models { current, providers }) => {
+                        if self.backend == BackendId::Cursor
+                            && !providers.is_empty()
+                            && *providers != self.models
+                        {
+                            let _ = self
+                                .store
+                                .save_detached_model_catalog(self.backend, providers)
+                                .await;
+                        }
                         self.live_model.clone_from(current);
                         self.models.clone_from(providers);
                     }

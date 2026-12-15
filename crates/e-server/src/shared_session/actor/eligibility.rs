@@ -100,8 +100,10 @@ impl Default for Evidence {
 impl Evidence {
     pub(super) fn ready(backend: BackendId, dsh_acp: bool, caps: &Capabilities) -> Self {
         let interactive = matches!(backend, BackendId::Pi | BackendId::Codex);
-        let reviews = matches!(backend, BackendId::Codex | BackendId::Antigravity)
-            || (backend == BackendId::Dsh && dsh_acp);
+        let reviews = matches!(
+            backend,
+            BackendId::Codex | BackendId::Antigravity | BackendId::Cursor
+        ) || (backend == BackendId::Dsh && dsh_acp);
         let dsh_admission = qualify(backend == BackendId::Dsh, &caps.prompt_admission).is_ok();
         Self {
             dsh_admission,
@@ -138,10 +140,13 @@ pub(super) fn implements(backend: BackendId, dsh_acp: bool, action: &Action) -> 
     match action {
         Action::DelegateCodex { .. } => backend == BackendId::Codex,
         Action::Delegate { .. } => matches!(backend, BackendId::Pi | BackendId::Codex),
-        Action::DecideApproval { .. } => backend != BackendId::Pi,
+        Action::DecideApproval { .. } => matches!(
+            backend,
+            BackendId::Codex | BackendId::Antigravity | BackendId::Cursor
+        ),
         Action::CancelChild { .. } | Action::RespondToChild { .. } => true,
         Action::AnswerQuestions { .. } | Action::CancelQuestions { .. } => {
-            backend != BackendId::Antigravity
+            matches!(backend, BackendId::Pi | BackendId::Codex)
         }
         Action::AnswerConfirmation { .. } | Action::NativeControl { .. } => {
             backend == BackendId::Pi

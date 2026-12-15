@@ -861,10 +861,10 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
         && c.session.decision.is_none()
         && c.composer.pending.is_none();
     let route = c.route();
-    let model = route
-        .model
-        .as_ref()
-        .map_or_else(|| route.backend.name().to_owned(), |m| m.model.clone());
+    let model = route.model.as_ref().map_or_else(
+        || route.backend.display_name().to_owned(),
+        |m| m.model.clone(),
+    );
     let model_alpha = effects::changed(
         ("composer-model", k),
         (route.backend, model.clone()),

@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -169,6 +169,17 @@ impl Database {
             }
             if version < 17 {
                 tx.execute_batch("ALTER TABLE records ADD COLUMN tool_facts TEXT;")?;
+            }
+            if version < 18 {
+                tx.execute_batch(
+                    "ALTER TABLE detached_model_catalogs RENAME TO detached_model_catalogs_v17;
+                     CREATE TABLE detached_model_catalogs (
+                         backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity', 'claude', 'cursor')),
+                         catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
+                     ) STRICT;
+                     INSERT INTO detached_model_catalogs SELECT backend, catalog FROM detached_model_catalogs_v17;
+                     DROP TABLE detached_model_catalogs_v17;",
+                )?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;

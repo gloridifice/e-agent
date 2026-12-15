@@ -76,7 +76,7 @@ pub(super) fn render_composer_header(
         .filter(|selection| selection.backend != state.frontend.backend())
     {
         left_spans.push(Span::styled(
-            format!(" → {}", selection.backend.name()),
+            format!(" → {}", selection.backend.display_name()),
             dim,
         ));
     }

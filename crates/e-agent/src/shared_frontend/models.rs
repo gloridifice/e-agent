@@ -6,7 +6,12 @@ use e_server::{composition::pi, delegation::NativeLaunch};
 use e_tui::model_picker::ModelDiscovery;
 use tokio::{sync::mpsc, task::JoinSet};
 
-const BACKENDS: [BackendId; 3] = [BackendId::Pi, BackendId::Codex, BackendId::Antigravity];
+const BACKENDS: [BackendId; 4] = [
+    BackendId::Pi,
+    BackendId::Codex,
+    BackendId::Antigravity,
+    BackendId::Cursor,
+];
 pub(super) type Updates = mpsc::Receiver<(BackendId, ModelDiscovery)>;
 
 pub(super) fn probe(
@@ -41,6 +46,25 @@ async fn discover(
             .iter()
             .position(|(agent, providers)| *agent == backend && !providers.is_empty())
             .map(|index| catalogs.swap_remove(index).1);
+        if backend == BackendId::Cursor {
+            let status = match cached {
+                Some(providers) => ModelDiscovery::Cached {
+                    providers,
+                    refresh_error: None,
+                },
+                None => ModelDiscovery::Available {
+                    providers: Vec::new(),
+                    note: Some(
+                        "Cursor reports models after the first connection; use its native default"
+                            .into(),
+                    ),
+                },
+            };
+            if updates.send((backend, status)).await.is_err() {
+                return;
+            }
+            continue;
+        }
         if let Some(providers) = &cached {
             let status = ModelDiscovery::Cached {
                 providers: providers.clone(),

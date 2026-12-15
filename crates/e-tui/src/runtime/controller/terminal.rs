@@ -1136,6 +1136,7 @@ pub(super) fn apply_ordinary_key(
                                 crate::FrontendKind::Pi => "e-pi",
                                 crate::FrontendKind::Codex => "e-codex",
                                 crate::FrontendKind::Antigravity => "e-antigravity",
+                                crate::FrontendKind::Cursor => "e-cursor",
                             }
                             .into(),
                             session_id,

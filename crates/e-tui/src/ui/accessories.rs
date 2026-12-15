@@ -128,7 +128,7 @@ pub(super) fn render_queue(
 
             let mut prefix = format!("  {marker} ");
             if let Some(backend) = item.shared.as_ref().and_then(|row| row.transition) {
-                prefix.push_str(&format!("↱ {} ", backend.name()));
+                prefix.push_str(&format!("↱ {} ", backend.display_name()));
             }
             let row_width = usize::from(area.width.saturating_sub(ACCESSORY_RIGHT_PAD));
             let remaining = row_width.saturating_sub(prefix.width());

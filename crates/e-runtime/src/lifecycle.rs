@@ -22,6 +22,7 @@ pub enum BackendId {
     Dsh,
     Codex,
     Antigravity,
+    Cursor,
 }
 
 impl BackendId {
@@ -31,13 +32,27 @@ impl BackendId {
             Self::Dsh => "dsh",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::Cursor => "cursor",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Cursor => "Cursor",
+            _ => self.name(),
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Pi, Self::Dsh, Self::Codex, Self::Antigravity]
-            .into_iter()
-            .find(|backend| backend.name() == name)
+        [
+            Self::Pi,
+            Self::Dsh,
+            Self::Codex,
+            Self::Antigravity,
+            Self::Cursor,
+        ]
+        .into_iter()
+        .find(|backend| backend.name() == name)
     }
 }
 

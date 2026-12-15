@@ -160,6 +160,12 @@ impl Actor {
         }
         self.publish_confirmed_route(ready.route, ready.using_default)?;
         retired?;
+        if self.backend == BackendId::Cursor && !self.models.is_empty() {
+            let _ = self
+                .store
+                .save_detached_model_catalog(self.backend, &self.models)
+                .await;
+        }
         self.broadcast(Update::Binding(Some(binding)))?;
         self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Attached(
             ready.attached,
