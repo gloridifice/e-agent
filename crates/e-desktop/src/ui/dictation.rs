@@ -1,13 +1,76 @@
 use super::*;
-use crate::voice::{Config, Event, Job};
+use crate::voice::{
+    Config, Event, Job,
+    downloads::{Action, Manager, Phase, Progress},
+};
 use std::{ops::Range, path::PathBuf};
 use yummy_gpui::kit::component::input::{InputState, TextareaState};
 
+pub(super) fn size(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    } else {
+        format!("{} KB", bytes / 1000)
+    }
+}
+impl Progress {
+    pub(crate) fn label(&self) -> &'static str {
+        match self.phase {
+            Phase::Connecting => tr("正在连接…", "Connecting…"),
+            Phase::Downloading => tr("正在下载", "Downloading"),
+            Phase::Retrying => tr("正在重试…", "Retrying…"),
+            Phase::Verifying => tr("正在校验…", "Verifying…"),
+            Phase::Installing => tr("正在安装…", "Installing…"),
+            Phase::Paused => tr("下载已暂停", "Download paused"),
+            Phase::Cleaning => tr("正在清理临时文件…", "Cleaning temporary files…"),
+            Phase::Cancelled => tr(
+                "已取消，临时文件已清理",
+                "Cancelled · temporary files removed",
+            ),
+            Phase::Done => tr("✓ 下载完成", "✓ Download complete"),
+            Phase::Failed(_) | Phase::Error(_) => tr("操作失败", "Operation failed"),
+            Phase::Checking => tr("正在处理…", "Working…"),
+            Phase::CleanupFailed(_) => tr("临时文件清理失败", "Cleanup failed"),
+            Phase::Current => tr("引擎已是最新版本", "Engine is up to date"),
+            Phase::Available(_) => tr("可更新引擎", "Engine update available"),
+            Phase::Removed => tr("删除完成", "Removed"),
+        }
+    }
+    pub(crate) fn eta(&self) -> String {
+        if self.phase != Phase::Downloading || self.speed == 0 {
+            return String::new();
+        }
+        format!(
+            " · {} {}",
+            tr("预计剩余", "Remaining"),
+            elapsed_label(self.total.saturating_sub(self.bytes).div_ceil(self.speed))
+        )
+    }
+    pub(crate) fn color(&self, cx: &App) -> Rgba {
+        let c = crate::theme::colors(cx);
+        match self.phase {
+            Phase::Done => rgb(c.success),
+            Phase::Error(_) | Phase::Failed(_) | Phase::CleanupFailed(_) => rgb(c.error),
+            Phase::Downloading
+                if self.speed == 0 && self.since.elapsed() > Duration::from_secs(8) =>
+            {
+                rgb(c.error)
+            }
+            Phase::Downloading if self.speed < 100_000 => mix(c.warning, c.error, 0.5),
+            Phase::Downloading if self.speed < 1_000_000 => rgb(c.warning),
+            Phase::Downloading => rgb(c.accent),
+            _ => rgb(c.text_secondary),
+        }
+    }
+}
+
 pub(crate) struct Dictation {
     pub config: Config,
-    pub fields: [Entity<InputState>; 4],
+    pub fields: [Entity<InputState>; 5],
     pub dir: PathBuf,
-    pub download: Option<(&'static str, Job, u64)>,
+    pub downloads: Manager,
+    pub acknowledged: Option<Instant>,
+    pub confirm: Option<Action>,
     pub message: Option<String>,
     serial: u64,
     space: Option<(Key, Instant)>,
@@ -27,19 +90,47 @@ struct Session {
     stopped: bool,
 }
 impl Dictation {
-    pub fn new(config: Config, dir: PathBuf, w: &mut Window, cx: &mut Cx) -> Self {
+    pub fn new(config: Config, dir: PathBuf, demo: bool, w: &mut Window, cx: &mut Cx) -> Self {
+        let (downloads, events) = Manager::new(dir.clone(), demo);
+        cx.spawn_in(w, async move |view, cx| {
+            while events.recv().await.is_ok() {
+                let Ok(done) = view.update_in(cx, |s, _, cx| {
+                    cx.notify();
+                    s.voice
+                        .downloads
+                        .snapshot()
+                        .is_some_and(|p| p.phase == Phase::Done)
+                }) else {
+                    break;
+                };
+                if done {
+                    let view = view.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_secs(10))
+                            .await;
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
+            }
+        })
+        .detach();
         let fields = [
             &config.endpoint,
             &config.cloud_model,
             &config.key_env,
             &config.vocabulary,
+            &config.mirror,
         ]
         .map(|value| cx.new(|cx| InputState::new(w, cx).default_value(value.clone())));
         Self {
             config,
             fields,
             dir,
-            download: None,
+            downloads,
+            acknowledged: None,
+            confirm: None,
             message: None,
             serial: 0,
             space: None,
@@ -47,7 +138,7 @@ impl Dictation {
         }
     }
     pub fn settings(&self, cx: &App) -> Config {
-        let [endpoint, cloud_model, key_env, vocabulary] = self
+        let [endpoint, cloud_model, key_env, vocabulary, mirror] = self
             .fields
             .each_ref()
             .map(|field| field.read(cx).value().trim().to_owned());
@@ -64,6 +155,7 @@ impl Dictation {
             cloud_model,
             key_env,
             vocabulary,
+            mirror,
             ..self.config.clone()
         }
     }
@@ -339,49 +431,54 @@ impl Desktop {
             }
         });
     }
-    pub(crate) fn download_voice(
-        &mut self,
-        model: &'static crate::voice::Model,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        if self.voice.download.is_some() || self.demo {
-            return;
+    pub(super) fn voice_indicator(&self, w: &mut Window, cx: &Cx) -> Option<impl IntoElement> {
+        let p = self.voice.downloads.snapshot()?;
+        if self.voice.acknowledged == Some(p.since)
+            || matches!(
+                p.phase,
+                Phase::Removed | Phase::Current | Phase::Checking | Phase::Available(_)
+            )
+        {
+            return None;
         }
-        self.voice.message = None;
-        let job = model.download(self.voice.dir.clone());
-        let events = job.events.clone();
-        self.voice.download = Some((model.id, job, 0));
-        cx.spawn_in(w, async move |view, cx| {
-            while let Ok(event) = events.recv().await {
-                if view
-                    .update_in(cx, |s, _, cx| {
-                        let Some((_, job, progress)) = s.voice.download.as_mut() else {
-                            return false;
-                        };
-                        if !job.events.same_channel(&events) {
-                            return false;
-                        }
-                        cx.notify();
-                        match event {
-                            Event::Progress(n) => {
-                                *progress = n;
-                                return true;
-                            }
-                            Event::Installed(id) => s.voice.config.model = id.into(),
-                            Event::Error(error) => s.voice.message = Some(error),
-                            _ => {}
-                        }
-                        s.voice.download = None;
-                        false
-                    })
-                    .ok()
-                    != Some(true)
-                {
-                    return;
-                }
-            }
-        })
-        .detach();
+        let label = match p.phase {
+            Phase::Done if p.since.elapsed() >= Duration::from_secs(10) => "✓".into(),
+            Phase::Downloading => format!("↓ {}% · {}/s", p.percent(), size(p.speed)),
+            _ => p.label().to_owned(),
+        };
+        let hint = format!(
+            "{} · {} · {} / {}{}",
+            p.model.label,
+            p.label(),
+            size(p.bytes),
+            size(p.total),
+            p.eta()
+        );
+        Some(
+            button(w, cx, "voice-progress")
+                .text_size(type_size(11.))
+                .text_color(p.color(cx))
+                .max_w(px(174.))
+                .overflow_hidden()
+                .child(div().truncate().child(label))
+                .tooltip(move |w, cx| {
+                    yummy_gpui::kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                })
+                .on_click(click(cx, move |s, w, cx| {
+                    s.popup(Menu::Settings, w, cx);
+                    s.menu_index = 4;
+                    s.voice.config.cloud = false;
+                    s.voice.config.sensevoice = p.model.id == "sensevoice";
+                    if !s.voice.config.sensevoice {
+                        s.voice.config.model = p.model.id.into();
+                    }
+                    s.voice.confirm = None;
+                    s.voice.message = None;
+                    if !p.pending() || matches!(p.phase, Phase::Failed(_) | Phase::CleanupFailed(_))
+                    {
+                        s.voice.acknowledged = Some(p.since);
+                    }
+                })),
+        )
     }
 }
