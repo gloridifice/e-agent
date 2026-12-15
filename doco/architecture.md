@@ -46,6 +46,10 @@ See [runtime and adapter contracts](specs/runtime-and-adapters.md), [interaction
 
 Desktop requests [temporary workspace allocation and deletion](specs/configuration-and-storage.md#desktop-state) through the storage worker. Storage owns the directory identity and exclusive cleanup; the service owns live work and releases settled temporary actors after detach. The desktop groups these saved conversations independently of project folders.
 
+## Static desktop demo
+
+The [static homepage](../website/src/main.tsx) hosts the demo, owns display preferences and provides installation instructions. The [browser replica](../website/replica/src/DesktopReplica.tsx) is an isolated presentation of the desktop mock, not a service client. At build time it consumes the desktop fixture, gallery, fonts, agent marks and theme presets. It renders its own controls and simulates replies in component-local memory. No native workspace, conversation storage or agent connection is available to it. See [preview and build](guides/development.md#static-desktop-demo).
+
 ## Desktop speech
 
 Desktop owns microphone capture, the draft and a single background resource manager. Settings and the title bar consume its snapshots; neither owns a download. Local CPU inference runs in a separate, on-demand process built from the independent `tools/voice` workspace, not in the application or service. Cloud transcription needs no local engine. The helper receives a model path, a length-prefixed UTF-8 prompt and length-prefixed mono 16 kHz float32 audio frames (little-endian u32 byte counts). It returns one JSON string per audio frame on stdout. A recording owns the child and its pipes. Neither recordings nor provisional text enter application history.
