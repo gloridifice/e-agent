@@ -12,7 +12,7 @@ For example, after a run of file edits, the answer should be easier to spot than
 
 Use the resolved [desktop theme](../specs/configuration-and-storage.md#desktop-theme) for custom surfaces. The names below refer to Ferra defaults, not fixed colors. Use `xs` for inline details, `sm` for compact controls, `md` for rows and code blocks, `lg` for fields, `xl` for docks and `xxl` for bubbles and the composer.
 
-Let spacing separate surfaces. Give the composer, search field and menus a raised surface. Trace rounded docks, the composer, search field, user bubbles and dialogs with a faint 2 px inset stroke using the theme foreground. Keep it inside the existing bounds without moving content. Leave list rows and code blocks unframed. Preview shares the conversation dock’s background and tab strip.
+Let spacing separate surfaces. Give the composer, search field and menus a raised surface. Trace rounded docks, the composer, search field, user bubbles and dialogs with a faint 2 px inset stroke using the theme foreground. Keep it inside the existing bounds without moving content. Leave list rows and code blocks unframed. The side panel shares the conversation dock’s background. Keep its compact tab strip at the bottom, away from the dock tabs at the top. Keep the add action reachable as the list grows.
 
 | Role | Ferra reference | Where to use it |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Use the interface font for labels and prose. Use the configured monospace font f
 
 Use the shared `OptionsPopup` for menus, pickers and completion. Align icons, left-aligned names and right-aligned monospace shortcuts across the entire list. Omit a column when no item uses it. Reserve icons for prominent actions, checked choices and destructive items. Mark destructive choices in red. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
 
-Keep the composer in the reading flow. In a narrow split, let Preview yield space before squeezing the conversation. Judge the result at the width of the dock, not just the width of the window.
+Keep the composer in the reading flow. In a narrow split, let the side panel yield space before squeezing the conversation. Judge the result at the width of the dock, not just the width of the window.
 
 ## Settings
 

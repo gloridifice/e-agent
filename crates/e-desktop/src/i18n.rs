@@ -32,7 +32,8 @@ pub fn action_name(action: e_frontend::key_mapping::Action) -> &'static str {
     match action {
         PrintHelp => tr("快捷键帮助", "Shortcut help"),
         NewConversation => tr("新建会话", "New conversation"),
-        NewTerminal => tr("新建终端", "New terminal"),
+        NewTerminal => tr("新建会话终端", "New conversation terminal"),
+        NewDockTerminal => tr("新建 Dock 终端", "New dock terminal"),
         CloseTab => tr("关闭标签页", "Close tab"),
         Search => tr("搜索会话", "Search conversations"),
         ToggleVoice => tr("开始或停止听写", "Start or stop dictation"),

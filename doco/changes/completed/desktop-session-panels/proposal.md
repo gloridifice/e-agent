@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-15T15:46:05Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-15T15:46:05Z completed-at=2026-12-15T16:27:10Z archived-at=- -->
 # Desktop session panels
 
 ## Purpose
@@ -11,4 +11,4 @@ A conversation can show only tool Preview beside its transcript. A terminal open
 - Native desktop only. No file or image viewers, nested dock trees, cross-container drag/drop, plugin API, restart restoration of terminals, TUI behavior, web replica or server changes.
 
 ## Result
-Pending — not completed.
+Delivered the conversation panel area with bottom tabs, permanent tool Preview, configurable terminal shortcuts and live moves between conversations and workspace docks. Desktop fixtures and a Windows mock-window check verified selection, focus and process lifetime. Formatting, build, Clippy and binding checks passed. The desktop suite passed 80 of 81 tests; an existing Windows PTY exit timeout also reproduced on the unchanged baseline.

@@ -27,12 +27,13 @@ impl TerminalTab {
         cwd: PathBuf,
         demo_dir: Option<PathBuf>,
         number: usize,
+        w: &mut Window,
         cx: &mut Cx,
     ) -> Self {
         let title = format!("{} · {number}", shell.label());
         let dir = cwd.clone();
         let view = cx.new(|cx: &mut Context<Screen>| {
-            let mut screen = Screen::new();
+            let mut screen = Screen::new(w, cx);
             screen.reader = Some(cx.spawn(async move |view, cx| {
                 let opened = cx
                     .background_executor()
@@ -98,13 +99,15 @@ impl TerminalTab {
         self.view.read(cx).pty.as_ref().is_some_and(Pty::busy)
     }
 
-    pub(super) fn body(&self, focus: Option<FocusHandle>, cx: &mut Cx) -> Div {
-        self.view.update(cx, |s, cx| {
-            if s.focus != focus {
-                s.focus = focus;
-                cx.notify();
-            }
-        });
+    pub(crate) fn focus(&self, cx: &App) -> FocusHandle {
+        self.view.read(cx).focus.clone()
+    }
+
+    pub(crate) fn composing(&self, cx: &App) -> bool {
+        !self.view.read(cx).preedit.is_empty()
+    }
+
+    pub(crate) fn body(&self) -> Div {
         div()
             .flex_1()
             .min_h_0()
@@ -138,7 +141,8 @@ struct Screen {
     processor: Processor,
     replies: Replies,
     metrics: Metrics,
-    focus: Option<FocusHandle>,
+    focus: FocusHandle,
+    _blur: Subscription,
     origin: Point<Pixels>,
     preedit: String,
     selecting: bool,
@@ -150,7 +154,14 @@ struct Screen {
 }
 
 impl Screen {
-    fn new() -> Self {
+    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let blur = cx.on_blur(&focus, w, |s, _, cx| {
+            if !s.preedit.is_empty() {
+                s.preedit.clear();
+                cx.notify();
+            }
+        });
         let replies = Replies::default();
         let metrics = Metrics::default();
         let config = Config {
@@ -162,7 +173,8 @@ impl Screen {
             processor: Processor::new(),
             replies,
             metrics,
-            focus: None,
+            focus,
+            _blur: blur,
             origin: Default::default(),
             preedit: String::new(),
             selecting: false,
@@ -216,6 +228,8 @@ impl Render for Screen {
         let view = cx.entity();
         let colors = crate::theme::colors(cx);
         div()
+            .id("terminal-screen")
+            .track_focus(&self.focus)
             .size_full()
             .relative()
             .overflow_hidden()
@@ -230,13 +244,11 @@ impl Render for Screen {
                     |_, _, _| (),
                     move |bounds, _, w, cx| {
                         view.update(cx, |s, cx| {
-                            if let Some(focus) = &s.focus {
-                                w.handle_input(
-                                    focus,
-                                    ElementInputHandler::new(bounds, view.clone()),
-                                    cx,
-                                );
-                            }
+                            w.handle_input(
+                                &s.focus,
+                                ElementInputHandler::new(bounds, view.clone()),
+                                cx,
+                            );
                             s.origin = bounds.origin;
                             let metrics = Metrics::new(bounds.size, w, cx);
                             if s.metrics.cols != metrics.cols || s.metrics.rows != metrics.rows {

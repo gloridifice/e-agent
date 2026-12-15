@@ -70,11 +70,9 @@ impl Desktop {
         } else if self.active_menu().is_none()
             && self.viewer.is_none()
             && self.drag.is_none()
-            && self.focus.is_focused(w)
             && self
-                .layout
-                .dock(self.layout.focused())
-                .and_then(|d| self.terminals.get(&d.active))
+                .focused_terminal(w, cx)
+                .and_then(|key| self.panels[&key].as_terminal())
                 .is_some_and(|tab| tab.key(event, cx))
         {
             self.pressed.remove(&event.keystroke.key);
@@ -123,6 +121,13 @@ impl Desktop {
             return false;
         }
         let k = self.current;
+        let terminal = self.focused_terminal(w, cx);
+        if terminal
+            .and_then(|key| self.panels[&key].as_terminal())
+            .is_some_and(|tab| tab.composing(cx))
+        {
+            return false;
+        }
         let editor = self
             .chats
             .get(&k)
@@ -164,9 +169,15 @@ impl Desktop {
                 .navigation = navigation.unwrap_or_default();
             return self.history_key(k, key.code == KeyCode::Up, held, w, cx);
         }
-        if self.shortcuts.active.resolve(Scope::Global, &key) == Some(NewTerminal) {
+        let global = self.shortcuts.active.resolve(Scope::Global, &key);
+        let terminal_place = match global {
+            Some(NewTerminal) => self.panel_target().map(PanelPlace::Conversation),
+            Some(NewDockTerminal) => Some(PanelPlace::Dock),
+            _ => None,
+        };
+        if let Some(place) = terminal_place {
             if !held {
-                self.new_terminal(w, cx);
+                self.new_terminal(place, w, cx);
             }
             return true;
         }
@@ -184,15 +195,15 @@ impl Desktop {
             }
             return false;
         }
-        let child_focus = editor.is_none() && !self.focus.is_focused(w);
-        if escape && !child_focus {
+        let child_focus = editor.is_none() && terminal.is_none() && !self.focus.is_focused(w);
+        if escape && !child_focus && terminal.is_none() {
             if held {
                 return true;
             }
             if let Some(chat) = self.chats.get_mut(&k)
-                && chat.preview.full
+                && chat.panels.full
             {
-                chat.preview.full = false;
+                chat.panels.full = false;
                 return true;
             }
             if let Some(id) = self.layout.maximized() {
@@ -207,8 +218,8 @@ impl Desktop {
         } else {
             Scope::MessageIdle
         };
-        let action = if self.terminals.contains_key(&k) {
-            self.shortcuts.active.resolve(Scope::Global, &key)
+        let action = if terminal.is_some() {
+            global
         } else {
             self.shortcuts
                 .active
@@ -252,7 +263,9 @@ impl Desktop {
             NewConversation => self.execute(Op::New, w, cx),
             CloseTab if k != 0 => self.execute(Op::Close(k), w, cx),
             Search => self.execute(Op::Search, w, cx),
-            ToggleVoice if chat.is_some() => self.toggle_voice(k, false, w, cx),
+            ToggleVoice if chat.is_some() && terminal.is_none() => {
+                self.toggle_voice(k, false, w, cx)
+            }
             ToggleSidebar => self.execute(Op::Side, w, cx),
             TogglePreview if chat.is_some() => self.execute(Op::Preview(k), w, cx),
             OpenSettings => self.popup(Menu::Settings, w, cx),
@@ -276,8 +289,12 @@ impl Desktop {
                     self.activate(target, None, w, cx);
                 }
             }
-            ChooseModel if chat.is_some() => self.open_picker(Menu::Models(k), w, cx),
-            ChooseEffort if chat.is_some_and(|c| c.route().model.is_some()) => {
+            ChooseModel if chat.is_some() && terminal.is_none() => {
+                self.open_picker(Menu::Models(k), w, cx)
+            }
+            ChooseEffort
+                if terminal.is_none() && chat.is_some_and(|c| c.route().model.is_some()) =>
+            {
                 self.open_picker(Menu::Effort(k), w, cx)
             }
             Send | SendAsap | SendAfterTurn if editor.is_some() => {
@@ -292,16 +309,17 @@ impl Desktop {
                 editor.update(cx, |e, cx| e.replace("\n", w, cx))
             }
             CancelOrInterrupt
-                if chat.is_some_and(|c| {
-                    working
-                        && c.session.connected
-                        && c.session.controller
-                        && c.composer.pending.is_none()
-                }) =>
+                if terminal.is_none()
+                    && chat.is_some_and(|c| {
+                        working
+                            && c.session.connected
+                            && c.session.controller
+                            && c.composer.pending.is_none()
+                    }) =>
             {
                 self.dispatch(Command::Interrupt(k));
             }
-            PageUp | PageDown | MoveStart | MoveEnd => {
+            PageUp | PageDown | MoveStart | MoveEnd if terminal.is_none() => {
                 if editor.as_ref().is_some_and(|editor| {
                     let e = editor.read(cx);
                     let value = e.value();
@@ -317,12 +335,11 @@ impl Desktop {
                 let target = if k == 0 {
                     PageTarget::Projects
                 } else if let Some(chat) = self.chats.get(&k) {
-                    if chat.preview.full
-                        || (!chat.preview.prefs.hidden
-                            && !chat.preview.auto_hidden
-                            && (chat.preview.selected.is_some() || chat.preview.show_empty)
-                            && (chat.preview.last_width < CHAT_MIN + PREVIEW_MIN
-                                || (editor.is_none() && self.preview_focus == Some(k))))
+                    if chat.panels.active == PanelTab::Preview
+                        && (chat.panels.full
+                            || (!chat.panels_collapsed()
+                                && (chat.panels_full()
+                                    || (editor.is_none() && self.preview_focus == Some(k)))))
                     {
                         PageTarget::Preview(k, chat.preview.selected)
                     } else {

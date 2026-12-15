@@ -313,19 +313,13 @@ pub fn transcript(
     let radius = crate::theme::radius(cx);
     zone!("Content.Transcript");
     let items = &chat.transcript.items;
-    let selected = chat.preview.selected;
+    let selected = (chat.panels.active == crate::desktop::PanelTab::Preview)
+        .then_some(chat.preview.selected)
+        .flatten();
     let key = reveal.key;
     let view = cx.weak_entity();
-    let preview: Preview = Rc::new(move |token, force, _, cx| {
-        let _ = view.update(cx, |s, cx| {
-            if let Some(chat) = s.chats.get_mut(&key)
-                && let Some(index) = chat.transcript.index.resolve(token)
-            {
-                chat.select(index, force);
-                chat.preview.manual_preview = true;
-                cx.notify();
-            }
-        });
+    let preview: Preview = Rc::new(move |token, force, w, cx| {
+        let _ = view.update(cx, |s, cx| s.select_tool(key, token, force, w, cx));
     });
     let mut stack = v_flex()
         .id(("transcript", key))

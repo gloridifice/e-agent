@@ -1,6 +1,9 @@
 use super::*;
 use crate::i18n::tr;
-use crate::{content, desktop::Chat};
+use crate::{
+    content,
+    desktop::{Chat, PanelTab},
+};
 use yummy_gpui::kit::base::{ElementExt, TextSelection, TextSelectionScopeId};
 
 fn selection_pane(
@@ -50,7 +53,11 @@ fn selection_pane(
         .text_selection_scope(scope)
 }
 
+mod panels;
 mod queue;
+pub(super) fn preview_title() -> &'static str {
+    tr("工具预览", "Tool Preview")
+}
 
 impl Desktop {
     fn focus_preview(&mut self, k: Key, w: &mut Window, cx: &mut Cx) {
@@ -71,18 +78,8 @@ impl Desktop {
         let c = self.chats.get_mut(&k).unwrap();
         zone!("Conversation.Render");
         plot!("Desktop.TotalItems", c.transcript.items.len());
-        if c.preview.last_width != rect.w {
-            if rect.w >= 900. {
-                c.preview.auto_hidden = false;
-            } else if rect.w <= 800. {
-                c.preview.auto_hidden = true;
-            }
-            c.preview.last_width = rect.w;
-        }
-        let collapsed = c.preview.auto_hidden
-            || c.preview.prefs.hidden
-            || (c.preview.selected.is_none() && !c.preview.show_empty);
-        let full = c.preview.full || (!collapsed && rect.w < CHAT_MIN + PREVIEW_MIN);
+        let collapsed = c.panels_collapsed();
+        let full = c.panels.full || (!collapsed && rect.w < CHAT_MIN + PREVIEW_MIN);
         let target = if full {
             rect.w
         } else if collapsed {
@@ -90,7 +87,10 @@ impl Desktop {
         } else {
             (rect.w * c.preview.prefs.fraction).clamp(PREVIEW_MIN, rect.w - CHAT_MIN)
         };
-        let animate_width = !c.motion.history_pending && self.drag.is_none() && !cx.reduce_motion();
+        let animate_width = c.panels.active == PanelTab::Preview
+            && !c.motion.history_pending
+            && self.drag.is_none()
+            && !cx.reduce_motion();
         let width = c
             .motion
             .width
@@ -136,12 +136,29 @@ impl Desktop {
             ));
         }
         if width > 1. {
-            let preview = detail(k, c, width, full, w, cx)
-                .key_context("Preview")
-                .capture_any_mouse_down(cx.listener(move |s, _, w, cx| s.focus_preview(k, w, cx)));
-            let ty = typography::current(cx);
-            let preview = selection_pane(preview, c.preview.preview_scope, owner, cx);
-            body = body.child(ty.pane(ty.preview, preview));
+            let contents = match c.panels.active {
+                PanelTab::Preview => {
+                    let preview = detail(k, c, full, w, cx)
+                        .key_context("Preview")
+                        .capture_any_mouse_down(
+                            cx.listener(move |s, _, w, cx| s.focus_preview(k, w, cx)),
+                        );
+                    let ty = typography::current(cx);
+                    let preview = selection_pane(preview, c.preview.preview_scope, owner, cx);
+                    ty.pane(ty.preview, preview).into_any_element()
+                }
+                PanelTab::Instance(key) => self.panels[&key].body().into_any_element(),
+            };
+            body = body.child(
+                column()
+                    .w(px(width))
+                    .h_full()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .when(!full, |panel| panel.pl(px(10_f32.min(width))))
+                    .child(contents)
+                    .child(panels::strip(k, c, &self.panels, width, full, w, cx)),
+            );
         }
         if !full {
             let held = matches!(self.drag, Some(Drag::Detail { key, .. }) if key == k);
@@ -164,8 +181,8 @@ impl Desktop {
                             start_width: width,
                             moved: false,
                             original: c.preview.prefs,
-                            auto: c.preview.auto_hidden,
-                            show_empty: c.preview.show_empty,
+                            auto: c.panels.auto_hidden,
+                            show_empty: c.panels.show_empty,
                         });
                         cx.stop_propagation();
                         cx.notify();
@@ -1090,7 +1107,7 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
         .child(tools);
     column().flex_shrink_0().children(files).child(field)
 }
-fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx) -> Div {
+fn detail(k: Key, c: &Chat, full: bool, w: &mut Window, cx: &mut Cx) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     zone!("Preview.Render");
@@ -1150,32 +1167,12 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
             })),
         );
     }
-    head = head.child(
-        tool(
-            w,
-            cx,
-            ("max", k),
-            if full {
-                Glyph::Minimize
-            } else {
-                Glyph::Maximize
-            },
-            tr("最大化或还原预览", "Maximize or restore Preview"),
-        )
-        .on_click(click(cx, move |s, _, _| {
-            let c = s.chats.get_mut(&k).unwrap();
-            c.preview.full = !full;
-            if full && c.preview.last_width < CHAT_MIN + PREVIEW_MIN {
-                c.preview.prefs.hidden = true;
-            }
-        })),
-    );
+    head = head.child(panels::size_control(k, full, w, cx));
     let mut panel = column()
         .text_size(type_size(13.))
-        .w(px(width))
-        .when(!full, |panel| panel.pl(px(10_f32.min(width))))
-        .h_full()
-        .flex_shrink_0()
+        .w_full()
+        .flex_1()
+        .min_h_0()
         .overflow_hidden()
         .child(head);
     if let Some(path) = path {

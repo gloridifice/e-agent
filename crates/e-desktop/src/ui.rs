@@ -11,7 +11,7 @@ use yummy_gpui::{
     kit::{
         assets::IconName as Glyph,
         component::{
-            Icon, Sizable, Size as InputSize, StyleSized,
+            Disableable, Icon, Sizable, Size as InputSize, StyleSized,
             button::{ButtonCustomVariant, ButtonVariants},
             input::{Input, InputState, Textarea},
         },
@@ -55,8 +55,8 @@ pub(crate) use paging::Paging;
 pub(crate) use terminal::TerminalTab;
 
 const NAV_HOVER: f32 = 0.6;
-const CHAT_MIN: f32 = 360.;
-const PREVIEW_MIN: f32 = 160.;
+pub(crate) const CHAT_MIN: f32 = 360.;
+pub(crate) const PREVIEW_MIN: f32 = 160.;
 pub(crate) trait Surface: Styled + Sized {
     fn inset_stroke(mut self, cx: &App) -> Self {
         let ink = rgb(crate::theme::colors(cx).text).opacity(0.04);
@@ -943,7 +943,10 @@ impl Desktop {
             .gap(px(5.))
             .flex_shrink_0()
             .child(list);
-        let terminal = self.terminals.contains_key(&key);
+        let terminal = self
+            .panels
+            .get(&key)
+            .is_some_and(|panel| panel.as_terminal().is_some());
         if key != 0 {
             bar = bar.child(
                 tool(
@@ -952,14 +955,14 @@ impl Desktop {
                     ("new-tab", id),
                     Glyph::Plus,
                     if terminal {
-                        tr("新建终端", "New terminal")
+                        tr("新建 Dock 终端", "New dock terminal")
                     } else {
                         tr("新建会话", "New conversation")
                     },
                 )
                 .on_click(click(cx, move |s, w, cx| {
                     if terminal {
-                        s.new_terminal(w, cx);
+                        s.new_terminal(crate::desktop::PanelPlace::Dock, w, cx);
                     } else if let Some(chat) = s.chats.get(&key) {
                         s.create(chat.session.info.cwd.clone(), Some(id), w, cx)
                     }
@@ -990,7 +993,21 @@ impl Desktop {
                 )
                 .on_click(click(cx, |s, w, cx| s.sidebar(w, cx))),
             );
-        } else if !terminal {
+        } else if terminal {
+            bar = bar.child(
+                tool(
+                    w,
+                    cx,
+                    ("return-terminal", key),
+                    Glyph::PanelLeft,
+                    tr("移至会话…", "Move terminal to conversation…"),
+                )
+                .disabled(self.panel_target().is_none())
+                .on_click(click(cx, move |s, w, cx| {
+                    s.popup(Menu::ReturnPanel(key), w, cx)
+                })),
+            );
+        } else {
             bar = bar.child(
                 tool(
                     w,
@@ -1004,9 +1021,7 @@ impl Desktop {
                             .hint(e_frontend::key_mapping::Action::TogglePreview)
                     ),
                 )
-                .on_click(click(cx, move |s, _, _| {
-                    s.chats.get_mut(&key).unwrap().toggle()
-                })),
+                .on_click(click(cx, move |s, w, cx| s.toggle_panel_area(key, w, cx))),
             );
         }
         bar.child(
@@ -1161,6 +1176,15 @@ impl Render for Desktop {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release));
         let geo = self.layout.geometry(area);
+        for (id, rect) in &geo.docks {
+            if let Some(d) = self.layout.dock(*id)
+                && d.folded.is_none()
+                && let Some(chat) = self.chats.get_mut(&d.active)
+            {
+                chat.panels.resize(rect.w);
+            }
+        }
+        self.repair_terminal_focus(w, cx);
         for (&key, chat) in &mut self.chats {
             if (chat.motion.width.is_some() || chat.motion.flight.is_some())
                 && !geo.docks.iter().any(|(id, _)| {
@@ -1194,12 +1218,8 @@ impl Render for Desktop {
             let head = self.header(&d, w, cx);
             let body = if key == 0 {
                 self.explorer(w, cx)
-            } else if let Some(tab) = self.terminals.get(&key) {
-                let focused = id == self.layout.focused()
-                    && self.menu.is_none()
-                    && self.text_menu.is_none()
-                    && self.viewer.is_none();
-                tab.body(focused.then(|| self.focus.clone()), cx)
+            } else if let Some(panel) = self.panels.get(&key) {
+                panel.body()
             } else {
                 self.conversation(key, rect, w, cx)
             };

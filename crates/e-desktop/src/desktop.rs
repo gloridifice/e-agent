@@ -30,7 +30,16 @@ pub struct QueueEdit {
 }
 
 mod chat;
+mod panels;
 pub use chat::Chat;
+pub(crate) use panels::{MovablePanel, PanelArea, PanelPlace, PanelTab};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChatClose {
+    Close,
+    Settle,
+    Replace,
+}
 
 pub struct Desktop {
     pub voice: crate::ui::Dictation,
@@ -65,8 +74,10 @@ pub struct Desktop {
     pub efforts: Vec<(Route, Vec<String>)>,
     pub layout: Layout,
     pub chats: BTreeMap<Key, Chat>,
-    pub terminals: BTreeMap<Key, crate::ui::TerminalTab>,
+    pub(crate) panels: BTreeMap<Key, MovablePanel>,
+    recent_chats: Vec<Key>,
     terminal_count: usize,
+    pub(crate) menu_terminal_focus: Option<Key>,
     pub projects: Vec<PathBuf>,
     pub branches: crate::ui::Branches,
     pub hidden_projects: HashSet<PathBuf>,
@@ -194,6 +205,7 @@ impl Desktop {
                 s.shortcuts.capture = None;
                 s.shortcut_menu = None;
                 s.menu = None;
+                s.menu_terminal_focus = None;
                 s.text_menu = None;
             }
             cx.notify();
@@ -296,8 +308,10 @@ impl Desktop {
             efforts: vec![],
             layout: Layout::new(vec![]),
             chats: BTreeMap::new(),
-            terminals: BTreeMap::new(),
+            panels: BTreeMap::new(),
+            recent_chats: Vec::new(),
             terminal_count: 0,
+            menu_terminal_focus: None,
             projects: vec![],
             branches: Default::default(),
             hidden_projects: HashSet::new(),
@@ -397,7 +411,7 @@ impl Desktop {
     }
     fn snapshot(&self, cx: &App) -> Saved {
         let mut layout = self.layout.clone();
-        for &key in self.terminals.keys() {
+        for &key in self.panels.keys() {
             layout.close(key);
         }
         let mut tabs = HashMap::new();
@@ -438,8 +452,8 @@ impl Desktop {
         }
     }
     pub fn title(&self, key: Key) -> String {
-        if let Some(tab) = self.terminals.get(&key) {
-            return tab.title.clone();
+        if let Some(panel) = self.panels.get(&key) {
+            return panel.title().to_owned();
         }
         let Some(c) = self.chats.get(&key) else {
             return tr("项目", "Projects").into();
@@ -595,6 +609,7 @@ impl Desktop {
             self.create(self.default_dir.clone(), None, w, cx);
         } else if self.current != 0 {
             self.history.push(self.current);
+            self.note_chat_focus(self.current);
         }
     }
     fn alloc(&mut self) -> Key {
@@ -622,6 +637,19 @@ impl Desktop {
         self.create_with_route(cwd, preferred, route, w, cx);
     }
     pub fn new_from_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.replace_chat(k, false, w, cx)
+    }
+
+    fn replace_chat(
+        &mut self,
+        k: Key,
+        confirmed: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_open_chat(k) {
+            return false;
+        }
         let chat = &self.chats[&k];
         let cwd = chat.session.info.cwd.clone();
         let target = self.startup.as_ref().unwrap_or_else(|| chat.route());
@@ -655,7 +683,10 @@ impl Desktop {
         {
             return self.create_with_route(cwd, Some(dock), route, w, cx);
         }
-        if self.project_busy(&cwd) || !self.dispatch(Command::Detach(k)) {
+        if self.confirm_chat_panels(k, ChatClose::Replace, confirmed, w, cx)
+            || self.project_busy(&cwd)
+            || !self.dispatch(Command::Detach(k))
+        {
             return false;
         }
         let next = self.fresh_chat(cwd, route);
@@ -711,41 +742,9 @@ impl Desktop {
         );
         k
     }
-    pub fn new_terminal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.deleting_temporary.contains(&self.current) {
-            self.error = Some(
-                tr(
-                    "正在删除临时工作区",
-                    "Temporary workspace deletion in progress",
-                )
-                .into(),
-            );
-            return;
-        }
-        if !self.loaded {
-            self.error = Some(tr("工作区尚未就绪", "Workspace not ready").into());
-            return;
-        }
-        let key = self.alloc();
-        let shell = self.shell.config(cx);
-        self.terminal_count += 1;
-        let tab = crate::ui::TerminalTab::new(
-            shell,
-            self.cwd(),
-            self.demo.then(|| self.default_dir.clone()),
-            self.terminal_count,
-            cx,
-        );
-        self.layout
-            .open_terminal(key, self.viewport, |k| self.terminals.contains_key(&k));
-        self.terminals.insert(key, tab);
-        self.tab_motion.open(key);
-        self.activate(key, None, w, cx);
-    }
-
     pub fn cwd(&self) -> PathBuf {
-        if let Some(tab) = self.terminals.get(&self.current) {
-            return tab.cwd.clone();
+        if let Some(panel) = self.panels.get(&self.current) {
+            return panel.cwd().to_owned();
         }
         self.chats
             .get(&self.current)
@@ -848,7 +847,9 @@ impl Desktop {
     }
     pub fn activate(&mut self, key: Key, dock: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
         zone!("Session.Activate");
-        if self.deleting_temporary.contains(&key) {
+        if self.deleting_temporary.contains(&key)
+            || matches!(self.panel_place(key), Some(PanelPlace::Conversation(_)))
+        {
             return;
         }
         self.navigation = None;
@@ -859,7 +860,7 @@ impl Desktop {
                 .find(|d| d.active != 0 && d.active == self.current && d.folded.is_none())
                 .map(|d| d.id)
         });
-        if self.terminals.contains_key(&key) {
+        if self.panels.contains_key(&key) {
             self.current = key;
         } else if key != 0 {
             let Some(c) = self.chats.get(&key) else {
@@ -900,16 +901,12 @@ impl Desktop {
         {
             self.tab_scroll.entry(d.id).or_default().scroll_to_item(i);
         }
-        if let Some(editor) = self
-            .chats
-            .get(&key)
-            .and_then(|c| c.composer.editor.as_ref())
-        {
-            cx.focus_view(editor, w);
-        } else {
-            w.focus(&self.focus, cx);
-        }
+        self.note_chat_focus(key);
+        self.measure_focused_panels(key);
+        self.preview_focus = None;
+        self.focus_active_surface(w, cx);
         self.menu = None;
+        self.menu_terminal_focus = None;
         cx.notify();
     }
     pub fn sync_current(&mut self) {
@@ -917,6 +914,13 @@ impl Desktop {
             && d.active != 0
         {
             self.current = d.active;
+            self.note_chat_focus(d.active);
+        }
+    }
+    fn note_chat_focus(&mut self, key: Key) {
+        if self.chats.contains_key(&key) && self.recent_chats.last() != Some(&key) {
+            self.recent_chats.retain(|k| *k != key);
+            self.recent_chats.push(key);
         }
     }
     fn reveal(&mut self, k: Key) {
@@ -942,6 +946,10 @@ impl Desktop {
         false
     }
     pub fn settle(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+        self.settle_chat(k, false, w, cx);
+    }
+
+    fn settle_chat(&mut self, k: Key, confirmed: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.editing_queue(k) {
             return;
         }
@@ -960,10 +968,11 @@ impl Desktop {
                 || (c.composer.editor.is_some()
                     && c.session.error.is_none()
                     && (!c.session.connected || !c.session.controller))
+                || !c.panels.instances.is_empty()
                 || self
-                    .terminals
+                    .panels
                     .values()
-                    .any(|tab| tab.cwd.starts_with(&c.session.info.cwd))
+                    .any(|panel| panel.cwd().starts_with(&c.session.info.cwd))
             {
                 self.error = Some(
                     tr(
@@ -980,6 +989,10 @@ impl Desktop {
             }
             return;
         }
+        if self.confirm_chat_panels(k, ChatClose::Settle, confirmed, w, cx) {
+            return;
+        }
+        let c = self.chats.get_mut(&k).unwrap();
         if c.composer.editor.is_none() {
             if c.session.status.session_working() {
                 if self.can_open() {
@@ -994,36 +1007,80 @@ impl Desktop {
             || (!c.session.connected && c.session.error.is_none())
         {
             c.session.settled = Some(Settlement::Watching);
-            self.remove_tab(k);
+            self.remove_chat_tab(k, w, cx);
         } else if self.dispatch(Command::Detach(k)) {
             self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
-            self.remove_tab(k);
+            self.remove_chat_tab(k, w, cx);
             self.retire(k);
         }
     }
-    pub fn request_close(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
-        if self.terminals.get(&k).is_some_and(|tab| tab.busy(cx)) {
-            self.popup(Menu::ConfirmTerminal(k), w, cx);
+
+    fn confirm_chat_panels(
+        &mut self,
+        k: Key,
+        how: ChatClose,
+        confirmed: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !confirmed && self.busy_chat_panels(k, cx) {
+            self.popup(Menu::ConfirmChatPanels(k, how), w, cx);
+            true
         } else {
-            self.close(k);
+            false
         }
     }
 
-    pub fn close(&mut self, k: Key) {
-        if self.terminals.contains_key(&k) {
-            self.remove_tab(k);
-            self.terminals.remove(&k);
-            return;
+    pub(crate) fn confirm_close_chat(
+        &mut self,
+        k: Key,
+        how: ChatClose,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match how {
+            ChatClose::Close => self.close_chat(k, true, w, cx),
+            ChatClose::Settle => self.settle_chat(k, true, w, cx),
+            ChatClose::Replace => {
+                self.replace_chat(k, true, w, cx);
+            }
         }
-        if !self.chats.contains_key(&k)
-            || self.deleting_temporary.contains(&k)
+    }
+
+    pub fn request_close(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self.panels.get(&k) {
+            if panel.busy(cx) {
+                self.popup(Menu::ConfirmTerminal(k), w, cx);
+            } else {
+                self.close_panel(k, w, cx);
+            }
+        } else {
+            self.close_chat(k, false, w, cx);
+        }
+    }
+
+    fn close_chat(&mut self, k: Key, confirmed: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_open_chat(k)
             || self.editing_queue(k)
+            || self.confirm_chat_panels(k, ChatClose::Close, confirmed, w, cx)
             || !self.dispatch(Command::Detach(k))
         {
             return;
         }
-        self.remove_tab(k);
+        self.remove_chat_tab(k, w, cx);
         self.retire(k);
+    }
+
+    fn remove_chat_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+        let focused = self
+            .layout
+            .dock(self.layout.focused())
+            .is_some_and(|d| d.active == k);
+        self.remove_tab(k);
+        self.release_chat_panels(k);
+        if focused {
+            self.focus_active_surface(w, cx);
+        }
     }
     fn remove_tab(&mut self, k: Key) {
         if let Some(dock) = self
@@ -1056,6 +1113,7 @@ impl Desktop {
         self.sync_current();
     }
     fn retire(&mut self, k: Key) {
+        self.release_chat_panels(k);
         if let Some(c) = self.chats.remove(&k) {
             if !c.session.info.id.is_empty() {
                 let next = self.alloc();
@@ -1190,7 +1248,7 @@ impl Desktop {
                         self.connect(key);
                     }
                 } else {
-                    self.remove_tab(key);
+                    self.remove_chat_tab(key, w, cx);
                     let chat = self.chats.remove(&key).unwrap();
                     self.aliases.remove(&chat.session.info.id);
                     self.statuses.remove(&chat.session.info.id);
