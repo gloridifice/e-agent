@@ -114,7 +114,7 @@ impl Typography {
         theme.mono_font_size = px(self.mono_px as f32 * self.global as f32 / 100.);
     }
 
-    fn rem(&self, pane: u16) -> Pixels {
+    pub fn rem(&self, pane: u16) -> Pixels {
         px(16. * self.regular_px as f32 / 15. * self.global as f32 * pane as f32 / 10000.)
     }
 
