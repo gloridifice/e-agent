@@ -153,8 +153,21 @@ impl Directory {
     }
 }
 
+impl Session {
+    // Project paths are absolute. The empty key is reserved for the virtual group.
+    pub fn group(&self) -> &std::path::Path {
+        if self.temporary {
+            std::path::Path::new("")
+        } else {
+            &self.cwd
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default)]
+    pub temporary: bool,
     pub id: String,
     pub cwd: PathBuf,
     pub title: String,
@@ -402,6 +415,8 @@ pub enum Command {
     Preference(Route, ModelPreference),
     PasteLimit(usize),
     DeleteProject(PathBuf),
+    CreateTemporary(Option<PathBuf>, Route, Option<crate::layout::Id>),
+    DeleteTemporary(Key, String),
     Attach {
         key: Key,
         cwd: PathBuf,
@@ -436,6 +451,8 @@ pub enum Event {
     Refined(Key, u64, Option<String>),
     Sessions(Vec<Session>),
     ProjectDeleted(PathBuf, Result<(), String>),
+    TemporaryCreated(Session, Option<crate::layout::Id>),
+    TemporaryDeleted(Key, Result<(), String>),
     Models(Vec<Route>),
     Preferences(Option<Route>, Vec<(char, Route)>),
     PasteLimit(usize),

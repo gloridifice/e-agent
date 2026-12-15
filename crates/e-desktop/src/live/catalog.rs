@@ -208,6 +208,7 @@ pub(super) async fn recent(store: &Store) -> Result<Vec<Session>> {
                 .and_then(BackendId::from_name)
                 .unwrap_or(BackendId::Pi);
             sessions.push(Session {
+                temporary: row.temporary,
                 id: row.id.as_str().into(),
                 cwd,
                 title,

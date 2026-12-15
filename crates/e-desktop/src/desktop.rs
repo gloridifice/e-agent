@@ -318,6 +318,8 @@ pub struct Desktop {
     pub branches: crate::ui::Branches,
     pub hidden_projects: HashSet<PathBuf>,
     deleting_project: Option<PathBuf>,
+    pub temporary_root: Option<PathBuf>,
+    deleting_temporary: HashSet<Key>,
     pub collapsed: HashSet<PathBuf>,
     pub aliases: HashMap<String, String>,
     pub current: Key,
@@ -542,6 +544,8 @@ impl Desktop {
             branches: Default::default(),
             hidden_projects: HashSet::new(),
             deleting_project: None,
+            temporary_root: initial.as_ref().and_then(|s| s.temporary_root.clone()),
+            deleting_temporary: HashSet::new(),
             collapsed: HashSet::new(),
             aliases: HashMap::new(),
             current: 0,
@@ -661,6 +665,7 @@ impl Desktop {
             settled,
             preview,
             projects: self.projects.clone(),
+            temporary_root: self.temporary_root.clone(),
             hidden_projects: self.hidden_projects.clone(),
             collapsed: self.collapsed.clone(),
             voice: self.voice.settings(cx),
@@ -716,7 +721,7 @@ impl Desktop {
         }
     }
     fn insert(&mut self, key: Key, info: Session, prefs: Preview) {
-        if !self.projects.contains(&info.cwd) {
+        if !info.temporary && !self.projects.contains(&info.cwd) {
             self.projects.push(info.cwd.clone());
         }
         let status = self.statuses.get(&info.id).copied().unwrap_or_default();
@@ -734,7 +739,14 @@ impl Desktop {
             self.projects = s.projects.clone();
             self.hidden_projects = s.hidden_projects.clone();
         }
-        if first && saved.is_none() && !self.demo && !self.projects.contains(&self.default_dir) {
+        if first
+            && saved.is_none()
+            && !self.demo
+            && !self.projects.contains(&self.default_dir)
+            && !rows
+                .iter()
+                .any(|r| r.temporary && r.cwd == self.default_dir)
+        {
             self.projects.insert(0, self.default_dir.clone());
         }
         let mut defaults = vec![];
@@ -843,7 +855,7 @@ impl Desktop {
         };
         self.create_with_route(cwd, preferred, route, w, cx);
     }
-    pub fn new_from_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_from_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let chat = &self.chats[&k];
         let cwd = chat.info.cwd.clone();
         let target = self.startup.as_ref().unwrap_or_else(|| chat.route());
@@ -866,19 +878,19 @@ impl Desktop {
             .find(|d| d.tabs.contains(&k))
             .map(|d| d.id)
         else {
-            return;
+            return false;
         };
-        if !matches!(chat.status, Status::Idle | Status::Unread)
+        if chat.info.temporary
+            || !matches!(chat.status, Status::Idle | Status::Unread)
             || chat.decision.is_some()
             || chat.pending.is_some()
             || chat.queue_edit.is_some()
             || !chat.connected
         {
-            self.create_with_route(cwd, Some(dock), route, w, cx);
-            return;
+            return self.create_with_route(cwd, Some(dock), route, w, cx);
         }
         if self.project_busy(&cwd) || !self.dispatch(Command::Detach(k)) {
-            return;
+            return false;
         }
         let next = self.fresh_chat(cwd, route);
         self.layout.replace_tab(k, next);
@@ -886,6 +898,7 @@ impl Desktop {
         self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Hidden);
         self.retire(k);
         self.activate(next, Some(dock), w, cx);
+        true
     }
     pub fn create_with_route(
         &mut self,
@@ -894,12 +907,26 @@ impl Desktop {
         route: Route,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.project_busy(&cwd) || !self.can_open() {
-            return;
+            return false;
+        }
+        if cwd.as_os_str().is_empty()
+            || self
+                .chats
+                .values()
+                .any(|c| c.info.temporary && cwd.starts_with(&c.info.cwd))
+        {
+            self.collapsed.remove(std::path::Path::new(""));
+            return self.dispatch(Command::CreateTemporary(
+                self.temporary_root.clone(),
+                route,
+                preferred,
+            ));
         }
         let k = self.fresh_chat(cwd, route);
         self.activate(k, preferred, w, cx);
+        true
     }
     fn fresh_chat(&mut self, cwd: PathBuf, route: Route) -> Key {
         self.hidden_projects.remove(&cwd);
@@ -908,6 +935,7 @@ impl Desktop {
         self.insert(
             k,
             Session {
+                temporary: false,
                 id: String::new(),
                 title: String::new(),
                 cwd,
@@ -918,6 +946,16 @@ impl Desktop {
         k
     }
     pub fn new_terminal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.deleting_temporary.contains(&self.current) {
+            self.error = Some(
+                tr(
+                    "正在删除临时工作区",
+                    "Temporary workspace deletion in progress",
+                )
+                .into(),
+            );
+            return;
+        }
         if !self.loaded {
             self.error = Some(tr("工作区尚未就绪", "Workspace not ready").into());
             return;
@@ -1013,7 +1051,10 @@ impl Desktop {
             .composer_hint(c.status == Status::Working)
             .into();
         c.error = None;
-        let s = &c.info;
+        self.connect(key);
+    }
+    fn connect(&mut self, key: Key) {
+        let s = &self.chats[&key].info;
         let cmd = Command::Attach {
             key,
             cwd: s.cwd.clone(),
@@ -1037,6 +1078,9 @@ impl Desktop {
     }
     pub fn activate(&mut self, key: Key, dock: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
         zone!("Session.Activate");
+        if self.deleting_temporary.contains(&key) {
+            return;
+        }
         self.navigation = None;
         let destination = dock.or_else(|| {
             self.layout
@@ -1104,7 +1148,7 @@ impl Desktop {
     fn reveal(&mut self, k: Key) {
         let c = self.chats.get_mut(&k).unwrap();
         c.settled = None;
-        self.collapsed.remove(&c.info.cwd);
+        self.collapsed.remove(c.info.group());
     }
     fn editing_queue(&mut self, k: Key) -> bool {
         if self.chats.get(&k).is_some_and(|c| c.queue_edit.is_some()) {
@@ -1126,7 +1170,34 @@ impl Desktop {
         let Some(c) = self.chats.get_mut(&k) else {
             return;
         };
-        if c.settled.is_some() {
+        if c.settled.is_some() || self.deleting_temporary.contains(&k) {
+            return;
+        }
+        if c.info.temporary {
+            if c.status.session_working()
+                || self.voice.active() == Some(k)
+                || c.decision.is_some()
+                || c.pending.is_some()
+                || !c.waiting.is_empty()
+                || (c.editor.is_some() && c.error.is_none() && (!c.connected || !c.controller))
+                || self
+                    .terminals
+                    .values()
+                    .any(|tab| tab.cwd.starts_with(&c.info.cwd))
+            {
+                self.error = Some(
+                    tr(
+                        "请先停止任务、关闭相关终端并取得会话控制权，再删除临时会话",
+                        "Stop work, close related terminals and take control before deleting this temporary session",
+                    ).into(),
+                );
+                return;
+            }
+            let id = c.info.id.clone();
+            if self.dispatch(Command::DeleteTemporary(k, id)) {
+                self.deleting_temporary.insert(k);
+                self.chats.get_mut(&k).unwrap().connected = false;
+            }
             return;
         }
         if c.editor.is_none() {
@@ -1165,6 +1236,7 @@ impl Desktop {
             return;
         }
         if !self.chats.contains_key(&k)
+            || self.deleting_temporary.contains(&k)
             || self.editing_queue(k)
             || !self.dispatch(Command::Detach(k))
         {
@@ -1250,7 +1322,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.voice.active() == Some(k) {
+        if self.voice.active() == Some(k) || self.deleting_temporary.contains(&k) {
             return;
         }
         let Some(c) = self.chats.get(&k) else { return };
@@ -1335,6 +1407,29 @@ impl Desktop {
                 self.paste_limit
                     .update(cx, |e, cx| e.set_value(limit.to_string(), w, cx));
             }
+            TemporaryCreated(info, dock) => {
+                let key = self.alloc();
+                self.insert(key, info, Preview::default());
+                self.activate(key, dock, w, cx);
+            }
+            TemporaryDeleted(key, result) => {
+                if !self.deleting_temporary.remove(&key) {
+                    return;
+                }
+                if let Err(message) = result {
+                    self.error = Some(message);
+                    if self.chats[&key].editor.is_some() {
+                        self.connect(key);
+                    }
+                } else {
+                    self.remove_tab(key);
+                    let chat = self.chats.remove(&key).unwrap();
+                    self.aliases.remove(&chat.info.id);
+                    self.statuses.remove(&chat.info.id);
+                    self.history.retain(|k| *k != key);
+                    self.position = self.position.min(self.history.len().saturating_sub(1));
+                }
+            }
             ProjectDeleted(path, result) => self.project_deleted(path, result),
             Models(m) => {
                 self.models = m;
@@ -1358,9 +1453,10 @@ impl Desktop {
                     if !c.connected {
                         c.flight = None;
                     }
+                    info.temporary = c.info.temporary;
                     c.info = info;
                     c.connected = true;
-                    if !self.projects.contains(&c.info.cwd) {
+                    if !c.info.temporary && !self.projects.contains(&c.info.cwd) {
                         self.projects.push(c.info.cwd.clone());
                     }
                 }

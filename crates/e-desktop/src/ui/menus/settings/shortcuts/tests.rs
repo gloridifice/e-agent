@@ -80,6 +80,7 @@ fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
         }),
     };
     let session = Session {
+        temporary: false,
         id: "test".into(),
         cwd,
         title: "Example".into(),
@@ -127,6 +128,7 @@ fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
     } = open_desktop(cx);
     let first = cx.update(|cx| view.read(cx).chats[&k].info.clone());
     let rows = ["second", "collapsed", "last"].map(|id| Session {
+        temporary: false,
         id: id.into(),
         cwd: first.cwd.join(id),
         title: id.into(),
@@ -296,6 +298,58 @@ fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppCont
         assert!(!s.matches(*old, ""));
         assert!(s.matches(*old, "Example"));
     });
+}
+
+#[gpui::test]
+fn temporary_new_preserves_source_and_minus_waits_for_deletion(cx: &mut TestAppContext) {
+    let OpenDesktop {
+        _dir,
+        handle,
+        view,
+        tx,
+        rx,
+        k,
+    } = open_desktop(cx);
+    let mut info = cx.update(|cx| view.read(cx).chats[&k].info.clone());
+    info.temporary = true;
+    info.id = "temporary".into();
+    info.cwd = info.cwd.join("isolated");
+    tx.try_send(Event::TemporaryCreated(info.clone(), None))
+        .unwrap();
+    cx.run_until_parked();
+    let Command::Attach { key, .. } = rx.try_recv().unwrap() else {
+        panic!("missing attach")
+    };
+    tx.try_send(Event::Attached(key, info.clone())).unwrap();
+    tx.try_send(Event::Control(key, true)).unwrap();
+    tx.try_send(Event::State(key, Status::Idle)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            assert!(!s.projects.contains(&info.cwd));
+            s.chats[&key]
+                .editor
+                .clone()
+                .unwrap()
+                .update(cx, |e, cx| e.set_value("/new", w, cx));
+            s.send(key, PromptDelivery::Asap, w, cx);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Command::CreateTemporary(None, _, _))
+            ));
+            assert!(s.matches(key, ""));
+            s.settle(key, w, cx);
+            s.settle(key, w, cx);
+            assert!(matches!(rx.try_recv(),Ok(Command::DeleteTemporary(k,_)) if k==key));
+            assert!(rx.is_empty() && s.matches(key, ""));
+        })
+    })
+    .unwrap();
+    tx.try_send(Event::TemporaryDeleted(key, Err("file in use".into())))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(view.read(cx).matches(key, "")));
+    assert!(matches!(rx.try_recv(),Ok(Command::Attach{key:k,..}) if k==key));
 }
 
 #[gpui::test]

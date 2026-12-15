@@ -19,10 +19,10 @@ impl Desktop {
         let mut groups = HashMap::<PathBuf, Vec<Key>>::new();
         for (&key, chat) in &self.chats {
             if self.matches(key, query) {
-                if let Some(group) = groups.get_mut(&chat.info.cwd) {
+                if let Some(group) = groups.get_mut(chat.info.group()) {
                     group.push(key);
                 } else {
-                    groups.insert(chat.info.cwd.clone(), vec![key]);
+                    groups.insert(chat.info.group().to_owned(), vec![key]);
                 }
             }
         }
@@ -34,8 +34,8 @@ impl Desktop {
             Track::Sidebar => {
                 let query = self.search.read(cx).value();
                 let mut groups = self.session_groups(&query);
-                self.projects
-                    .iter()
+                std::iter::once(&PathBuf::new())
+                    .chain(self.projects.iter())
                     .filter(|path| !query.is_empty() || !self.collapsed.contains(*path))
                     .filter_map(|path| groups.remove(path))
                     .flatten()

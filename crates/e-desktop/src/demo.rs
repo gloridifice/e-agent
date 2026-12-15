@@ -173,6 +173,43 @@ impl Demo {
             Command::Rename(key, Some(title)) => batch.push(Event::Title(key, title)),
             Command::Rename(_, None) => {}
             Command::Refine(key, request, _) => batch.push(Event::Refined(key, request, None)),
+            Command::CreateTemporary(root, route, dock) => {
+                let mut id = format!("demo-temp-{}", self.rows.len());
+                while self.rows.iter().any(|r| r.info.id == id) {
+                    id.push('_');
+                }
+                let info = Session {
+                    cwd: root.unwrap_or_default().join(&id),
+                    id,
+                    title: String::new(),
+                    route,
+                    temporary: true,
+                };
+                self.rows.push(Fixture {
+                    info: info.clone(),
+                    items: vec![],
+                    status: Status::Idle,
+                    context: None,
+                    children: vec![],
+                });
+                batch.push(Event::TemporaryCreated(info, dock));
+            }
+            Command::DeleteTemporary(key, id) => {
+                self.active.remove(&key);
+                if let Some(index) = self
+                    .rows
+                    .iter()
+                    .position(|r| r.info.temporary && r.info.id == id)
+                {
+                    self.rows.remove(index);
+                    for i in self.active.values_mut() {
+                        if *i > index {
+                            *i -= 1;
+                        }
+                    }
+                }
+                batch.push(Event::TemporaryDeleted(key, Ok(())));
+            }
             Command::DeleteProject(path) => {
                 if self.rows.iter().enumerate().any(|(i, row)| {
                     row.info.cwd == path
@@ -309,6 +346,7 @@ impl Demo {
                     }
                     self.rows.push(Fixture {
                         info: Session {
+                            temporary: false,
                             id,
                             cwd,
                             title: tr("新会话", "New session").into(),

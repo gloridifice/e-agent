@@ -98,9 +98,10 @@ async fn run(
     let snapshots: Arc<std::path::Path> = root.clone().into();
     let store = Store::open(Some(root)).await?;
     let mut paste_limit = prefs.paste_limit();
+    let default_mode = prefs.default_mode.clone();
     let mut catalog = Catalog::new(&store, prefs).await?;
     let (models, updates) = bounded::<Models>(16);
-    let mut peers = HashMap::new();
+    let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
     loop {
         let command = tokio::select! {
@@ -161,6 +162,51 @@ async fn run(
                         .await?
                     }
                 }
+                continue;
+            }
+            Command::CreateTemporary(root, route, dock) => {
+                let mode = if route.backend == BackendId::Dsh {
+                    default_mode.clone()
+                } else {
+                    None
+                };
+                match store.create_temporary(root, route.clone(), mode).await {
+                    Ok((id, cwd)) => {
+                        out.send(Event::TemporaryCreated(
+                            Session {
+                                id: id.as_str().into(),
+                                cwd,
+                                route,
+                                title: String::new(),
+                                temporary: true,
+                            },
+                            dock,
+                        ))
+                        .await?
+                    }
+                    Err(e) => {
+                        out.send(Event::Error(
+                            None,
+                            format!(
+                                "{}: {e}",
+                                tr("无法创建临时会话", "Cannot create temporary session")
+                            ),
+                        ))
+                        .await?
+                    }
+                }
+                continue;
+            }
+            Command::DeleteTemporary(key, id) => {
+                if let Some((_, task)) = peers.remove(&key) {
+                    task.abort();
+                }
+                let store = store.clone();
+                let out = out.clone();
+                tokio::spawn(async move {
+                    let result = delete_temporary(&store, &id).await;
+                    let _ = out.send(Event::TemporaryDeleted(key, result)).await;
+                });
                 continue;
             }
             Command::DeleteProject(path) => {
@@ -300,6 +346,38 @@ async fn run(
     }
     workers.shutdown().await;
     Ok(())
+}
+
+async fn delete_temporary(store: &Store, id: &str) -> Result<(), String> {
+    use e_server::storage::{ConversationId, Error};
+    let id = ConversationId::parse(id).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        match store.delete_temporary(id.clone()).await {
+            Ok(()) => return Ok(()),
+            Err(Error::Locked) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await
+            }
+            Err(e @ (Error::Locked | Error::Busy | Error::Conflict(_))) => {
+                return Err(format!(
+                    "{}: {e}",
+                    tr(
+                        "请先停止任务并关闭其他连接，再重试删除",
+                        "Stop pending work and close other connections before retrying"
+                    )
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "{}: {e}",
+                    tr(
+                        "删除失败，请检查文件占用、权限或目录归属后重试",
+                        "Deletion failed. Check open files, permissions and workspace ownership, then retry"
+                    )
+                ));
+            }
+        }
+    }
 }
 
 async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
@@ -546,6 +624,7 @@ impl Client {
             out,
             models,
             session: Session {
+                temporary: false,
                 id: conversation,
                 cwd,
                 title,
