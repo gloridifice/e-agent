@@ -22,6 +22,7 @@ fn count_activity(
         ActivityState::Waiting | ActivityState::Running => *tools_running += 1,
         ActivityState::Success => *tools_ok += 1,
         ActivityState::Failure | ActivityState::Cancelled => *tools_fail += 1,
+        ActivityState::RecordedStart | ActivityState::Unknown => (),
     }
 }
 
@@ -101,7 +102,8 @@ fn main() -> anyhow::Result<()> {
         "  assistant: {assistants} (rendered {render_lines} provenance rows, {} units, {atomic_rows} atomic rows)",
         units.len()
     );
-    println!("  tools:     {tools} (ok {tools_ok}, failed {tools_fail}, running {tools_running})");
+    let unconfirmed = tools - tools_ok - tools_fail - tools_running;
+    println!("  tools:     {tools} (ok {tools_ok}, failed {tools_fail}, running {tools_running}, unconfirmed {unconfirmed})");
     println!("  system:    {systems}");
     println!("OK");
     Ok(())
