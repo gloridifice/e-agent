@@ -1,0 +1,225 @@
+use super::*;
+use crate::{
+    local_ipc::Endpoint,
+    shared_session::{HistoryFact, Update},
+};
+
+fn header(mode: AttachMode) -> ServerMessage {
+    ServerMessage::Attached {
+        conversation: "C".into(),
+        backend: BackendId::Pi,
+        route: None,
+        cwd: PathBuf::new(),
+        title: String::new(),
+        seed_draft: None,
+        stream: "S".into(),
+        mode,
+        sequence: 0,
+        control: Control {
+            controller: true,
+            generation: 7,
+        },
+        binding: None,
+        before: Some(9),
+        worktree_discovery_us: None,
+    }
+}
+
+fn history(before: Option<u64>, records: &[u64]) -> ServerMessage {
+    ServerMessage::History {
+        before,
+        entries: records
+            .iter()
+            .map(|&sequence| HistoryEntry {
+                sequence,
+                fact: HistoryFact::User("same".into()),
+            })
+            .collect(),
+    }
+}
+
+async fn open(
+    cursor: Option<Cursor>,
+    frames: Vec<ServerMessage>,
+) -> io::Result<(SessionClient, Attachment, Connection)> {
+    script(cursor, frames, false).await
+}
+
+async fn script(
+    cursor: Option<Cursor>,
+    frames: Vec<ServerMessage>,
+    disconnect: bool,
+) -> io::Result<(SessionClient, Attachment, Connection)> {
+    let root = tempfile::tempdir()?;
+    let endpoint = Endpoint::new(root.path().join("state"))?;
+    let mut listener = endpoint.listen()?;
+    let (connection, mut peer) = tokio::try_join!(endpoint.connect(), async {
+        listener.accept().await?.negotiate().await
+    })?;
+    let target = AttachTarget::Existing {
+        conversation: "C".into(),
+        cursor,
+    };
+    let (result, sent) = tokio::join!(
+        attach(connection, target, Advertisement::Standard),
+        async move {
+            assert!(matches!(
+                peer.recv().await?,
+                Some(ClientMessage::Attach { .. })
+            ));
+            for frame in frames {
+                peer.send(&frame).await?;
+            }
+            Ok::<_, io::Error>((!disconnect).then_some(peer))
+        }
+    );
+    let (client, attachment) = result?;
+    Ok((
+        client,
+        attachment,
+        sent?.expect("published truncated snapshot"),
+    ))
+}
+
+#[tokio::test]
+async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
+    let snapshot = |state_events| {
+        header(AttachMode::Snapshot {
+            durable_through: 11,
+            state_events,
+        })
+    };
+    let page = || history(Some(9), &[9, 11]);
+    let tasks = || ServerMessage::SnapshotChildTasks { tasks: vec![] };
+    let mut wrong = snapshot(0);
+    if let ServerMessage::Attached { conversation, .. } = &mut wrong {
+        *conversation = "other".into();
+    }
+    for frames in [
+        vec![wrong],
+        vec![snapshot(0), history(Some(8), &[9])],
+        vec![snapshot(0), history(Some(9), &[9, 12])],
+        vec![snapshot(0), history(Some(9), &[11, 9])],
+        vec![snapshot(2), page(), tasks(), tasks()],
+        vec![
+            snapshot(1),
+            page(),
+            ServerMessage::SnapshotChildDecisions { decisions: vec![] },
+        ],
+        vec![snapshot(1), page(), page()],
+        vec![snapshot(usize::MAX)],
+        vec![header(AttachMode::Resume)],
+    ] {
+        assert_eq!(
+            open(None, frames).await.err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+    assert_eq!(
+        script(None, vec![snapshot(2), page(), tasks()], true)
+            .await
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    let mut replacement = snapshot(5);
+    if let ServerMessage::Attached { binding, .. } = &mut replacement {
+        *binding = Some(Binding {
+            instance: 1,
+            epoch: 5,
+        });
+    }
+    let status = |status| ServerMessage::SnapshotEvent {
+        event: AgentEvent::Session(crate::agent::SessionEvent::Status(status)),
+    };
+    use crate::agent::AgentStatus;
+    let (_, attachment, _) = open(
+        Some(Cursor {
+            stream: "expired".into(),
+            sequence: 77,
+            before: None,
+        }),
+        vec![
+            replacement,
+            page(),
+            status(AgentStatus::Running),
+            ServerMessage::SnapshotChildDecisions { decisions: vec![] },
+            tasks(),
+            ServerMessage::SnapshotSubmissions { entries: vec![] },
+            status(AgentStatus::Waiting),
+        ],
+    )
+    .await?;
+    assert_eq!(attachment.page.unwrap().entries.len(), 2);
+    assert!(matches!(
+        attachment.events.as_slice(),
+        [
+            AgentEvent::Session(crate::agent::SessionEvent::Status(AgentStatus::Running)),
+            AgentEvent::Session(crate::agent::SessionEvent::Status(AgentStatus::Waiting))
+        ]
+    ));
+    for (stream, sequence, before) in [("R", 0, Some(9)), ("S", 1, Some(9)), ("S", 0, None)] {
+        let cursor = Cursor {
+            stream: stream.into(),
+            sequence,
+            before,
+        };
+        assert_eq!(
+            open(Some(cursor), vec![header(AttachMode::Resume)])
+                .await
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_and_live_progress_commit_independently() -> io::Result<()> {
+    let initial = || vec![header(AttachMode::Initial), history(Some(9), &[9, 11])];
+    let (mut client, _, mut peer) = open(None, initial()).await?;
+    let (_, resumed, _) = open(client.cursor(), vec![header(AttachMode::Resume)]).await?;
+    assert!(resumed.page.is_none());
+    client.older().await?;
+    assert!(client.older().await.is_err());
+    assert!(matches!(
+        peer.recv().await?,
+        Some(ClientMessage::Older { before: 9 })
+    ));
+    let update = |sequence| ServerMessage::Update {
+        sequence,
+        update: Update::Title("title".into()),
+    };
+    peer.send(&update(1)).await?;
+    peer.send(&history(Some(6), &[])).await?;
+    let live = client.next().await?;
+    assert!(client.cursor().is_none());
+    assert!(client.next().await.is_err());
+    client.commit(live.token)?;
+    assert_eq!(client.cursor().unwrap().before, Some(9));
+    let page = client.next().await?;
+    assert!(matches!(page.message, ServerMessage::History { entries, .. } if entries.is_empty()));
+    client.commit(page.token)?;
+    peer.send(&update(3)).await?;
+    assert!(client.next().await.is_err());
+    let saved = client.cursor().unwrap();
+    assert_eq!((saved.sequence, saved.before), (1, Some(6)));
+    assert!(client.older().await.is_err());
+    for (requested, page) in [
+        (false, history(None, &[1])),
+        (true, history(Some(9), &[])),
+        (true, history(None, &[9])),
+    ] {
+        let (mut client, _, mut peer) = open(None, initial()).await?;
+        if requested {
+            client.older().await?;
+        }
+        peer.send(&page).await?;
+        assert!(client.next().await.is_err());
+        assert_eq!(client.cursor().unwrap().before, Some(9));
+    }
+    Ok(())
+}

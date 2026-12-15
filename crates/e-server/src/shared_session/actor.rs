@@ -810,6 +810,10 @@ impl Actor {
                 measure(&queue)?;
                 state.push(Arc::new(queue));
             }
+            ensure!(
+                state.len() <= e_runtime::shared_session::MAX_SNAPSHOT_FRAMES,
+                "snapshot exceeds session frame count"
+            );
             let mode = AttachMode::Snapshot {
                 durable_through: durable.sequence(),
                 state_events: state.len(),

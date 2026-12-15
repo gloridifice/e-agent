@@ -1,6 +1,10 @@
 //! Version-negotiated frontend messages for the local session service.
 use std::path::PathBuf;
 
+pub const MAX_SNAPSHOT_ROWS: usize = 512;
+/// Live rows, fourteen live-state slots and three singleton collections.
+pub const MAX_SNAPSHOT_FRAMES: usize = MAX_SNAPSHOT_ROWS + 14 + 3;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{

@@ -89,6 +89,12 @@ Verification: `CARGO_TARGET_DIR=target/paired CARGO_PROFILE_DEV_DEBUG=0 cargo bu
 
 Verification: baseline production sources plus workload test only, `CARGO_PROFILE_RELEASE_DEBUG=0 cargo test --release --locked -p e-desktop live:: -- --nocapture`: 19 passed, including real local service/two subscriptions/60 records/takeover, scripted stream disconnect and resume, and fixture reattach. Repeated `scrollback_stream_and_tool_workload_v1 --nocapture --test-threads=1` on that binary: 54 final items, 16 full emissions, 489 materialized items, 12 suffix deliveries. No per-view layout, frame, cache or reconnect counters on this path yet. Not proof of cross-client conformance or of native manual interaction.
 
+Terminal baseline: `CARGO_PROFILE_RELEASE_DEBUG=0 cargo run --release --locked -p e-agent --example timing_frames` (1002 messages, 120 frames each, profiling disabled). 80×40, 160×50, 240×70 respectively: p50/p95 ms 1.049/1.479, 1.865/2.363, 3.198/3.956. All had 1 rebuild, 119 patches, 60 Preview rebuilds, 0 Preview patches, 59 reading moves. Preview rows 330/210/180; cached lines 3404/2671/2604.
+
+### 1.2 Decoder and cursors
+
+Verification: `cargo test --locked -p e-runtime --lib -- session_client:: local_ipc::` passed 7 on the Windows host above. Negotiated private endpoint, staged initial, replacement and resume, malformed and truncated sections, frame count, duplicate tasks, unbound decisions, wrong identity, history order and watermark, individual resume mismatches, unsolicited and non-advancing older pages, empty advancing page, gap, uncommitted delivery and transport cancellation. Full populated decision/task/submission, interleaved private results and cross-client checks remain open.
+
 ### Integrated gates
 
 - Baseline and final: `cargo test --locked -p e-server --test architecture`; `cargo tree --locked -p e-desktop -e normal` and the equivalent for `e-agent`. Compare isolated clean builds and incremental rebuilds after equivalent client and storage edits with identical profiles and toolchains.

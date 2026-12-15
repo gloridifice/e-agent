@@ -5,13 +5,12 @@ use e_runtime::{
         AgentStatus, CatalogEvent, InteractionEvent, SessionEvent, TimelineEvent, TimelineFact,
         TimelineRecord,
     },
-    shared_session::{ServerMessage, Update},
+    shared_session::{ServerMessage, Update, MAX_SNAPSHOT_ROWS as MAX_ROWS},
     AgentEvent, BackendId,
 };
 
 use super::Wire;
 
-const MAX_ROWS: usize = 512;
 const TOOL_BYTES: usize = 4096;
 const CHUNK_BYTES: usize = 4096;
 const TRUNCATED: &str = "\n[Stream truncated for reattachment]\n";

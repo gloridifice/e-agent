@@ -13,6 +13,8 @@ pub mod mcp;
 pub mod model_preferences;
 pub mod prompt_queue;
 pub mod resume;
+#[cfg(any(unix, windows))]
+pub mod session_client;
 pub mod shared_session;
 pub mod side;
 pub mod temp_paste;
