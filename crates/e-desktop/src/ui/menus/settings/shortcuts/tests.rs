@@ -367,6 +367,63 @@ fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn gallery_releases_layout_from_the_tail_even_when_scrolled_up(cx: &mut TestAppContext) {
+    use crate::port::{ReadImage, ToolDetail};
+    let app = open_desktop(cx);
+    let path = app._dir.path().join("shot.png");
+    image::RgbImage::new(64, 64).save(&path).unwrap();
+    let k = app.k;
+    let mut items = vec![Item::Tool {
+        label: "Read shot.png".into(),
+        detail: ToolDetail {
+            images: [ReadImage {
+                id: 1,
+                path: "shot.png".into(),
+            }]
+            .into(),
+            succeeded: true,
+            ..Default::default()
+        },
+        timing: Default::default(),
+        snapshot: None,
+    }];
+    let publish = |cx: &mut TestAppContext, items: &[Item]| {
+        app.tx
+            .try_send(Event::Transcript(
+                k,
+                items.to_vec(),
+                false,
+                TranscriptOrigin::Live,
+            ))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    publish(cx, &items);
+    let list = cx.update(|cx| app.view.read(cx).chats[&k].list.clone().unwrap());
+    let top = || {
+        list.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        })
+    };
+    top();
+    assert!(list.bounds_for_item(0).unwrap().size.height > px(150.));
+    items.extend((0..100).map(|i| Item::User(format!("message {i}"))));
+    publish(cx, &items);
+    cx.update_window(app.handle, |_, w, cx| w.simulate_next_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(list.logical_scroll_top().item_ix, 0);
+    assert!(list.bounds_for_item(0).unwrap().size.height < px(100.));
+    list.scroll_to_end();
+    publish(cx, &items);
+    top();
+    publish(cx, &items);
+    assert!(list.bounds_for_item(0).unwrap().size.height < px(100.));
+    assert_eq!(list.logical_scroll_top().item_ix, 0);
+}
+
+#[gpui::test]
 fn paging_preview_and_projects(cx: &mut TestAppContext) {
     let OpenDesktop {
         handle,

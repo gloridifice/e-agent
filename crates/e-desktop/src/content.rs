@@ -186,6 +186,8 @@ fn foldable_file(label: &str) -> bool {
             | "replace"
             | "insert"
             | "read_file"
+            | "read_image"
+            | "view_image"
             | "edit_file"
             | "apply_patch"
     )
@@ -590,6 +592,9 @@ pub fn transcript(
                     .mt(px(margin(before, 6.)))
                     .mb(px(margin(after, 8.))),
                 );
+                if let Some(gallery) = chat.gallery.render(&items[range.clone()], window, cx) {
+                    stack = stack.child(gallery);
+                }
             }
         }
     }

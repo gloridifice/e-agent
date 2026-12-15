@@ -25,7 +25,7 @@ pub(crate) use files::sent_cards;
 mod images;
 mod imports;
 pub(crate) use branches::Branches;
-pub(crate) use images::Viewer;
+pub(crate) use images::{Gallery, Viewer};
 mod completion;
 pub(crate) use completion::Completion;
 mod commands;

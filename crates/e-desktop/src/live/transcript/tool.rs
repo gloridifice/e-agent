@@ -5,6 +5,42 @@ use e_runtime::{
 
 use crate::port::{Section, ToolDetail};
 
+pub(super) fn images(tool: &ToolActivity) -> std::sync::Arc<[crate::port::ReadImage]> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    if !matches!(tool.capability, ToolCapability::Read | ToolCapability::View) {
+        return Default::default();
+    }
+    let references = tool
+        .reference
+        .iter()
+        .chain(tool.items.iter().map(|item| &item.reference))
+        .filter_map(|r| match r {
+            ToolReference::Path { path } | ToolReference::Lines { path, .. } => Some(path),
+            _ => None,
+        });
+    // IPC compacts the item list but retains structured locations.
+    let locations = match tool.preview.as_ref().map(|p| &p.primary) {
+        Some(Primary::Location { path, .. }) => std::slice::from_ref(path),
+        Some(Primary::Locations { paths, .. }) => paths.as_slice(),
+        _ => &[],
+    };
+    let mut seen = std::collections::HashSet::new();
+    references
+        .chain(locations)
+        .filter(|p| {
+            p.len() <= 4096
+                && image::ImageFormat::from_path(p).is_ok_and(crate::attachments::image_format)
+                && seen.insert(*p)
+        })
+        .take(32)
+        .map(|path| crate::port::ReadImage {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            path: path.clone(),
+        })
+        .collect()
+}
+
 pub(super) fn call(tool: &ToolActivity) -> ToolDetail {
     let mut detail = ToolDetail::default();
     let primary = tool.preview.as_ref().map(|p| &p.primary);

@@ -850,7 +850,7 @@ pub fn normalize_capability(name: &str, arguments: Option<&Value>) -> ToolCapabi
         "create" | "write" => ToolCapability::Create,
         "replace" => ToolCapability::Replace,
         "edit" => ToolCapability::Edit,
-        "view" => ToolCapability::View,
+        "view" | "view_image" => ToolCapability::View,
         "read" | "read_text" | "read_image" => ToolCapability::Read,
         "ask_user_question" => ToolCapability::Custom {
             namespace: "interaction".into(),
@@ -881,7 +881,7 @@ fn editor_command(arguments: &Value) -> Option<&str> {
 }
 
 fn tool_path(arguments: &Value) -> Option<String> {
-    ["path", "file_path", "filePath", "file"]
+    ["path", "file_path", "filePath", "file", "image_path"]
         .into_iter()
         .find_map(|key| arguments.get(key).and_then(Value::as_str))
         .or_else(|| {

@@ -256,6 +256,12 @@ pub enum Section {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadImage {
+    pub id: u64,
+    pub path: String,
+}
+
 /// Ranges refer to the unmodified copy text. Legacy fixtures supply just that text.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -263,6 +269,10 @@ pub struct ToolDetail {
     pub raw: String,
     #[serde(skip)]
     pub restored: bool,
+    #[serde(skip)]
+    pub images: std::sync::Arc<[ReadImage]>,
+    #[serde(skip)]
+    pub succeeded: bool,
     #[serde(skip)]
     pub sections: Vec<(std::ops::Range<usize>, Section)>,
     #[serde(skip)]
@@ -296,9 +306,17 @@ impl ToolDetail {
 }
 
 impl Item {
+    pub fn read_images(&self) -> &[ReadImage] {
+        match self {
+            Self::Tool { detail, .. } if detail.succeeded => &detail.images,
+            _ => &[],
+        }
+    }
+
     pub fn mark_restored(&mut self) {
         if let Self::Tool { detail, .. } = self {
             detail.restored = true;
+            detail.images = Default::default();
         }
     }
 

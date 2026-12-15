@@ -1,4 +1,6 @@
 use super::*;
+mod gallery;
+pub(crate) use gallery::Gallery;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use std::{
     io::{Cursor, Read},
@@ -46,14 +48,22 @@ fn decode(path: &Path, small: bool) -> Option<Arc<RenderImage>> {
             .crop((w - cw) / 2, (h - ch) / 2, cw, ch)
             .thumbnail_exact(192, 128);
     }
+    Some(render_image(source))
+}
+
+fn render_image(source: DynamicImage) -> Arc<RenderImage> {
     let mut pixels = source.into_rgba8();
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
 
 pub(super) fn decode_bytes(bytes: Vec<u8>) -> Option<DynamicImage> {
+    decode_limited(&bytes, 8192, 16 * 1024 * 1024)
+}
+
+fn decode_limited(bytes: &[u8], edge: u32, pixels: u32) -> Option<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -61,13 +71,13 @@ pub(super) fn decode_bytes(bytes: Vec<u8>) -> Option<DynamicImage> {
         return None;
     }
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
+    limits.max_image_width = Some(edge);
+    limits.max_image_height = Some(edge);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
-    if !(1..=16 * 1024 * 1024).contains(&width.checked_mul(height)?) {
+    if !(1..=pixels).contains(&width.checked_mul(height)?) {
         return None;
     }
     let orientation = decoder.orientation().ok();
@@ -86,6 +96,14 @@ enum Picture {
 
 impl Picture {
     fn load(path: Arc<Path>, small: bool, w: &Window, cx: &mut Context<Self>) -> Self {
+        Self::load_with(w, cx, move || decode(&path, small))
+    }
+
+    fn load_with(
+        w: &Window,
+        cx: &mut Context<Self>,
+        load: impl FnOnce() -> Option<Arc<RenderImage>> + Send + std::panic::UnwindSafe + 'static,
+    ) -> Self {
         cx.on_release_in(w, |picture, w, cx| {
             if let Self::Ready(image) = picture {
                 cx.drop_image(image.clone(), Some(w));
@@ -94,9 +112,7 @@ impl Picture {
         .detach();
         let work = cx.background_spawn(async move {
             let _permit = DECODERS.acquire().await.ok()?;
-            std::panic::catch_unwind(|| decode(&path, small))
-                .ok()
-                .flatten()
+            std::panic::catch_unwind(load).ok().flatten()
         });
         let load = cx.spawn(async move |entity, cx| {
             let result = work.await;
@@ -178,6 +194,16 @@ impl Desktop {
             .to_string_lossy()
             .into_owned();
         let picture = cx.new(|cx| Picture::load(path.into(), false, w, cx));
+        self.show_picture(name, picture, w, cx);
+    }
+
+    fn show_picture(
+        &mut self,
+        name: String,
+        picture: Entity<Picture>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         cx.observe(&picture, |_, _, cx| cx.notify()).detach();
         self.viewer = Some(Viewer {
             name,

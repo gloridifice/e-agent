@@ -170,7 +170,8 @@ pub(super) fn tool_activity_with_state(
     state: ActivityState,
 ) -> ToolActivity {
     let mut capability = match name.to_ascii_lowercase().as_str() {
-        "read" => ToolCapability::Read,
+        "read" | "read_image" => ToolCapability::Read,
+        "view_image" => ToolCapability::View,
         "edit" => ToolCapability::Edit,
         "write" => ToolCapability::Create,
         "grep" | "find" | "ls" => ToolCapability::Search,
@@ -188,7 +189,12 @@ pub(super) fn tool_activity_with_state(
                 .map(str::to_owned)
         })
     };
-    let path = string(&["path", "file_path", "filePath"]);
+    let path = match capability {
+        ToolCapability::Read | ToolCapability::View => {
+            string(&["path", "file_path", "filePath", "image_path"])
+        }
+        _ => string(&["path", "file_path", "filePath"]),
+    };
     let command = string(&["command", "cmd"]);
     let query = string(&["pattern", "query"]);
     let skill_name = path
@@ -213,9 +219,10 @@ pub(super) fn tool_activity_with_state(
         .or_else(|| query.clone())
         .unwrap_or_else(|| bounded_json(&arguments).0);
     let reference = match capability {
-        ToolCapability::Read | ToolCapability::SkillRead | ToolCapability::Create => {
-            path.clone().map(|path| ToolReference::Path { path })
-        }
+        ToolCapability::Read
+        | ToolCapability::View
+        | ToolCapability::SkillRead
+        | ToolCapability::Create => path.clone().map(|path| ToolReference::Path { path }),
         ToolCapability::Edit => edit_mutation_hunks(&arguments, path.as_deref())
             .map(ToolReference::Hunks)
             .or_else(|| path.clone().map(|path| ToolReference::Path { path })),
@@ -229,24 +236,26 @@ pub(super) fn tool_activity_with_state(
         _ => None,
     };
     let preview = match capability {
-        ToolCapability::Read | ToolCapability::SkillRead | ToolCapability::Create => {
-            path.map(|path| ToolPreview {
-                name: name.into(),
-                primary: ToolPreviewPrimary::Location {
-                    path,
-                    lines: arguments
-                        .get("offset")
-                        .and_then(Value::as_u64)
-                        .map(|start| LineSelection {
-                            start: start as usize,
-                            end: arguments.get("limit").and_then(Value::as_u64).map(|limit| {
-                                start.saturating_add(limit).saturating_sub(1) as usize
-                            }),
-                        }),
-                },
-                secondary: None,
-            })
-        }
+        ToolCapability::Read
+        | ToolCapability::View
+        | ToolCapability::SkillRead
+        | ToolCapability::Create => path.map(|path| ToolPreview {
+            name: name.into(),
+            primary: ToolPreviewPrimary::Location {
+                path,
+                lines: arguments
+                    .get("offset")
+                    .and_then(Value::as_u64)
+                    .map(|start| LineSelection {
+                        start: start as usize,
+                        end: arguments
+                            .get("limit")
+                            .and_then(Value::as_u64)
+                            .map(|limit| start.saturating_add(limit).saturating_sub(1) as usize),
+                    }),
+            },
+            secondary: None,
+        }),
         ToolCapability::Command => command.map(|command| ToolPreview {
             name: name.into(),
             primary: ToolPreviewPrimary::Command {
@@ -267,7 +276,6 @@ pub(super) fn tool_activity_with_state(
         ToolCapability::Edit
         | ToolCapability::Insert
         | ToolCapability::Replace
-        | ToolCapability::View
         | ToolCapability::Generic
         | ToolCapability::Custom { .. } => {
             let (source, truncated) = bounded_json(&arguments);

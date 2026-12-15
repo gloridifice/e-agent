@@ -1,8 +1,4 @@
-use std::{
-    fs::{self, OpenOptions},
-    io::Read,
-    path::{Component, Path},
-};
+use std::path::Path;
 
 use e_tui::runtime::terminal::MAX_IMAGE_SOURCE_BYTES;
 
@@ -15,107 +11,13 @@ pub(super) fn load(workspace: &str, target: &str, markdown: bool) -> Option<Vec<
     } else {
         target.into()
     };
-    if target.is_empty()
-        || target.len() > 4096
-        || target.chars().any(char::is_control)
-        || target.starts_with("//")
-        || target.starts_with('\\')
-    {
-        return None;
-    }
-    let target = Path::new(target.as_ref());
-    let path = if target.is_absolute() {
-        target.to_path_buf()
-    } else {
-        if target.has_root() || matches!(target.components().next(), Some(Component::Prefix(_))) {
-            return None;
-        }
-        Path::new(workspace).join(target)
-    };
-    if !local_absolute(&path)
-        || !path.components().all(|part| match part {
-            Component::Normal(name) => ordinary_name(name.to_str().unwrap_or_default()),
-            _ => true,
-        })
-    {
-        return None;
-    }
-    let path = fs::canonicalize(path).ok()?;
-    if !local_absolute(&path) || !fs::metadata(&path).ok()?.is_file() {
-        return None;
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path).ok()?;
-    let info = file.metadata().ok()?;
-    if !info.is_file() || info.len() > MAX_IMAGE_SOURCE_BYTES as u64 {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(info.len() as usize);
-    file.take(MAX_IMAGE_SOURCE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() <= MAX_IMAGE_SOURCE_BYTES).then_some(bytes)
-}
-
-fn local_absolute(path: &Path) -> bool {
-    if !path.is_absolute() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::path::Prefix;
-        matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-    }
-    #[cfg(not(windows))]
-    {
-        !path.as_os_str().to_string_lossy().starts_with("//")
-    }
-}
-
-fn ordinary_name(name: &str) -> bool {
-    if name.is_empty() || name.contains(':') {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        if name.ends_with([' ', '.']) || name.contains(['<', '>', '"', '|', '?', '*']) {
-            return false;
-        }
-        let stem = name
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_end()
-            .to_ascii_uppercase();
-        if matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|number| number.chars().count() == 1 && "0123456789¹²³".contains(number))
-        {
-            return false;
-        }
-    }
-    true
+    e_runtime::transcript_image::load(Path::new(workspace), &target, MAX_IMAGE_SOURCE_BYTES)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn transcript_images_load_ordinary_local_files_outside_workspace() {

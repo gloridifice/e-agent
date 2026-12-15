@@ -59,6 +59,7 @@ pub struct Chat {
     pub children: Vec<crate::port::ChildRow>,
     pub items: Vec<Item>,
     pub rows: Vec<crate::content::Row>,
+    pub gallery: crate::ui::Gallery,
     expanded: HashSet<usize>,
     pub fold_motion: Option<(std::ops::Range<usize>, Instant)>,
     pub list: Option<ListState>,
@@ -110,6 +111,7 @@ impl Chat {
             children: Vec::new(),
             items: vec![],
             rows: vec![],
+            gallery: Default::default(),
             expanded: HashSet::new(),
             fold_motion: None,
             list: None,
@@ -176,6 +178,8 @@ impl Chat {
             list.remeasure_items(index..index + 1);
         }
         self.rows = rows;
+        self.gallery.heights.clear();
+        self.gallery.dirty = true;
         self.return_to_bottom = None;
         self.manual_scroll = true;
     }
@@ -194,7 +198,7 @@ impl Chat {
         let rows = crate::content::rows(items, &self.expanded);
         let old = self.rows.len();
         let count = rows.len();
-        if count == 0 || (items.len() <= 32 && self.list.is_none()) {
+        if count == 0 || (items.len() <= 32 && self.list.is_none() && !self.gallery.active()) {
             self.list = None;
         } else if let Some(list) = &self.list {
             if history && count > old {
@@ -1213,6 +1217,7 @@ impl Desktop {
                 c.timing_tools = false;
                 c.items.clear();
                 c.rows.clear();
+                c.gallery = Default::default();
                 c.expanded.clear();
                 c.list = None;
                 c.previous_len = 0;
@@ -1422,6 +1427,8 @@ impl Desktop {
                                 let row = c.rows.partition_point(|row| row.items.end <= index);
                                 if row < c.rows.len() {
                                     list.remeasure_items(row..row + 1);
+                                    c.gallery.heights.remove(&row);
+                                    c.gallery.dirty = true;
                                 }
                             }
                         }
@@ -1516,6 +1523,8 @@ impl Desktop {
                             })
                             .detach();
                         }
+                        let evicted = c.gallery.sync(k, &items, &c.info.cwd, w, cx);
+                        c.invalidate_images(&evicted);
                         c.update_rows(
                             &items,
                             origin == TranscriptOrigin::History,
