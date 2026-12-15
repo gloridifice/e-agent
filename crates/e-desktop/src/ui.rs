@@ -1006,6 +1006,7 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.picker_buttons.clear();
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         zone!("Desktop.Render");
@@ -1068,6 +1069,11 @@ impl Render for Desktop {
         let mut root = div()
             .id("desktop")
             .track_focus(&self.focus)
+            // Let child controls take focus, but don't let the root undo picker dismissal.
+            .when(
+                matches!(self.menu, Some((Menu::Models(_) | Menu::Effort(_), _))),
+                |root| root.on_any_mouse_down(|_, w, _| w.prevent_default()),
+            )
             .when(
                 matches!(self.menu, Some((Menu::Models(_) | Menu::Settings, _))),
                 |root| root.key_context("DesktopPicker"),

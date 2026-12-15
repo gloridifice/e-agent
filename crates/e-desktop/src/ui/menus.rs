@@ -32,6 +32,13 @@ pub enum Menu {
     Rename(Key),
 }
 impl Menu {
+    fn picker_key(self) -> Option<Key> {
+        match self {
+            Self::Models(k) | Self::Effort(k) => Some(k),
+            _ => None,
+        }
+    }
+
     fn title_bar(self) -> bool {
         matches!(self, Self::File | Self::Edit | Self::View | Self::Help)
     }
@@ -162,26 +169,27 @@ pub(super) fn picker_button(
     id: impl Into<ElementId>,
     menu: Menu,
 ) -> Stateful<Div> {
-    let anchor = Rc::new(Cell::new(Point::default()));
-    let measured = anchor.clone();
-    let follow = cx.listener(move |s, origin: &Point<Pixels>, _, cx| {
+    let follow = cx.listener(move |s, bounds: &Bounds<Pixels>, _, cx| {
+        s.picker_buttons.push((menu, *bounds));
         if let Some((active, point)) = &mut s.menu
             && *active == menu
-            && *point != *origin
+            && *point != bounds.origin
         {
-            *point = *origin;
+            *point = bounds.origin;
             cx.notify();
         }
     });
     conversation::composer_button(w, cx, id)
         .flex_shrink_1()
         .min_w_0()
-        .on_prepaint(move |bounds, w, cx| {
-            measured.set(bounds.origin);
-            follow(&bounds.origin, w, cx);
-        })
+        .on_prepaint(move |bounds, w, cx| follow(&bounds, w, cx))
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
         .on_click(click(cx, move |s, w, cx| {
-            s.popup_at(menu, anchor.get(), w, cx);
+            if s.active_menu() == Some(menu) {
+                s.dismiss_menu(w, cx);
+            } else {
+                s.open_picker(menu, w, cx);
+            }
         }))
 }
 
@@ -280,6 +288,11 @@ impl Desktop {
         .detach();
     }
     pub(crate) fn open_picker(&mut self, menu: Menu, w: &mut Window, cx: &mut Cx) {
+        if let Some((_, bounds)) = self.picker_buttons.iter().find(|(m, _)| *m == menu) {
+            self.popup_at(menu, bounds.origin, w, cx);
+            return;
+        }
+        // Narrow composers can hide the effort button while its shortcut remains available.
         let area = self
             .layout
             .geometry(self.viewport)
@@ -287,7 +300,6 @@ impl Desktop {
             .into_iter()
             .find(|(id, _)| *id == self.layout.focused())
             .map_or(self.viewport, |(_, area)| area);
-        // The trigger's prepaint listener refines this fallback on the next frame.
         self.popup_at(
             menu,
             point(px(area.x + 24.), px(area.y + area.h - 56.)),
@@ -310,6 +322,16 @@ impl Desktop {
                 field.set_value(self.paste_file_bytes.to_string(), w, cx)
             });
         }
+        let return_to_editor = m.picker_key().is_some_and(|k| {
+            if self.active_menu().and_then(Menu::picker_key) == Some(k) {
+                self.picker.return_to_editor
+            } else {
+                self.chats
+                    .get(&k)
+                    .and_then(|c| c.editor.as_ref())
+                    .is_some_and(|e| e.read(cx).focus_handle(cx).is_focused(w))
+            }
+        });
         if let Menu::Models(k) = m {
             let Some(chat) = self.chats.get(&k) else {
                 return;
@@ -328,6 +350,7 @@ impl Desktop {
             self.picker = ModelPicker::default();
             self.picker.models_scroll.scroll_to_item(self.menu_index);
         }
+        self.picker.return_to_editor = return_to_editor;
         self.menu = Some((m, anchor));
         cx.notify();
         self.opened_menu = Instant::now();
@@ -400,6 +423,15 @@ impl Desktop {
                 0
             };
             w.focus(&target, cx);
+        } else if let Some(k) = self.active_menu().and_then(Menu::picker_key) {
+            self.menu = None;
+            if self.picker.return_to_editor
+                && self.focus.is_focused(w)
+                && self.current == k
+                && let Some(editor) = self.chats.get(&k).and_then(|c| c.editor.as_ref())
+            {
+                cx.focus_view(editor, w);
+            }
         } else {
             self.menu = None;
             w.focus(&self.focus, cx);
@@ -411,6 +443,9 @@ impl Desktop {
             self.dismiss_menu(w, cx);
             w.dispatch_action(action(), cx);
             return;
+        }
+        if matches!(op, Op::Model(..) | Op::Effort(..)) {
+            self.dismiss_menu(w, cx);
         }
         if matches!(op, Op::Apply) {
             self.apply_name(w, cx);

@@ -301,6 +301,7 @@ pub struct Desktop {
     pub commands: Commands,
     pub models: Vec<Route>,
     pub picker: crate::ui::ModelPicker,
+    pub picker_buttons: Vec<(Menu, Bounds<Pixels>)>,
     pub startup: Option<Route>,
     pub marks: Vec<(char, Route)>,
     pub language: Language,
@@ -507,6 +508,7 @@ impl Desktop {
             commands,
             models: vec![],
             picker: Default::default(),
+            picker_buttons: Vec::new(),
             startup: None,
             marks: vec![],
             shell: crate::shell::Editor::new(

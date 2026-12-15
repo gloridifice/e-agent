@@ -353,6 +353,78 @@ fn temporary_new_preserves_source_and_minus_waits_for_deletion(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn picker_returns_focus_only_to_the_initiating_composer(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let OpenDesktop {
+        _dir,
+        handle,
+        view,
+        tx,
+        k,
+        ..
+    } = open_desktop(cx);
+    let (editor, route) = cx.update(|cx| {
+        let chat = &view.read(cx).chats[&k];
+        (chat.editor.clone().unwrap(), chat.route().clone())
+    });
+    tx.try_send(Event::Efforts(vec![(route, vec!["high".into()])]))
+        .unwrap();
+    cx.run_until_parked();
+    let focused = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, w, cx| {
+            editor.read(cx).focus_handle(cx).is_focused(w)
+        })
+        .unwrap()
+    };
+    cx.update_window(handle, |_, w, cx| w.focus(&view.read(cx).focus.clone(), cx))
+        .unwrap();
+    press(handle, cx, "ctrl-l", false);
+    press(handle, cx, "escape", false);
+    assert!(!focused(cx));
+    cx.update_window(handle, |_, w, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_value("draft", w, cx);
+            e.set_selected_range(1..4, cx);
+            e.focus(w, cx);
+        })
+    })
+    .unwrap();
+    for (open, close) in [("ctrl-l", "escape"), ("ctrl-e", "enter")] {
+        press(handle, cx, open, false);
+        assert!(!focused(cx));
+        press(handle, cx, close, false);
+        assert!(focused(cx));
+    }
+    let mut window = gpui::VisualTestContext::from_window(handle, cx);
+    for (button, expected) in [
+        (Menu::Models(k), Some(Menu::Models(k))),
+        (Menu::Effort(k), Some(Menu::Effort(k))),
+        (Menu::Effort(k), None),
+    ] {
+        let p = window.update(|_, cx| {
+            view.read(cx)
+                .picker_buttons
+                .iter()
+                .find(|(m, _)| *m == button)
+                .unwrap()
+                .1
+                .center()
+        });
+        window.simulate_mouse_move(p, None, Default::default());
+        window.simulate_click(p, Default::default());
+        window.update(|_, cx| assert!(view.read(cx).menu.map(|(m, _)| m) == expected));
+        assert_eq!(focused(&mut window), expected.is_none());
+    }
+    press(handle, &mut window, "ctrl-e", false);
+    let outside = window.update(|_, cx| view.read(cx).chats[&k].scroll.bounds().center());
+    window.simulate_mouse_move(outside, None, Default::default());
+    window.simulate_click(outside, Default::default());
+    assert!(focused(&mut window), "clicking transcript whitespace");
+    press(handle, &mut window, "backspace", false);
+    window.update(|_, cx| assert_eq!(editor.read(cx).value().as_str(), "dt"));
+}
+
+#[gpui::test]
 fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
     use crate::port::ModelPreference;
     let OpenDesktop {
@@ -370,8 +442,9 @@ fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
         .unwrap();
     let hover = |cx: &mut TestAppContext, index| {
         let mut window = gpui::VisualTestContext::from_window(handle, cx);
-        // Let the trigger replace the keyboard fallback anchor before measuring.
+        let initial = window.update(|_, cx| view.read(cx).picker.models_scroll.bounds());
         window.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Default::default());
+        window.update(|_, cx| assert_eq!(view.read(cx).picker.models_scroll.bounds(), initial));
         let point = window.update(|_, cx| {
             view.read(cx)
                 .picker

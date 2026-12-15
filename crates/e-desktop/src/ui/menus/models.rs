@@ -4,6 +4,7 @@ use crate::port::ModelPreference;
 
 #[derive(Default)]
 pub(crate) struct ModelPicker {
+    pub(super) return_to_editor: bool,
     groups: Vec<Vec<usize>>,
     highlights: std::cell::RefCell<Option<SlidingHighlights<usize>>>,
     keyboard_at: Option<Point<Pixels>>,
@@ -270,6 +271,27 @@ impl Desktop {
         }
     }
 
+    fn picker_backdrop(&self, cx: &Cx) -> Div {
+        // Dismiss before the clicked control handles focus. The popup occludes this layer.
+        div()
+            .absolute()
+            .inset_0()
+            .capture_any_mouse_down(cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                if s.picker.capture {
+                    s.picker.capture = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if e.button != MouseButton::Left
+                    || !s
+                        .picker_buttons
+                        .iter()
+                        .any(|(_, b)| b.contains(&e.position))
+                {
+                    s.dismiss_menu(w, cx);
+                }
+            }))
+    }
+
     pub(super) fn effort_popup(
         &self,
         k: Key,
@@ -352,7 +374,7 @@ impl Desktop {
                     .child(tr("Shift+D 设置或取消默认", "Shift+D toggle default")),
             );
         self.picker.highlights.replace(Some(highlight));
-        OptionsPopup::new("effort-picker", vec![])
+        let list = OptionsPopup::new("effort-picker", vec![])
             .opened_at(self.opened_menu)
             .above(anchor, px(PICKER_HEIGHT))
             .header(
@@ -369,8 +391,12 @@ impl Desktop {
                         )
                         .max(px(70.)),
                 ),
-            )
-            .on_dismiss(cx.listener(|s, _, w, cx| s.dismiss_menu(w, cx)))
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .child(self.picker_backdrop(cx))
+            .child(list)
             .into_any_element()
     }
 
@@ -626,16 +652,12 @@ impl Desktop {
         let list = OptionsPopup::new("model-picker", vec![])
             .opened_at(self.opened_menu)
             .above(anchor, px(PICKER_HEIGHT))
-            .header(content, size(px(570.), height))
-            .on_dismiss(cx.listener(|s, _, w, cx| {
-                if s.picker.capture {
-                    s.picker.capture = false;
-                    cx.notify();
-                } else {
-                    s.dismiss_menu(w, cx);
-                }
-            }));
-        let mut root = div().absolute().inset_0().child(list);
+            .header(content, size(px(570.), height));
+        let mut root = div()
+            .absolute()
+            .inset_0()
+            .child(self.picker_backdrop(cx))
+            .child(list);
         if let Some((pos, i, opened)) = p.actions
             && let Some(r) = &p.focused
         {
