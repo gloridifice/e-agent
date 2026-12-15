@@ -192,6 +192,30 @@ pub struct Index {
     waiting: Option<u64>,
     order: Vec<Stamp>,
     positions: HashMap<RowKey, usize>,
+    tokens: std::sync::Arc<[usize]>,
+    by_token: HashMap<usize, usize>,
+    next_token: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Source {
+    view: u64,
+    token: usize,
+    revision: u64,
+}
+
+pub struct Anchor {
+    tokens: std::sync::Arc<[usize]>,
+    at: usize,
+}
+
+impl Anchor {
+    pub fn restore(&self, index: &Index) -> Option<usize> {
+        self.tokens[self.at..]
+            .iter()
+            .chain(self.tokens[..self.at].iter().rev())
+            .find_map(|token| index.resolve(*token))
+    }
 }
 
 pub enum Applied {
@@ -212,6 +236,60 @@ impl Index {
 
     pub fn position(&self, key: &RowKey) -> Option<usize> {
         self.positions.get(key).copied()
+    }
+
+    pub fn token(&self, at: usize) -> usize {
+        self.tokens[at]
+    }
+
+    pub fn resolve(&self, token: usize) -> Option<usize> {
+        self.by_token.get(&token).copied()
+    }
+
+    pub fn next_token(&self) -> usize {
+        self.next_token
+    }
+
+    pub fn source(&self, at: usize) -> Source {
+        Source {
+            view: self.view,
+            token: self.token(at),
+            revision: self.order[at].revision,
+        }
+    }
+
+    pub fn current(&self, source: Source) -> Option<usize> {
+        self.resolve(source.token)
+            .filter(|&i| self.source(i) == source)
+    }
+
+    pub fn anchor(&self, at: usize) -> Anchor {
+        Anchor {
+            at: at.min(self.tokens.len()),
+            tokens: self.tokens.clone(),
+        }
+    }
+
+    fn reindex(&mut self, replaced: bool) {
+        self.by_token.clear();
+        let mut tokens = Vec::with_capacity(self.order.len());
+        for (i, row) in self.order.iter().enumerate() {
+            let kept = self
+                .positions
+                .get(&row.key)
+                .filter(|_| !replaced || row.key.history_sequence().is_some());
+            let token = if let Some(&old) = kept {
+                self.tokens[old]
+            } else {
+                let next = self.next_token;
+                self.next_token = next.checked_add(1).expect("render tokens exhausted");
+                next
+            };
+            tokens.push(token);
+            self.by_token.insert(token, i);
+        }
+        self.tokens = tokens.into();
+        self.positions = positions(&self.order);
     }
 
     fn valid(&self, batch: &Batch, items: &[Item]) -> bool {
@@ -303,6 +381,7 @@ impl Index {
             items.clear();
             self.order.clear();
         }
+        let replaced = self.view != batch.view;
         self.view = batch.view;
         self.revision = batch.revision;
         self.waiting = None;
@@ -345,7 +424,7 @@ impl Index {
                 );
                 items.splice(range, splice.insert.into_iter().map(|entry| entry.item));
             }
-            self.positions = positions(&self.order);
+            self.reindex(replaced);
         }
         Applied::Changed {
             first,

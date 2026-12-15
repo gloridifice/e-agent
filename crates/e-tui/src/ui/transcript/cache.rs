@@ -76,7 +76,7 @@ pub(super) fn rebuild_transcript_cache(state: &mut TuiApp, width: usize) {
     let mut math_images = std::collections::BTreeMap::new();
     let mut pictures = std::collections::BTreeMap::new();
     let mut ranges = vec![None; state.transcript.len()];
-    let nodes = state.transcript.nodes();
+    let nodes = state.timeline.transcript.nodes();
     let presentations = transcript_presentations(state);
     for (index, node) in nodes.iter().enumerate() {
         let item = &node.item;
@@ -127,6 +127,11 @@ pub(super) fn rebuild_transcript_cache(state: &mut TuiApp, width: usize) {
     cache.copy_rows = copy_rows;
     cache.math_images = math_images;
     cache.pictures = pictures;
+    cache.visible_owners = ranges
+        .iter()
+        .enumerate()
+        .filter_map(|(i, range)| range.map(|_| (i, nodes[i].id().clone(), nodes[i].persisted)))
+        .collect();
     cache.message_ranges = ranges;
     cache.activity_fold_hidden_counts = fold_hidden_counts;
     cache.valid = true;

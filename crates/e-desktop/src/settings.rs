@@ -10,14 +10,25 @@ use std::{
 pub struct Preview {
     pub fraction: f32,
     pub hidden: bool,
+    #[serde(serialize_with = "legacy_selection")]
     pub selected: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_history: Option<u64>,
 }
+fn legacy_selection<S: serde::Serializer>(
+    _: &Option<usize>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_none()
+}
+
 impl Default for Preview {
     fn default() -> Self {
         Self {
             fraction: 0.4,
             hidden: false,
             selected: None,
+            selected_history: None,
         }
     }
 }
@@ -124,11 +135,13 @@ mod tests {
     #[test]
     fn legacy_preview_source_flag_is_ignored_without_losing_layout() {
         let old = r#"{"fraction":0.6,"hidden":true,"selected":7,"source":true}"#;
-        let restored: Preview = serde_json::from_str(old).unwrap();
+        let mut restored: Preview = serde_json::from_str(old).unwrap();
+        assert_eq!(restored.selected, Some(7));
+        restored.selected_history = Some(42);
         assert_eq!(
             serde_json::to_value(restored).unwrap(),
             serde_json::json!({
-                "fraction": 0.6_f32, "hidden": true, "selected": 7,
+                "fraction": 0.6_f32, "hidden": true, "selected": null, "selected_history": 42,
             })
         );
     }

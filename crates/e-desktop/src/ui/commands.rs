@@ -73,7 +73,10 @@ impl Desktop {
                 }
             }
             "/copy" => {
-                let Some(Item::Answer(answer)) = chat.last_answer.and_then(|i| chat.items.get(i))
+                let Some(Item::Answer(answer)) = chat
+                    .last_answer
+                    .and_then(|t| chat.index.resolve(t))
+                    .and_then(|i| chat.items.get(i))
                 else {
                     chat.error =
                         Some(tr("没有已完成的回复可复制", "No completed reply to copy").into());

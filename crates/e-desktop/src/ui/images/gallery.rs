@@ -1,6 +1,7 @@
 use super::*;
+use crate::port::transcript::{Index, Source};
 use crate::{desktop::Chat, port::Item};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const SOURCE_LIMIT: usize = 20 * 1024 * 1024;
 const PIXEL_LIMIT: u32 = 32_000_000;
@@ -75,7 +76,7 @@ enum Entry {
 
 #[derive(Default)]
 pub(crate) struct Gallery {
-    seen: HashSet<u64>,
+    seen: HashMap<u64, Source>,
     entries: HashMap<u64, Entry>,
     pub width: f32,
     pub dirty: bool,
@@ -128,23 +129,26 @@ impl Gallery {
         &mut self,
         k: Key,
         items: &[Item],
+        index: &Index,
         cwd: &Path,
         w: &mut Window,
         cx: &mut Cx,
     ) -> Vec<u64> {
         let mut evicted = Vec::new();
-        let current: HashSet<_> = items
-            .iter()
-            .flat_map(Item::read_images)
-            .map(|r| r.id)
-            .collect();
-        self.seen.retain(|id| current.contains(id));
-        self.entries.retain(|id, _| current.contains(id));
+        self.seen
+            .retain(|_, source| index.current(*source).is_some());
+        self.entries.retain(|id, _| self.seen.contains_key(id));
         self.dirty = true;
         self.heights.clear();
-        for read in items.iter().rev().flat_map(Item::read_images) {
+        for (i, read) in items
+            .iter()
+            .enumerate()
+            .rev()
+            .flat_map(|(i, item)| item.read_images().iter().map(move |read| (i, read)))
+        {
             let id = read.id;
-            if !self.seen.insert(id) {
+            let source = index.source(i);
+            if self.seen.insert(id, source).is_some() {
                 continue;
             }
             if self.entries.len() >= 64
@@ -172,12 +176,13 @@ impl Gallery {
                     let Some(chat) = desktop.chats.get_mut(&k) else {
                         return;
                     };
-                    if !matches!(
-                        chat.gallery.entries.remove(&id),
-                        Some(Entry::Loading { .. })
-                    ) {
+                    if chat.index.current(source).is_none()
+                        || chat.gallery.seen.get(&id) != Some(&source)
+                        || !matches!(chat.gallery.entries.get(&id), Some(Entry::Loading { .. }))
+                    {
                         return;
                     }
+                    chat.gallery.entries.remove(&id);
                     let Some(photo) = result else { return };
                     let entity = cx.new(|cx| {
                         cx.on_release_in(w, |photo: &mut Photo, w, cx| {

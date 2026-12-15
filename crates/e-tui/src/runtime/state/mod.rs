@@ -981,6 +981,15 @@ impl RuntimeState {
     }
 
     /// Drop the whole transcript (used when attaching to another session).
+    pub fn reset_for_replacement(&mut self) {
+        let anchor = self
+            .render
+            .transcript_cache
+            .anchor(self.interaction.scroll.offset, true);
+        self.reset_transcript();
+        self.render.transcript_cache.replacement_anchor = anchor;
+    }
+
     pub fn reset_transcript(&mut self) {
         self.render.tips = Default::default();
         self.tips.clear_capabilities();

@@ -8,6 +8,7 @@ use crate::display::{DisplayId, DisplayItem};
 pub struct TranscriptNode {
     pub item: DisplayItem,
     pub surface_seq: Option<u64>,
+    pub(crate) persisted: bool,
     revision: u64,
 }
 
@@ -117,6 +118,9 @@ impl TranscriptStore {
 
     pub(crate) fn prepend_appended_page(&mut self, start: usize) -> usize {
         let count = self.nodes.len().saturating_sub(start);
+        for node in self.nodes.iter_mut().skip(start) {
+            node.persisted = true;
+        }
         if count > 0 && start > 0 {
             self.nodes.rotate_right(count);
             self.reindex();
@@ -140,6 +144,7 @@ impl TranscriptStore {
             TranscriptNode {
                 item,
                 surface_seq,
+                persisted: false,
                 revision: self.generation,
             },
         );

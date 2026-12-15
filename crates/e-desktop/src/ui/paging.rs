@@ -92,7 +92,7 @@ impl Desktop {
             }
             PageTarget::Preview(k, selected) if k == self.current => {
                 let chat = self.chats.get(&k)?;
-                (chat.prefs.selected == selected).then_some(Viewport::Plain(&chat.detail))
+                (chat.selected == selected).then_some(Viewport::Plain(&chat.detail))
             }
             PageTarget::Transcript(k) if k == self.current => {
                 let chat = self.chats.get(&k)?;

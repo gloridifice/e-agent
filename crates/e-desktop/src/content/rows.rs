@@ -44,7 +44,8 @@ pub fn rows(items: &[Item], expanded: &HashSet<usize>) -> Vec<Row> {
                 let start = rows.len() - run + EDGE;
                 let end = rows.len() - EDGE;
                 let key = rows[start].items.start;
-                let open = expanded.contains(&key);
+                let run_start = rows[rows.len() - run].items.start;
+                let open = expanded.iter().any(|at| (run_start..first).contains(at));
                 let limit = if open { key } else { rows[end].items.start };
                 rows.splice(
                     start..if open { start } else { end },

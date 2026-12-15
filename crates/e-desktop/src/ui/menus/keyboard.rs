@@ -309,11 +309,11 @@ impl Desktop {
                     if chat.full
                         || (!chat.prefs.hidden
                             && !chat.auto_hidden
-                            && (chat.prefs.selected.is_some() || chat.show_empty)
+                            && (chat.selected.is_some() || chat.show_empty)
                             && (chat.last_width < CHAT_MIN + PREVIEW_MIN
                                 || (editor.is_none() && self.preview_focus == Some(k))))
                     {
-                        PageTarget::Preview(k, chat.prefs.selected)
+                        PageTarget::Preview(k, chat.selected)
                     } else {
                         PageTarget::Transcript(k)
                     }

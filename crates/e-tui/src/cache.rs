@@ -59,6 +59,38 @@ pub struct CacheWorkStats {
     pub materialized_rows: u64,
 }
 
+type VisibleOwners = std::sync::Arc<[(usize, crate::display::DisplayId, bool)]>;
+
+pub(crate) struct ScrollAnchor {
+    owners: VisibleOwners,
+    at: usize,
+    within: usize,
+    replacement: bool,
+}
+
+impl ScrollAnchor {
+    pub(crate) fn restore(&self, state: &crate::TuiApp) -> Option<usize> {
+        let cache = &state.render.transcript_cache;
+        (self.at..self.owners.len())
+            .chain((0..self.at).rev())
+            .find_map(|i| {
+                let (_, id, persisted) = &self.owners[i];
+                if self.replacement && !persisted {
+                    return None;
+                }
+                let index = state.transcript.position(id)?;
+                let range = cache.message_ranges.get(index)?.as_ref()?;
+                let first = *cache.layout.prefix.get(range.start)?;
+                let end = *cache
+                    .layout
+                    .prefix
+                    .get(range.end + usize::from(range.owns_gap))?;
+                let within = if i == self.at { self.within } else { 0 };
+                Some(first + within.min(end.saturating_sub(first + 1)))
+            })
+    }
+}
+
 #[derive(Default)]
 pub struct TranscriptRenderCache {
     /// Styled, unwrapped base lines. Gaps are represented as empty lines.
@@ -75,8 +107,8 @@ pub struct TranscriptRenderCache {
     /// splices this message and the following suffix without touching earlier
     /// cached messages.
     pub reveal_dirty_from: Option<usize>,
-    /// Previous display-row total captured before history prepend.
-    pub prepend_anchor: Option<usize>,
+    pub(crate) visible_owners: VisibleOwners,
+    pub(crate) replacement_anchor: Option<ScrollAnchor>,
     pub width: usize,
     pub generation: u64,
     pub message_ranges: Vec<Option<MessageLineRange>>,
@@ -89,6 +121,23 @@ pub struct TranscriptRenderCache {
 }
 
 impl TranscriptRenderCache {
+    pub(crate) fn anchor(&self, offset: usize, replacement: bool) -> Option<ScrollAnchor> {
+        if self.layout.prefix.is_empty() {
+            return None;
+        }
+        let start = |index: usize| self.layout.prefix[self.message_ranges[index].unwrap().start];
+        let at = self
+            .visible_owners
+            .partition_point(|(index, _, _)| start(*index) <= offset)
+            .checked_sub(1)?;
+        Some(ScrollAnchor {
+            owners: self.visible_owners.clone(),
+            at,
+            within: offset - start(self.visible_owners[at].0),
+            replacement,
+        })
+    }
+
     pub fn invalidate(&mut self) {
         self.valid = false;
     }

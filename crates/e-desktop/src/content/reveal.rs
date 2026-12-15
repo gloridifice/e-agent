@@ -30,7 +30,7 @@ pub(crate) struct Reveal {
     pub(super) activity: SlidingHighlights<usize>,
     ink: Rc<std::cell::RefCell<Vec<InkFade>>>,
     live: bool,
-    previous_len: usize,
+    previous_token: usize,
 }
 
 impl Reveal {
@@ -48,7 +48,8 @@ impl Reveal {
         key: u64,
         selected: Option<usize>,
         history: bool,
-        previous_len: usize,
+        previous_token: usize,
+        owners: &Index,
         window: &mut Window,
         cx: &App,
     ) -> Self {
@@ -85,14 +86,17 @@ impl Reveal {
         window.with_global_id(("visible-chat", key).into(), |id, window| {
             window.with_element_state(id, |previous: Option<Replies>, _| {
                 let live = previous.is_some() && !history && !cx.reduce_motion();
-                let replies = previous.filter(|_| !history).unwrap_or_default();
+                let replies = previous.unwrap_or_default();
+                replies
+                    .borrow_mut()
+                    .retain(|(token, _)| owners.resolve(*token).is_some());
                 (
                     Self {
                         key,
                         activity,
                         ink,
                         live,
-                        previous_len,
+                        previous_token,
                         replies: replies.clone(),
                     },
                     replies,
@@ -145,7 +149,7 @@ impl Reveal {
                         });
                     state.update(cx, |state, cx| {
                         let mut motion = base::TextViewMotion::default();
-                        let animate = self.live && (last.is_some() || index >= self.previous_len);
+                        let animate = self.live && (last.is_some() || index >= self.previous_token);
                         if animate {
                             motion = motion.with_stream_fade(FADE).with_stream_fade_easing(
                                 base::motion::Easing::Custom(Rc::new(opacity)),
@@ -182,7 +186,7 @@ impl Reveal {
             window.use_keyed_state(id, cx, |_, _| Label::default())
         });
         state.update(cx, |label, cx| {
-            let live = self.live && (label.previous.is_some() || id.1 >= self.previous_len);
+            let live = self.live && (label.previous.is_some() || id.1 >= self.previous_token);
             label.render(text, live, cx)
         })
     }

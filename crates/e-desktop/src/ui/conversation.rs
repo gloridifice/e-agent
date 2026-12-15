@@ -79,8 +79,7 @@ impl Desktop {
             }
             c.last_width = rect.w;
         }
-        let collapsed =
-            c.auto_hidden || c.prefs.hidden || (c.prefs.selected.is_none() && !c.show_empty);
+        let collapsed = c.auto_hidden || c.prefs.hidden || (c.selected.is_none() && !c.show_empty);
         let full = c.full || (!collapsed && rect.w < CHAT_MIN + PREVIEW_MIN);
         let target = if full {
             rect.w
@@ -256,9 +255,10 @@ fn chat(
         !std::mem::take(&mut c.manual_scroll) && !c.history_pending && !cx.reduce_motion();
     let reveal = content::Reveal::new(
         k,
-        c.prefs.selected,
+        c.selected,
         std::mem::take(&mut c.history_pending),
-        std::mem::replace(&mut c.previous_len, c.items.len()),
+        std::mem::replace(&mut c.previous_token, c.index.next_token()),
+        &c.index,
         w,
         cx,
     );
@@ -318,7 +318,17 @@ fn chat(
                             && index < chat.rows.len()
                             && !chat.gallery.heights.contains_key(&index);
                         w.with_element_namespace(("chat-row", k), |w| {
-                            w.with_element_namespace(index, |w| {
+                            let owner = chat
+                                .rows
+                                .get(index)
+                                .map_or(usize::MAX, |r| chat.index.token(r.items.start));
+                            let kind = if chat.rows.get(index).is_some_and(|row| row.fold.is_some())
+                            {
+                                "fold"
+                            } else {
+                                "item"
+                            };
+                            w.with_element_namespace((kind, owner), |w| {
                                 column()
                                     .w_full()
                                     .items_center()

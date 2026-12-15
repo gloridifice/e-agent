@@ -57,7 +57,7 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 - [x] 3.2 Deliver ordered keyed changes to the desktop port and narrow terminal invalidation.
   - Dependencies: 3.1
   - Acceptance: [T3](specs/transcript-updates.md#t3-patch-recovery-and-cost) passes for both projection paths, including deterministic materialization comparison and desktop local reset on a dropped batch. No full transcript transfer on ordinary prepends, stream suffixes or tool enrichment. Match live and fixture desktop semantics.
-- [ ] 3.3 Move selection, folds, scroll anchors and asynchronous Preview work to keys.
+- [x] 3.3 Move selection, folds, scroll anchors and asynchronous Preview work to keys.
   - Dependencies: 3.2
   - Acceptance: [T1 and T2](specs/transcript-updates.md#acceptance-scenarios) pass through history prefetch, grouping boundaries, tail changes, clipping and delayed images. Old desktop layouts open; only durable targets persist. Preserve exact copy source and view-specific reveal behavior.
 - [ ] 3.4 Partition desktop chat state and verify independent views.
@@ -158,6 +158,10 @@ Verification: On Windows with `CARGO_PROFILE_DEV_DEBUG=0`, passed 30 terminal st
 ### 3.2 Keyed desktop delivery and terminal invalidation
 
 Verification: On Windows, the V1 scrollback fixture compared every delivery with the complete projector order, source versions and items. It still ended with 52 numbered records, one growing answer and one settled tool. One initial reset, 55 materialized items (including the replacement) and 12 suffixes, versus 16 full emissions, 489 items and 12 suffixes in 1.1. These are counts, not a timing comparison. The port rejected a duplicate, a missing base, a corrupt second revision and a late retired reset without partial writes. A local reset rebuilt a fresh view against the offline two-peer service. Initial history could arrive as four entries before the remaining pages; the test now applies every batch rather than ignoring intermediate frames. Both desktop drivers use the same publisher and validator. 43 scoped live, port, settings, gallery and GPUI cases passed with the subsequent view changes. 112 terminal projection, state, model and presentation tests passed. The tool fixture compared the patched terminal lines to forced rematerialization while keeping a previous Markdown revision; legacy test mirrors were invalidating the production cache and no longer do so. Structural regrouping may still relayout. Full terminal compatibility and equal-profile measurements remain integrated gates.
+
+### 3.3 Selection and deferred work
+
+Verification: 46 scoped desktop tests, 133 terminal state, projection, presentation, Preview and model tests, 7 terminal integration tests and workspace formatting passed on Windows. The GPUI fixture selected the second identical read, expanded the run, requested history, merged a boundary read and prepended another page. After measurement the same member, open fold and 4 px offset survived at visual rows 1 and 3. Two stream deltas appeared once without moving the reader; Ctrl+End resumed following. The selected sequence took priority over an old index. Replacement with different durable IDs discarded manual state. The settings test read the old shape and serialized a null index. Back-to-back snapshots reused an image ID with valid and missing paths in both orders; only the current decode affected residency. At 4,096 messages, adding one released the oldest key, rejected its source stamp and restored the successor without a reset. The terminal fixture kept the same paragraph on screen through two prepends, simultaneous tail growth and replacement. Existing Preview race, copy, restored-reveal, gallery, paging and focus cases passed. This is native GPUI test-window evidence, not a hosted-provider or manual hardware run.
 
 ### Integrated gates
 

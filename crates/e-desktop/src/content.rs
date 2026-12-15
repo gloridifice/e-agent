@@ -25,7 +25,10 @@ use yummy_gpui::kit::{
 };
 
 use crate::i18n::tr;
-use crate::port::{Item, Section, Snapshot, ToolDetail};
+use crate::port::{
+    Item, Section, Snapshot, ToolDetail,
+    transcript::{Index, Source},
+};
 use crate::ui::Surface;
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
@@ -181,6 +184,7 @@ fn activity_row(
     reveal: &Reveal,
     first: usize,
     items: &[Item],
+    owners: &Index,
     selected: Option<usize>,
     preview: &Preview,
     window: &mut Window,
@@ -202,7 +206,7 @@ fn activity_row(
         _ => None,
     };
     for (offset, item) in items.iter().enumerate() {
-        let index = first + offset;
+        let index = owners.token(first + offset);
         let excerpt;
         let (verb, arg) = match item {
             Item::Thinking(body) => {
@@ -309,20 +313,22 @@ pub fn transcript(
     let radius = crate::theme::radius(cx);
     zone!("Content.Transcript");
     let items = &chat.items;
-    let selected = chat.prefs.selected;
+    let selected = chat.selected;
     let key = reveal.key;
     let view = cx.weak_entity();
-    let preview: Preview = Rc::new(move |index, force, _, cx| {
+    let preview: Preview = Rc::new(move |token, force, _, cx| {
         let _ = view.update(cx, |s, cx| {
-            if let Some(chat) = s.chats.get_mut(&key) {
+            if let Some(chat) = s.chats.get_mut(&key)
+                && let Some(index) = chat.index.resolve(token)
+            {
                 chat.select(index, force);
-                chat.manual_preview = Some(index);
+                chat.manual_preview = true;
                 cx.notify();
             }
         });
     });
     let mut stack = v_flex()
-        .id(("transcript", rows.first().map_or(0, |row| row.items.start)))
+        .id(("transcript", key))
         .w_full()
         .min_w_0()
         .flex_none()
@@ -332,6 +338,7 @@ pub fn transcript(
     for row in rows {
         let range = &row.items;
         let i = range.start;
+        let token = chat.index.token(i);
         let local = chat
             .fold_motion
             .as_ref()
@@ -348,7 +355,7 @@ pub fn transcript(
             };
             stack = stack.child(
                 div()
-                    .id(("fold", i))
+                    .id(("fold", token))
                     .flex()
                     .items_center()
                     .pl(px(ACTIVITY_PADDING))
@@ -362,7 +369,7 @@ pub fn transcript(
                     .child(label)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(chat) = s.chats.get_mut(&key) {
-                            chat.toggle_fold(i);
+                            chat.toggle_fold(token);
                             cx.notify();
                         }
                     })),
@@ -381,50 +388,49 @@ pub fn transcript(
                 };
                 let message = files.map_or(message.as_str(), |(body, _)| body);
                 let body = window.with_element_namespace(("message-body", key), |window| {
-                    shared_body(i, message, window)
+                    shared_body(token, message, window)
                 });
-                let bubble =
-                    div()
-                        .id(("bubble", i))
-                        .max_w(relative(0.88))
-                        .min_w_0()
-                        .px(px(18.))
-                        .py(px(13.))
-                        .rounded(px(radius.xxl.into()))
-                        .rounded_br(px(radius.md.into()))
-                        .bg(rgb(colors.message_user))
-                        .inset_stroke(cx)
-                        .text_color(rgb(colors.message_user_text))
-                        .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
-                            el.relative()
-                                .top(px(32. * (1. - frame.progress)))
-                                .opacity(frame.progress)
-                        })
-                        .when_some(
-                            match item {
-                                Item::Skill { name, .. } => Some(name),
-                                _ => None,
-                            },
-                            |el, name| {
-                                el.child(
-                                    target(i, &preview)
-                                        .text_size(type_size(13.))
-                                        .text_color(rgb(colors.message_secondary))
-                                        .child(format!("[skill] {name}")),
-                                )
-                            },
-                        )
-                        .when_some(files, |el, (_, cards)| {
-                            el.child(window.with_element_namespace(
-                                format!("sent-files:{key}:{i}"),
-                                |window| crate::ui::sent_cards(cards, thumbnails, window, cx),
-                            ))
-                        })
-                        .when(!message.is_empty(), |el| {
-                            el.child(div().cursor_text().child(
-                                base::SelectableText::new("message", body).document_order(i as u64),
-                            ))
-                        });
+                let bubble = div()
+                    .id(("bubble", token))
+                    .max_w(relative(0.88))
+                    .min_w_0()
+                    .px(px(18.))
+                    .py(px(13.))
+                    .rounded(px(radius.xxl.into()))
+                    .rounded_br(px(radius.md.into()))
+                    .bg(rgb(colors.message_user))
+                    .inset_stroke(cx)
+                    .text_color(rgb(colors.message_user_text))
+                    .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
+                        el.relative()
+                            .top(px(32. * (1. - frame.progress)))
+                            .opacity(frame.progress)
+                    })
+                    .when_some(
+                        match item {
+                            Item::Skill { name, .. } => Some(name),
+                            _ => None,
+                        },
+                        |el, name| {
+                            el.child(
+                                target(token, &preview)
+                                    .text_size(type_size(13.))
+                                    .text_color(rgb(colors.message_secondary))
+                                    .child(format!("[skill] {name}")),
+                            )
+                        },
+                    )
+                    .when_some(files, |el, (_, cards)| {
+                        el.child(window.with_element_namespace(
+                            format!("sent-files:{key}:{token}"),
+                            |window| crate::ui::sent_cards(cards, thumbnails, window, cx),
+                        ))
+                    })
+                    .when(!message.is_empty(), |el| {
+                        el.child(div().cursor_text().child(
+                            base::SelectableText::new("message", body).document_order(i as u64),
+                        ))
+                    });
                 stack = stack.child(
                     h_flex()
                         .justify_end()
@@ -481,7 +487,7 @@ pub fn transcript(
                         .when_some(command_log.clone(), |row, path| {
                             row.child(
                                 div()
-                                    .id(("command-log", i))
+                                    .id(("command-log", token))
                                     .cursor_pointer()
                                     .text_color(rgb(colors.activity_detail))
                                     .child(tr("查看日志", "Open log"))
@@ -503,7 +509,7 @@ pub fn transcript(
             Item::Answer(answer) => {
                 let (body, prose, icons) =
                     window.with_element_namespace(("reply-body", key), |window| {
-                        window.with_element_namespace(i, |window| {
+                        window.with_element_namespace(token, |window| {
                             let body = shared_body("source", &answer.text, window);
                             let prose = rich::prose(body.clone(), "tex", window, cx);
                             let (prose, icons) = links::icons::decorate(
@@ -517,7 +523,7 @@ pub fn transcript(
                             (body, prose, icons)
                         })
                     });
-                let reply = reveal.reply(i, prose, window, cx);
+                let reply = reveal.reply(token, prose, window, cx);
                 stack = stack.child(
                     div()
                         .w_full()
@@ -538,7 +544,7 @@ pub fn transcript(
                         h_flex()
                             .gap(px(4.))
                             .mt(px(4.))
-                            .child(controls::copy(key, i, body, window, cx))
+                            .child(controls::copy(key, token, body, window, cx))
                             .when_some(answer.completed.clone(), |row, time| {
                                 row.child(
                                     div()
@@ -566,6 +572,7 @@ pub fn transcript(
                         reveal,
                         i,
                         &items[range.clone()],
+                        &chat.index,
                         selected,
                         &preview,
                         window,
@@ -620,6 +627,7 @@ pub fn restored_read(item: &Item, cwd: &std::path::Path) -> Option<String> {
 #[derive(Clone)]
 pub(crate) struct PreviewFrame {
     pub index: Option<usize>,
+    source: Option<Source>,
     pub path: Option<String>,
     pub scroll: ScrollHandle,
     listing: Option<Rc<code::Listing>>,
@@ -631,13 +639,15 @@ pub(crate) fn preview_frame(
     window: &mut Window,
     cx: &mut App,
 ) -> PreviewFrame {
-    let index = chat.prefs.selected;
+    let index = chat.selected_index();
+    let source = index.map(|i| chat.index.source(i));
     let item = index.and_then(|i| chat.items.get(i));
     let path = item
-        .filter(|_| chat.manual_preview != index)
+        .filter(|_| !chat.manual_preview)
         .and_then(|i| restored_read(i, &chat.info.cwd));
     let mut next = PreviewFrame {
         index,
+        source,
         path,
         scroll: chat.detail.clone(),
         listing: None,
@@ -651,12 +661,13 @@ pub(crate) fn preview_frame(
             ..
         }) = item
     {
+        let owner = source.expect("selected tool owner");
         let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
-            SnapshotBody::start(label, detail, snapshot, window, cx)
+            SnapshotBody::start(owner, label, detail, snapshot, window, cx)
         });
-        if !state.read(cx).request.matches(label, detail, snapshot) {
+        if state.read(cx).request.owner != owner {
             state.update(cx, |state, cx| {
-                *state = SnapshotBody::start(label, detail, snapshot, window, cx);
+                *state = SnapshotBody::start(owner, label, detail, snapshot, window, cx);
             });
         }
         next.listing = state.read(cx).body.clone();
@@ -665,9 +676,10 @@ pub(crate) fn preview_frame(
     window.with_global_id(("displayed-preview", key).into(), |id, window| {
         window.with_element_state(id, |previous: Option<PreviewFrame>, _| {
             if pending
-                && let Some(old) = previous
-                && old.index.is_some_and(|i| i < chat.items.len())
+                && let Some(mut old) = previous
+                && let Some(index) = old.source.and_then(|source| chat.index.current(source))
             {
+                old.index = Some(index);
                 return (old.clone(), old);
             }
             (next.clone(), next)
@@ -726,19 +738,13 @@ pub(crate) fn detail(
 }
 
 struct PreviewRequest {
+    owner: Source,
     snapshot: Option<Arc<Snapshot>>,
     label: String,
     fallback: ToolDetail,
 }
 
 impl PreviewRequest {
-    fn matches(&self, label: &str, detail: &ToolDetail, snapshot: &Option<Arc<Snapshot>>) -> bool {
-        self.snapshot == *snapshot
-            && self.label == label
-            && self.fallback.raw == Self::prefix(detail)
-            && self.fallback.sections == detail.sections
-    }
-
     fn prefix(detail: &ToolDetail) -> &str {
         // Include one extra character so the listing can report clipping.
         &detail.raw[..detail.raw.ceil_char_boundary(code::MAX_BYTES + 1)]
@@ -772,6 +778,7 @@ struct SnapshotBody {
 
 impl SnapshotBody {
     fn start(
+        owner: Source,
         label: &str,
         detail: &ToolDetail,
         snapshot: &Option<Arc<Snapshot>>,
@@ -780,6 +787,7 @@ impl SnapshotBody {
     ) -> Self {
         let handle = window.window_handle();
         let request = Arc::new(PreviewRequest {
+            owner,
             snapshot: snapshot.clone(),
             label: label.to_owned(),
             fallback: ToolDetail {

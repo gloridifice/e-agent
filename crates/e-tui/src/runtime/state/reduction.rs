@@ -1451,7 +1451,6 @@ impl RuntimeState {
         let cache = &mut self.render.transcript_cache;
         cache.invalidate();
         cache.tail_dirty = false;
-        cache.prepend_anchor = Some(cache.display_len());
     }
 
     fn prepend_transcript(&mut self, replay: impl FnOnce(&mut Self)) -> usize {
@@ -1518,8 +1517,6 @@ impl RuntimeState {
         self.apply_pending_activity_enrichments();
         self.render.transcript_cache.invalidate();
         self.render.transcript_cache.tail_dirty = false;
-        self.render.transcript_cache.prepend_anchor =
-            Some(self.render.transcript_cache.display_len());
         #[cfg(test)]
         return legacy_added;
         #[cfg(not(test))]

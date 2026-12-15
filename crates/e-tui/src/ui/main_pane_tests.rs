@@ -35,6 +35,54 @@ fn overlays() -> RenderOverlays<'static> {
 }
 
 #[test]
+fn manual_scrollback_tracks_the_same_wrapped_message_across_pages_growth_and_replacement() {
+    use crate::runtime::{state::LocalTranscriptEntry, RuntimeState};
+    let mut state = RuntimeState::default();
+    state.attach_projection("room", "s", None);
+    let history = |sequence, text: &str| LocalTranscriptEntry::Assistant {
+        sequence,
+        text: text.into(),
+    };
+    let original = || history(6, "first paragraph\n\nreading here\n\nmore");
+    state.prepend_local_transcript(&[original(), history(7, "tail")]);
+    let mut terminal = Terminal::new(TestBackend::new(32, 8)).unwrap();
+    let theme = state.theme();
+    let mut draw = |state: &mut RuntimeState| {
+        let mut scroll = std::mem::take(&mut state.interaction.scroll);
+        terminal
+            .draw(|frame| {
+                super::transcript::render_transcript(
+                    frame,
+                    frame.area(),
+                    state,
+                    &mut scroll,
+                    &theme,
+                    true,
+                );
+            })
+            .unwrap();
+        state.interaction.scroll = scroll;
+        find_text(terminal.backend().buffer(), "reading here")
+            .unwrap()
+            .1
+    };
+    state.interaction.scroll = ScrollState {
+        follow: false,
+        offset: 1,
+    };
+    let y = draw(&mut state);
+    state.prepend_local_transcript(&[history(5, "identical reply")]);
+    state.prepend_local_transcript(&[history(4, "identical reply")]);
+    state.push_system_message("new output while reading\n".repeat(15));
+    assert_eq!(draw(&mut state), y);
+    assert!(!state.interaction.scroll.follow);
+    state.reset_for_replacement();
+    state.attach_projection("room", "other", None);
+    state.prepend_local_transcript(&[history(5, "identical reply"), original()]);
+    assert_eq!(draw(&mut state), y);
+}
+
+#[test]
 fn routed_notice_centers_below_its_message_then_replaces_or_disappears() {
     use crate::runtime::RuntimeState;
 

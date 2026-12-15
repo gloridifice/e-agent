@@ -115,6 +115,12 @@ pub(super) fn render_transcript_impl(
         cache.picture_workspace = picture_workspace.map(std::sync::Arc::from);
         cache.invalidate();
     }
+    let replacement = cache.replacement_anchor.take();
+    let anchor = if !scroll.follow && state.reading.is_none() {
+        replacement.or_else(|| cache.anchor(scroll.offset, false))
+    } else {
+        None
+    };
     refresh_transcript_cache(state, width);
     state
         .render
@@ -123,15 +129,8 @@ pub(super) fn render_transcript_impl(
     if state.reading.is_some() {
         state.rebuild_reading_model();
     }
-    // History prepend anchors are display-row totals, not unwrapped base lines.
-    if let Some(anchor) = state.render.transcript_cache.prepend_anchor.take() {
-        let delta = state
-            .render
-            .transcript_cache
-            .layout
-            .total_rows()
-            .saturating_sub(anchor);
-        scroll.offset = scroll.offset.saturating_add(delta);
+    if let Some(anchor) = anchor {
+        scroll.offset = anchor.restore(state).unwrap_or_default();
     }
     state.reconcile_reading_layout_anchor(scroll);
     let len = state.render.transcript_cache.layout.total_rows();

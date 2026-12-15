@@ -1284,6 +1284,42 @@ mod tests {
     }
 
     #[test]
+    fn clipping_retires_deferred_work_and_anchors_to_the_surviving_successor() {
+        use crate::port::transcript::{Applied, Index};
+        let mut t = Transcript::new("chat", "stream", None);
+        let decisions = Decisions::default();
+        let mut index = Index::default();
+        let mut items = Vec::new();
+        t.history(
+            (1..=MAX_ITEMS as u64)
+                .map(|sequence| HistoryEntry {
+                    sequence,
+                    fact: HistoryFact::User("same".into()),
+                })
+                .collect(),
+            true,
+        );
+        index.apply(&mut items, t.publish(&decisions, false));
+        let delayed = index.source(0);
+        let successor = index.source(1);
+        let anchor = index.anchor(0);
+        t.notice("new tail".into());
+        let batch = t.publish(&decisions, false);
+        assert!(!batch.reset() && !batch.older);
+        assert_eq!(batch.materialized(), 2);
+        assert!(matches!(
+            index.apply(&mut items, batch),
+            Applied::Changed { .. }
+        ));
+        assert!(matches!(items.first(), Some(Item::Notice(_))));
+        assert_eq!(index.current(delayed), None);
+        assert_eq!(index.position(&t.scope.history(1)), None);
+        assert_eq!(anchor.restore(&index), Some(1));
+        assert_eq!(index.current(successor), Some(1));
+        assert_eq!(items.len(), MAX_ITEMS + 1);
+    }
+
+    #[test]
     fn parallel_commands_replace_response_wait_until_the_last_result() {
         let mut t = Transcript::default();
         let decisions = Decisions::default();

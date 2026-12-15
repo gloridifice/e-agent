@@ -578,6 +578,35 @@ fn gallery_reflow_keeps_markdown_painted_on_the_first_frame(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn replacement_during_gallery_decode_cannot_reuse_a_retired_image(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let valid = read_image(&app);
+    let mut missing = valid.clone();
+    let Item::Tool { detail, .. } = &mut missing else {
+        unreachable!()
+    };
+    detail.images = [crate::port::ReadImage {
+        id: 1,
+        path: "missing.png".into(),
+    }]
+    .into();
+    for (old, new, ready) in [(&valid, &missing, false), (&missing, &valid, true)] {
+        for item in [old, new] {
+            app.tx
+                .try_send(snapshot(
+                    app.k,
+                    vec![item.clone()],
+                    false,
+                    TranscriptOrigin::Live,
+                ))
+                .unwrap();
+        }
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(app.view.read(cx).chats[&app.k].gallery.active(), ready));
+    }
+}
+
+#[gpui::test]
 fn gallery_releases_layout_from_the_tail_even_when_scrolled_up(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let k = app.k;
@@ -662,6 +691,118 @@ fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppCo
     press(app.handle, cx, "ctrl-home", false);
     assert_eq!(list.logical_scroll_top().item_ix, 0);
     assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
+fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    let mut driver = Driver::default();
+    let read = || Item::Tool {
+        label: "Read same.txt".into(),
+        detail: "identical details".to_owned().into(),
+        snapshot: None,
+        timing: Default::default(),
+    };
+    let mut items = vec![read(), read()];
+    items.extend((0..8).map(|i| Item::Thinking(format!("step {i}"))));
+    items.push(Item::Answer("closed".into()));
+    items.extend((0..60).map(|i| Item::User(format!("message {i}"))));
+    items.push(Item::Answer("stream".into()));
+    app.view.update(cx, |s, _| {
+        let c = s.chats.get_mut(&k).unwrap();
+        c.prefs.selected = Some(0);
+        c.prefs.selected_history = Some(51);
+    });
+    app.tx
+        .try_send(driver.send(k, 50, &items, true, TranscriptOrigin::History))
+        .unwrap();
+    cx.run_until_parked();
+    let (list, owner) = app.view.update(cx, |s, _| {
+        let c = s.chats.get_mut(&k).unwrap();
+        assert_eq!(c.selected_index(), Some(1));
+        c.select(1, true);
+        c.manual_preview = true;
+        let fold = c
+            .rows
+            .iter()
+            .find(|r| r.fold.is_some())
+            .unwrap()
+            .items
+            .start;
+        c.toggle_fold(c.index.token(fold));
+        (c.list.clone().unwrap(), c.index.source(1))
+    });
+    press(app.handle, cx, "ctrl-home", false);
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Older(key)) if key == k));
+    list.scroll_to(gpui::ListOffset {
+        item_ix: 0,
+        offset_in_item: px(4.),
+    });
+    for (first, page, top) in [
+        (48, vec![Item::Thinking("earlier".into()), read()], 1),
+        (
+            46,
+            vec![Item::User("older".into()), Item::Thinking("first".into())],
+            3,
+        ),
+    ] {
+        items.splice(0..0, page);
+        app.tx
+            .try_send(driver.send(k, first, &items, first > 46, TranscriptOrigin::History))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let chat = &app.view.read(cx).chats[&k];
+            assert_eq!(chat.index.current(owner), Some((51 - first) as usize));
+            assert_eq!(chat.selected_index(), chat.index.current(owner));
+            assert!(
+                chat.manual_preview
+                    && chat
+                        .rows
+                        .iter()
+                        .any(|r| r.fold.is_some() && r.items.is_empty())
+            );
+            assert!(!list.is_following_tail());
+            assert_eq!(list.logical_scroll_top().item_ix, top);
+            assert_eq!(list.logical_scroll_top().offset_in_item, px(4.));
+        });
+    }
+    let answer = driver.scope.history(46 + items.len() as u64 - 1);
+    for (revision, suffix) in [(2, " one"), (3, " two")] {
+        let delta = driver
+            .publisher
+            .suffix(driver.scope.view(), &answer, revision, suffix.into(), false)
+            .unwrap();
+        app.tx.try_send(Event::Transcript(k, delta)).unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(list.logical_scroll_top().item_ix, 3);
+    press(app.handle, cx, "ctrl-end", false);
+    assert!(list.is_following_tail());
+    cx.update(|cx| {
+        let chat = &app.view.read(cx).chats[&k];
+        assert_eq!(chat.prefs.selected_history, Some(51));
+        assert!(chat.manual_preview);
+        assert!(matches!(chat.items.last(), Some(Item::Answer(a)) if a.text == "stream one two"));
+        assert_eq!(chat.items.len(), items.len());
+    });
+    app.tx
+        .try_send(Driver::default().send(
+            k,
+            500,
+            &[read(), read()],
+            false,
+            TranscriptOrigin::History,
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let chat = &app.view.read(cx).chats[&k];
+        assert!(chat.index.current(owner).is_none());
+        assert!(!chat.manual_preview);
+        assert_eq!(chat.prefs.selected_history, Some(501));
+    });
 }
 
 #[gpui::test]

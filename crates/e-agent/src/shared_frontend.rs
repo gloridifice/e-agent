@@ -980,7 +980,7 @@ impl Client {
                 let reading = state.reading.take();
                 let preview_fullscreen = state.preview.fullscreen;
                 let history_view = state.history_page.take();
-                state.reset_transcript();
+                state.reset_for_replacement();
                 state.attach_projection(self.conversation.as_str(), &stream, binding);
                 state.reading = reading;
                 state.preview.fullscreen = preview_fullscreen;

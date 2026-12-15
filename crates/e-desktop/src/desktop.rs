@@ -1,4 +1,4 @@
-use crate::port::transcript::{Applied, Index};
+use crate::port::transcript::{Anchor, Applied, Index};
 use crate::{
     layout::{Id, Layout, Rect},
     motion::Transition,
@@ -6,7 +6,7 @@ use crate::{
     settings::{Preview, Saved, Settlement},
     ui::{Drag, Menu},
 };
-use e_runtime::{prompt_queue::PromptDelivery, shared_session::Route, transcript_key::RowKey};
+use e_runtime::{prompt_queue::PromptDelivery, shared_session::Route};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashMap, HashSet},
@@ -68,8 +68,9 @@ pub struct Chat {
     expanded: HashSet<usize>,
     pub fold_motion: Option<(std::ops::Range<usize>, Instant)>,
     pub list: Option<ListState>,
-    pub manual_preview: Option<usize>,
-    pub previous_len: usize,
+    pub selected: Option<usize>,
+    pub manual_preview: bool,
+    pub previous_token: usize,
     pub older: bool,
     pub scrolling_up: bool,
     pub scroll: ScrollHandle,
@@ -124,8 +125,9 @@ impl Chat {
             expanded: HashSet::new(),
             fold_motion: None,
             list: None,
-            manual_preview: None,
-            previous_len: 0,
+            selected: None,
+            manual_preview: false,
+            previous_token: 0,
             older: false,
             scrolling_up: false,
             scroll: ScrollHandle::new(),
@@ -166,7 +168,19 @@ impl Chat {
     pub fn route(&self) -> &Route {
         self.selection.as_ref().unwrap_or(&self.info.route)
     }
-    pub fn toggle_fold(&mut self, key: usize) {
+    fn grouped_rows(&self) -> Vec<crate::content::Row> {
+        let expanded = self
+            .expanded
+            .iter()
+            .filter_map(|&t| self.index.resolve(t))
+            .collect();
+        crate::content::rows(&self.items, &expanded)
+    }
+
+    pub fn toggle_fold(&mut self, token: usize) {
+        let Some(key) = self.index.resolve(token) else {
+            return;
+        };
         let Some(index) = self
             .rows
             .iter()
@@ -175,10 +189,10 @@ impl Chat {
             return;
         };
         self.fold_motion = Some((self.rows[index].items.clone(), Instant::now()));
-        if !self.expanded.remove(&key) {
-            self.expanded.insert(key);
+        if !self.expanded.remove(&token) {
+            self.expanded.insert(token);
         }
-        let rows = crate::content::rows(&self.items, &self.expanded);
+        let rows = self.grouped_rows();
         if let Some(list) = &self.list {
             let old = self.rows.len();
             // A bottom-aligned list uses the end sentinel rather than its first visible row.
@@ -197,23 +211,20 @@ impl Chat {
         self.return_to_bottom = None;
         self.manual_scroll = true;
     }
-    fn anchor(&self) -> Option<(RowKey, Pixels)> {
+    fn anchor(&self) -> Option<(Anchor, Pixels)> {
         let list = self.list.as_ref()?;
         if list.is_following_tail() {
             return None;
         }
         let top = list.logical_scroll_top();
         let row = self.rows.get(top.item_ix)?;
-        Some((
-            self.index.stamp(row.items.start)?.key.clone(),
-            top.offset_in_item,
-        ))
+        Some((self.index.anchor(row.items.start), top.offset_in_item))
     }
 
     fn update_rows(
         &mut self,
         first: usize,
-        anchor: Option<(RowKey, Pixels)>,
+        anchor: Option<(Anchor, Pixels)>,
         history: bool,
         viewport_height: Pixels,
     ) {
@@ -221,7 +232,12 @@ impl Chat {
             self.fold_motion = None;
         }
         let items = &self.items;
-        let rows = crate::content::rows(items, &self.expanded);
+        let rows = self.grouped_rows();
+        self.expanded = rows
+            .iter()
+            .filter(|row| row.fold.is_some() && row.items.is_empty())
+            .map(|row| self.index.token(row.items.start))
+            .collect();
         let old = self.rows.len();
         let count = rows.len();
         if count == 0
@@ -239,8 +255,8 @@ impl Chat {
                 .count();
             // The next item determines spacing and whether an answer has a copy row.
             list.remeasure_items(unchanged.saturating_sub(1)..count + 1);
-            if let Some((key, offset_in_item)) = anchor
-                && let Some(index) = self.index.position(&key)
+            if let Some((anchor, offset_in_item)) = anchor
+                && let Some(index) = anchor.restore(&self.index)
                 && let Some(item_ix) = rows.iter().position(|row| row.items.contains(&index))
             {
                 list.scroll_to(ListOffset {
@@ -284,12 +300,36 @@ impl Chat {
         };
         f32::from(gap).max(0.)
     }
+    pub fn selected_index(&self) -> Option<usize> {
+        self.selected.and_then(|t| self.index.resolve(t))
+    }
+
+    fn restore_selection(&mut self) {
+        let legacy = self.prefs.selected.take();
+        let restored = match self.prefs.selected_history {
+            Some(sequence) => self.items.iter().enumerate().position(|(i, _)| {
+                self.index.stamp(i).and_then(|s| s.key.history_sequence()) == Some(sequence)
+            }),
+            None => legacy,
+        };
+        if let Some(index) =
+            restored.filter(|&i| self.items.get(i).is_some_and(crate::content::previewable))
+        {
+            self.select(index, false);
+        }
+    }
+
     pub fn select(&mut self, idx: usize, force: bool) {
-        if self.prefs.selected != Some(idx) {
-            self.manual_preview = None;
+        let Some(stamp) = self.index.stamp(idx) else {
+            return;
+        };
+        let token = self.index.token(idx);
+        if self.selected != Some(token) {
+            self.manual_preview = false;
             self.detail = ScrollHandle::new();
         }
-        self.prefs.selected = Some(idx);
+        self.selected = Some(token);
+        self.prefs.selected_history = stamp.key.history_sequence();
         if force {
             self.prefs.hidden = false;
             self.auto_hidden = false;
@@ -302,10 +342,12 @@ impl Chat {
         }
         self.prefs.hidden = !(self.prefs.hidden
             || self.auto_hidden
-            || (!self.show_empty && self.prefs.selected.is_none()));
+            || (!self.show_empty && self.selected.is_none()));
         self.show_empty = true;
-        if self.prefs.selected.is_none() {
-            self.prefs.selected = self.items.iter().rposition(crate::content::auto_preview);
+        if self.selected.is_none()
+            && let Some(i) = self.items.iter().rposition(crate::content::auto_preview)
+        {
+            self.select(i, false);
         }
         self.auto_hidden = false;
     }
@@ -1328,8 +1370,10 @@ impl Desktop {
                 c.gallery = Default::default();
                 c.expanded.clear();
                 c.list = None;
-                c.previous_len = 0;
-                c.manual_preview = None;
+                c.previous_token = 0;
+                c.selected = None;
+                c.manual_preview = false;
+                c.detail = ScrollHandle::new();
                 c.attachments = Default::default();
                 c.input_history = Default::default();
                 c.sent_files.clear();
@@ -1557,11 +1601,7 @@ impl Desktop {
                         zone!("Session.ApplyTranscript");
                         let (origin, older, reset) = (batch.origin, batch.older, batch.reset());
                         let anchor = c.anchor();
-                        let owner = |i| c.index.stamp(i).map(|s| s.key.clone());
-                        let selected = c.prefs.selected.and_then(owner);
-                        let manual = c.manual_preview.and_then(owner);
-                        let expanded: Vec<_> =
-                            c.expanded.iter().copied().filter_map(owner).collect();
+                        let initial = c.index.view == 0;
                         let (first, inserted) = match c.index.apply(&mut c.items, batch) {
                             Applied::Ignore => return,
                             Applied::Resync(view) => {
@@ -1588,18 +1628,12 @@ impl Desktop {
                                 last_answer,
                                 inserted,
                             } => {
-                                c.last_answer = last_answer;
+                                c.last_answer = last_answer.map(|i| c.index.token(i));
                                 (first, inserted)
                             }
                         };
-                        c.expanded = expanded
-                            .iter()
-                            .filter_map(|key| c.index.position(key))
-                            .collect();
-                        c.manual_preview = manual.as_ref().and_then(|key| c.index.position(key));
-                        c.prefs.selected = selected.as_ref().and_then(|key| c.index.position(key));
-                        if selected.is_some() && c.prefs.selected.is_none() {
-                            c.detail = ScrollHandle::new();
+                        if initial {
+                            c.restore_selection();
                         }
                         if reset {
                             #[cfg(feature = "tracy")]
@@ -1636,16 +1670,38 @@ impl Desktop {
                             c.select(index, false);
                         }
                         if !c
-                            .prefs
-                            .selected
-                            .and_then(|idx| c.items.get(idx))
+                            .selected_index()
+                            .and_then(|i| c.items.get(i))
                             .is_some_and(crate::content::previewable)
                         {
-                            c.manual_preview = None;
-                            c.prefs.selected = latest;
+                            c.manual_preview = false;
+                            c.selected = None;
+                            c.prefs.selected_history = None;
+                            c.detail = ScrollHandle::new();
+                            if let Some(index) = latest {
+                                c.select(index, false);
+                            }
                         }
-                        for item in inserted.into_iter().flat_map(|range| &c.items[range]) {
-                            let Item::User(text) = item else { continue };
+                        if reset || first == 0 {
+                            let visible: HashSet<_> = c
+                                .items
+                                .iter()
+                                .filter_map(|item| match item {
+                                    Item::User(text) => {
+                                        attachments::split(text).map(|(_, mapping)| mapping)
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            c.sent_files.retain(|mapping, cards| {
+                                visible.contains(mapping.as_str()) && (!reset || !cards.is_empty())
+                            });
+                        }
+                        for i in inserted.into_iter().flatten() {
+                            let Item::User(text) = &c.items[i] else {
+                                continue;
+                            };
+                            let source = c.index.source(i);
                             let Some((_, mapping)) = attachments::split(text) else {
                                 continue;
                             };
@@ -1667,7 +1723,9 @@ impl Desktop {
                                     })
                                     .await;
                                 let _ = view.update(cx, |s, cx| {
-                                    if let Some(c) = s.chats.get_mut(&k) {
+                                    if let Some(c) = s.chats.get_mut(&k)
+                                        && c.index.current(source).is_some()
+                                    {
                                         c.sent_files.insert(mapping, cards);
                                         cx.notify();
                                     }
@@ -1675,8 +1733,7 @@ impl Desktop {
                             })
                             .detach();
                         }
-                        let evicted = c.gallery.sync(k, &c.items, &c.info.cwd, w, cx);
-                        c.invalidate_images(&evicted);
+                        let evicted = c.gallery.sync(k, &c.items, &c.index, &c.info.cwd, w, cx);
                         c.older = older;
                         c.update_rows(
                             first,
@@ -1684,6 +1741,7 @@ impl Desktop {
                             origin == TranscriptOrigin::History,
                             w.viewport_size().height,
                         );
+                        c.invalidate_images(&evicted);
                     }
                     Decision(_, d) => c.decision = d,
                     Queue(_, rows) => c.waiting = rows,
