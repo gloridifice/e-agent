@@ -18,11 +18,13 @@ use ratatui::{
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 type Attaching<'a> = Pin<Box<dyn Future<Output = anyhow::Result<Attachment>> + 'a>>;
 
 struct Pane<'a> {
     client: Client,
-    reader: Option<Reader>,
     presentation: Presentation,
     opening: Option<Attaching<'a>>,
     opening_owner: Option<(ConversationId, u64, Option<Binding>)>,
@@ -36,7 +38,7 @@ struct Pane<'a> {
 }
 
 enum PaneEvent {
-    Message(std::io::Result<Option<ServerMessage>>),
+    Message(std::io::Result<Delivery>),
     Opened(anyhow::Result<Attachment>),
     Reconnected(anyhow::Result<Attachment>),
     Reopened(anyhow::Result<Attachment>),
@@ -54,10 +56,9 @@ async fn wait_attachment(job: &mut Option<Attaching<'_>>) -> anyhow::Result<Atta
 }
 
 impl<'a> Pane<'a> {
-    fn new(client: Client, reader: Option<Reader>) -> Self {
+    fn new(client: Client) -> Self {
         Self {
             client,
-            reader,
             presentation: Presentation::default(),
             opening: None,
             opening_owner: None,
@@ -79,7 +80,7 @@ impl<'a> Pane<'a> {
             Some(endpoint.state_dir()),
             || (client.conversation.clone(), client.cwd.clone()),
         );
-        if client.writer.is_none() && self.reader.take().is_some() {
+        if let Some(resume) = client.disconnected.take() {
             client.shell.runner.cancel_active();
             client.shell.hold = None;
             client.mcp_replies.clear();
@@ -109,22 +110,18 @@ impl<'a> Pane<'a> {
                 Some(message) => format!("Shared session disconnected; reconnecting… {message}"),
                 None => "Shared session disconnected; reconnecting…".into(),
             });
-            self.reconnecting = Some(Box::pin(reconnect(
-                endpoint,
-                client.conversation.as_str().to_owned(),
-                client.cursor(),
-            )));
+            self.reconnecting = Some(Box::pin(reconnect(endpoint, resume)));
         }
         let mut state = client.state.lock().unwrap();
         let arguments: Option<&'static [&'static str]> = if split {
             Some(&["close", "swap"])
         } else if client.backend == BackendId::Pi
             && client.control.controller
-            && client.writer.is_some()
+            && client.subscription.is_some()
         {
             Some(&["new", "fork", "clone"])
         } else if client.control.controller
-            && client.writer.is_some()
+            && client.subscription.is_some()
             && (client.backend != BackendId::Dsh || client.binding.is_some())
         {
             Some(&["fork", "clone"])
@@ -168,7 +165,7 @@ impl<'a> Pane<'a> {
 
     async fn next(&mut self) -> PaneEvent {
         tokio::select! {
-            msg = async { self.reader.as_mut().unwrap().recv::<ServerMessage>().await }, if self.reader.is_some() => PaneEvent::Message(msg),
+            msg = async { self.client.subscription.as_mut().unwrap().next().await }, if self.client.subscription.is_some() => PaneEvent::Message(msg),
             result = wait_attachment(&mut self.opening) => PaneEvent::Opened(result),
             result = wait_attachment(&mut self.reconnecting) => PaneEvent::Reconnected(result),
             result = wait_attachment(&mut self.reopening) => PaneEvent::Reopened(result),
@@ -188,25 +185,48 @@ impl<'a> Pane<'a> {
     ) -> anyhow::Result<bool> {
         let client = &mut self.client;
         match event {
-            PaneEvent::Message(Ok(Some(ServerMessage::Update { sequence, .. })))
-                if client.sequence.checked_add(1) != Some(sequence) =>
-            {
-                client.writer = None
-            }
-            PaneEvent::Message(Ok(Some(msg))) => {
+            PaneEvent::Message(Ok(Delivery {
+                message: msg,
+                request,
+                token,
+            })) => {
                 let prompt_reply = matches!(msg, ServerMessage::Reply { .. })
                     && client
                         .pending
                         .as_ref()
                         .is_some_and(|pending| pending.prompt.is_some());
-                if client.inbound(msg).await? {
-                    return Ok(true);
+                let effect = match client.inbound(msg, request) {
+                    Ok(effect) => effect,
+                    Err(error) => {
+                        client.disconnect();
+                        client.error(format!("Could not apply session update: {error:#}"));
+                        return Ok(false);
+                    }
+                };
+                client
+                    .subscription
+                    .as_mut()
+                    .context("missing subscription")?
+                    .commit(token)?;
+                match effect {
+                    Some(AfterCommit::Actions(actions)) => {
+                        if client.effects(actions).await? {
+                            return Ok(true);
+                        }
+                    }
+                    Some(AfterCommit::Shell(key, shell, error)) => {
+                        client.local_shell_reply(key, shell, error).await
+                    }
+                    None => (),
                 }
                 if prompt_reply {
                     client.try_checkpoint_draft(drafts.as_mut());
                 }
             }
-            PaneEvent::Message(_) => client.writer = None,
+            PaneEvent::Message(Err(error)) if session_client::reconnectable(&error) => {
+                client.disconnect()
+            }
+            PaneEvent::Message(Err(error)) => return Err(error.into()),
             PaneEvent::Opened(attachment) => {
                 self.opening = None;
                 self.opening_owner = None;
@@ -222,20 +242,20 @@ impl<'a> Pane<'a> {
                     Err(error) => Err(error),
                 };
                 match result {
-                    Ok(reader) => self.reader = Some(reader),
+                    Ok(()) => (),
                     Err(error) => {
                         client.error(format!("Could not open the side conversation: {error:#}"))
                     }
                 }
                 let mut state = client.state.lock().unwrap();
                 state.side_session_opening = false;
-                state.side_session_failed = self.reader.is_none();
+                state.side_session_failed = client.subscription.is_none();
             }
             PaneEvent::Reconnected(result) => {
                 self.reconnecting = None;
                 match result {
                     Ok(attachment) => {
-                        self.reader = Some(client.install_reconnect(attachment).await?);
+                        client.install_reconnect(attachment).await?;
                         client.notice(format!(
                             "Shared session reconnected · {}",
                             role(client.control)
@@ -267,7 +287,7 @@ impl<'a> Pane<'a> {
                     Err(error) => Err(error),
                 };
                 match replacement {
-                    Ok((replacement, reader)) => {
+                    Ok(replacement) => {
                         if let Err(error) = client.checkpoint_draft(drafts.as_mut()) {
                             replacement.error(format!(
                                 "Could not save the previous private draft: {error}"
@@ -278,7 +298,7 @@ impl<'a> Pane<'a> {
                         private_inputs.insert(client.conversation.clone(), input);
                         let width = client.state.lock().unwrap().parallel_preview_width;
                         replacement.state.lock().unwrap().parallel_preview_width = width;
-                        *self = Self::new(replacement, Some(reader));
+                        *self = Self::new(replacement);
                         self.probe(endpoint, None);
                     }
                     Err(error) => client.error(format!("Could not reopen conversation: {error:#}")),
@@ -302,7 +322,7 @@ impl<'a> Pane<'a> {
 
     async fn flush_startup_queue(&mut self) -> anyhow::Result<()> {
         let client = &mut self.client;
-        if client.writer.is_some()
+        if client.subscription.is_some()
             && client.control.controller
             && !client.switching
             && client.pending.is_none()
@@ -426,8 +446,8 @@ impl<'a> Pane<'a> {
 
     async fn detach(mut self, drafts: Option<&mut Drafts>) -> anyhow::Result<()> {
         self.client.shell.runner.shutdown().await;
-        if let Some(writer) = &mut self.client.writer {
-            let _ = send(writer, ClientMessage::Detach).await;
+        if let Some(subscription) = self.client.subscription.take() {
+            let _ = subscription.detach().await;
         }
         self.client.checkpoint_draft(drafts)
     }
@@ -538,7 +558,7 @@ impl<'a> Workspace<'a> {
         if source.is_some_and(|source| {
             let client = &source.client;
             client.conversation == *id
-                && client.writer.is_some()
+                && client.subscription.is_some()
                 && client.control.controller
                 && client.control.generation == *generation
                 && client.binding == *binding
@@ -611,7 +631,7 @@ impl<'a> Workspace<'a> {
                     };
                     let confirmed = chooser.take().unwrap();
                     if client.control.controller
-                        && client.writer.is_some()
+                        && client.subscription.is_some()
                         && client.pending.is_none()
                     {
                         client.branch_reply = Some(confirmed.reply);
@@ -769,7 +789,7 @@ impl<'a> Workspace<'a> {
             state.preview.fullscreen = self.preview_fullscreen;
             state.viewport = None;
         }
-        if !removed.client.stream.is_empty() {
+        if removed.client.attached {
             let input = removed
                 .client
                 .state
@@ -817,7 +837,7 @@ impl<'a> Workspace<'a> {
         );
         let client = &mut self.main.client;
         anyhow::ensure!(
-            client.control.controller && client.writer.is_some() && !client.switching,
+            client.control.controller && client.subscription.is_some() && !client.switching,
             "Opening a side pane requires the current controller"
         );
         let choose = matches!(operation, OpenSide::ChooseFork);
@@ -921,7 +941,7 @@ impl<'a> Workspace<'a> {
             source.preview.fullscreen = false;
             source.parallel_preview_width = Some(percent);
         }
-        let mut side = Pane::new(side, None);
+        let mut side = Pane::new(side);
         side.opening = Some(opening);
         side.opening_owner = opening_owner;
         side.probe(endpoint, executable.cloned());
@@ -1013,7 +1033,7 @@ fn pointer(event: &Event) -> Option<PointerEvent> {
 }
 
 pub(super) async fn run(
-    main: (Client, Reader),
+    main: Client,
     endpoint: &Endpoint,
     phases: &mut PhaseTimers,
     executable: Option<(BackendId, PathBuf)>,
@@ -1036,7 +1056,7 @@ pub(super) async fn run(
         ProductionTerminalEvents::new(),
     );
     phases.mark("terminal setup");
-    if main.0.config.images_enabled() {
+    if main.config.images_enabled() {
         terminal.negotiate_graphics(&mut events, false).await;
         terminal.enable_transcript_images(crate::transcript_images::load);
     }
@@ -1044,7 +1064,7 @@ pub(super) async fn run(
     e_tui::syntax::warm_up();
     phases.mark("syntax warm-up");
     let mut workspace = Workspace {
-        main: Pane::new(main.0, Some(main.1)),
+        main: Pane::new(main),
         side: None,
         focus_side: false,
         split: Default::default(),

@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use e_runtime::shared_session::{Action, ClientMessage};
+use e_runtime::{session_client::RequestKey, shared_session::Action};
 use e_tui::{
     display::DisplayId,
     runtime::RuntimeController,
@@ -14,7 +14,7 @@ use crate::shell_runner::ShellRunner;
 #[derive(Default)]
 pub(super) struct LocalShell {
     pub(super) runner: ShellRunner,
-    pub(super) hold: Option<(u64, u64)>, // generation and acquisition request ID
+    pub(super) hold: Option<RequestKey>,
 }
 
 pub(super) struct PendingShell {
@@ -71,7 +71,7 @@ impl Client {
 
     pub(super) async fn local_shell_reply(
         &mut self,
-        id: u64,
+        key: RequestKey,
         mut shell: PendingShell,
         error: Option<String>,
     ) {
@@ -80,7 +80,7 @@ impl Client {
             self.error(error);
             return;
         }
-        self.shell.hold = Some((shell.generation, id));
+        self.shell.hold = Some(key);
         let live = self.state.lock().unwrap().shell.active.as_ref() == Some(&shell.request.id);
         shell.cancelled |=
             !live || !self.control.controller || shell.generation != self.control.generation;
@@ -123,9 +123,10 @@ impl Client {
     }
 
     async fn release_local_shell(&mut self) {
-        if let Some((generation, hold)) = self.shell.hold.take() {
-            self.send_connected(ClientMessage::ReleaseLocalShell { generation, hold })
-                .await;
+        if let (Some(key), Some(subscription)) = (self.shell.hold.take(), &mut self.subscription) {
+            if subscription.release_shell(&key).await.is_err() {
+                self.disconnect();
+            }
         }
     }
 }

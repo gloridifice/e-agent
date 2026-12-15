@@ -10,13 +10,17 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use e_agent::storage::{resolve_state_root, ConversationId, Store, TaskId};
 use e_runtime::{
     agent::{InteractionEvent, ModelSelection, TimelineEvent},
-    local_ipc::{Endpoint, Reader, Writer},
+    local_ipc::Endpoint,
     mcp::{McpEvent, McpRequest},
     prompt_queue::{PendingPrompt, PromptDelivery, SharedQueueRow},
+    session_client::{
+        self, Advertisement, Delivery, HistoryPage, Intent, RequestKey, ResumePoint, SendError,
+        SessionClient,
+    },
     shared_session::{
-        cancellable_submission, Action, AttachMode, AttachTarget, BranchChoice, BranchContinuation,
-        BranchPoint, ChildDecision, ChildTaskStatus, ClientMessage, Control, Cursor, HistoryEntry,
-        HistoryFact, Route, ServerMessage, Submission, SubmissionPhase, SubmissionProgress, Update,
+        cancellable_submission, Action, AttachTarget, BranchChoice, BranchContinuation,
+        BranchPoint, ChildTaskStatus, Control, HistoryEntry, HistoryFact, Route, ServerMessage,
+        Submission, SubmissionPhase, SubmissionProgress, Update,
     },
     AgentEvent, BackendId, Binding, PromptInput,
 };
@@ -62,7 +66,7 @@ fn queue_acknowledgment_preserves_a_newer_composer() {
         id: 1,
         prompt: Some(PromptInput::text("accepted text")),
         draft_unchanged: true,
-        confirming_recovery: false,
+        recovery: None,
         dismissed_task: None,
         shell: None,
     };
@@ -134,11 +138,13 @@ async fn shared_send_animates_until_admission_or_failure_without_claiming_a_run(
         e_runtime::agent::AgentStatus::Running,
     )));
     client
-        .inbound(ServerMessage::Update {
-            sequence: 1,
-            update: Update::Binding(None),
-        })
-        .await
+        .inbound(
+            ServerMessage::Update {
+                sequence: 1,
+                update: Update::Binding(None),
+            },
+            None,
+        )
         .unwrap();
     let state = client.state.lock().unwrap();
     assert!(state.is_agent_idle() && !animation_active(&state, Instant::now()));
@@ -269,9 +275,6 @@ fn saved_history_retains_message_cards_and_settled_tool_rows() {
         Some("**new answer**")
     );
 }
-
-const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
-const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn timing_enabled() -> bool {
     std::env::var("EAGENT_TIMING").as_deref() == Ok("1")
@@ -441,24 +444,8 @@ pub async fn resume(id: ConversationId, state_dir: Option<PathBuf>) -> anyhow::R
 
 struct Attachment {
     state_root: PathBuf,
-    reader: Reader,
-    writer: Writer,
-    worktree_discovery_us: Option<u64>,
-    conversation: String,
-    backend: BackendId,
-    route: Option<ModelSelection>,
-    cwd: PathBuf,
-    title: String,
-    seed_draft: Option<String>,
-    stream: String,
-    sequence: u64,
-    control: Control,
-    binding: Option<Binding>,
-    page: Option<HistoryPage>,
-    events: Vec<AgentEvent>,
-    children: Vec<ChildDecision>,
-    child_tasks: Vec<ChildTaskStatus>,
-    submissions: Vec<Submission>,
+    subscription: SessionClient,
+    facts: session_client::Attachment,
     branch: Option<BranchResult>,
 }
 
@@ -466,11 +453,6 @@ struct BranchResult {
     conversation: String,
     editor: Option<String>,
     continuation: BranchContinuation,
-}
-
-struct HistoryPage {
-    before: Option<u64>,
-    entries: Vec<HistoryEntry>,
 }
 
 async fn attach(endpoint: &Endpoint, target: AttachTarget) -> anyhow::Result<Attachment> {
@@ -482,118 +464,32 @@ async fn attach_timed(
     target: AttachTarget,
     phases: &mut PhaseTimers,
 ) -> anyhow::Result<Attachment> {
-    let (mut reader, mut writer) = endpoint
+    let connection = endpoint
         .connect_or_launch()
         .await
-        .context("connect to shared e-server")?
-        .split();
+        .context("connect to shared e-server")?;
     phases.mark("IPC connect/launch and handshake");
-    send(&mut writer, ClientMessage::Attach { target }).await?;
-    tokio::time::timeout(ATTACH_TIMEOUT, async {
-        let ServerMessage::Attached {
-            conversation,
-            backend,
-            route,
-            cwd,
-            title,
-            seed_draft,
-            stream,
-            mode,
-            sequence,
-            control,
-            binding,
-            before,
-            worktree_discovery_us,
-        } = receive_initial(&mut reader).await?
-        else {
-            bail!("Expected shared session attachment");
-        };
-        let mut events = Vec::new();
-        let mut children = None;
-        let mut child_tasks = None;
-        let mut submissions = None;
-        let page = if matches!(mode, AttachMode::Resume) {
-            None
-        } else {
-            let ServerMessage::History {
-                before: page_before,
-                entries,
-            } = receive_initial(&mut reader).await?
-            else {
-                bail!("Expected initial shared session history");
-            };
-            anyhow::ensure!(before == page_before, "Mismatched initial history cursor");
-            if let AttachMode::Snapshot {
-                durable_through,
-                state_events,
-            } = mode
-            {
-                anyhow::ensure!(
-                    entries
-                        .iter()
-                        .all(|entry| entry.sequence <= durable_through),
-                    "History crosses the snapshot watermark"
-                );
-                for _ in 0..state_events {
-                    match receive_initial(&mut reader).await? {
-                        ServerMessage::SnapshotEvent { event } => events.push(event),
-                        ServerMessage::SnapshotChildDecisions { decisions }
-                            if binding.is_some() && children.is_none() =>
-                        {
-                            children = Some(decisions)
-                        }
-                        ServerMessage::SnapshotChildTasks { tasks } if child_tasks.is_none() => {
-                            child_tasks = Some(tasks);
-                        }
-                        ServerMessage::SnapshotSubmissions { entries } if submissions.is_none() => {
-                            submissions = Some(entries);
-                        }
-                        _ => bail!("Expected shared session snapshot state"),
-                    }
-                }
-            }
-            Some(HistoryPage { before, entries })
-        };
-        Ok(Attachment {
-            state_root: endpoint.state_dir().to_owned(),
-            reader,
-            writer,
-            worktree_discovery_us,
-            conversation,
-            backend,
-            route,
-            cwd,
-            title,
-            seed_draft,
-            stream,
-            sequence,
-            control,
-            binding,
-            page,
-            events,
-            children: children.unwrap_or_default(),
-            child_tasks: child_tasks.unwrap_or_default(),
-            submissions: submissions.unwrap_or_default(),
-            branch: None,
-        })
+    let (subscription, facts) =
+        session_client::attach(connection, target, Advertisement::Standard).await?;
+    Ok(Attachment {
+        state_root: endpoint.state_dir().to_owned(),
+        subscription,
+        facts,
+        branch: None,
     })
-    .await
-    .context("timed out attaching to the shared session")?
 }
 
-async fn reconnect(
-    endpoint: &Endpoint,
-    conversation: String,
-    cursor: Cursor,
-) -> anyhow::Result<Attachment> {
-    let attempt = || {
-        attach(
-            endpoint,
-            AttachTarget::Existing {
-                conversation: conversation.clone(),
-                cursor: Some(cursor.clone()),
-            },
-        )
+async fn reconnect(endpoint: &Endpoint, resume: ResumePoint) -> anyhow::Result<Attachment> {
+    let attempt = || async {
+        let (subscription, facts) = resume
+            .reconnect(endpoint.connect_or_launch().await?, Advertisement::Standard)
+            .await?;
+        Ok(Attachment {
+            state_root: endpoint.state_dir().to_owned(),
+            subscription,
+            facts,
+            branch: None,
+        })
     };
     for delay in [250, 1000] {
         if let Ok(attachment) = attempt().await {
@@ -626,7 +522,7 @@ async fn run(
     let attached = attach_timed(&endpoint, target, &mut phases).await?;
     phases.mark("IPC attach and initial snapshot");
     if timing_enabled() {
-        let elapsed = attached.worktree_discovery_us.map_or_else(
+        let elapsed = attached.facts.worktree_discovery_us.map_or_else(
             || "not run".into(),
             |us| format!("{:.2} ms", us as f64 / 1000.0),
         );
@@ -641,7 +537,7 @@ async fn run(
         ),
     };
     let mut private_inputs = HashMap::new();
-    let (client, reader) = new_client(
+    let client = new_client(
         attached,
         config,
         themes,
@@ -655,7 +551,7 @@ async fn run(
     phases.mark("frontend configuration and state");
     let reporter = herdr::Reporter::from_env();
     let result = workspace::run(
-        (client, reader),
+        client,
         &endpoint,
         &mut phases,
         executable,
@@ -677,19 +573,20 @@ async fn new_client(
     themes: Vec<ThemeFile>,
     drafts: Option<&mut Drafts>,
     private_inputs: &mut HashMap<ConversationId, InputState>,
-) -> anyhow::Result<(Client, Reader)> {
+) -> anyhow::Result<Client> {
     let Attachment {
         state_root,
-        reader,
-        writer,
+        subscription,
+        facts,
+        ..
+    } = attached;
+    let session_client::Attachment {
         conversation,
         backend,
         route,
         cwd,
         title,
         seed_draft,
-        stream,
-        sequence,
         control,
         binding,
         page,
@@ -698,7 +595,7 @@ async fn new_client(
         child_tasks,
         submissions,
         ..
-    } = attached;
+    } = facts;
     let page = page.context("Cannot resume an uncached stream")?;
     let mut client = Client::detached(
         ConversationId::parse(&conversation)?,
@@ -710,10 +607,9 @@ async fn new_client(
         themes,
     );
     client.binding = binding;
-    client.stream = stream;
-    client.sequence = sequence;
+    client.attached = true;
     client.control = control;
-    client.writer = Some(writer);
+    client.subscription = Some(subscription);
     {
         let mut state = client.state.lock().unwrap();
         state.session.session_title = Some(title);
@@ -752,7 +648,7 @@ async fn new_client(
         backend.name(),
         role(control)
     ));
-    Ok((client, reader))
+    Ok(client)
 }
 
 fn project_child_tasks(state: &mut RuntimeState, tasks: impl IntoIterator<Item = ChildTaskStatus>) {
@@ -761,24 +657,6 @@ fn project_child_tasks(state: &mut RuntimeState, tasks: impl IntoIterator<Item =
         state.session.start_app_task(task.task.clone(), task.label);
         state.set_app_task_retrying(&task.task, task.retrying, now);
     }
-}
-
-async fn receive_initial(reader: &mut Reader) -> anyhow::Result<ServerMessage> {
-    match reader
-        .recv()
-        .await?
-        .context("e-server disconnected during attach")?
-    {
-        ServerMessage::Error { message } => bail!("Shared session attach failed: {message}"),
-        message => Ok(message),
-    }
-}
-
-async fn send(writer: &mut Writer, message: ClientMessage) -> anyhow::Result<()> {
-    tokio::time::timeout(WRITE_TIMEOUT, writer.send(&message))
-        .await
-        .context("timed out writing to e-server")??;
-    Ok(())
 }
 
 fn frontend(backend: BackendId) -> FrontendKind {
@@ -823,7 +701,7 @@ struct Pending {
     id: u64,
     prompt: Option<PromptInput>,
     draft_unchanged: bool,
-    confirming_recovery: bool,
+    recovery: Option<RequestKey>,
     dismissed_task: Option<String>,
     shell: Option<PendingShell>,
 }
@@ -842,6 +720,11 @@ impl Pending {
     }
 }
 
+enum AfterCommit {
+    Actions(Vec<UiAction>),
+    Shell(RequestKey, PendingShell, Option<String>),
+}
+
 struct Client {
     conversation: ConversationId,
     state_root: PathBuf,
@@ -856,12 +739,10 @@ struct Client {
     theme: Theme,
     file_opener: FileOpener,
     shell: LocalShell,
-    stream: String,
-    sequence: u64,
+    attached: bool,
     control: Control,
     binding: Option<Binding>,
-    before: Option<u64>,
-    next_id: u64,
+    disconnected: Option<ResumePoint>,
     pending: Option<Pending>,
     branch_reply: Option<tokio::sync::oneshot::Sender<anyhow::Result<BranchResult>>>,
     choosing_branch: bool,
@@ -871,7 +752,7 @@ struct Client {
     question: Option<AgentEvent>,
     children: ChildDecisions,
     queued: Vec<Submission>,
-    writer: Option<Writer>,
+    subscription: Option<SessionClient>,
 }
 
 impl Client {
@@ -914,15 +795,13 @@ impl Client {
             theme,
             file_opener: FileOpener::default(),
             shell,
-            stream: String::new(),
-            sequence: 0,
+            attached: false,
             control: Control {
                 controller: false,
                 generation: 0,
             },
             binding: None,
-            before: None,
-            next_id: 1,
+            disconnected: None,
             pending: None,
             branch_reply: None,
             choosing_branch: false,
@@ -932,12 +811,12 @@ impl Client {
             question: None,
             children: ChildDecisions::default(),
             queued: Vec::new(),
-            writer: None,
+            subscription: None,
         }
     }
 
     fn checkpoint_draft(&self, drafts: Option<&mut Drafts>) -> anyhow::Result<()> {
-        if let Some(drafts) = drafts.filter(|_| !self.stream.is_empty()) {
+        if let Some(drafts) = drafts.filter(|_| self.attached) {
             let composer = self
                 .state
                 .lock()
@@ -976,11 +855,9 @@ impl Client {
         }))
     }
 
-    fn cursor(&self) -> Cursor {
-        Cursor {
-            stream: self.stream.clone(),
-            sequence: self.sequence,
-            before: self.before,
+    fn disconnect(&mut self) {
+        if let Some(subscription) = self.subscription.take() {
+            self.disconnected = Some(subscription.resume_point());
         }
     }
 
@@ -1006,7 +883,8 @@ impl Client {
         Ok(())
     }
 
-    async fn install_new_side(&mut self, attached: Attachment) -> anyhow::Result<Reader> {
+    async fn install_new_side(&mut self, attachment: Attachment) -> anyhow::Result<()> {
+        let attached = attachment.facts;
         self.conversation = ConversationId::parse(&attached.conversation)?;
         self.cwd = attached.cwd;
         self.binding = attached.binding;
@@ -1022,10 +900,15 @@ impl Client {
         self.apply_preamble(page, attached.events).await?;
         self.state.lock().unwrap().session.session_title = Some(attached.title);
         self.control = attached.control;
-        self.stream = attached.stream;
-        self.sequence = attached.sequence;
-        self.writer = Some(attached.writer);
-        if let Some(branch) = attached.branch {
+        self.attached = true;
+        self.subscription = Some(attachment.subscription);
+        self.install_submissions(attached.submissions);
+        {
+            let mut state = self.state.lock().unwrap();
+            self.children.replace(attached.children, &mut state);
+            project_child_tasks(&mut state, attached.child_tasks);
+        }
+        if let Some(branch) = attachment.branch {
             let mut state = self.state.lock().unwrap();
             let untouched = state.interaction.input.buf.is_empty()
                 && state.interaction.input.history.is_empty()
@@ -1046,20 +929,15 @@ impl Client {
                 self.conversation.as_str()
             ));
         }
-        Ok(attached.reader)
+        Ok(())
     }
 
-    async fn install_reconnect(&mut self, attached: Attachment) -> anyhow::Result<Reader> {
-        let Attachment {
-            reader,
-            writer,
-            conversation,
+    async fn install_reconnect(&mut self, attached: Attachment) -> anyhow::Result<()> {
+        let session_client::Attachment {
             backend,
             route,
             cwd,
             title,
-            stream,
-            sequence,
             control,
             binding,
             page,
@@ -1068,11 +946,7 @@ impl Client {
             child_tasks,
             submissions,
             ..
-        } = attached;
-        anyhow::ensure!(
-            conversation == self.conversation.as_str(),
-            "Reconnected to a different conversation"
-        );
+        } = attached.facts;
         self.cwd = cwd;
         if let Some(page) = page {
             self.binding = binding;
@@ -1112,37 +986,10 @@ impl Client {
             self.children = ChildDecisions::default();
             self.children.replace(children, &mut state);
             project_child_tasks(&mut state, child_tasks);
-        } else {
-            anyhow::ensure!(
-                stream == self.stream && sequence == self.sequence,
-                "Reconnect returned the wrong stream cursor"
-            );
         }
-        self.stream = stream;
-        self.sequence = sequence;
         self.control = control;
-        self.next_id = 1;
-        self.writer = Some(writer);
-        Ok(reader)
-    }
-
-    async fn send_connected(&mut self, message: ClientMessage) {
-        if let Some(writer) = &mut self.writer {
-            if let Err(error) = send(writer, message).await {
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidInput)
-                {
-                    let mut message = error.to_string();
-                    if let Some(pending) = self.pending.take() {
-                        message = self.recover_draft(pending, message);
-                    }
-                    self.error(message);
-                } else {
-                    self.writer = None;
-                }
-            }
-        }
+        self.subscription = Some(attached.subscription);
+        Ok(())
     }
 
     async fn terminal(
@@ -1427,7 +1274,11 @@ impl Client {
         Ok(())
     }
 
-    async fn inbound(&mut self, message: ServerMessage) -> anyhow::Result<bool> {
+    fn inbound(
+        &mut self,
+        message: ServerMessage,
+        owner: Option<RequestKey>,
+    ) -> anyhow::Result<Option<AfterCommit>> {
         match message {
             ServerMessage::Attached { .. }
             | ServerMessage::SnapshotEvent { .. }
@@ -1439,36 +1290,18 @@ impl Client {
             ServerMessage::Refined { .. } => bail!("Unexpected desktop dictation reply"),
             ServerMessage::Error { message } => bail!("e-server: {message}"),
             ServerMessage::History { before, entries } => self.history(before, entries)?,
-            ServerMessage::Mcp { binding, event } => {
-                if self.binding == Some(binding) && self.control.controller {
-                    self.apply_mcp(event);
-                }
-            }
-            ServerMessage::BranchChoices { id, choices } => {
-                anyhow::ensure!(
-                    self.choosing_branch
-                        && self
-                            .pending
-                            .as_ref()
-                            .is_some_and(|request| request.id == id),
-                    "Unexpected branch choices reply {id}"
-                );
+            ServerMessage::Mcp { event, .. } => self.apply_mcp(event),
+            ServerMessage::BranchChoices { choices, .. } => {
                 self.pending = None;
                 self.choosing_branch = false;
                 self.branch_choices = Some(Ok(choices));
             }
             ServerMessage::Branched {
-                id,
                 conversation,
                 editor,
                 continuation,
+                ..
             } => {
-                anyhow::ensure!(
-                    self.pending
-                        .as_ref()
-                        .is_some_and(|request| request.id == id),
-                    "Unexpected side branch reply {id}"
-                );
                 self.pending = None;
                 if let Some(reply) = self.branch_reply.take() {
                     let _ = reply.send(Ok(BranchResult {
@@ -1478,15 +1311,9 @@ impl Client {
                     }));
                 }
             }
-            ServerMessage::RecoveryRequired { id } => {
-                let pending = self
-                    .pending
-                    .as_mut()
-                    .filter(|pending| {
-                        pending.id == id && pending.prompt.is_some() && !pending.confirming_recovery
-                    })
-                    .context("Unexpected recovery request")?;
-                pending.confirming_recovery = true;
+            ServerMessage::RecoveryRequired { .. } => {
+                let pending = self.pending.as_mut().context("missing submitted draft")?;
+                pending.recovery = Some(owner.context("missing recovery owner")?);
                 self.state.lock().unwrap().starting_backend = false;
             }
             ServerMessage::Reply { id, error } => {
@@ -1497,15 +1324,9 @@ impl Client {
                             error: Some(error),
                         });
                     }
-                    return Ok(false);
+                    return Ok(None);
                 }
-                anyhow::ensure!(
-                    self.pending
-                        .as_ref()
-                        .is_some_and(|request| request.id == id),
-                    "Unexpected shared session Reply {id}"
-                );
-                let mut pending = self.pending.take().unwrap();
+                let mut pending = self.pending.take().context("missing frontend request")?;
                 if std::mem::take(&mut self.choosing_branch) {
                     self.branch_choices = Some(Err(anyhow::anyhow!(
                         error.unwrap_or_else(|| "Missing branch choices".into())
@@ -1515,7 +1336,11 @@ impl Client {
                         error.unwrap_or_else(|| "Missing side branch result".into())
                     )));
                 } else if let Some(shell) = pending.shell.take() {
-                    self.local_shell_reply(id, shell, error).await;
+                    return Ok(Some(AfterCommit::Shell(
+                        owner.context("missing shell owner")?,
+                        shell,
+                        error,
+                    )));
                 } else if let Some(error) = error {
                     let message = self.recover_draft(pending, error);
                     self.error(message);
@@ -1526,129 +1351,121 @@ impl Client {
                     self.notice(format!("Application task {task} dismissed, not consumed."));
                 }
             }
-            ServerMessage::Update { sequence, update } => {
-                anyhow::ensure!(self.sequence.checked_add(1) == Some(sequence), "Shared session update gap after {} (received {sequence}); reattach to resynchronize", self.sequence);
-                self.sequence = sequence;
-                match update {
-                    Update::Control(control) => {
-                        if self.control.controller != control.controller {
-                            let message =
-                                format!("Shared session: {} · F12: take control", role(control));
-                            self.state
-                                .lock()
-                                .unwrap()
-                                .interaction
-                                .notice
-                                .show(message.clone(), Instant::now());
-                            self.notice(message);
-                        }
-                        if self.control.generation != control.generation {
-                            if self.confirming_recovery() {
-                                self.pending = None;
-                            }
-                            self.mcp_summaries.clear();
-                            self.state.lock().unwrap().mcp = None;
-                        }
-                        self.control = control;
+            ServerMessage::Update { update, .. } => match update {
+                Update::Control(control) => {
+                    if self.control.controller != control.controller {
+                        let message =
+                            format!("Shared session: {} · F12: take control", role(control));
+                        self.state
+                            .lock()
+                            .unwrap()
+                            .interaction
+                            .notice
+                            .show(message.clone(), Instant::now());
+                        self.notice(message);
                     }
-                    Update::Title(title) => {
-                        let actions = self.project(AgentEvent::Session(
-                            e_runtime::agent::SessionEvent::Title(title),
-                        ));
-                        return self.effects(actions).await;
-                    }
-                    Update::Workspace(cwd) => {
+                    if self.control.generation != control.generation {
+                        if self.confirming_recovery() {
+                            self.pending = None;
+                        }
                         self.mcp_summaries.clear();
-                        let previous = std::mem::replace(&mut self.cwd, cwd);
-                        let next = self.cwd.to_string_lossy();
-                        let mut state = self.state.lock().unwrap();
-                        state.session.session_cwd = Some(next.to_string());
-                        state.session.session_id = None;
-                        state.catalogs = Default::default();
-                        state.interaction.input.sync_path_workspace(&next);
-                        state.preview.select(None);
-                        state.preview.cache = Default::default();
-                        state.push_system_message(format!(
-                            "Workspace: {} → {next}",
-                            previous.display()
-                        ));
+                        self.state.lock().unwrap().mcp = None;
                     }
-                    Update::Route(route) => self.install_route(route),
-                    Update::Binding(binding) => {
-                        let mut state = self.state.lock().unwrap();
-                        if self.binding != binding {
-                            self.mcp_summaries.clear();
-                            state.mcp = None;
-                            state.mcp_reload_required = false;
-                            if binding.is_none() {
-                                state.catalogs = Default::default();
-                                state.retire_binding_projection();
-                            }
-                        }
-                        self.binding = binding;
-                        state.pending_backend = binding.is_none().then_some(self.backend);
-                        state.session.native_control_pending = false;
-                        state.set_pending_model_route(self.selection.clone().or_else(|| {
-                            binding
-                                .is_none()
-                                .then(|| route_intent(self.backend, self.route.clone()))
-                        }));
-                        state.starting_backend = false;
-                        if self.binding.is_none() {
-                            self.children = ChildDecisions::default();
-                            self.question = None;
-                            state.interaction.approval = None;
-                            if state.interaction.question.take().is_some() {
-                                state.interaction.input_page = None;
-                            }
+                    self.control = control;
+                }
+                Update::Title(title) => {
+                    let actions = self.project(AgentEvent::Session(
+                        e_runtime::agent::SessionEvent::Title(title),
+                    ));
+                    return Ok(Some(AfterCommit::Actions(actions)));
+                }
+                Update::Workspace(cwd) => {
+                    self.mcp_summaries.clear();
+                    let previous = std::mem::replace(&mut self.cwd, cwd);
+                    let next = self.cwd.to_string_lossy();
+                    let mut state = self.state.lock().unwrap();
+                    state.session.session_cwd = Some(next.to_string());
+                    state.session.session_id = None;
+                    state.catalogs = Default::default();
+                    state.interaction.input.sync_path_workspace(&next);
+                    state.preview.select(None);
+                    state.preview.cache = Default::default();
+                    state
+                        .push_system_message(format!("Workspace: {} → {next}", previous.display()));
+                }
+                Update::Route(route) => self.install_route(route),
+                Update::Binding(binding) => {
+                    if self.binding != binding && self.confirming_recovery() {
+                        self.pending = None;
+                    }
+                    let mut state = self.state.lock().unwrap();
+                    if self.binding != binding {
+                        self.mcp_summaries.clear();
+                        state.mcp = None;
+                        state.mcp_reload_required = false;
+                        if binding.is_none() {
+                            state.catalogs = Default::default();
+                            state.retire_binding_projection();
                         }
                     }
-                    Update::Agent(event) => {
-                        let actions = self.project(event);
-                        return self.effects(actions).await;
-                    }
-                    Update::ChildDecisions(decisions) => {
-                        anyhow::ensure!(
-                            self.binding.is_some(),
-                            "Child decisions have no active parent binding"
-                        );
-                        self.children
-                            .replace(decisions, &mut self.state.lock().unwrap());
-                    }
-                    Update::SessionCreated(id) => self.notice(format!("New session: {id}")),
-                    Update::ChildTask(task) => {
-                        project_child_tasks(&mut self.state.lock().unwrap(), [task]);
-                    }
-                    Update::ChildSettled {
-                        task,
-                        label,
-                        succeeded,
-                        first_line,
-                    } => {
-                        let mut state = self.state.lock().unwrap();
-                        let slot = state
-                            .session
-                            .settle_app_task(&task, succeeded, Instant::now());
-                        if let (true, Some(first_line)) = (succeeded, first_line) {
-                            state.push_task_return(
-                                &task,
-                                label,
-                                slot.unwrap_or_default(),
-                                first_line,
-                            );
+                    self.binding = binding;
+                    state.pending_backend = binding.is_none().then_some(self.backend);
+                    state.session.native_control_pending = false;
+                    state.set_pending_model_route(self.selection.clone().or_else(|| {
+                        binding
+                            .is_none()
+                            .then(|| route_intent(self.backend, self.route.clone()))
+                    }));
+                    state.starting_backend = false;
+                    if self.binding.is_none() {
+                        self.children = ChildDecisions::default();
+                        self.question = None;
+                        state.interaction.approval = None;
+                        if state.interaction.question.take().is_some() {
+                            state.interaction.input_page = None;
                         }
-                    }
-                    Update::Submissions(entries) => self.install_submissions(entries),
-                    Update::SubmissionEcho { .. } => {}
-                    Update::Notice(message) => self.notice(message),
-                    Update::Failure(message) => {
-                        self.state.lock().unwrap().starting_backend = false;
-                        self.error(message);
                     }
                 }
-            }
+                Update::Agent(event) => {
+                    let actions = self.project(event);
+                    return Ok(Some(AfterCommit::Actions(actions)));
+                }
+                Update::ChildDecisions(decisions) => {
+                    anyhow::ensure!(
+                        self.binding.is_some(),
+                        "Child decisions have no active parent binding"
+                    );
+                    self.children
+                        .replace(decisions, &mut self.state.lock().unwrap());
+                }
+                Update::SessionCreated(id) => self.notice(format!("New session: {id}")),
+                Update::ChildTask(task) => {
+                    project_child_tasks(&mut self.state.lock().unwrap(), [task]);
+                }
+                Update::ChildSettled {
+                    task,
+                    label,
+                    succeeded,
+                    first_line,
+                } => {
+                    let mut state = self.state.lock().unwrap();
+                    let slot = state
+                        .session
+                        .settle_app_task(&task, succeeded, Instant::now());
+                    if let (true, Some(first_line)) = (succeeded, first_line) {
+                        state.push_task_return(&task, label, slot.unwrap_or_default(), first_line);
+                    }
+                }
+                Update::Submissions(entries) => self.install_submissions(entries),
+                Update::SubmissionEcho { .. } => {}
+                Update::Notice(message) => self.notice(message),
+                Update::Failure(message) => {
+                    self.state.lock().unwrap().starting_backend = false;
+                    self.error(message);
+                }
+            },
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn install_submissions(&mut self, entries: Vec<Submission>) {
@@ -1797,13 +1614,6 @@ impl Client {
     }
 
     fn history(&mut self, before: Option<u64>, entries: Vec<HistoryEntry>) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            entries
-                .windows(2)
-                .all(|pair| pair[0].sequence < pair[1].sequence),
-            "Shared session history is out of order"
-        );
-        self.before = before;
         let entries = entries.into_iter().map(history_entry).collect::<Vec<_>>();
         let mut state = self.state.lock().unwrap();
         state.prepend_local_transcript(&entries);
@@ -1851,16 +1661,16 @@ impl Client {
     }
 
     fn confirming_recovery(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.confirming_recovery)
+        self.pending.as_ref().is_some_and(|p| p.recovery.is_some())
     }
 
     async fn confirm_recovery(&mut self, proceed: bool) -> anyhow::Result<()> {
         let pending = self.pending.take().context("No pending recovery")?;
-        let action = Action::ConfirmRecovery {
-            request: pending.id,
+        let intent = Intent::Confirm {
+            original: pending.recovery.context("missing recovery owner")?,
             proceed,
         };
-        self.request(Some(action), pending.prompt.filter(|_| proceed))
+        self.send_intent(intent, pending.prompt.filter(|_| proceed), None)
             .await?;
         if let Some(next) = &mut self.pending {
             next.draft_unchanged = pending.draft_unchanged;
@@ -1882,11 +1692,25 @@ impl Client {
         prompt: Option<PromptInput>,
         shell: Option<PendingShell>,
     ) -> anyhow::Result<()> {
+        self.send_intent(
+            action.map_or(Intent::TakeControl, Intent::Act),
+            prompt,
+            shell,
+        )
+        .await
+    }
+
+    async fn send_intent(
+        &mut self,
+        intent: Intent,
+        prompt: Option<PromptInput>,
+        shell: Option<PendingShell>,
+    ) -> anyhow::Result<()> {
         let blocked = if self.switching {
             Some("Wait for the conversation to reopen; nothing was sent")
-        } else if self.writer.is_none() {
+        } else if self.subscription.is_none() {
             Some("Shared session is disconnected; nothing was sent")
-        } else if action.is_some() && !self.control.controller {
+        } else if !matches!(intent, Intent::TakeControl) && !self.control.controller {
             Some("Read-only observer. Press F12 to take control.")
         } else if self.pending.is_some() {
             Some("Wait for e-server to acknowledge the previous request")
@@ -1902,21 +1726,29 @@ impl Client {
             self.error(message);
             return Ok(());
         }
-        let id = self.next_id;
-        self.next_id = id.checked_add(1).context("shared request ID exhausted")?;
-        let generation = self.control.generation;
-        let dismissed_task = match &action {
-            Some(Action::DismissTask { task }) => Some(task.clone()),
+        let dismissed_task = match &intent {
+            Intent::Act(Action::DismissTask { task }) => Some(task.clone()),
             _ => None,
         };
-        let message = match action {
-            Some(action) => ClientMessage::Act {
-                generation,
-                id,
-                binding: self.binding,
-                action,
-            },
-            None => ClientMessage::TakeControl { generation, id },
+        let id = match self
+            .subscription
+            .as_mut()
+            .expect("connected request")
+            .request(intent)
+            .await
+        {
+            Ok(key) => key.id(),
+            Err(SendError::Unknown(key, _)) => {
+                self.disconnect();
+                key.id()
+            }
+            Err(SendError::Unsent(error)) => {
+                if let Some(shell) = shell {
+                    self.finish_shell_admission(shell, Some(error.to_string()));
+                }
+                self.error(format!("Request not sent: {error}"));
+                return Ok(());
+            }
         };
         if prompt.is_some() && self.binding.is_none() {
             self.state.lock().unwrap().starting_backend = true;
@@ -1925,11 +1757,10 @@ impl Client {
             id,
             prompt,
             draft_unchanged: true,
-            confirming_recovery: false,
+            recovery: None,
             dismissed_task,
             shell,
         });
-        self.send_connected(message).await;
         Ok(())
     }
 
@@ -2042,8 +1873,10 @@ impl Client {
         }
         let action = match request {
             AgentRequest::History { .. } => {
-                if let Some(before) = self.before.filter(|_| self.writer.is_some()) {
-                    self.send_connected(ClientMessage::Older { before }).await;
+                if let Some(subscription) = self.subscription.as_mut().filter(|s| s.can_page()) {
+                    if subscription.older().await.is_err() {
+                        self.disconnect();
+                    }
                 } else {
                     self.state.lock().unwrap().session.history_loading = false;
                 }
@@ -2198,7 +2031,7 @@ impl Client {
                 .find(|(backend, _)| **backend != self.backend)
                 .map(|(backend, summary)| (*backend, summary.clone()));
         }
-        let blocked = if self.switching || self.binding.is_none() || self.writer.is_none() {
+        let blocked = if self.switching || self.binding.is_none() || self.subscription.is_none() {
             Some("MCP management requires a connected, attached agent")
         } else if !self.control.controller {
             Some("Read-only observer. Press F12 to take control before managing MCP.")
@@ -2214,24 +2047,21 @@ impl Client {
             });
             return Ok(());
         }
-        let id = self.next_id;
-        self.next_id = id.checked_add(1).context("shared request ID exhausted")?;
-        let message = ClientMessage::Act {
-            generation: self.control.generation,
-            id,
-            binding: self.binding,
-            action: Action::Mcp { request },
-        };
-        if send(
-            self.writer.as_mut().expect("connected MCP request"),
-            message,
-        )
-        .await
-        .is_ok()
+        match self
+            .subscription
+            .as_mut()
+            .expect("connected MCP request")
+            .request(Intent::Act(Action::Mcp { request }))
+            .await
         {
-            self.mcp_replies.insert(id, local_id);
-        } else {
-            self.writer = None;
+            Ok(key) => {
+                self.mcp_replies.insert(key.id(), local_id);
+            }
+            Err(SendError::Unsent(error)) => self.apply_mcp(McpEvent::Finished {
+                id: local_id,
+                error: Some(error.to_string()),
+            }),
+            Err(SendError::Unknown(..)) => self.disconnect(),
         }
         Ok(())
     }

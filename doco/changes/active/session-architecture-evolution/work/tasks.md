@@ -103,6 +103,12 @@ Verification: `cargo test --locked -p e-runtime --lib -- session_client:: local_
 
 Verification: `cargo test --locked -p e-server --lib storage::tests::` 11 passed. Empty private file, changed diagnostics, crossing child history, held lease, pending task, an uncertain input after dropping the transition wait, temporary ownership and replaced directory, tombstone retry. `cargo test --locked -p e-desktop live::tests::` 7 passed with pinned GPUI, including localized refusal through the offline driver and the Windows locked-file retry. Only the pre-existing temporary lease wait retries automatically. `cargo fmt --all --check` passed.
 
+### 1.4 Terminal migration
+
+Verification: `cargo test --locked -p e-agent --bin e shared_frontend::` 6 passed, including a real two-pane IPC fixture with draft edits, lost reply, gap, sibling control change, retained resume, binding and reused request ID. `node tools/accept.mjs --only tui --no-build --out target/accept-state` 7/7 passed on the migrated debug pair (`CARGO_PROFILE_DEV_DEBUG=0`, temporary portable markers in this worktree's disposable debug directory, isolated case config/state; run `e-accept-S719Fb`). Includes Pi loopback handling, commands, temporary route, two Codex loopback turns, Antigravity and DSH ACP PTY peers and settings. Not physical terminal or hosted-provider qualification. Broader V1 matrix remains open.
+
+Initial PTY runs: Windows development-root resolution in the isolated environment returned `missing development data directory`; portable selection avoided reliance on a real user directory. The old Pi fixture counted isolated title generation as an extra ordinary turn, reproduced on the baseline paired binaries. The corrected fixture separately requires one title with no tools or extra history and retains exact ordinary request/receipt assertions. Baseline `pi-route` passed on rerun (`e-accept-xck2vA`).
+
 ### 1.5 Desktop migration
 
 Verification: `cargo test --locked -p e-desktop live::` passed 20 on Windows. The driver now consumes staged attachments and committed deliveries, keeps display demand separate from the protocol cursor, and sends typed intents. The scripted peer verifies chart advertisement, edit compare-and-replace, a refinement before its direct reply, stale directory rejection and a deliberate gap (4 after 2) reconnecting from 2. Existing two-subscription service, resumed binding, gallery and fixture tests passed. Full V1 matrix and native manual acceptance outstanding.

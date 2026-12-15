@@ -19,7 +19,7 @@ pub(super) enum Status {
 
 impl Client {
     pub(super) fn herdr_status(&self) -> Status {
-        if self.writer.is_none() {
+        if self.subscription.is_none() {
             return Status::Unknown;
         }
         if self.confirming_recovery() {
