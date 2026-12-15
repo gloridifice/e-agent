@@ -40,6 +40,8 @@ pub struct NativeMods {
     /// BS (`0x08`), so this snapshot is what separates a real Backspace origin
     /// from the plain control character before the async handoff.
     pub back: bool,
+    /// Physical Up/Down press identities while held, when available.
+    pub arrows: [Option<usize>; 2],
 }
 
 /// How long to wait after a lone `ESC` before treating it as the Escape key
@@ -93,6 +95,7 @@ pub struct VtInputParser {
     /// input supplies it from the blocking reader thread; the callback remains
     /// as a deterministic fallback for parser tests and timeout paths.
     feed_mods: Option<NativeMods>,
+    last_arrows: [Option<usize>; 2],
 }
 
 impl VtInputParser {
@@ -108,6 +111,7 @@ impl VtInputParser {
             out: VecDeque::new(),
             native_mods,
             feed_mods: None,
+            last_arrows: [None; 2],
         }
     }
 
@@ -496,7 +500,8 @@ impl VtInputParser {
                     b'C' => KeyCode::Right,
                     _ => KeyCode::Left,
                 };
-                self.push_key(code, self.modifiers_from_csi(params));
+                let (params, kind) = params.split_once(':').unwrap_or((params, ""));
+                self.push_arrow(code, self.modifiers_from_csi(params), kind);
                 true
             }
             b'H' | b'F' => {
@@ -717,12 +722,31 @@ impl VtInputParser {
             _ => None,
         };
         if let Some(code) = key {
-            self.out
-                .push_back(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+            self.push_arrow(code, KeyModifiers::NONE, "");
             EscapeOutcome::Emitted
         } else {
             EscapeOutcome::Dropped
         }
+    }
+
+    fn push_arrow(&mut self, code: KeyCode, modifiers: KeyModifiers, kind: &str) {
+        use crossterm::event::KeyEventKind;
+        let mut event = KeyEvent::new(code, modifiers);
+        let repeat = if matches!(code, KeyCode::Up | KeyCode::Down) {
+            let i = usize::from(code == KeyCode::Down);
+            let press = self.current_native_mods().arrows[i];
+            let previous = std::mem::replace(&mut self.last_arrows[i], press);
+            press.is_some() && previous == press
+        } else {
+            false
+        };
+        event.kind = match kind {
+            "3" => KeyEventKind::Release,
+            "2" => KeyEventKind::Repeat,
+            "" if repeat => KeyEventKind::Repeat,
+            _ => KeyEventKind::Press,
+        };
+        self.out.push_back(Event::Key(event));
     }
 
     fn emit_alt(&mut self, byte: u8) {
@@ -1142,6 +1166,29 @@ mod tests {
                 key(KeyCode::Left, KeyModifiers::NONE),
                 key(KeyCode::Enter, KeyModifiers::NONE),
             ]
+        );
+    }
+
+    #[test]
+    fn held_vertical_arrows_are_not_new_presses() {
+        let mut parser = parser();
+        for (id, kind) in [
+            (1, KeyEventKind::Press),
+            (1, KeyEventKind::Repeat),
+            (2, KeyEventKind::Press),
+        ] {
+            parser.feed_with_native_mods(
+                b"\x1b[A",
+                NativeMods {
+                    arrows: [Some(id), None],
+                    ..Default::default()
+                },
+            );
+            assert!(matches!(parser.pop(), Some(Event::Key(event)) if event.kind == kind));
+        }
+        let events = feed_all(&mut parser, b"\x1b[1;1:2B\x1b[1;1:3B");
+        assert!(
+            matches!(events.as_slice(), [Event::Key(a), Event::Key(b)] if a.kind == KeyEventKind::Repeat && b.kind == KeyEventKind::Release)
         );
     }
 

@@ -1,8 +1,10 @@
+use super::composer::Snapshot;
 use super::*;
 use crate::{
     attachments::{self, File},
     desktop::Chat,
 };
+use std::rc::Rc;
 use yummy_gpui::kit::component::input::{InlineToken, InputContent};
 
 pub(super) fn reference(token: &InlineToken) -> Option<u64> {
@@ -15,7 +17,7 @@ impl Desktop {
         k: Key,
         w: &mut Window,
         cx: &mut Cx,
-    ) -> Option<u64> {
+    ) -> Option<(u64, Rc<()>)> {
         let c = self.chats.get_mut(&k)?;
         if c.attachments.files.len() >= attachments::LIMIT {
             c.error = Some(format!(
@@ -31,8 +33,11 @@ impl Desktop {
         if !self.insert_reference(k, id, w, cx) {
             return None;
         }
-        self.chats.get_mut(&k)?.attachments.files.insert(id, None);
-        Some(id)
+        let draft = &mut self.chats.get_mut(&k)?.attachments;
+        let import = Rc::new(());
+        draft.imports.insert(id, import.clone());
+        draft.files.insert(id, None);
+        Some((id, import))
     }
 
     fn insert_reference(&mut self, k: Key, id: u64, w: &mut Window, cx: &mut Cx) -> bool {
@@ -67,7 +72,7 @@ impl Desktop {
     pub(super) fn finish_attachment(
         &mut self,
         k: Key,
-        id: u64,
+        (id, import): (u64, Rc<()>),
         result: Result<File, String>,
         w: &mut Window,
         cx: &mut Cx,
@@ -75,11 +80,38 @@ impl Desktop {
         let Some(c) = self.chats.get_mut(&k) else {
             return;
         };
-        let Some(slot) = c.attachments.files.get_mut(&id) else {
-            return;
+        // Separate drafts reuse attachment numbers; only update copies of this import.
+        let matches = |draft: &attachments::Draft| {
+            draft
+                .imports
+                .get(&id)
+                .is_some_and(|pending| Rc::ptr_eq(pending, &import))
         };
+        for snapshot in c
+            .input_history
+            .snapshots()
+            .filter(|s| matches(&s.attachments))
+        {
+            match &result {
+                Ok(file) => {
+                    snapshot.attachments.imports.remove(&id);
+                    snapshot.attachments.files.insert(id, Some(file.clone()));
+                }
+                Err(error) => {
+                    snapshot.remove_file(id);
+                    c.error = Some(error.clone());
+                }
+            }
+        }
+        if !matches(&c.attachments) {
+            cx.notify();
+            return;
+        }
+        c.attachments.imports.remove(&id);
         match result {
-            Ok(file) => *slot = Some(file),
+            Ok(file) => {
+                c.attachments.files.insert(id, Some(file));
+            }
             Err(error) => {
                 c.error = Some(error);
                 self.remove_attachment(k, id, w, cx);
@@ -95,49 +127,57 @@ impl Desktop {
         let Some(editor) = c.editor.clone() else {
             return;
         };
-        let removed = editor.update(cx, |field, cx| {
-            let mut text = field.value().to_string();
-            let spans = field.tokens();
-            let mut selection = field.selected_range();
-            let mut kept = Vec::new();
-            let mut shift = 0;
-            for span in spans {
-                let range = span.range();
-                let start = range.start - shift;
-                if reference(span.token()) == Some(id) {
-                    text.replace_range(start..start + range.len(), "");
-                    for pos in [&mut selection.start, &mut selection.end] {
-                        *pos -= pos.saturating_sub(start).min(range.len());
-                    }
-                    shift += range.len();
-                } else {
-                    kept.push((start..start + range.len(), span.token().clone()));
-                }
-            }
-            {
-                // Even if all references were backspaced, undo could restore them without their card.
-                let mut content = InputContent::new(text);
-                for (range, token) in kept {
-                    let Ok(next) = content.with_token(range, token) else {
-                        return false;
-                    };
-                    content = next;
-                }
-                field.set_value(content, w, cx);
-                field.set_selected_range(selection, cx);
-            }
-            true
-        });
-        if removed {
-            c.attachments.files.remove(&id);
-            c.attachments.hover = None;
+        let mut snapshot = Snapshot::capture(editor.read(cx), &c.attachments);
+        if snapshot.remove_file(id) {
+            c.input_history.navigation = Default::default();
+            snapshot.restore(c, w, cx);
             self.refresh_completion(k, &editor, w, cx);
         } else {
             self.error = Some(tr("无法移除引用", "Cannot remove reference").into());
         }
         cx.notify();
     }
+}
 
+impl Snapshot {
+    fn remove_file(&mut self, id: u64) -> bool {
+        let mut text = self.content.text().to_string();
+        let spans = self.content.tokens();
+        let mut selection = self.selection.clone();
+        let mut kept = Vec::new();
+        let mut shift = 0;
+        for span in spans {
+            let range = span.range();
+            let start = range.start - shift;
+            if reference(span.token()) == Some(id) {
+                text.replace_range(start..start + range.len(), "");
+                for pos in [&mut selection.start, &mut selection.end] {
+                    *pos -= pos.saturating_sub(start).min(range.len());
+                }
+                shift += range.len();
+            } else {
+                kept.push((start..start + range.len(), span.token().clone()));
+            }
+        }
+        {
+            // Even if all references were backspaced, undo could restore them without their card.
+            let mut content = InputContent::new(text);
+            for (range, token) in kept {
+                let Ok(next) = content.with_token(range, token) else {
+                    return false;
+                };
+                content = next;
+            }
+            self.content = content;
+            self.selection = selection;
+        }
+        self.attachments.files.remove(&id);
+        self.attachments.imports.remove(&id);
+        true
+    }
+}
+
+impl Desktop {
     pub(super) fn hover_file(&mut self, k: Key, id: u64, over: bool, cx: &mut Cx) {
         if let Some(c) = self.chats.get_mut(&k) {
             let hover = &mut c.attachments.hover;

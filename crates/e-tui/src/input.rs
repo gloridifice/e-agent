@@ -54,7 +54,9 @@ pub struct InputState {
     pub history: Vec<String>,
     pub hist_idx: Option<usize>,
     pub multiline: bool,
-    /// Draft saved when entering multiline mode from a single line.
+    pub(crate) navigation: e_frontend::composer::HistoryNavigation,
+    draft_cursor: usize,
+    /// Draft saved when browsing history.
     pub draft: Option<String>,
     /// Atomic ranges belonging to the saved history-browsing draft.
     draft_paste_blocks: Vec<PasteBlock>,
@@ -259,6 +261,8 @@ impl InputState {
             cursor: 0,
             history: Vec::new(),
             hist_idx: None,
+            navigation: Default::default(),
+            draft_cursor: 0,
             multiline: false,
             draft: None,
             draft_paste_blocks: Vec::new(),
@@ -408,6 +412,7 @@ impl InputState {
     }
 
     fn insert_pasted_text(&mut self, text: &str, fold: bool) {
+        self.navigation = Default::default();
         let count = text.chars().count();
         if count == 0 {
             return;
@@ -429,6 +434,7 @@ impl InputState {
 
     /// Insert one pending image as an atomic object at the cursor.
     pub fn paste_image(&mut self, image: PromptImage) {
+        self.navigation = Default::default();
         let start = self.cursor;
         self.shift_blocks_for_insert(start, 1);
         self.buf
@@ -459,6 +465,7 @@ impl InputState {
 
     /// Replace the composer with ordinary text, without reconstructing paste identity.
     pub fn restore_text(&mut self, text: String) {
+        self.navigation = Default::default();
         self.buf = text;
         self.cursor = self.buf.chars().count();
         self.files = Default::default();
@@ -471,6 +478,7 @@ impl InputState {
 
     /// Restore a complete prompt after deferred submission fails.
     pub fn restore_prompt(&mut self, prompt: PromptInput) {
+        self.navigation = Default::default();
         self.files = Default::default();
         self.temp_paste = None;
         self.buf.clear();
@@ -763,6 +771,8 @@ impl InputState {
     ) -> InputAction {
         let scope = self.key_scope(idle);
         let mapped = self.key_mapping.input(scope, key);
+        let repeat = key.kind != crossterm::event::KeyEventKind::Press;
+        let previous = std::mem::take(&mut self.navigation);
         if mapped == Command(Action::ClearOrQuit) {
             if !self.buf.is_empty() {
                 if self.image_blocks.is_empty() && self.files.chips.is_empty() {
@@ -919,12 +929,13 @@ impl InputState {
                         }
                     };
                     if at_edge {
-                        self.suggest = None;
-                        if mapped == Command(Action::Previous) {
-                            self.history_prev();
-                        } else {
-                            self.history_next();
-                        }
+                        self.navigation = previous;
+                        self.navigate_history(
+                            mapped == Command(Action::Previous),
+                            repeat,
+                            width,
+                            model_hint,
+                        );
                         // Recompute the popup for the recalled prompt, the
                         // same way plain Up/Down refreshes after each key.
                         self.refresh_suggest_with_macros(catalogs, macros);
@@ -1078,16 +1089,9 @@ impl InputState {
                 self.move_row_boundary(true, width, model_hint);
                 InputAction::None
             }
-            Command(Action::MoveUp) => {
-                if !self.move_vertical(true, width, model_hint) {
-                    self.history_prev();
-                }
-                InputAction::None
-            }
-            Command(Action::MoveDown) => {
-                if !self.move_vertical(false, width, model_hint) {
-                    self.history_next();
-                }
+            Command(Action::MoveUp | Action::MoveDown) => {
+                self.navigation = previous;
+                self.navigate_history(mapped == Command(Action::MoveUp), repeat, width, model_hint);
                 InputAction::None
             }
             Command(Action::CancelOrInterrupt) => {
@@ -1803,15 +1807,7 @@ impl InputState {
     }
 
     fn toggle_multiline(&mut self) -> InputAction {
-        if !self.multiline {
-            self.multiline = true;
-        } else {
-            self.multiline = false;
-            self.draft = None;
-            self.draft_paste_blocks.clear();
-            self.draft_image_blocks.clear();
-            self.saved_files = Default::default();
-        }
+        self.multiline = !self.multiline;
         InputAction::ToggleMultiline
     }
 
@@ -1820,6 +1816,25 @@ impl InputState {
         if self.history.len() > self.history_limit {
             self.history.remove(0);
             self.hist_idx = self.hist_idx.map(|index| index.saturating_sub(1));
+        }
+    }
+
+    fn navigate_history(&mut self, up: bool, repeat: bool, width: usize, model_hint: Option<&str>) {
+        if !self.navigation.browsing() && self.move_vertical(up, width, model_hint) {
+            self.navigation = Default::default();
+            return;
+        }
+        if !self.navigation.step(up, self.buf.is_empty(), repeat) {
+            return;
+        }
+        self.suggest = None;
+        if up {
+            self.history_prev();
+        } else {
+            self.history_next();
+        }
+        if self.hist_idx.is_none() {
+            self.navigation = Default::default();
         }
     }
 
@@ -1833,6 +1848,7 @@ impl InputState {
             Some(i) => i - 1,
         };
         if self.hist_idx.is_none() {
+            self.draft_cursor = self.cursor;
             self.draft = Some(self.buf.clone());
             self.draft_paste_blocks = self.paste_blocks.clone();
             self.draft_image_blocks = self.image_blocks.clone();
@@ -1863,10 +1879,15 @@ impl InputState {
             self.files = std::mem::take(&mut self.saved_files);
         }
         self.command_completion = None;
-        self.cursor = self.buf.chars().count();
+        self.cursor = if self.hist_idx.is_none() {
+            self.draft_cursor.min(self.buf.chars().count())
+        } else {
+            self.buf.chars().count()
+        };
     }
 
     fn clear(&mut self) {
+        self.navigation = Default::default();
         self.files = Default::default();
         self.temp_paste = None;
         self.buf.clear();
@@ -2463,6 +2484,8 @@ mod tests {
         // At the top row, Up must escape the popup and recall the previous
         // prompt instead of wrapping around to the bottom row.
         s.handle_key(&key(KeyCode::Up), true);
+        assert_eq!(s.buf, "/set");
+        s.handle_key(&key(KeyCode::Up), true);
         assert_eq!(s.buf, "a previous prompt");
         assert!(s.suggest.is_none(), "popup closes at the boundary");
     }
@@ -2475,6 +2498,7 @@ mod tests {
         // Up at the top row recalls the history entry; the recalled
         // "/compact" reopens a one-row popup whose only row is also the
         // bottom of the list.
+        s.handle_key(&key(KeyCode::Up), true);
         s.handle_key(&key(KeyCode::Up), true);
         assert_eq!(s.buf, "/compact");
         assert_eq!(s.suggest.as_ref().unwrap().matches.len(), 1);
@@ -3532,20 +3556,59 @@ mod tests {
     }
 
     #[test]
+    fn editing_a_recalled_prompt_restores_wrapped_row_navigation() {
+        let mut s = state();
+        s.history = vec!["older".into(), "abcdefgh".into()];
+        let catalogs = s.test_catalogs();
+        for (code, cursor) in [
+            (KeyCode::Up, 8),
+            (KeyCode::Left, 7),
+            (KeyCode::Up, 4),
+            (KeyCode::Up, 1),
+            (KeyCode::Up, 1),
+            (KeyCode::Down, 4),
+            (KeyCode::Up, 1),
+            (KeyCode::Up, 1),
+            (KeyCode::Char('x'), 2),
+            (KeyCode::Up, 2),
+        ] {
+            s.handle_key_with_layout(&key(code), true, &catalogs, 3, None);
+            assert_eq!(s.cursor, cursor, "after {code:?}");
+        }
+        assert_eq!(s.buf, "axbcdefgh");
+        s.handle_key_with_layout(&key(KeyCode::Up), true, &catalogs, 3, None);
+        assert_eq!(s.buf, "older");
+    }
+
+    #[test]
     fn multiline_boundaries_switch_prompt_history() {
         let mut s = state();
-        s.history = vec!["older".into(), "newer".into()];
-        s.buf = "ab\ncd".into();
-        s.cursor = 1;
+        s.history = vec!["older".into(), "new\ner".into()];
+        s.restore_text("ab\ncd\nef".into());
         s.multiline = true;
-
+        for cursor in [5, 2, 2] {
+            s.handle_key(&key(KeyCode::Up), true);
+            assert_eq!(s.cursor, cursor);
+        }
+        let mut held = key(KeyCode::Up);
+        held.kind = crossterm::event::KeyEventKind::Repeat;
+        s.handle_key(&held, true);
+        assert_eq!(s.buf, "ab\ncd\nef");
+        s.handle_key(&key(KeyCode::Left), true);
         s.handle_key(&key(KeyCode::Up), true);
-        assert_eq!(s.buf, "newer", "Up on the first line recalls history");
+        assert_eq!(s.buf, "ab\ncd\nef");
+        s.handle_key(&key(KeyCode::Up), true);
+        assert_eq!(s.buf, "new\ner");
+        s.handle_key(&key(KeyCode::Up), true);
+        assert_eq!(s.buf, "older");
+        s.handle_key(&key(KeyCode::Down), true);
+        assert_eq!(s.buf, "new\ner");
         s.handle_key(&key(KeyCode::Down), true);
         assert_eq!(
-            s.buf, "ab\ncd",
+            s.buf, "ab\ncd\nef",
             "Down at the history end restores the draft"
         );
+        assert_eq!(s.cursor, 1);
     }
 
     /// Regression: inserting/removing CJK characters used to panic because

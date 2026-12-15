@@ -90,6 +90,10 @@ impl Desktop {
     ) -> bool {
         use AppKey::*;
         let stroke = &event.keystroke;
+        let navigation = self
+            .chats
+            .get_mut(&self.current)
+            .map(|chat| std::mem::take(&mut chat.input_history.navigation));
         if self.active_menu() == Some(Menu::Settings)
             && self.menu_index == 3
             && let Some(capture) = self.shortcuts.capture
@@ -136,10 +140,21 @@ impl Desktop {
             }
             return escape;
         }
+        if editor.is_some() && stroke.key == "c" && key.modifiers == Mods::CONTROL {
+            return self.clear_composer(k, held, w, cx);
+        }
         if let Some(handled) = self.completion_key(event, held, w, cx)
             && (handled || self.shortcuts.active.resolve(Scope::Message, &key) != Some(NewLine))
         {
             return handled || key.code == KeyCode::Enter;
+        }
+        if editor.is_some()
+            && key.modifiers.is_empty()
+            && matches!(key.code, KeyCode::Up | KeyCode::Down)
+        {
+            self.chats.get_mut(&k).unwrap().input_history.navigation =
+                navigation.unwrap_or_default();
+            return self.history_key(k, key.code == KeyCode::Up, held, w, cx);
         }
         if self.shortcuts.active.resolve(Scope::Global, &key) == Some(NewTerminal) {
             if !held {

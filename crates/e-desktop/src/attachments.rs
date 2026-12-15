@@ -46,8 +46,9 @@ impl File {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Draft {
+    pub imports: BTreeMap<u64, std::rc::Rc<()>>,
     pub files: BTreeMap<u64, Option<File>>,
     pub next: u64,
     pub hover: Option<u64>,

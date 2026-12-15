@@ -1,4 +1,5 @@
 pub mod command;
+pub mod composer;
 pub mod json;
 pub mod key_mapping;
 pub mod syntax;

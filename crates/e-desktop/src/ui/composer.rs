@@ -1,0 +1,146 @@
+use super::*;
+use crate::{attachments::Draft, desktop::Chat};
+use e_frontend::composer::HistoryNavigation;
+use std::{collections::VecDeque, ops::Range};
+use yummy_gpui::kit::component::input::{InputContent, TextareaState};
+
+#[derive(Clone)]
+pub(super) struct Snapshot {
+    pub content: InputContent,
+    pub selection: Range<usize>,
+    pub attachments: Draft,
+}
+
+impl Snapshot {
+    pub(super) fn capture(editor: &TextareaState, attachments: &Draft) -> Self {
+        let mut attachments = attachments.clone();
+        attachments.hover = None;
+        Self {
+            content: editor.content(),
+            selection: editor.selected_range(),
+            attachments,
+        }
+    }
+
+    pub(super) fn restore(self, chat: &mut Chat, w: &mut Window, cx: &mut Cx) {
+        chat.attachments = self.attachments;
+        if let Some(editor) = &chat.editor {
+            editor.update(cx, |field, cx| {
+                field.set_value(self.content, w, cx);
+                field.set_selected_range(self.selection, cx);
+            });
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct InputHistory {
+    entries: VecDeque<Snapshot>,
+    draft: Option<(usize, Snapshot)>,
+    pub navigation: HistoryNavigation,
+}
+
+impl InputHistory {
+    pub(super) fn snapshots(&mut self) -> impl Iterator<Item = &mut Snapshot> {
+        self.entries
+            .iter_mut()
+            .chain(self.draft.iter_mut().map(|(_, draft)| draft))
+    }
+
+    pub(crate) fn record(&mut self, editor: &TextareaState, attachments: &Draft) {
+        const LIMIT: usize = 1000;
+        if self.entries.len() == LIMIT {
+            self.entries.pop_front();
+        }
+        let mut entry = Snapshot::capture(editor, attachments);
+        entry.selection = editor.cursor()..editor.cursor();
+        self.entries.push_back(entry);
+        self.draft = None;
+        self.navigation = Default::default();
+    }
+
+    fn step(&mut self, up: bool, field: &TextareaState, attachments: &Draft) -> Option<Snapshot> {
+        let index = self.draft.as_ref().map_or(self.entries.len(), |(i, _)| *i);
+        if up && index == 0 {
+            return None;
+        }
+        if !up && index + 1 >= self.entries.len() {
+            self.navigation = Default::default();
+            return self.draft.take().map(|(_, draft)| draft);
+        }
+        let next = if up { index - 1 } else { index + 1 };
+        self.draft
+            .get_or_insert_with(|| (next, Snapshot::capture(field, attachments)))
+            .0 = next;
+        Some(self.entries[next].clone())
+    }
+}
+
+impl Desktop {
+    pub(super) fn clear_composer(
+        &mut self,
+        k: Key,
+        held: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> bool {
+        if base::TextSelection::has_selection(w, cx) {
+            return false;
+        }
+        let chat = self.chats.get_mut(&k).unwrap();
+        let editor = chat.editor.as_ref().unwrap();
+        let field = editor.read(cx);
+        if !field.selected_range().is_empty() || !field.is_editable() {
+            return false;
+        }
+        if !held && (!field.value().is_empty() || !chat.attachments.files.is_empty()) {
+            chat.input_history.record(field, &chat.attachments);
+            chat.attachments = Default::default();
+            editor.update(cx, |field, cx| field.set_value("", w, cx));
+            self.dismiss_completion(k, cx);
+        }
+        true
+    }
+
+    pub(super) fn history_key(
+        &mut self,
+        k: Key,
+        up: bool,
+        held: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> bool {
+        let chat = self.chats.get_mut(&k).unwrap();
+        let field = chat.editor.as_ref().unwrap().read(cx);
+        let history = &mut chat.input_history;
+        if !field.is_editable() || !field.selected_range().is_empty() || history.entries.is_empty()
+        {
+            history.navigation = Default::default();
+            return false;
+        }
+        let len = field.value().len();
+        if !history.navigation.browsing() {
+            let edge = if up { 0 } else { len };
+            let cursor = field.cursor();
+            // Use the textarea's own shaped lines, not logical newlines or estimated widths.
+            if cursor != edge
+                && !field
+                    .range_to_bounds(&(cursor..cursor))
+                    .zip(field.range_to_bounds(&(edge..edge)))
+                    .is_some_and(|(a, b)| a.origin.y == b.origin.y)
+            {
+                history.navigation = Default::default();
+                return false;
+            }
+        }
+        if history
+            .navigation
+            .step(up, len == 0 && chat.attachments.files.is_empty(), held)
+            && let Some(snapshot) = history.step(up, field, &chat.attachments)
+        {
+            snapshot.restore(chat, w, cx);
+            self.dismiss_completion(k, cx);
+        }
+        true
+    }
+}

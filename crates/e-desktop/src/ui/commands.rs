@@ -85,9 +85,11 @@ impl Desktop {
             }
             _ => unreachable!(),
         }
-        if let Some(edit) = &self.chats[&k].editor
+        if let Some(chat) = self.chats.get_mut(&k)
+            && let Some(edit) = &chat.editor
             && edit.read(cx).value().as_ref() == text
         {
+            chat.input_history.record(edit.read(cx), &chat.attachments);
             edit.update(cx, |e, cx| e.set_value("", w, cx));
         }
         true

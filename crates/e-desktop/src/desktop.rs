@@ -41,6 +41,7 @@ pub struct Chat {
     pub waiting: Vec<std::sync::Arc<crate::port::Queued>>,
     pub queue_edit: Option<QueueEdit>,
     pub attachments: attachments::Draft,
+    pub input_history: crate::ui::InputHistory,
     pub sent_files: attachments::History,
     pub directory: Option<std::sync::Arc<crate::port::Directory>>,
     pub last_answer: Option<usize>,
@@ -92,6 +93,7 @@ impl Chat {
             waiting: vec![],
             queue_edit: None,
             attachments: Default::default(),
+            input_history: Default::default(),
             sent_files: Default::default(),
             directory: None,
             last_answer: None,
@@ -986,6 +988,11 @@ impl Desktop {
         })
         .detach();
         cx.subscribe_in(&edit, w, move |this, editor, event, w, cx| {
+            if matches!(event, InputEvent::Change | InputEvent::Blur)
+                && let Some(chat) = this.chats.get_mut(&key)
+            {
+                chat.input_history.navigation = Default::default();
+            }
             match event {
                 InputEvent::Change => this.refresh_completion(key, editor, w, cx),
                 InputEvent::Blur => {
@@ -1218,6 +1225,7 @@ impl Desktop {
                 c.previous_len = 0;
                 c.manual_preview = None;
                 c.attachments = Default::default();
+                c.input_history = Default::default();
                 c.sent_files.clear();
                 c.decision = None;
                 if c.status != Status::Blocked {
@@ -1302,6 +1310,7 @@ impl Desktop {
             c.flight = (!slash && !cx.reduce_motion() && c.at_end())
                 .then(|| crate::content::SendFlight::new(&text, &c.items));
             attachments::remember(&c.attachments, &text, &mut self.receipts, &mut c.sent_files);
+            c.input_history.record(editor.read(cx), &c.attachments);
             c.pending = Some(text);
         }
     }

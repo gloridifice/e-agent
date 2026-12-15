@@ -445,6 +445,72 @@ fn paging_preview_and_projects(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn composer_history_preserves_tokens_and_pending_imports(cx: &mut TestAppContext) {
+    let OpenDesktop {
+        _dir,
+        handle,
+        view,
+        rx,
+        k,
+        ..
+    } = open_desktop(cx);
+    let editor = cx.update(|cx| view.read(cx).chats[&k].editor.clone().unwrap());
+    cx.update_window(handle, |_, w, cx| {
+        editor.update(cx, |field, cx| {
+            field.focus(w, cx);
+            field.set_value("draft", w, cx);
+            field.set_selected_range(0..5, cx);
+        })
+    })
+    .unwrap();
+    press(handle, cx, "ctrl-c", false);
+    cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "draft"));
+    let import = cx
+        .update_window(handle, |_, w, cx| {
+            view.update(cx, |s, cx| {
+                editor.update(cx, |field, cx| field.set_selected_range(5..5, cx));
+                s.reserve_attachment(k, w, cx).unwrap()
+            })
+        })
+        .unwrap();
+    press(handle, cx, "ctrl-c", true);
+    cx.update(|cx| {
+        assert!(editor.read(cx).value().is_empty());
+        assert!(view.read(cx).chats[&k].attachments.files.is_empty());
+    });
+    let path = _dir.path().join("note.txt");
+    std::fs::write(&path, "note").unwrap();
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            s.finish_attachment(
+                k,
+                import,
+                crate::attachments::File::inspect(path.clone(), None),
+                w,
+                cx,
+            );
+        })
+    })
+    .unwrap();
+    press(handle, cx, "ctrl-c", false);
+    press(handle, cx, "up", false);
+    cx.update(|cx| {
+        assert_eq!(editor.read(cx).value().as_str(), "draft[#1]");
+        assert_eq!(editor.read(cx).tokens().len(), 1);
+        assert_eq!(
+            view.read(cx).chats[&k].attachments.files[&1]
+                .as_ref()
+                .unwrap()
+                .path,
+            path
+        );
+    });
+    press(handle, cx, "down", false);
+    cx.update(|cx| assert!(editor.read(cx).value().is_empty()));
+    assert!(rx.is_empty());
+}
+
+#[gpui::test]
 fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     let OpenDesktop {
         _dir,
@@ -488,6 +554,24 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     tx.try_send(Event::Accepted(k)).unwrap();
     tx.try_send(Event::State(k, Status::Idle)).unwrap();
     cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        editor.update(cx, |field, cx| {
+            field.set_value("a\nb\nc", w, cx);
+            field.set_selected_range(5..5, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for position in [3, 1] {
+        press(handle, cx, "up", false);
+        cx.update(|cx| assert_eq!(editor.read(cx).cursor(), position));
+    }
+    press(handle, cx, "up", true);
+    cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "a\nb\nc"));
+    press(handle, cx, "up", false);
+    cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "draft"));
+    press(handle, cx, "down", false);
+    cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "a\nb\nc"));
     tx.try_send(Event::Decision(k, Some((7, "Confirm?".into()))))
         .unwrap();
     cx.run_until_parked();

@@ -83,5 +83,6 @@ fn native_mods() -> e_tui::runtime::input::vt::NativeMods {
         alt: down(VK_MENU),
         paste: down(VK_CONTROL) && down(VK_V),
         back: down(VK_BACK),
+        ..Default::default()
     }
 }

@@ -19,6 +19,17 @@ pub(super) fn apply_terminal_route(
 ) -> Vec<UiAction> {
     if matches!(
         route,
+        TerminalRoute::Pointer(
+            PointerEvent::PrimaryPress { .. }
+                | PointerEvent::MiddlePress { .. }
+                | PointerEvent::FocusLost
+        ) | TerminalRoute::OpenHelp
+            | TerminalRoute::Paste { .. }
+    ) {
+        ui.input.navigation = Default::default();
+    }
+    if matches!(
+        route,
         TerminalRoute::Pointer(PointerEvent::FocusLost | PointerEvent::Wheel { .. })
             | TerminalRoute::TranscriptPage { .. }
     ) {

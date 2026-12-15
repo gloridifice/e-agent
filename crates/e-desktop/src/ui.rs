@@ -27,7 +27,9 @@ mod imports;
 pub(crate) use branches::Branches;
 pub(crate) use images::Viewer;
 mod completion;
+mod composer;
 pub(crate) use completion::Completion;
+pub(crate) use composer::InputHistory;
 mod commands;
 mod conversation;
 mod dictation;
@@ -1054,6 +1056,9 @@ impl Render for Desktop {
             .child(self.titlebar(w, cx))
             .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
                 s.paging = None;
+                if let Some(chat) = s.chats.get_mut(&s.current) {
+                    chat.input_history.navigation = Default::default();
+                }
                 if s.navigation.take().is_some() {
                     cx.notify();
                 }

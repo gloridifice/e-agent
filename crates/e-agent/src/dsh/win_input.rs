@@ -3,7 +3,10 @@
 use e_tui::runtime::input::vt::NativeMods;
 
 pub fn native_mods() -> NativeMods {
-    use winapi::um::winuser::{GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_MENU, VK_SHIFT};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use winapi::um::winuser::{
+        GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_MENU, VK_SHIFT, VK_UP,
+    };
 
     const VK_V: i32 = b'V' as i32;
 
@@ -13,7 +16,18 @@ pub fn native_mods() -> NativeMods {
         unsafe { (GetAsyncKeyState(key) as u16) & 0x8000 != 0 }
     }
 
+    // The shortcut watcher also samples between reads, when VT sends no key-up.
+    static RELEASES: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+    let arrows = std::array::from_fn(|i| {
+        if down([VK_UP, VK_DOWN][i]) {
+            Some(RELEASES[i].load(Relaxed))
+        } else {
+            RELEASES[i].fetch_add(1, Relaxed);
+            None
+        }
+    });
     NativeMods {
+        arrows,
         shift: down(VK_SHIFT),
         ctrl: down(VK_CONTROL),
         alt: down(VK_MENU),
