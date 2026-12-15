@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod deck;
 mod gallery;
 pub(crate) use gallery::Gallery;
 use image::{DynamicImage, ImageDecoder, ImageReader};
@@ -13,7 +14,7 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const BAR_HEIGHT: f32 = 44.;
 static DECODERS: Semaphore = Semaphore::const_new(2);
 
-fn decode(path: &Path, small: bool) -> Option<Arc<RenderImage>> {
+fn load_source(path: &Path) -> Option<DynamicImage> {
     if !path.is_absolute() {
         return None;
     }
@@ -38,17 +39,17 @@ fn decode(path: &Path, small: bool) -> Option<Arc<RenderImage>> {
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
-    let mut source = decode_bytes(bytes)?;
-    if small {
-        // Crop before resizing so a narrow panorama cannot inflate the intermediate bitmap.
-        let (w, h) = (source.width(), source.height());
-        let cw = w.min(h * 3 / 2);
-        let ch = h.min((w * 2 / 3).max(1));
-        source = source
-            .crop((w - cw) / 2, (h - ch) / 2, cw, ch)
-            .thumbnail_exact(192, 128);
-    }
-    Some(render_image(source))
+    decode_bytes(bytes)
+}
+
+fn cover(source: DynamicImage, width: u32, height: u32) -> DynamicImage {
+    // Crop before resizing so a narrow panorama cannot inflate the intermediate bitmap.
+    let (w, h) = (source.width(), source.height());
+    let cw = w.min((h * width / height).max(1));
+    let ch = h.min((w * height / width).max(1));
+    source
+        .crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch)
+        .thumbnail_exact(width, height)
 }
 
 fn render_image(source: DynamicImage) -> Arc<RenderImage> {
@@ -95,10 +96,6 @@ enum Picture {
 }
 
 impl Picture {
-    fn load(path: Arc<Path>, small: bool, w: &Window, cx: &mut Context<Self>) -> Self {
-        Self::load_with(w, cx, move || decode(&path, small))
-    }
-
     fn load_with(
         w: &Window,
         cx: &mut Context<Self>,
@@ -139,45 +136,6 @@ impl Picture {
     }
 }
 
-#[derive(IntoElement)]
-struct Thumbnail(Arc<Path>);
-
-#[derive(Default)]
-struct ThumbnailCount(usize);
-impl Global for ThumbnailCount {}
-
-impl RenderOnce for Thumbnail {
-    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = crate::theme::colors(cx);
-        let count = &mut cx.default_global::<ThumbnailCount>().0;
-        if *count >= 128 {
-            return div()
-                .text_color(rgb(colors.text_secondary))
-                .child(tr("预览受限", "Preview limit"))
-                .into_any_element();
-        }
-        *count += 1;
-        if *count == 1 {
-            cx.defer(|cx| cx.default_global::<ThumbnailCount>().0 = 0);
-        }
-        let picture = w.use_keyed_state(self.0.clone(), cx, |w, cx| {
-            Picture::load(self.0, true, w, cx)
-        });
-        let picture = picture.read(cx);
-        match picture {
-            Picture::Ready(image) => img(image.clone())
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            _ => picture.placeholder(cx).into_any_element(),
-        }
-    }
-}
-
-pub(super) fn thumbnail(path: &Path) -> AnyElement {
-    Thumbnail(path.into()).into_any_element()
-}
-
 #[derive(Clone)]
 pub(crate) struct Viewer {
     name: String,
@@ -193,7 +151,8 @@ impl Desktop {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let picture = cx.new(|cx| Picture::load(path.into(), false, w, cx));
+        let picture =
+            cx.new(|cx| Picture::load_with(w, cx, move || load_source(&path).map(render_image)));
         self.show_picture(name, picture, w, cx);
     }
 

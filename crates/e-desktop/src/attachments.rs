@@ -3,12 +3,13 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
+    sync::Arc,
 };
 
 pub const LIMIT: usize = 32;
 const HEADER: &str = "Attachments:\n";
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct File {
     pub path: PathBuf,
     pub bytes: u64,
@@ -22,7 +23,7 @@ pub fn image_format(format: image::ImageFormat) -> bool {
 }
 
 impl File {
-    pub fn inspect(path: PathBuf, lines: Option<usize>) -> Result<Self, String> {
+    pub fn inspect(path: PathBuf, lines: Option<usize>) -> Result<Arc<Self>, String> {
         if !path.is_absolute()
             || path
                 .to_str()
@@ -37,19 +38,19 @@ impl File {
             return Err(tr("只能添加文件", "Only files can be attached").into());
         }
         let image = image::ImageFormat::from_path(&path).is_ok_and(image_format);
-        Ok(Self {
+        Ok(Arc::new(Self {
             path,
             bytes: meta.len(),
             lines,
             image,
-        })
+        }))
     }
 }
 
 #[derive(Clone, Default)]
 pub struct Draft {
     pub imports: BTreeMap<u64, std::rc::Rc<()>>,
-    pub files: BTreeMap<u64, Option<File>>,
+    pub files: BTreeMap<u64, Option<Arc<File>>>,
     pub next: u64,
     pub hover: Option<u64>,
 }
@@ -85,7 +86,7 @@ pub type History = HashMap<String, Vec<Card>>;
 pub struct Card {
     pub id: u64,
     pub path: PathBuf,
-    pub file: Option<File>,
+    pub file: Option<Arc<File>>,
 }
 
 pub fn split(text: &str) -> Option<(&str, &str)> {

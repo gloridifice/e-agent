@@ -239,6 +239,8 @@ impl Desktop {
 
     fn appearance(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let c = theme::colors(cx);
+        let rotate = tr("旋转附件卡片", "Rotate attachment cards");
+        let align = tr("水平对齐附件编号", "Align attachment badges");
         let label = tr("减少动态效果", "Reduce motion");
         let motion = toggle(
             "settings-motion",
@@ -259,6 +261,42 @@ impl Desktop {
             .gap(px(14.))
             .child(self.theme_picker(w, cx))
             .child(self.font_settings(narrow, w, cx))
+            .child(
+                column()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(section(tr("附件", "Attachments"), cx))
+                    .child(
+                        row().justify_between().min_h(px(28.)).child(rotate).child(
+                            toggle(
+                                "settings-rotate-attachments",
+                                rotate,
+                                self.attachment_style.rotate_attachments,
+                                w,
+                                cx,
+                            )
+                            .on_click(click(cx, |s, _, _| {
+                                s.attachment_style.rotate_attachments =
+                                    !s.attachment_style.rotate_attachments;
+                            })),
+                        ),
+                    )
+                    .child(
+                        row().justify_between().min_h(px(28.)).child(align).child(
+                            toggle(
+                                "settings-align-badges",
+                                align,
+                                self.attachment_style.align_attachment_badges,
+                                w,
+                                cx,
+                            )
+                            .on_click(click(cx, |s, _, _| {
+                                s.attachment_style.align_attachment_badges =
+                                    !s.attachment_style.align_attachment_badges;
+                            })),
+                        ),
+                    ),
+            )
             .child(
                 column()
                     .flex_none()
@@ -445,7 +483,7 @@ impl Desktop {
             .when_some(self.error.clone(), |r, error| r.child(div().text_color(rgb(c.error)).child(error)))
             .child(section(tr("图片", "Images"),cx).mt(px(10.)))
             .child(row().justify_between().gap(px(8.)).child(div().flex_1().child(label))
-                .child(toggle("settings-thumbnails",label,self.thumbnails,w,cx).on_click(click(cx, |s,_,_| s.thumbnails = !s.thumbnails))))
+                .child(toggle("settings-thumbnails",label,self.attachment_style.thumbnails,w,cx).on_click(click(cx, |s,_,_| s.attachment_style.thumbnails = !s.attachment_style.thumbnails))))
     }
 
     fn terminal_settings(&self, w: &mut Window, cx: &Cx) -> Div {

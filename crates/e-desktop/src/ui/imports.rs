@@ -1,7 +1,7 @@
 use super::*;
 use crate::attachments::File;
 use e_runtime::temp_paste;
-use std::{io::Cursor, path::PathBuf};
+use std::{io::Cursor, path::PathBuf, sync::Arc};
 
 impl Desktop {
     pub(crate) fn paste_attachment(&mut self, k: Key, w: &mut Window, cx: &mut Cx) {
@@ -92,7 +92,7 @@ impl Desktop {
         k: Key,
         w: &mut Window,
         cx: &mut Cx,
-        load: impl FnOnce() -> Result<File, String> + Send + 'static,
+        load: impl FnOnce() -> Result<Arc<File>, String> + Send + 'static,
     ) -> bool {
         let Some(id) = self.reserve_attachment(k, w, cx) else {
             return false;
@@ -119,7 +119,7 @@ fn source_text(text: &str, _threshold: usize) -> Option<std::borrow::Cow<'_, str
     Some(text.into())
 }
 
-fn save_image(bytes: Vec<u8>) -> Result<File, String> {
+fn save_image(bytes: Vec<u8>) -> Result<Arc<File>, String> {
     let image = images::decode_bytes(bytes).ok_or_else(|| {
         tr(
             "剪贴板图片过大或格式不支持",

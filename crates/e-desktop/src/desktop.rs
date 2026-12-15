@@ -57,7 +57,8 @@ pub struct Desktop {
     pub preview_focus: Option<Key>,
     pub fonts: [Entity<crate::ui::FontPicker>; 4],
     pub zoom_delta: f32,
-    pub thumbnails: bool,
+    pub attachment_style: crate::settings::AttachmentStyle,
+    pub card_images: crate::ui::CardImages,
     pub viewer: Option<crate::ui::Viewer>,
     receipts: attachments::Receipts,
     settings_path: PathBuf,
@@ -136,7 +137,10 @@ impl Desktop {
             .as_mut()
             .map(|s| std::mem::take(&mut s.attachment_receipts))
             .unwrap_or_default();
-        let thumbnails = initial.as_ref().is_none_or(|s| s.thumbnails);
+        let attachment_style = initial
+            .as_ref()
+            .map(|s| s.attachment_style)
+            .unwrap_or_default();
         let paste_limit = cx.new(|cx| InputState::new(window, cx).default_value("4096"));
         let language = initial.as_ref().map(|s| s.language).unwrap_or_default();
         language.activate();
@@ -271,7 +275,8 @@ impl Desktop {
             ),
             settings_path: path,
             paste_file_bytes: 4096,
-            thumbnails,
+            attachment_style,
+            card_images: Default::default(),
             paste_limit,
             key_filter,
             shortcut_menu: None,
@@ -428,7 +433,7 @@ impl Desktop {
             language: self.language,
             theme: crate::theme::selected(cx),
             typography: crate::typography::current(cx).clone(),
-            thumbnails: self.thumbnails,
+            attachment_style: self.attachment_style,
             attachment_receipts: self.receipts.clone(),
         }
     }

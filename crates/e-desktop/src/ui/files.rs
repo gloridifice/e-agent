@@ -1,10 +1,11 @@
 use super::composer::Snapshot;
+use super::images::deck::{CardArt, HEIGHT, Sheet, WIDTH};
 use super::*;
 use crate::{
-    attachments::{self, File},
-    desktop::Chat,
+    attachments::{self, Card, Draft, File},
+    settings::AttachmentStyle,
 };
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use yummy_gpui::kit::component::input::{InlineToken, InputContent};
 
 pub(super) fn reference(token: &InlineToken) -> Option<u64> {
@@ -73,7 +74,7 @@ impl Desktop {
         &mut self,
         k: Key,
         (id, import): (u64, Rc<()>),
-        result: Result<File, String>,
+        result: Result<Arc<File>, String>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
@@ -228,104 +229,307 @@ fn badge(id: u64, cx: &Cx) -> Div {
         .child(format!("#{id}"))
 }
 
-pub(super) fn strip(
-    k: Key,
-    c: &Chat,
-    thumbnails: bool,
-    hover: &std::collections::BTreeMap<u64, f32>,
-    w: &mut Window,
-    cx: &Cx,
-) -> Option<Stateful<Div>> {
-    let colors = crate::theme::colors(cx);
-    let radius = crate::theme::radius(cx);
-    let card_radius = px(f32::from(radius.xxl) / 2.);
-    let mut list = row()
-        .id(("draft-files", k))
-        .max_h(px(144.))
-        .w_full()
-        .flex_wrap()
-        .gap(px(7.))
-        .overflow_y_scroll();
-    let slots = effects::slots(
-        ("draft-files-motion", k),
-        c.composer
-            .attachments
-            .files
-            .iter()
-            .map(|(&id, f)| (id, f.clone())),
-        true,
-        w,
-        cx,
-    );
-    if slots.is_empty() {
-        return None;
-    }
-    for effects::SlotFrame {
-        key: id,
-        data: file,
-        opacity,
-        extent,
-        active,
-    } in slots
-    {
-        let over = hover.get(&id).copied().unwrap_or_default();
-        let width = if thumbnails && file.as_ref().is_some_and(|file| file.image) {
-            98.
-        } else {
-            156.
-        };
-        let mut card = column()
-            .id(("attachment", id))
-            .relative()
-            .h(px(66.))
-            .w(px(width))
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(card_radius)
-            .border_1()
-            .border_color(mix(colors.activity, colors.accent, over))
-            .bg(rgb(colors.panel))
-            .text_size(type_size(12.))
-            .when(active, |card| {
-                card.cursor_pointer()
-                    .on_hover(
-                        cx.listener(move |s, over: &bool, _, cx| s.hover_file(k, id, *over, cx)),
-                    )
-                    .on_click(click(cx, move |s, w, cx| {
-                        if s.chats
-                            .get(&k)
-                            .is_some_and(|c| c.composer.attachments.files.contains_key(&id))
-                        {
-                            s.insert_reference(k, id, w, cx);
-                        }
-                    }))
-            });
-        if let Some(file) = &file {
-            if file.image && thumbnails {
-                card = card.child(images::thumbnail(&file.path));
-            } else {
-                card = card.child(
-                    column()
-                        .pt(px(24.))
-                        .px(px(8.))
-                        .child(div().truncate().child(name(file)))
-                        .child(
-                            div()
-                                .text_color(rgb(colors.text_secondary))
-                                .truncate()
-                                .child(file_summary(file)),
-                        ),
-                );
+const CARD_MOTION_MS: f32 = 225.;
+pub(super) const HOVER_MS: f32 = 130.;
+const BADGE_ABOVE_EDGE: f32 = 66.;
+const INSET: f32 = 24.;
+const MAX_STEP: f32 = WIDTH * 0.8;
+const POSES: [(i32, f32); 6] = [
+    (-4, 81.),
+    (5, 72.),
+    (-6, 87.),
+    (7, 77.),
+    (-5, 84.),
+    (3, 74.),
+];
+
+#[derive(Default)]
+struct DeckScroll {
+    handle: ScrollHandle,
+    last: Option<u64>,
+    hover: Option<u64>,
+}
+
+impl DeckScroll {
+    fn reveal(&mut self, draft: &attachments::Draft, left: Pixels, right: Pixels, width: Pixels) {
+        let last = draft.files.keys().next_back().copied();
+        let added = last > self.last;
+        let changed = self.hover != draft.hover;
+        self.last = last;
+        self.hover = draft.hover;
+        let offset = self.handle.offset().x;
+        if added {
+            self.handle
+                .set_offset(point((width - right).min(px(0.)), px(0.)));
+        } else if changed && draft.hover.is_some() {
+            if right + offset <= px(0.) {
+                self.handle.set_offset(point(-left, px(0.)));
+            } else if left + offset >= width {
+                self.handle.set_offset(point(width - right, px(0.)));
             }
-            if file.image && active {
-                let path = file.path.clone();
-                let (view, over) =
+        }
+    }
+}
+
+pub(crate) struct Deck {
+    pub width: f32,
+    pub style: AttachmentStyle,
+    pub images: CardImages,
+}
+
+#[derive(Clone)]
+struct Prepared {
+    card: Card,
+    art: CardArt,
+    peek: f32,
+    over: f32,
+}
+
+type Slot = effects::SlotFrame<u64, Option<Prepared>>;
+
+impl Deck {
+    pub(crate) const BUBBLE_FRACTION: f32 = 0.88;
+
+    fn prepare(&self, card: Card, w: &mut Window, cx: &mut Cx) -> Option<Prepared> {
+        let (angle, peek) = POSES[card.id.saturating_sub(1) as usize % POSES.len()];
+        let tilt = if self.style.rotate_attachments {
+            angle
+        } else {
+            0
+        };
+        let art = CardArt::prepare(&self.images, &card, tilt, self.style.thumbnails, w, cx)?;
+        Some(Prepared {
+            card,
+            art,
+            peek,
+            over: 0.,
+        })
+    }
+
+    pub(super) fn draft(
+        &self,
+        k: Key,
+        draft: &Draft,
+        hover: &std::collections::BTreeMap<u64, f32>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Option<Stateful<Div>> {
+        let mut live = Vec::with_capacity(draft.files.len());
+        for (&id, file) in &draft.files {
+            let card = file.as_ref().and_then(|file| {
+                let mut prepared = self.prepare(
+                    Card {
+                        id,
+                        path: file.path.clone(),
+                        file: Some(file.clone()),
+                    },
+                    w,
+                    cx,
+                )?;
+                prepared.over = hover[&id];
+                Some(prepared)
+            });
+            let ready = card.is_some();
+            live.push((id, card, ready));
+        }
+        let slots = effects::timed_slots(
+            ("draft-files-motion", k),
+            live,
+            true,
+            CARD_MOTION_MS,
+            0.,
+            w,
+            cx,
+        );
+        (!slots.is_empty()).then(|| self.strip(slots, Some((k, draft)), w, cx))
+    }
+
+    pub(crate) fn sent_cards(&self, cards: &[Card], w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
+        let slots = cards
+            .iter()
+            .map(|card| Slot {
+                key: card.id,
+                data: self.prepare(card.clone(), w, cx),
+                active: true,
+                opacity: 1.,
+                extent: 1.,
+            })
+            .collect();
+        self.strip(slots, None, w, cx)
+    }
+
+    fn strip(
+        &self,
+        slots: Vec<Slot>,
+        draft: Option<(Key, &Draft)>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
+        let scale = (f32::from(w.rem_size()) / 16.).max(1.);
+        let unit = |v| px(v * scale);
+        let count = slots.iter().map(|s| s.extent).sum::<f32>();
+        let width = if draft.is_some() {
+            self.width
+        } else {
+            (self.width * Self::BUBBLE_FRACTION)
+                .min((2. * INSET + WIDTH + (count - 1.) * MAX_STEP) * scale)
+        }
+        .max(1.);
+        let step =
+            ((width / scale - 2. * INSET - WIDTH) / (count - 1.).max(1.)).clamp(48., MAX_STEP);
+        let height = (HEIGHT + 18.) * count.min(1.);
+        let mut left = INSET;
+        let last = slots.last().map(|s| s.key);
+        let mut hover_left = None;
+        let mut cards = Vec::new();
+        for effects::SlotFrame {
+            key: id,
+            data: card,
+            opacity,
+            extent,
+            active,
+        } in slots
+        {
+            let Some(Prepared {
+                card: item,
+                art,
+                peek,
+                mut over,
+            }) = card
+            else {
+                left += step * extent;
+                continue;
+            };
+            let file = item.file.as_deref();
+            let image = file.is_some_and(|f| f.image);
+            let mut card = column().id(("attachment", id));
+            let raised = if let Some((k, draft)) = draft {
+                if active {
+                    card =
+                        card.cursor_pointer()
+                            .on_hover(cx.listener(move |s, over: &bool, _, cx| {
+                                s.hover_file(k, id, *over, cx)
+                            }))
+                            .on_click(click(cx, move |s, w, cx| {
+                                if s.chats
+                                    .get(&k)
+                                    .is_some_and(|c| c.composer.attachments.files.contains_key(&id))
+                                {
+                                    s.insert_reference(k, id, w, cx);
+                                }
+                            }));
+                }
+                active && draft.hover == Some(id)
+            } else {
+                let (hovered, change) = effects::hover_state(&("sent-hover", id).into(), w);
+                over = effects::fade(("sent-lift", id), hovered, HOVER_MS, w, cx);
+                card = card.on_hover(change);
+                if image {
+                    let path = item.path.clone();
+                    card = card
+                        .cursor_pointer()
+                        .on_click(click(cx, move |s, w, cx| s.open_image(path.clone(), w, cx)));
+                }
+                hovered
+            };
+            if raised {
+                hover_left = Some(left);
+            }
+            let sheet = art.sheet();
+            let archive = matches!(sheet, Some(Sheet::Archive));
+            let peek = if archive { peek.max(86.) } else { peek };
+            let lift = peek + (HEIGHT + 7. - peek) * over;
+            let top = height - lift * opacity;
+            let badge_top = if self.style.align_attachment_badges {
+                peek - BADGE_ABOVE_EDGE
+            } else {
+                12.
+            };
+            card = card
+                .absolute()
+                .top(unit(top))
+                .left(unit(left))
+                .h(unit(HEIGHT.max(lift)))
+                .w(unit(WIDTH))
+                .opacity(opacity)
+                .text_size(type_size(12.))
+                .child(
+                    div()
+                        .absolute()
+                        .top(unit(7.))
+                        .left(unit(5.))
+                        .right(unit(5.))
+                        .h(unit(HEIGHT - 12.))
+                        .rounded(px(9.))
+                        .shadow_md(),
+                )
+                .when(active, |card| card.block_mouse_except_scroll());
+            card = card.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(unit(HEIGHT))
+                    .child(art),
+            );
+            if sheet.is_some() {
+                let visible = if raised || Some(id) == last {
+                    WIDTH
+                } else {
+                    step
+                };
+                let title = file.map(name).unwrap_or_else(|| {
+                    item.path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                });
+                let summary = file
+                    .map(file_summary)
+                    .unwrap_or_else(|| tr("文件不可用", "Unavailable").into());
+                let tip = format!("{title} · {summary}");
+                card = card
+                    .when(active, |card| {
+                        card.tooltip(move |w, cx| {
+                            component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                        })
+                    })
+                    .child(
+                        column()
+                            .absolute()
+                            .top(unit((badge_top + 22.).max(if archive { 48. } else { 34. })))
+                            .left(unit(10.))
+                            .right(unit(WIDTH - visible + 8.))
+                            .text_color(rgb(if archive { 0x533314 } else { 0x28374e }))
+                            .line_height(type_size(16.))
+                            .child(div().truncate().child(title))
+                            .child(
+                                div()
+                                    .text_size(type_size(11.))
+                                    .opacity(0.8)
+                                    .truncate()
+                                    .child(summary),
+                            ),
+                    );
+            }
+            if let Some((k, _)) = draft
+                && image
+                && raised
+                && over > 0.5
+            {
+                let path = item.path.clone();
+                let (view, highlight) =
                     w.with_element_namespace(k, |w| interactive(("view-image", id), w, cx));
                 card = card.child(
                     view.absolute()
-                        .bottom(px(3.))
-                        .right(px(3.))
-                        .text_color(mix(colors.text_secondary, colors.accent, over))
+                        .opacity(over)
+                        .top(unit(70.))
+                        .right(px(5.))
+                        .text_color(mix(colors.text_secondary, colors.accent, highlight))
                         .rounded(px(radius.sm.into()))
                         .bg(rgb(colors.panel).opacity(0.88))
                         .size(px(20.))
@@ -335,96 +539,69 @@ pub(super) fn strip(
                         .on_click(click(cx, move |s, w, cx| s.open_image(path.clone(), w, cx))),
                 );
             }
-            if active {
-                let (remove, over) =
+            if let Some((k, _)) = draft
+                && raised
+                && over > 0.5
+            {
+                let (remove, highlight) =
                     w.with_element_namespace(k, |w| interactive(("remove-file", id), w, cx));
                 card = card.child(
                     remove
                         .absolute()
-                        .top(px(3.))
-                        .right(px(3.))
+                        .opacity(over)
+                        .top(px(5.))
+                        .right(px(5.))
                         .rounded(px(radius.sm.into()))
                         .bg(rgb(colors.panel).opacity(0.88))
                         .size(px(20.))
                         .justify_center()
-                        .text_color(mix(colors.text_secondary, colors.error, over))
+                        .text_color(mix(colors.text_secondary, colors.error, highlight))
                         .aria_label(tr("移除附件", "Remove attachment"))
                         .child(glyph(Glyph::Close, 12.))
                         .on_click(click(cx, move |s, w, cx| s.remove_attachment(k, id, w, cx))),
                 );
             }
-        } else {
-            card = card
-                .justify_center()
-                .items_center()
-                .child(tr("正在添加…", "Importing…"));
+            let tag = badge(id, cx)
+                .absolute()
+                .top(unit(badge_top))
+                .left(unit(8.))
+                .when(raised, |tag| {
+                    tag.bg(rgb(colors.accent)).text_color(rgb(colors.panel))
+                });
+            cards.push((raised, card.child(tag)));
+            left += step * extent;
         }
-        list = list.child(
-            div()
-                .flex_none()
-                .w(px(width * extent))
-                .h(px(66. * extent))
-                .overflow_hidden()
-                .opacity(opacity)
-                .child(card.child(badge(id, cx).absolute().top(px(3.)).left(px(4.)))),
-        );
-    }
-    Some(list)
-}
-
-pub(crate) fn sent_cards(
-    cards: &[attachments::Card],
-    thumbnails: bool,
-    w: &mut Window,
-    cx: &Cx,
-) -> Div {
-    let colors = crate::theme::colors(cx);
-    let radius = crate::theme::radius(cx);
-    let mut list = row()
-        .flex_wrap()
-        .gap(px(6.))
-        .text_size(type_size(12.))
-        .line_height(type_size(20.));
-    for card in cards {
-        let (item, hover) = interactive(("sent-file", card.id), w, cx);
-        let mut item = item
-            .rounded(px(radius.md.into()))
-            .max_w_full()
-            .bg(rgb(colors.panel))
-            .gap(px(5.))
-            .p(px(4.))
-            .child(badge(card.id, cx));
-        if let Some(file) = &card.file {
-            if file.image {
-                let path = file.path.clone();
-                item = item
-                    .cursor_pointer()
-                    .bg(mix(colors.panel, colors.activity, hover))
-                    .on_click(click(cx, move |s, w, cx| s.open_image(path.clone(), w, cx)));
-            }
-            if file.image && thumbnails {
-                item = item.child(
-                    div()
-                        .w(px(72.))
-                        .h(px(48.))
-                        .rounded(px(radius.sm.into()))
-                        .overflow_hidden()
-                        .child(images::thumbnail(&file.path)),
-                );
-            } else {
-                item = item.child(div().max_w(px(150.)).truncate().child(name(file)));
-            }
+        cards.sort_by_key(|(raised, _)| *raised);
+        let container = if let Some((k, draft)) = draft {
+            let scroll = w.with_global_id(("deck-scroll", k).into(), |key, w| {
+                w.with_element_state(key, |state: Option<DeckScroll>, _| {
+                    let mut scroll = state.unwrap_or_default();
+                    let target = hover_left.unwrap_or(left - step);
+                    scroll.reveal(
+                        draft,
+                        unit(target - INSET),
+                        unit(target + WIDTH + INSET),
+                        px(width),
+                    );
+                    (scroll.handle.clone(), scroll)
+                })
+            });
+            div().id(("draft-files", k)).w_full().track_scroll(&scroll)
         } else {
-            let name = card.path.file_name().unwrap_or_default().to_string_lossy();
-            item = item.child(
+            div().id("sent-files").w(px(width)).max_w_full()
+        };
+        container
+            .flex_none()
+            .h(unit(height))
+            .overflow_hidden()
+            .overflow_x_scroll()
+            .child(
                 div()
-                    .max_w(px(190.))
-                    .truncate()
-                    .text_color(rgb(colors.text_secondary))
-                    .child(format!("{} · {name}", tr("文件不可用", "Unavailable"))),
-            );
-        }
-        list = list.child(item);
+                    .relative()
+                    .flex_none()
+                    .h_full()
+                    .w(unit(left - step + WIDTH + INSET))
+                    .children(cards.into_iter().map(|(_, card)| card)),
+            )
     }
-    list
 }

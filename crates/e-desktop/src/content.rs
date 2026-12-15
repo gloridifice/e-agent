@@ -304,7 +304,7 @@ pub fn transcript(
     reveal: &Reveal,
     chat: &crate::desktop::Chat,
     rows: &[Row],
-    thumbnails: bool,
+    deck: &crate::ui::Deck,
     flight: Option<&BubbleFrame>,
     window: &mut Window,
     cx: &mut Context<crate::desktop::Desktop>,
@@ -393,9 +393,23 @@ pub fn transcript(
                 let body = window.with_element_namespace(("message-body", key), |window| {
                     shared_body(token, message, window)
                 });
-                let bubble = div()
+                let mut bubble = v_flex()
                     .id(("bubble", token))
-                    .max_w(relative(0.88))
+                    .max_w(relative(crate::ui::Deck::BUBBLE_FRACTION))
+                    .min_w_0()
+                    .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
+                        el.relative()
+                            .top(px(32. * (1. - frame.progress)))
+                            .opacity(frame.progress)
+                    });
+                if let Some((_, cards)) = files.filter(|(_, cards)| !cards.is_empty()) {
+                    bubble =
+                        bubble.child(window.with_element_namespace(
+                            format!("sent-files:{key}:{token}"),
+                            |window| deck.sent_cards(cards, window, cx),
+                        ));
+                }
+                let surface = div()
                     .min_w_0()
                     .px(px(18.))
                     .py(px(13.))
@@ -404,11 +418,6 @@ pub fn transcript(
                     .bg(rgb(colors.message_user))
                     .inset_stroke(cx)
                     .text_color(rgb(colors.message_user_text))
-                    .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
-                        el.relative()
-                            .top(px(32. * (1. - frame.progress)))
-                            .opacity(frame.progress)
-                    })
                     .when_some(
                         match item {
                             Item::Skill { name, .. } => Some(name),
@@ -423,12 +432,6 @@ pub fn transcript(
                             )
                         },
                     )
-                    .when_some(files, |el, (_, cards)| {
-                        el.child(window.with_element_namespace(
-                            format!("sent-files:{key}:{token}"),
-                            |window| crate::ui::sent_cards(cards, thumbnails, window, cx),
-                        ))
-                    })
                     .when(!message.is_empty(), |el| {
                         el.child(div().cursor_text().child(
                             base::SelectableText::new("message", body).document_order(i as u64),
@@ -439,7 +442,7 @@ pub fn transcript(
                         .justify_end()
                         .when(i > 0, |this| this.mt(px(16.)))
                         .when(i + 1 < items.len(), |this| this.mb(px(12.)))
-                        .child(bubble),
+                        .child(bubble.child(surface)),
                 );
             }
             Item::ChildResult {

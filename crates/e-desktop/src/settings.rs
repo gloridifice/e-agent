@@ -39,6 +39,24 @@ pub enum Settlement {
     Watching,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AttachmentStyle {
+    pub thumbnails: bool,
+    pub rotate_attachments: bool,
+    pub align_attachment_badges: bool,
+}
+
+impl Default for AttachmentStyle {
+    fn default() -> Self {
+        Self {
+            thumbnails: true,
+            rotate_attachments: true,
+            align_attachment_badges: true,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
     pub layout: Layout,
@@ -60,18 +78,14 @@ pub struct Saved {
     pub hidden_projects: HashSet<PathBuf>,
     pub collapsed: HashSet<PathBuf>,
     pub reduced: bool,
-    #[serde(default = "default_thumbnails")]
-    pub thumbnails: bool,
+    #[serde(flatten)]
+    pub attachment_style: AttachmentStyle,
     #[serde(default)]
     pub language: crate::i18n::Language,
     #[serde(default)]
     pub theme: crate::theme::Preset,
     #[serde(default)]
     pub typography: crate::typography::Typography,
-}
-
-fn default_thumbnails() -> bool {
-    true
 }
 
 pub fn config_dir() -> Option<PathBuf> {
@@ -130,7 +144,28 @@ impl Saved {
 
 #[cfg(test)]
 mod tests {
-    use super::Preview;
+    use super::{Layout, Preview, Saved};
+
+    #[test]
+    fn legacy_thumbnail_preference_survives_independent_card_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop-v1.json");
+        let legacy = serde_json::json!({
+            "layout": Layout::new(vec![]), "tabs": {}, "preview": {}, "aliases": {},
+            "projects": [], "collapsed": [], "reduced": false, "thumbnails": false,
+        });
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        let mut saved = Saved::load(&path).unwrap();
+        assert!(!saved.attachment_style.thumbnails);
+        assert!(saved.attachment_style.rotate_attachments);
+        assert!(saved.attachment_style.align_attachment_badges);
+        saved.attachment_style.align_attachment_badges = false;
+        saved.save(&path).unwrap();
+        let restored = Saved::load(&path).unwrap().attachment_style;
+        assert!(!restored.thumbnails);
+        assert!(restored.rotate_attachments);
+        assert!(!restored.align_attachment_badges);
+    }
 
     #[test]
     fn legacy_preview_source_flag_is_ignored_without_losing_layout() {

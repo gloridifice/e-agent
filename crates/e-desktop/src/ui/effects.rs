@@ -97,6 +97,26 @@ pub(super) fn slots<K: Clone + Eq + std::hash::Hash + 'static, V: Clone + 'stati
     w: &mut Window,
     cx: &App,
 ) -> Vec<SlotFrame<K, V>> {
+    timed_slots(
+        id,
+        live.into_iter().map(|(key, data)| (key, data, true)),
+        animate,
+        150.,
+        0.38,
+        w,
+        cx,
+    )
+}
+
+pub(super) fn timed_slots<K: Clone + Eq + std::hash::Hash + 'static, V: Clone + 'static>(
+    id: impl Into<ElementId>,
+    live: impl IntoIterator<Item = (K, V, bool)>,
+    animate: bool,
+    ms: f32,
+    initial: f32,
+    w: &mut Window,
+    cx: &App,
+) -> Vec<SlotFrame<K, V>> {
     use std::collections::HashMap;
 
     frame(id, w, |previous: Option<Vec<(K, Slot<V>)>>, w| {
@@ -109,13 +129,13 @@ pub(super) fn slots<K: Clone + Eq + std::hash::Hash + 'static, V: Clone + 'stati
             .map(|(index, (key, slot))| (key, (index, slot)))
             .collect();
         let mut next = Vec::new();
-        for (key, data) in live {
+        for (key, data, ready) in live {
             let (mut opacity, mut extent) = previous
                 .remove(&key)
                 .map(|(_, slot)| (slot.opacity, slot.extent))
                 .unwrap_or_else(|| {
                     (
-                        Transition::new(if settled { 1. } else { 0.38 }),
+                        Transition::new(if settled && ready { 1. } else { initial }),
                         Transition::new(1.),
                     )
                 });
@@ -123,8 +143,10 @@ pub(super) fn slots<K: Clone + Eq + std::hash::Hash + 'static, V: Clone + 'stati
                 key: key.clone(),
                 data: data.clone(),
                 active: true,
-                opacity: opacity.sample(1., 150., animate, w).max(0.38),
-                extent: extent.sample(1., 150., false, w),
+                opacity: opacity
+                    .sample(f32::from(ready), ms, animate && ready, w)
+                    .max(initial),
+                extent: extent.sample(1., ms, false, w),
             };
             next.push((
                 visual,
@@ -142,14 +164,18 @@ pub(super) fn slots<K: Clone + Eq + std::hash::Hash + 'static, V: Clone + 'stati
             let mut exiting: Vec<_> = previous.into_iter().collect();
             exiting.sort_unstable_by_key(|(_, (index, _))| *index);
             for (key, (index, mut slot)) in exiting {
-                let extent = slot.extent.sample(0., 150., true, w);
+                let opacity = slot.opacity.sample(0., ms, true, w);
+                if opacity == 0. {
+                    continue;
+                }
+                let extent = slot.extent.sample(0., ms, true, w);
                 if extent > 0. {
                     let visual = SlotFrame {
                         key: key.clone(),
                         data: slot.data.clone(),
                         active: false,
                         extent,
-                        opacity: slot.opacity.sample(0., 150., true, w),
+                        opacity,
                     };
                     next.insert(index.min(next.len()), (visual, (key, slot)));
                 }
@@ -183,7 +209,7 @@ pub(super) fn hover(
     (amount, change)
 }
 
-fn hover_state(
+pub(super) fn hover_state(
     id: &ElementId,
     w: &mut Window,
 ) -> (bool, impl Fn(&bool, &mut Window, &mut App) + use<>) {

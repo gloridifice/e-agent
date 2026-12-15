@@ -113,7 +113,13 @@ impl Desktop {
                 }
             }
             c.viewport.manual_scroll |= self.drag.is_some();
-            let transcript = chat(k, c, rect.w - width, self.thumbnails, w, cx);
+            let chat_width = rect.w - width;
+            let deck = Deck {
+                width: chat_width.min(920.) - 2. * chat_inset(chat_width),
+                style: self.attachment_style,
+                images: self.card_images.clone(),
+            };
+            let transcript = chat(k, c, chat_width, deck, w, cx);
             let ty = typography::current(cx);
             let pane = div()
                 .relative()
@@ -249,7 +255,7 @@ fn chat(
     k: Key,
     c: &mut Chat,
     width: f32,
-    thumbnails: bool,
+    deck: Deck,
     w: &mut Window,
     cx: &mut Cx,
 ) -> impl IntoElement + use<> {
@@ -278,7 +284,7 @@ fn chat(
     let frame = ChatFrame {
         k,
         width,
-        thumbnails,
+        deck,
         animate,
         reveal,
         flight,
@@ -418,7 +424,7 @@ struct ChatFrame {
     responding: bool,
     k: Key,
     width: f32,
-    thumbnails: bool,
+    deck: Deck,
     animate: bool,
     reveal: content::Reveal,
     flight: Option<content::BubbleFrame>,
@@ -493,7 +499,7 @@ impl ChatFrame {
         let Self {
             k,
             width,
-            thumbnails,
+            ref deck,
             animate,
             ref reveal,
             ref flight,
@@ -556,8 +562,7 @@ impl ChatFrame {
         } else if !footer || first {
             let rows =
                 row_index.map_or(c.transcript.rows.as_slice(), |i| &c.transcript.rows[i..=i]);
-            let transcript =
-                content::transcript(reveal, c, rows, thumbnails, flight.as_ref(), w, cx);
+            let transcript = content::transcript(reveal, c, rows, deck, flight.as_ref(), w, cx);
             stack = stack.child(column().flex_shrink_0().child(transcript));
         }
         if !footer {
@@ -673,14 +678,7 @@ impl ChatFrame {
                 .gap(px(6.))
                 .children(child_rows(k, c, w, cx))
                 .children(queue::strip(k, c, w, cx))
-                .child(composer(
-                    k,
-                    c,
-                    width.min(920.) - 2. * inset,
-                    thumbnails,
-                    w,
-                    cx,
-                )),
+                .child(composer(k, c, deck, w, cx)),
         )
     }
 }
@@ -832,9 +830,10 @@ fn icon_button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<D
         .justify_center()
 }
 
-fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: &Cx) -> Div {
+fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
+    let width = deck.width;
     let hover: std::collections::BTreeMap<_, _> = c
         .composer
         .attachments
@@ -846,7 +845,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                 effects::fade(
                     ("attachment-hover", id),
                     c.composer.attachments.hover == Some(id),
-                    130.,
+                    files::HOVER_MS,
                     w,
                     cx,
                 )
@@ -854,7 +853,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
             (id, t)
         })
         .collect();
-    let files = files::strip(k, c, thumbnails, &hover, w, cx);
+    let files = deck.draft(k, &c.composer.attachments, &hover, w, cx);
     let editor = c.composer.editor.as_ref().unwrap();
     let busy = c.session.status == Status::Working && c.session.controller;
     let sendable = c.session.connected
@@ -999,7 +998,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                     }
                 })),
         );
-    column()
+    let field = column()
         .flex_shrink_0()
         .rounded(px(radius.xxl.into()))
         .bg(rgb(colors.surface))
@@ -1020,7 +1019,6 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                     ),
             )
         })
-        .children(files.map(|strip| div().px(size.input_px()).pt(px(8.)).child(strip)))
         .capture_action(cx.listener(move |s, _: &base::input::Paste, w, cx| {
             cx.stop_propagation();
             w.prevent_default();
@@ -1089,7 +1087,8 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                         .bordered(false),
                 ),
         )
-        .child(tools)
+        .child(tools);
+    column().flex_shrink_0().children(files).child(field)
 }
 fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx) -> Div {
     let colors = crate::theme::colors(cx);

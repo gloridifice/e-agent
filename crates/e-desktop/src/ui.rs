@@ -21,7 +21,8 @@ use yummy_gpui::{
 };
 mod branches;
 mod files;
-pub(crate) use files::sent_cards;
+pub(crate) use files::Deck;
+pub(crate) use images::deck::CardImages;
 mod images;
 mod imports;
 pub(crate) use branches::Branches;
@@ -1023,6 +1024,8 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.picker_buttons.clear();
+        self.card_images
+            .begin_frame(self.attachment_style.thumbnails);
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         zone!("Desktop.Render");
