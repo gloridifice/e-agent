@@ -23,6 +23,7 @@ use super::Decisions;
 use crate::i18n::tr;
 use crate::port::{
     Answer, Item, Queued, Section, Snapshot, ToolDetail, ToolTiming, TranscriptOrigin,
+    transcript::{Batch, Publisher},
 };
 
 mod tool;
@@ -76,6 +77,9 @@ pub(super) struct Transcript {
     pub queue: Vec<Submission>,
     scope: Scope,
     rows: VecDeque<Row>,
+    publisher: Publisher,
+    notices: BTreeMap<String, Row>,
+    cap: Option<Row>,
     clipped: bool,
     turn: bool,
     pending_answer: bool,
@@ -223,8 +227,55 @@ impl Transcript {
         }
     }
 
-    pub fn items(&mut self, decisions: &Decisions) -> Vec<Item> {
-        zone!("Live.Materialize");
+    pub fn view(&self) -> u64 {
+        self.scope.view()
+    }
+
+    pub fn publish(&mut self, decisions: &Decisions, reset: bool) -> Batch {
+        zone!("Live.Publish");
+        let view = self.view();
+        if !reset && let Some((index, suffix)) = self.take_append() {
+            let row = &self.rows[index - usize::from(self.clipped)];
+            if let Some(batch) =
+                self.publisher
+                    .suffix(view, &row.key, row.revision, suffix, self.has_older)
+            {
+                return batch;
+            }
+        }
+        let names = self.prepare(decisions);
+        let origin = std::mem::replace(&mut self.origin, TranscriptOrigin::Live);
+        let last = self.last_answer_index();
+        self.publisher.publish(
+            view,
+            self.cap
+                .iter()
+                .chain(&self.rows)
+                .chain(names.iter().map(|name| &self.notices[name]))
+                .map(|r| (&r.key, r.revision, &r.item)),
+            if reset {
+                TranscriptOrigin::History
+            } else {
+                origin
+            },
+            self.has_older,
+            last,
+            reset,
+        )
+    }
+
+    #[cfg(test)]
+    fn items(&mut self, decisions: &Decisions) -> Vec<Item> {
+        let names = self.prepare(decisions);
+        self.cap
+            .iter()
+            .chain(&self.rows)
+            .chain(names.iter().map(|name| &self.notices[name]))
+            .map(|r| r.item.clone())
+            .collect()
+    }
+
+    fn prepare(&mut self, decisions: &Decisions) -> Vec<String> {
         self.deadline = None;
         self.pending_append = None;
         let mut bytes = 0;
@@ -257,17 +308,20 @@ impl Transcript {
             self.clipped = true;
             self.has_older = false;
         }
-        let mut items = Vec::with_capacity(self.rows.len() + 1);
-        if self.clipped {
-            items.push(Item::Notice(
-                tr(
-                    "已达到显示上限，更早内容请用 e history 查看",
-                    "Display limit reached. Use e history to view earlier messages.",
-                )
-                .into(),
+        let mut items = Vec::new();
+        if self.clipped && self.cap.is_none() {
+            self.cap = Some(Row::new(
+                self.scope.local(),
+                Id::Fixed,
+                Item::Notice(
+                    tr(
+                        "已达到显示上限，更早内容请用 e history 查看",
+                        "Display limit reached. Use e history to view earlier messages.",
+                    )
+                    .into(),
+                ),
             ));
         }
-        items.extend(self.rows.iter().map(|row| row.item.clone()));
         for entry in &self.queue {
             if let Some(display) = &entry.display
                 && display.failure.is_none()
@@ -277,15 +331,34 @@ impl Transcript {
                     SubmissionProgress::Switching => tr("正在切换", "Switching"),
                     SubmissionProgress::Sending => tr("正在发送", "Sending"),
                 };
-                items.push(Item::Notice(format!(
-                    "{progress} · {}",
-                    entry.route.backend.name()
-                )));
+                items.push((
+                    format!("progress:{}", entry.id),
+                    Item::Notice(format!("{progress} · {}", entry.route.backend.name())),
+                ));
             }
         }
-        items.extend(self.extensions.values().cloned().map(Item::Notice));
+        items.extend(
+            self.extensions
+                .iter()
+                .map(|(key, text)| (format!("extension:{key}"), Item::Notice(text.clone()))),
+        );
         decisions.questions(&mut items);
+        let mut previous = std::mem::take(&mut self.notices);
         items
+            .into_iter()
+            .map(|(name, item)| {
+                let row = if let Some(mut row) = previous.remove(&name) {
+                    if row.item != item {
+                        *row.change() = item;
+                    }
+                    row
+                } else {
+                    Row::new(self.scope.local(), Id::Fixed, item)
+                };
+                self.notices.insert(name.clone(), row);
+                name
+            })
+            .collect()
     }
 
     pub fn last_answer_index(&self) -> Option<usize> {
@@ -1149,18 +1222,22 @@ mod tests {
         let mut t = Transcript::default();
         let decisions = Decisions::default();
         let (mut resets, mut materialized, mut suffixes) = (0, 0, 0);
+        use crate::port::transcript::{Applied, Index};
         let mut view = Vec::new();
+        let mut index = Index::default();
         let mut publish = |t: &mut Transcript| {
-            if let Some((index, suffix)) = t.take_append() {
-                let Item::Answer(answer) = &mut view[index] else {
-                    panic!("wrong suffix owner")
-                };
-                answer.text.push_str(&suffix);
-                suffixes += 1;
-            } else {
-                view = t.items(&decisions);
-                resets += 1;
-                materialized += view.len();
+            let batch = t.publish(&decisions, false);
+            resets += usize::from(batch.reset());
+            materialized += batch.materialized();
+            match index.apply(&mut view, batch) {
+                Applied::Suffix(_) => suffixes += 1,
+                Applied::Changed { .. } => (),
+                _ => panic!("ordered projector update rejected"),
+            }
+            assert!(view.iter().eq(t.rows.iter().map(|r| &r.item)));
+            for (i, row) in t.rows.iter().enumerate() {
+                assert_eq!(index.position(&row.key), Some(i));
+                assert_eq!(index.stamp(i).unwrap().revision, row.revision);
             }
         };
         t.history(history(49), true);
@@ -1188,6 +1265,7 @@ mod tests {
             text: None,
         });
         publish(&mut t);
+        assert_eq!((resets, materialized, suffixes), (1, 55, 12));
         assert_eq!(view.len(), 54);
         for (i, item) in view[..52].iter().enumerate() {
             assert!(matches!(item, Item::User(s) if *s == (i + 1).to_string()));

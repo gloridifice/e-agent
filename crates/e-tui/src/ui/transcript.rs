@@ -1555,6 +1555,14 @@ mod tests {
             preview: None,
         };
         apply(&mut state, TimelineFact::ToolCall(shell.clone()));
+        state.prepend_local_transcript(&[crate::runtime::state::LocalTranscriptEntry::Assistant {
+            sequence: 10,
+            text: "**same** reply".into(),
+        }]);
+        refresh_transcript_cache(&mut state, 64);
+        let old_owner = state.transcript.nodes()[0].id().clone();
+        let old_revision = state.transcript.get(&old_owner).unwrap().revision();
+        let rebuilds = state.render.transcript_cache.work.rebuilds;
         let shell_id = DisplayId::correlated("tool-call", "shell");
         let DisplayItem::Activity(row) = &state.transcript.get(&shell_id).unwrap().item else {
             panic!("expected shell row")
@@ -1636,6 +1644,21 @@ mod tests {
                     mutation_hunks: Vec::new(),
                 },
             );
+            refresh_transcript_cache(&mut state, 64);
+            if id == "shell" {
+                assert_eq!(state.render.transcript_cache.work.rebuilds, rebuilds);
+                assert_eq!(
+                    state.transcript.get(&old_owner).unwrap().revision(),
+                    old_revision
+                );
+                let lines = state.render.transcript_cache.lines.clone();
+                assert!(lines
+                    .iter()
+                    .any(|line| line.to_string().contains(collapsed)));
+                state.render.transcript_cache.invalidate();
+                refresh_transcript_cache(&mut state, 64);
+                assert_eq!(lines, state.render.transcript_cache.lines);
+            }
             let row_id = DisplayId::correlated("tool-call", id);
             let DisplayItem::Activity(row) = &state.transcript.get(&row_id).unwrap().item else {
                 panic!("expected tool row")
@@ -1678,7 +1701,11 @@ mod tests {
                 "{id}: {visible:?}"
             );
         }
-        assert_eq!(state.transcript.len(), 4);
+        assert_eq!(state.transcript.len(), 5);
+        assert_eq!(state.transcript.nodes()[0].id(), &old_owner);
+        assert!(state.transcript.nodes()[1..]
+            .iter()
+            .all(|node| matches!(node.item, DisplayItem::Activity(_))));
     }
 
     #[test]

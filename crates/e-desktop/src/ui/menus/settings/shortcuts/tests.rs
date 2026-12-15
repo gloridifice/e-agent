@@ -493,6 +493,43 @@ fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
     });
 }
 
+#[derive(Default)]
+struct Driver {
+    scope: e_runtime::transcript_key::Scope,
+    publisher: crate::port::transcript::Publisher,
+}
+
+impl Driver {
+    fn send(
+        &mut self,
+        k: u64,
+        first: u64,
+        items: &[Item],
+        older: bool,
+        origin: TranscriptOrigin,
+    ) -> Event {
+        let keys: Vec<_> = (first..)
+            .take(items.len())
+            .map(|i| self.scope.history(i))
+            .collect();
+        Event::Transcript(
+            k,
+            self.publisher.publish(
+                self.scope.view(),
+                keys.iter().zip(items).map(|(key, item)| (key, 1, item)),
+                origin,
+                older,
+                None,
+                false,
+            ),
+        )
+    }
+}
+
+fn snapshot(k: u64, items: Vec<Item>, older: bool, origin: TranscriptOrigin) -> Event {
+    Driver::default().send(k, 1, &items, older, origin)
+}
+
 fn read_image(app: &OpenDesktop) -> Item {
     use crate::port::{ReadImage, ToolDetail};
     let path = app._dir.path().join("shot.png");
@@ -518,7 +555,7 @@ fn gallery_reflow_keeps_markdown_painted_on_the_first_frame(cx: &mut TestAppCont
     let app = open_desktop(cx);
     cx.update(|cx| cx.set_reduce_motion(true));
     app.tx
-        .try_send(Event::Transcript(
+        .try_send(snapshot(
             app.k,
             vec![
                 read_image(&app),
@@ -545,14 +582,10 @@ fn gallery_releases_layout_from_the_tail_even_when_scrolled_up(cx: &mut TestAppC
     let app = open_desktop(cx);
     let k = app.k;
     let mut items = vec![read_image(&app)];
-    let publish = |cx: &mut TestAppContext, items: &[Item]| {
+    let mut driver = Driver::default();
+    let mut publish = |cx: &mut TestAppContext, items: &[Item]| {
         app.tx
-            .try_send(Event::Transcript(
-                k,
-                items.to_vec(),
-                false,
-                TranscriptOrigin::Live,
-            ))
+            .try_send(driver.send(k, 1, items, false, TranscriptOrigin::Live))
             .unwrap();
         cx.run_until_parked();
     };
@@ -601,16 +634,20 @@ fn selectable_reply(
 fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let k = app.k;
-    let history = |start, older| {
+    let mut driver = Driver::default();
+    let mut history = |start, older| {
         app.tx
-            .try_send(Event::Transcript(
-                k,
-                (start..100)
-                    .map(|i| Item::User(format!("message {i}")))
-                    .collect(),
-                older,
-                TranscriptOrigin::History,
-            ))
+            .try_send(
+                driver.send(
+                    k,
+                    start,
+                    &(start..100)
+                        .map(|i| Item::User(format!("message {i}")))
+                        .collect::<Vec<_>>(),
+                    older,
+                    TranscriptOrigin::History,
+                ),
+            )
             .unwrap();
     };
     history(50, true);
@@ -632,7 +669,7 @@ fn paging_follows_conversation_focus(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let k = app.k;
     app.tx
-        .try_send(Event::Transcript(
+        .try_send(snapshot(
             k,
             vec![
                 Item::Thinking("Preview text.\n\n".repeat(60)),
@@ -703,7 +740,7 @@ fn paging_preview_and_projects(cx: &mut TestAppContext) {
         _dir,
         rx: _rx,
     } = open_desktop(cx);
-    tx.try_send(Event::Transcript(
+    tx.try_send(snapshot(
         k,
         vec![Item::Thinking("Preview text.\n\n".repeat(55))],
         false,
@@ -971,7 +1008,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         let rows = (0..count)
             .map(|i| Item::User(format!("Row {i}\nwith some additional text")))
             .collect();
-        tx.try_send(Event::Transcript(k, rows, false, TranscriptOrigin::History))
+        tx.try_send(snapshot(k, rows, false, TranscriptOrigin::History))
             .unwrap();
         cx.run_until_parked();
         press(handle, cx, "pageup", false);
@@ -1055,7 +1092,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         });
     }
 
-    tx.try_send(Event::Transcript(
+    tx.try_send(snapshot(
         k,
         vec![
             Item::Thinking("Preview heading\n\nOnly preview text. ".repeat(4)),

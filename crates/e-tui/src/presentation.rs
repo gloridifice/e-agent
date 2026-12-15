@@ -16,22 +16,19 @@ pub fn materialize_transcript(state: &mut TuiApp) {
             state.render.transcript_cache.mark_message_dirty(index);
         }
     }
-    let blocks = state
-        .transcript
-        .nodes()
-        .iter()
-        .filter_map(|node| match &node.item {
-            DisplayItem::Block(block) if block.format == TranscriptFormat::Markdown => {
-                Some((block.id.clone(), block.content.clone(), block.unit))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
     let theme = state.config.theme();
+    let mut primaries = Vec::new();
     let mut render_options = options(state);
     render_options.transcript_images = render_options.show_images;
-    for (id, source, current_unit) in blocks {
-        render_options.link_tags = if state.link_copy.owner.as_ref() == Some(&id) {
+    for node in state.timeline.transcript.nodes() {
+        let DisplayItem::Block(block) = &node.item else {
+            continue;
+        };
+        if block.format != TranscriptFormat::Markdown {
+            continue;
+        }
+        let id = &block.id;
+        render_options.link_tags = if state.link_copy.owner.as_ref() == Some(id) {
             state.link_copy.links.clone()
         } else {
             Vec::new()
@@ -40,13 +37,13 @@ pub fn materialize_transcript(state: &mut TuiApp) {
             let render = &mut state.render;
             let was_empty = render
                 .markdown_layout
-                .lines(&id)
+                .lines(id)
                 .is_some_and(<[_]>::is_empty);
             let primary = render
                 .markdown_layout
                 .materialize(
-                    &id,
-                    &source,
+                    id,
+                    &block.content,
                     &theme,
                     &mut render.next_unit,
                     &render_options,
@@ -59,14 +56,12 @@ pub fn materialize_transcript(state: &mut TuiApp) {
             }
             primary
         };
-        if primary.is_some() && primary != current_unit {
-            if let Some(node) = state.transcript.get_mut(&id) {
-                if let DisplayItem::Block(block) = &mut node.item {
-                    block.unit = primary;
-                }
-            }
-            state.transcript.touch(&id);
+        if let Some(primary) = primary.filter(|unit| block.unit != Some(*unit)) {
+            primaries.push((id.clone(), primary));
         }
+    }
+    for (id, primary) in primaries {
+        state.transcript.set_primary_unit(&id, primary);
     }
 
     render_options.link_tags.clear();

@@ -54,7 +54,7 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 - [x] 3.1 Introduce scoped keys and source revisions at the projection boundary.
   - Dependencies: 2.6
   - Acceptance: [T2](specs/transcript-updates.md#t2-replace-and-evict) distinguishes repeated content, old bindings and live versus durable IDs. Terminal retains one `TimelineModel`; desktop retains history sequences. Correlation, not text, establishes replacement.
-- [ ] 3.2 Deliver ordered keyed changes to the desktop port and narrow terminal invalidation.
+- [x] 3.2 Deliver ordered keyed changes to the desktop port and narrow terminal invalidation.
   - Dependencies: 3.1
   - Acceptance: [T3](specs/transcript-updates.md#t3-patch-recovery-and-cost) passes for both projection paths, including deterministic materialization comparison and desktop local reset on a dropped batch. No full transcript transfer on ordinary prepends, stream suffixes or tool enrichment. Match live and fixture desktop semantics.
 - [ ] 3.3 Move selection, folds, scroll anchors and asynchronous Preview work to keys.
@@ -154,6 +154,10 @@ Verification: 12 architecture, 8 focused server and 11 IPC/client tests passed. 
 ### 3.1 Scoped projection identities
 
 Verification: On Windows with `CARGO_PROFILE_DEV_DEBUG=0`, passed 30 terminal state and projection tests, 7 terminal integration tests, 24 desktop live and interaction cases, 11 client/IPC cases, the full `pi_shared` fixture and all 12 architecture checks. The new terminal test first reproduced a source revision changing from 2 to 3 solely because two history records were prepended. Moving the appended page within the existing store preserves the newer nodes. Both projectors distinguish identical durable messages from a live answer, finalize the stream in place and keep old owners when the next binding reuses native IDs. The desktop tool test verifies one preparation/call/result key and retained output. The Pi fixture initially observed no submission ID for expanded skill instructions; both events now carry the same Record owner. Terminal and desktop preserve the compact skill, accompanying message and original copy text. This verifies projector identity, not desktop batch delivery, persisted selection or delayed image work (3.2–3.3).
+
+### 3.2 Keyed desktop delivery and terminal invalidation
+
+Verification: On Windows, the V1 scrollback fixture compared every delivery with the complete projector order, source versions and items. It still ended with 52 numbered records, one growing answer and one settled tool. One initial reset, 55 materialized items (including the replacement) and 12 suffixes, versus 16 full emissions, 489 items and 12 suffixes in 1.1. These are counts, not a timing comparison. The port rejected a duplicate, a missing base, a corrupt second revision and a late retired reset without partial writes. A local reset rebuilt a fresh view against the offline two-peer service. Initial history could arrive as four entries before the remaining pages; the test now applies every batch rather than ignoring intermediate frames. Both desktop drivers use the same publisher and validator. 43 scoped live, port, settings, gallery and GPUI cases passed with the subsequent view changes. 112 terminal projection, state, model and presentation tests passed. The tool fixture compared the patched terminal lines to forced rematerialization while keeping a previous Markdown revision; legacy test mirrors were invalidating the production cache and no longer do so. Structural regrouping may still relayout. Full terminal compatibility and equal-profile measurements remain integrated gates.
 
 ### Integrated gates
 

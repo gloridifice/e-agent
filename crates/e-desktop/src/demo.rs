@@ -76,7 +76,56 @@ impl Fixture {
     }
 }
 
+#[derive(Default)]
+struct View {
+    scope: e_runtime::transcript_key::Scope,
+    rows: Vec<transcript::Stamp>,
+    publisher: transcript::Publisher,
+}
+
+impl View {
+    fn insert(&mut self, at: usize) {
+        self.rows.insert(
+            at,
+            transcript::Stamp {
+                key: self.scope.local(),
+                revision: 1,
+            },
+        );
+    }
+
+    fn publish(&mut self, key: Key, row: &Fixture, origin: TranscriptOrigin, reset: bool) -> Event {
+        while self.rows.len() < row.items.len() {
+            self.insert(self.rows.len());
+        }
+        let last = row
+            .items
+            .iter()
+            .enumerate()
+            .rfind(|(i, item)| {
+                (row.status != Status::Working || *i + 1 < row.items.len())
+                    && matches!(item, Item::Answer(s) if !s.text.trim().is_empty())
+            })
+            .map(|(i, _)| i);
+        Event::Transcript(
+            key,
+            self.publisher.publish(
+                self.scope.view(),
+                self.rows
+                    .iter()
+                    .zip(&row.items)
+                    .map(|(stamp, item)| (&stamp.key, stamp.revision, item)),
+                origin,
+                false,
+                last,
+                reset,
+            ),
+        )
+    }
+}
+
 struct Demo {
+    views: HashMap<Key, View>,
     rows: Vec<Fixture>,
     samples: gallery::Samples,
     prefs: Preferences,
@@ -121,6 +170,7 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
                 samples: Default::default(),
                 prefs: Preferences::default(),
                 active: HashMap::new(),
+                views: HashMap::new(),
                 pending: HashMap::new(),
             };
             runtime.block_on(async move {
@@ -202,6 +252,7 @@ impl Demo {
                 batch.push(Event::TemporaryCreated(info, dock));
             }
             Command::DeleteTemporary(key, id) => {
+                self.views.remove(&key);
                 self.active.remove(&key);
                 if let Some(index) = self
                     .rows
@@ -375,20 +426,16 @@ impl Demo {
                     TranscriptOrigin::History
                 };
                 self.active.insert(key, i);
+                let mut view = View::default();
                 batch.extend([
                     Event::Attached(key, r.info.clone()),
                     Event::Control(key, true),
                     Event::ContextUsage(key, r.context.clone()),
                     directory(key),
-                    Event::LastAnswer(
-                        key,
-                        r.items.iter().rposition(
-                            |item| matches!(item, Item::Answer(s) if !s.text.trim().is_empty()),
-                        ),
-                    ),
-                    Event::Transcript(key, r.items.clone(), false, origin),
+                    view.publish(key, r, origin, false),
                     Event::State(key, r.activity()),
                 ]);
+                self.views.insert(key, view);
                 if !r.children.is_empty() {
                     batch.push(r.child_rows(key));
                 }
@@ -406,7 +453,20 @@ impl Demo {
                     ));
                 }
             }
+            Command::Resync(key, id) => {
+                if let Some(view) = self.views.get_mut(&key)
+                    && view.scope.view() == id
+                {
+                    batch.push(view.publish(
+                        key,
+                        &self.rows[self.active[&key]],
+                        TranscriptOrigin::History,
+                        true,
+                    ));
+                }
+            }
             Command::Detach(key) => {
+                self.views.remove(&key);
                 if let Some(i) = self.active.remove(&key)
                     && self.rows[i].gallery
                 {
@@ -442,7 +502,12 @@ impl Demo {
                         batch.extend([
                             Event::Accepted(key),
                             directory(key),
-                            Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::Live),
+                            self.views.get_mut(&key).unwrap().publish(
+                                key,
+                                r,
+                                TranscriptOrigin::Live,
+                                false,
+                            ),
                         ]);
                     }
                     Err(reason) => batch.push(Event::Rejected(key, text, reason.into())),
@@ -469,8 +534,12 @@ impl Demo {
                     self.samples.reply(&mut r.items, &text);
                     batch.extend([
                         Event::Accepted(key),
-                        Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::Live),
-                        Event::LastAnswer(key, r.items.len().checked_sub(1)),
+                        self.views.get_mut(&key).unwrap().publish(
+                            key,
+                            r,
+                            TranscriptOrigin::Live,
+                            false,
+                        ),
                     ]);
                 } else {
                     r.info.route = route;
@@ -481,7 +550,12 @@ impl Demo {
                     batch.extend([
                         Event::Accepted(key),
                         Event::Responding(key, true),
-                        Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::Live),
+                        self.views.get_mut(&key).unwrap().publish(
+                            key,
+                            r,
+                            TranscriptOrigin::Live,
+                            false,
+                        ),
                         Event::State(key, r.status),
                     ]);
                 }
@@ -509,9 +583,11 @@ impl Demo {
                         summary: tr("已停止", "Stopped").into(),
                     },
                 );
+                let view = self.views.get_mut(&key).unwrap();
+                view.insert(position);
                 batch.extend([
                     r.child_rows(key),
-                    Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::Live),
+                    view.publish(key, r, TranscriptOrigin::Live, false),
                     Event::State(key, r.activity()),
                 ]);
             }
@@ -521,20 +597,17 @@ impl Demo {
                 };
                 self.pending.remove(&i);
                 self.rows[i].status = Status::Idle;
-                for item in &mut self.rows[i].items {
+                let view = self.views.get_mut(&key).unwrap();
+                for (stamp, item) in view.rows.iter_mut().zip(&mut self.rows[i].items) {
                     if let Item::Tool { timing, .. } = item
                         && let ToolTiming::Running(start) = *timing
                     {
                         *timing = ToolTiming::Finished(start.elapsed());
+                        stamp.revision += 1;
                     }
                 }
                 batch.extend([
-                    Event::Transcript(
-                        key,
-                        self.rows[i].items.clone(),
-                        false,
-                        TranscriptOrigin::Live,
-                    ),
+                    view.publish(key, &self.rows[i], TranscriptOrigin::Live, false),
                     Event::State(key, self.rows[i].activity()),
                     Event::Decision(key, None),
                 ]);
@@ -571,14 +644,23 @@ impl Demo {
                 if *step == 1 {
                     batch.push(Event::Responding(key, false));
                 }
-                batch.push(Event::Transcript(
-                    key,
-                    r.items.clone(),
-                    false,
-                    TranscriptOrigin::Live,
-                ));
+                let view = self.views.get_mut(&key).unwrap();
+                let stamp = view.rows.last_mut().unwrap();
+                stamp.revision += 1;
+                if !done
+                    && let Some(suffix) = view.publisher.suffix(
+                        view.scope.view(),
+                        &stamp.key,
+                        stamp.revision,
+                        parts[*step - 1].to_owned(),
+                        false,
+                    )
+                {
+                    batch.push(Event::Transcript(key, suffix));
+                } else {
+                    batch.push(view.publish(key, r, TranscriptOrigin::Live, false));
+                }
                 if done {
-                    batch.push(Event::LastAnswer(key, r.items.len().checked_sub(1)));
                     batch.push(Event::State(key, r.activity()));
                 }
             }

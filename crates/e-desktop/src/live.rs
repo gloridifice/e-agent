@@ -31,9 +31,7 @@ use tokio::task::JoinSet;
 #[cfg(test)]
 use tokio::time::timeout;
 
-use crate::port::{
-    Command, Commands, Directory, Event, Events, Key, Queued, Session, Status, TranscriptOrigin,
-};
+use crate::port::{Command, Commands, Directory, Event, Events, Key, Queued, Session, Status};
 
 mod catalog;
 mod decisions;
@@ -323,6 +321,7 @@ async fn run(
             | Command::Refine(key, ..)
             | Command::TakeControl(key)
             | Command::Older(key)
+            | Command::Resync(key, _)
             | Command::Edit(key, ..)
             | Command::Interrupt(key)
             | Command::CancelChild(key, _)
@@ -332,6 +331,16 @@ async fn run(
         };
         if let Some((tx, _)) = peers.get(&key) {
             if let Err(error) = tx.try_send(command) {
+                if matches!(
+                    &error,
+                    async_channel::TrySendError::Full(Command::Resync(..))
+                ) {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let _ = tx.send(error.into_inner()).await;
+                    });
+                    continue;
+                }
                 reject(
                     &out,
                     key,
@@ -707,30 +716,11 @@ impl Client {
     }
 
     async fn flush(&mut self) -> Result<()> {
-        if let Some((index, suffix)) = self.transcript.take_append() {
-            self.out
-                .send(Event::StreamAppend(self.key, index, suffix))
-                .await?;
-            return Ok(());
-        }
-        let items = self.transcript.items(&self.decisions);
+        let batch = self.transcript.publish(&self.decisions, false);
         self.out
             .send(Event::Responding(self.key, self.transcript.responding()))
             .await?;
-        self.out
-            .send(Event::LastAnswer(
-                self.key,
-                self.transcript.last_answer_index(),
-            ))
-            .await?;
-        self.out
-            .send(Event::Transcript(
-                self.key,
-                items,
-                self.transcript.has_older,
-                std::mem::replace(&mut self.transcript.origin, TranscriptOrigin::Live),
-            ))
-            .await?;
+        self.out.send(Event::Transcript(self.key, batch)).await?;
         Ok(())
     }
 
@@ -779,6 +769,13 @@ impl Client {
     }
 
     async fn command(&mut self, subscription: &mut SessionClient, command: Command) -> Result<()> {
+        if let Command::Resync(_, view) = command {
+            if view == self.transcript.view() {
+                let batch = self.transcript.publish(&self.decisions, true);
+                self.out.send(Event::Transcript(self.key, batch)).await?;
+            }
+            return Ok(());
+        }
         if matches!(command, Command::Older(_)) {
             if self.history_remaining == 0 {
                 self.history_remaining = HISTORY_BATCH;

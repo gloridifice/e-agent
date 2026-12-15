@@ -1,3 +1,4 @@
+use crate::port::transcript::{Applied, Index};
 use crate::{
     layout::{Id, Layout, Rect},
     motion::Transition,
@@ -5,7 +6,7 @@ use crate::{
     settings::{Preview, Saved, Settlement},
     ui::{Drag, Menu},
 };
-use e_runtime::{prompt_queue::PromptDelivery, shared_session::Route};
+use e_runtime::{prompt_queue::PromptDelivery, shared_session::Route, transcript_key::RowKey};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashMap, HashSet},
@@ -60,6 +61,7 @@ pub struct Chat {
     pub decision: Option<(u64, String)>,
     pub children: Vec<crate::port::ChildRow>,
     pub items: Vec<Item>,
+    pub index: Index,
     markdown: OnceCell<crate::content::MarkdownWorkspace>,
     pub rows: Vec<crate::content::Row>,
     pub gallery: crate::ui::Gallery,
@@ -115,6 +117,7 @@ impl Chat {
             decision: None,
             children: Vec::new(),
             items: vec![],
+            index: Index::default(),
             markdown: OnceCell::new(),
             rows: vec![],
             gallery: Default::default(),
@@ -194,18 +197,30 @@ impl Chat {
         self.return_to_bottom = None;
         self.manual_scroll = true;
     }
-    fn update_rows(&mut self, items: &[Item], history: bool, viewport_height: Pixels) {
+    fn anchor(&self) -> Option<(RowKey, Pixels)> {
+        let list = self.list.as_ref()?;
+        if list.is_following_tail() {
+            return None;
+        }
+        let top = list.logical_scroll_top();
+        let row = self.rows.get(top.item_ix)?;
+        Some((
+            self.index.stamp(row.items.start)?.key.clone(),
+            top.offset_in_item,
+        ))
+    }
+
+    fn update_rows(
+        &mut self,
+        first: usize,
+        anchor: Option<(RowKey, Pixels)>,
+        history: bool,
+        viewport_height: Pixels,
+    ) {
         if history {
             self.fold_motion = None;
         }
-        if history && !self.expanded.is_empty() {
-            let delta = items.len().saturating_sub(self.items.len());
-            self.expanded = self
-                .expanded
-                .drain()
-                .filter_map(|i| (items.get(i + delta) == self.items.get(i)).then_some(i + delta))
-                .collect();
-        }
+        let items = &self.items;
         let rows = crate::content::rows(items, &self.expanded);
         let old = self.rows.len();
         let count = rows.len();
@@ -214,24 +229,24 @@ impl Chat {
         {
             self.list = None;
         } else if let Some(list) = &self.list {
-            if history && count > old {
-                list.splice(0..0, count - old);
-            } else if count != old {
+            if count != old {
                 list.splice(count.min(old)..old, count.saturating_sub(old));
             }
-            if history {
-                list.remeasure();
-            } else {
-                let unchanged = rows
-                    .iter()
-                    .zip(&self.rows)
-                    .take_while(|(a, b)| {
-                        a == b && items[a.items.clone()] == self.items[b.items.clone()]
-                    })
-                    .count();
-                // The next item determines spacing and whether an answer has a copy row.
-                let first = unchanged.saturating_sub(1);
-                list.remeasure_items(first..count + 1);
+            let unchanged = rows
+                .iter()
+                .zip(&self.rows)
+                .take_while(|(a, b)| a == b && a.items.end <= first)
+                .count();
+            // The next item determines spacing and whether an answer has a copy row.
+            list.remeasure_items(unchanged.saturating_sub(1)..count + 1);
+            if let Some((key, offset_in_item)) = anchor
+                && let Some(index) = self.index.position(&key)
+                && let Some(item_ix) = rows.iter().position(|row| row.items.contains(&index))
+            {
+                list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item,
+                });
             }
         } else {
             // Pixel paging needs one measured page above the viewport. Unmeasured rows
@@ -1308,6 +1323,7 @@ impl Desktop {
                 c.responding = false;
                 c.timing_tools = false;
                 c.items.clear();
+                c.index = Index::default();
                 c.rows.clear();
                 c.gallery = Default::default();
                 c.expanded.clear();
@@ -1490,11 +1506,9 @@ impl Desktop {
                     Control(k, _)
                     | Directory(k, _)
                     | ContextUsage(k, _)
-                    | LastAnswer(k, _)
                     | Responding(k, _)
                     | State(k, _)
                     | Transcript(k, ..)
-                    | StreamAppend(k, ..)
                     | Children(k, _)
                     | Decision(k, _)
                     | Route(k, _)
@@ -1521,7 +1535,6 @@ impl Desktop {
                     Children(_, rows) => c.children = rows,
                     Directory(_, directory) => c.directory = directory,
                     ContextUsage(_, usage) => c.context = usage,
-                    LastAnswer(_, index) => c.last_answer = index,
                     Responding(_, responding) => c.responding = responding,
                     Route(_, route) => {
                         if c.selection.as_ref() == Some(&route) {
@@ -1540,34 +1553,65 @@ impl Desktop {
                             s
                         });
                     }
-                    StreamAppend(_, index, suffix) => {
-                        if let Some(
-                            Item::Answer(crate::port::Answer { text: body, .. })
-                            | Item::Thinking(body),
-                        ) = c.items.get_mut(index)
-                        {
-                            body.push_str(&suffix);
-                            if let Some(list) = &c.list {
-                                let row = c.rows.partition_point(|row| row.items.end <= index);
-                                if row < c.rows.len() {
-                                    list.remeasure_items(row..row + 1);
-                                    c.gallery.heights.remove(&row);
-                                    c.gallery.dirty = true;
-                                }
-                            }
-                        }
-                    }
-                    Transcript(_, items, older, origin) => {
+                    Transcript(_, batch) => {
                         zone!("Session.ApplyTranscript");
-                        #[cfg(feature = "tracy")]
-                        crate::profile::switch::snapshot(k);
+                        let (origin, older, reset) = (batch.origin, batch.older, batch.reset());
+                        let anchor = c.anchor();
+                        let owner = |i| c.index.stamp(i).map(|s| s.key.clone());
+                        let selected = c.prefs.selected.and_then(owner);
+                        let manual = c.manual_preview.and_then(owner);
+                        let expanded: Vec<_> =
+                            c.expanded.iter().copied().filter_map(owner).collect();
+                        let (first, inserted) = match c.index.apply(&mut c.items, batch) {
+                            Applied::Ignore => return,
+                            Applied::Resync(view) => {
+                                let commands = self.commands.clone();
+                                cx.spawn(async move |_, _| {
+                                    let _ = commands.send(Command::Resync(k, view)).await;
+                                })
+                                .detach();
+                                return;
+                            }
+                            Applied::Suffix(index) => {
+                                if let Some(list) = &c.list {
+                                    let row = c.rows.partition_point(|row| row.items.end <= index);
+                                    if row < c.rows.len() {
+                                        list.remeasure_items(row..row + 1);
+                                        c.gallery.heights.remove(&row);
+                                        c.gallery.dirty = true;
+                                    }
+                                }
+                                return;
+                            }
+                            Applied::Changed {
+                                first,
+                                last_answer,
+                                inserted,
+                            } => {
+                                c.last_answer = last_answer;
+                                (first, inserted)
+                            }
+                        };
+                        c.expanded = expanded
+                            .iter()
+                            .filter_map(|key| c.index.position(key))
+                            .collect();
+                        c.manual_preview = manual.as_ref().and_then(|key| c.index.position(key));
+                        c.prefs.selected = selected.as_ref().and_then(|key| c.index.position(key));
+                        if selected.is_some() && c.prefs.selected.is_none() {
+                            c.detail = ScrollHandle::new();
+                        }
+                        if reset {
+                            #[cfg(feature = "tracy")]
+                            crate::profile::switch::snapshot(k);
+                        }
                         // A single UI update can drain both a snapshot and live changes.
                         c.history_pending |= origin == TranscriptOrigin::History;
                         if (c.info.title.is_empty()
                             || c.info.title == "新会话"
                             || c.info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE)
                             && let Some(Item::User(text)) =
-                                items.iter().find(|i| matches!(i, Item::User(_)))
+                                c.items.iter().find(|i| matches!(i, Item::User(_)))
                         {
                             c.info.title = text
                                 .lines()
@@ -1577,46 +1621,30 @@ impl Desktop {
                                 .take(48)
                                 .collect();
                         }
-                        let timing_tools = items.iter().any(
+                        let timing_tools = c.items.iter().any(
                             |item| matches!(item, Item::Tool { timing, .. } if timing.active()),
                         );
                         if timing_tools && !c.timing_tools {
                             self.elapsed_tick = None;
                         }
                         c.timing_tools = timing_tools;
-                        let latest = items.iter().rposition(crate::content::auto_preview);
-                        if origin == TranscriptOrigin::Live {
-                            // Do not steal a manual selection on every streamed token.
-                            if let Some(index) = latest
-                                && !c.items.get(index).is_some_and(crate::content::auto_preview)
-                            {
-                                c.select(index, false);
-                            }
-                        } else if !c.items.is_empty()
-                            && c.older
-                            && let Some(index) = c.prefs.selected
-                            && let Some(old) = c.items.get(index)
+                        let latest = c.items.iter().rposition(crate::content::auto_preview);
+                        if origin == TranscriptOrigin::Live
+                            && let Some(index) = latest
+                            && inserted.iter().any(|range| range.contains(&index))
                         {
-                            let delta = items.len().saturating_sub(c.items.len());
-                            if delta > 0
-                                && items.get(index + delta).is_some_and(|new| {
-                                    crate::content::text(new) == crate::content::text(old)
-                                })
-                            {
-                                c.prefs.selected = Some(index + delta);
-                                c.manual_preview = c.manual_preview.map(|i| i + delta);
-                            }
+                            c.select(index, false);
                         }
                         if !c
                             .prefs
                             .selected
-                            .and_then(|idx| items.get(idx))
+                            .and_then(|idx| c.items.get(idx))
                             .is_some_and(crate::content::previewable)
                         {
                             c.manual_preview = None;
                             c.prefs.selected = latest;
                         }
-                        for item in &items {
+                        for item in inserted.into_iter().flat_map(|range| &c.items[range]) {
                             let Item::User(text) = item else { continue };
                             let Some((_, mapping)) = attachments::split(text) else {
                                 continue;
@@ -1647,15 +1675,15 @@ impl Desktop {
                             })
                             .detach();
                         }
-                        let evicted = c.gallery.sync(k, &items, &c.info.cwd, w, cx);
+                        let evicted = c.gallery.sync(k, &c.items, &c.info.cwd, w, cx);
                         c.invalidate_images(&evicted);
                         c.older = older;
                         c.update_rows(
-                            &items,
+                            first,
+                            anchor,
                             origin == TranscriptOrigin::History,
                             w.viewport_size().height,
                         );
-                        c.items = items;
                     }
                     Decision(_, d) => c.decision = d,
                     Queue(_, rows) => c.waiting = rows,

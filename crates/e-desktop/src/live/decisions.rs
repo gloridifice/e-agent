@@ -206,18 +206,21 @@ impl Decisions {
             || !self.children.is_empty()
     }
 
-    pub fn questions(&self, items: &mut Vec<Item>) {
-        if let Some((_, text)) = &self.question {
-            items.push(Item::Notice(text.clone()));
+    pub fn questions(&self, items: &mut Vec<(String, Item)>) {
+        if let Some((id, text)) = &self.question {
+            items.push((format!("question:{id}"), Item::Notice(text.clone())));
         }
         for child in &self.children {
             if let ChildReview::Questions { questions, .. } = &child.review {
-                items.push(Item::Notice(format!(
-                    "{} {}\n{}",
-                    tr("子任务", "Subtask"),
-                    child.task,
-                    question_text(questions)
-                )));
+                items.push((
+                    format!("child:{}", child.task),
+                    Item::Notice(format!(
+                        "{} {}\n{}",
+                        tr("子任务", "Subtask"),
+                        child.task,
+                        question_text(questions)
+                    )),
+                ));
             }
         }
     }

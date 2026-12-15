@@ -1,5 +1,24 @@
 use super::*;
-use crate::port::Item;
+use crate::port::{
+    Item, TranscriptOrigin,
+    transcript::{Applied, Batch, Index},
+};
+
+#[derive(Default)]
+struct Screen {
+    index: Index,
+    items: Vec<Item>,
+}
+
+impl Screen {
+    fn receive(&mut self, batch: Batch) -> &[Item] {
+        assert!(matches!(
+            self.index.apply(&mut self.items, batch),
+            Applied::Changed { .. } | Applied::Suffix(_)
+        ));
+        &self.items
+    }
+}
 use e_runtime::{
     ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope,
     agent::{TimelineFact, TimelineRecord, ToolCapability},
@@ -45,6 +64,7 @@ async fn session_trace_v1() -> Result<()> {
                 PromptDelivery::AfterTurn,
             )
         };
+        let mut screen = Screen::default();
         let mut attached = 0;
         let mut queues = Vec::new();
         let mut accepted = 0;
@@ -80,7 +100,9 @@ async fn session_trace_v1() -> Result<()> {
                     );
                     tasks = true;
                 }
-                Event::Transcript(1, items, older, _) => {
+                Event::Transcript(1, batch) => {
+                    let older = batch.older;
+                    let items = screen.receive(batch);
                     let users = items
                         .iter()
                         .filter_map(|item| match item {
@@ -158,12 +180,13 @@ async fn gallery_fixture_reads_only_new_samples_after_reattach() -> Result<()> {
         existing: Some("demo-gallery".into()),
     };
     let send = |text: &str| Command::Send(2, text.into(), route.clone(), PromptDelivery::Asap);
-    let check = async |command, origin, visible: usize| -> Result<()> {
+    let mut screen = Screen::default();
+    let mut check = async |command, origin, visible: usize| -> Result<()> {
         commands.send(command).await?;
         let items = loop {
-            if let Event::Transcript(_, items, _, actual) = next(&events).await {
-                assert!(actual == origin);
-                break items;
+            if let Event::Transcript(_, batch) = next(&events).await {
+                assert!(batch.origin == origin);
+                break screen.receive(batch);
             }
         };
         let loaded = items
@@ -475,6 +498,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     };
     assert_eq!(rows[0].id, id.as_str());
     assert!(matches!(next(&events).await, Event::PasteLimit(12345)));
+    let mut screens = [Screen::default(), Screen::default()];
     for key in [1, 2] {
         commands
             .send(Command::Attach {
@@ -488,10 +512,12 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         loop {
             match next(&events).await {
                 Event::Control(k, role) if k == key => controller = Some(role),
-                Event::Transcript(k, items, older, TranscriptOrigin::History)
-                    if k == key && items.len() >= 50 =>
-                {
-                    assert!(older);
+                Event::Transcript(k, batch) if k == key => {
+                    assert!(batch.older && batch.origin == TranscriptOrigin::History);
+                    let items = screens[key as usize - 1].receive(batch);
+                    if items.len() < 50 {
+                        continue;
+                    }
                     assert!(matches!(items.last(), Some(Item::User(text)) if text == "59"));
                     break;
                 }
@@ -502,7 +528,13 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     }
     commands.send(Command::Older(1)).await?;
     loop {
-        if let Event::Transcript(1, items, false, TranscriptOrigin::History) = next(&events).await {
+        if let Event::Transcript(1, batch) = next(&events).await {
+            assert!(batch.origin == TranscriptOrigin::History);
+            let older = batch.older;
+            let items = screens[0].receive(batch);
+            if older {
+                continue;
+            }
             let text: Vec<_> = items
                 .iter()
                 .filter_map(|item| {
@@ -514,6 +546,16 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                 })
                 .collect();
             assert_eq!(text, (0..60).map(|i| i.to_string()).collect::<Vec<_>>());
+            break;
+        }
+    }
+    commands
+        .send(Command::Resync(1, screens[0].index.view))
+        .await?;
+    loop {
+        if let Event::Transcript(1, batch) = next(&events).await {
+            let mut rebuilt = Screen::default();
+            assert!(rebuilt.receive(batch) == screens[0].items);
             break;
         }
     }
@@ -529,7 +571,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     commands.send(Command::Older(2)).await?;
     while !matches!(
         next(&events).await,
-        Event::Transcript(2, _, false, TranscriptOrigin::History)
+        Event::Transcript(2, batch) if !batch.older && batch.origin == TranscriptOrigin::History
     ) {}
     // The service refuses this cross-DSH route before any backend can start.
     commands
@@ -957,6 +999,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         }),
     })
     .await?;
+    let mut screen = Screen::default();
     let mut clicks = Vec::new();
     for sequence in [1, 2] {
         let key = ApprovalKey {
@@ -987,7 +1030,10 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         })
         .await?;
         loop {
-            if let Event::Decision(1, Some((nonce, text))) = next(&events).await {
+            let event = next(&events).await;
+            if let Event::Transcript(1, batch) = event {
+                screen.receive(batch);
+            } else if let Event::Decision(1, Some((nonce, text))) = event {
                 assert!(text.contains(&format!("echo {sequence}")));
                 clicks.push(nonce);
                 break;
@@ -1053,11 +1099,13 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             context = usage;
             continue;
         }
-        if let Event::Transcript(1, items, _, TranscriptOrigin::Live) = event
-            && matches!(items.last(), Some(Item::Answer(answer)) if answer.text == "final")
-        {
+        if let Event::Transcript(1, batch) = event {
+            let items = screen.receive(batch);
+            if !matches!(items.last(), Some(Item::Answer(answer)) if answer.text == "final") {
+                continue;
+            }
             assert!(
-                matches!(items.as_slice(), [Item::Thinking(reason), Item::Answer(_)] if reason == "thinking")
+                matches!(items, [Item::Thinking(reason), Item::Answer(_)] if reason == "thinking")
             );
             break;
         }

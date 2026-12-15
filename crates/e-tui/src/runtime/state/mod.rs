@@ -473,6 +473,9 @@ impl RuntimeState {
                 }
             }
             self.transcript.touch(&id);
+            if let Some(index) = self.transcript.position(&id) {
+                self.render.transcript_cache.mark_message_dirty(index);
+            }
         }
         #[cfg(test)]
         {

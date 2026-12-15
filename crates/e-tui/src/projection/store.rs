@@ -92,6 +92,17 @@ impl TranscriptStore {
         self.positions.get(id).copied()
     }
 
+    pub(crate) fn set_primary_unit(&mut self, id: &DisplayId, primary: u64) {
+        let Some(node) = self.get_mut(id) else { return };
+        let DisplayItem::Block(block) = &mut node.item else {
+            return;
+        };
+        if let Some(previous) = block.unit.replace(primary) {
+            self.unit_owners.remove(&previous);
+        }
+        self.unit_owners.insert(primary, id.clone());
+    }
+
     pub fn unit_owner(&self, unit: u64) -> Option<&DisplayId> {
         self.unit_owners.get(&unit)
     }

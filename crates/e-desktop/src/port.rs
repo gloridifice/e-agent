@@ -12,6 +12,8 @@ use std::{
 };
 
 pub const MAX_OPEN_SESSIONS: usize = 64;
+pub mod transcript;
+
 pub type Key = u64;
 
 pub fn same_model(a: &Route, b: &Route) -> bool {
@@ -453,6 +455,7 @@ pub enum Command {
     TakeControl(Key),
     Decide(Key, u64, bool),
     Older(Key),
+    Resync(Key, u64),
     Detach(Key),
 }
 
@@ -484,12 +487,10 @@ pub enum Event {
     Control(Key, bool),
     Directory(Key, Option<Arc<Directory>>),
     ContextUsage(Key, Option<String>),
-    LastAnswer(Key, Option<usize>),
     Responding(Key, bool),
     Route(Key, Route),
     State(Key, Status),
-    Transcript(Key, Vec<Item>, bool, TranscriptOrigin),
-    StreamAppend(Key, usize, String),
+    Transcript(Key, transcript::Batch),
     Children(Key, Vec<ChildRow>),
     Decision(Key, Option<(u64, String)>),
     Queue(Key, Vec<Arc<Queued>>),

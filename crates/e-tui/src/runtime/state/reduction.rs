@@ -237,7 +237,6 @@ impl RuntimeState {
             }
             _ => return false,
         }
-        self.render.transcript_cache.invalidate();
         true
     }
 
@@ -534,10 +533,8 @@ impl RuntimeState {
         if !self.replaying
             && (state_changed || self.config.thinking_display_mode().shows_reasoning())
         {
-            if self.transcript.position(&id) == self.transcript.len().checked_sub(1) {
-                self.render.transcript_cache.mark_tail_dirty();
-            } else {
-                self.render.transcript_cache.invalidate();
+            if let Some(index) = self.transcript.position(&id) {
+                self.render.transcript_cache.mark_reveal_dirty(index);
             }
         }
     }
@@ -638,11 +635,7 @@ impl RuntimeState {
             .unit_start(&id)
             .unwrap_or(self.render.next_unit);
         if let Some(primary) = lines.first().map(|line| line.unit) {
-            if let Some(node) = self.transcript.get_mut(&id) {
-                if let DisplayItem::Block(block) = &mut node.item {
-                    block.unit = Some(primary);
-                }
-            }
+            self.transcript.set_primary_unit(&id, primary);
         }
         #[cfg(test)]
         self.msgs.push(Msg::Assistant {
@@ -970,6 +963,7 @@ impl RuntimeState {
             }
         } else {
             self.insert_transcript_item(DisplayItem::Activity(row.clone()), surface_seq, None);
+            self.render.transcript_cache.invalidate();
         }
         #[cfg(test)]
         self.upsert_tool_legacy_mirror(event, &row);
@@ -1030,9 +1024,9 @@ impl RuntimeState {
                     if let Some(index) = self.transcript.position(&preparing_id) {
                         self.transcript.remove(index);
                         self.projector.remove_display_index(index);
+                        self.render.transcript_cache.invalidate();
                     }
                 }
-                self.render.transcript_cache.invalidate();
                 self.stop_thinking();
             }
             TimelineFact::ToolResult { mutation_hunks, .. }
@@ -1123,13 +1117,11 @@ impl RuntimeState {
                         existing.done_since = Some(since);
                         existing.done_from = Some(from);
                     }
-                    self.render.transcript_cache.invalidate();
                     return;
                 }
             }
         }
         self.msgs.push(msg);
-        self.render.transcript_cache.invalidate();
     }
 
     pub(super) fn reduce_activity_families(&mut self, event: &TimelineRecord) -> bool {
