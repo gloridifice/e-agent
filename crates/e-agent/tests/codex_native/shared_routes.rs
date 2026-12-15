@@ -1,6 +1,6 @@
 use super::*;
 
-const FIRST: &str = "fixture route first";
+pub(super) const FIRST: &str = "fixture route first";
 const FOLLOWUP: &str = "fixture route follow-up";
 const MODEL_CHANGE: &str = "fixture live model change";
 const FINISH: &str = "route-source-finished";
@@ -11,6 +11,7 @@ const CHILD: &str = "fixture child across handoff";
 enum Candidate {
     Ready,
     Cancelled,
+    WorkspaceChanged,
     Failed,
     PromptRejected,
 }
@@ -20,6 +21,7 @@ pub(super) async fn run() {
         (PromptDelivery::Asap, Candidate::Ready),
         (PromptDelivery::AfterTurn, Candidate::Ready),
         (PromptDelivery::AfterTurn, Candidate::Cancelled),
+        (PromptDelivery::AfterTurn, Candidate::WorkspaceChanged),
         (PromptDelivery::AfterTurn, Candidate::Failed),
         (PromptDelivery::AfterTurn, Candidate::PromptRejected),
     ] {
@@ -33,7 +35,9 @@ pub(super) async fn run() {
     queue_transitions().await;
 }
 
-async fn setup() -> (
+async fn setup(
+    git_workspace: bool,
+) -> (
     tempfile::TempDir,
     Endpoint,
     tokio::process::Child,
@@ -42,6 +46,14 @@ async fn setup() -> (
     String,
 ) {
     let temp = tempfile::tempdir().unwrap();
+    if git_workspace {
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(temp.path())
+            .status()
+            .unwrap()
+            .success());
+    }
     fs::write(temp.path().join("routed-submission-fixture"), []).unwrap();
     let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
     let (server, mut client) =
@@ -125,7 +137,8 @@ fn pi(text: &str, delivery: PromptDelivery) -> Action {
 }
 
 async fn handoff(delivery: PromptDelivery, outcome: Candidate) {
-    let (temp, endpoint, mut server, mut client, control, conversation) = setup().await;
+    let (temp, endpoint, mut server, mut client, control, conversation) =
+        setup(outcome == Candidate::WorkspaceChanged).await;
     let cwd = temp.path();
     if delivery == PromptDelivery::Asap {
         fs::write(cwd.join("interrupt-source"), []).unwrap();
@@ -246,13 +259,23 @@ async fn handoff(delivery: PromptDelivery, outcome: Candidate) {
         }
     }
     assert!(found, "handoff ownership or target was lost on reattach");
-    if matches!(outcome, Candidate::Cancelled | Candidate::Failed) {
-        if outcome == Candidate::Failed {
+    if matches!(
+        outcome,
+        Candidate::Cancelled | Candidate::Failed | Candidate::WorkspaceChanged
+    ) {
+        if outcome == Candidate::WorkspaceChanged {
+            fs::rename(cwd.join(".git"), cwd.join("saved-git")).unwrap();
+        }
+        if outcome != Candidate::Cancelled {
             fs::write(cwd.join(RELEASE), []).unwrap();
             let failed = phase(&mut client, FOLLOWUP, SubmissionPhase::Failed).await;
             assert_eq!(failed.id, pending);
             let display = failed.display.unwrap();
             assert!(display.failure.is_some() && display.notice.is_none());
+            if outcome == Candidate::WorkspaceChanged {
+                assert!(display.failure.unwrap().contains("workspace"));
+                fs::rename(cwd.join("saved-git"), cwd.join(".git")).unwrap();
+            }
         }
         request(
             &mut client,
@@ -265,6 +288,7 @@ async fn handoff(delivery: PromptDelivery, outcome: Candidate) {
             None,
         )
         .await;
+        assert_retired(&cwd.join("candidate-lifetime"));
         fs::write(cwd.join(RELEASE), []).unwrap();
         request(
             &mut client,
@@ -416,7 +440,7 @@ async fn wait_file(cwd: &std::path::Path, file: &str) {
 }
 
 async fn model_change() {
-    let (temp, _, mut server, mut client, control, _) = setup().await;
+    let (temp, _, mut server, mut client, control, _) = setup(false).await;
     let cwd = temp.path();
     let request = shared_children::request;
     request(
@@ -485,7 +509,7 @@ async fn model_change() {
 }
 
 async fn queue_transitions() {
-    let (temp, _, mut server, mut client, control, _) = setup().await;
+    let (temp, _, mut server, mut client, control, _) = setup(false).await;
     fs::write(temp.path().join("route-approval"), []).unwrap();
     let request = shared_children::request;
     request(
@@ -608,7 +632,24 @@ async fn queue_transitions() {
     server.kill().await.unwrap();
 }
 
+pub(super) fn hold_worker(name: &str) -> fs::File {
+    let file = fs::File::create(name).unwrap();
+    file.try_lock()
+        .expect("another worker still owns this role");
+    file
+}
+
+fn assert_retired(path: &std::path::Path) {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .try_lock()
+        .expect("previous worker still running");
+}
+
 pub(super) fn native_pi(args: &[String]) {
+    let _worker = hold_worker("candidate-lifetime");
     fs::write("pi-started", []).unwrap();
     wait_for_gate(RELEASE);
     if std::path::Path::new("fail-candidate").exists() {
@@ -639,6 +680,7 @@ pub(super) fn native_pi(args: &[String]) {
             "get_available_models" => respond(json!({"models":[model]})),
             "get_session_stats" => respond(json!({"sessionId":"routed-fixture","cost":0})),
             "prompt" => {
+                assert_retired(&cwd.join("source-lifetime"));
                 let text = request["message"].as_str().unwrap();
                 assert!(
                     text.starts_with(FOLLOWUP),

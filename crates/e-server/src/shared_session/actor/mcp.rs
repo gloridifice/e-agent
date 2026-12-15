@@ -208,13 +208,7 @@ impl Actor {
         let Some(owner) = &self.mcp else {
             return Ok(());
         };
-        if owner.finished
-            && (self.backend != BackendId::Pi
-                || self
-                    .pi_idle
-                    .as_ref()
-                    .is_some_and(|idle| idle.has_changed().is_ok() && *idle.borrow()))
-        {
+        if owner.finished && (self.backend != BackendId::Pi || self.bindings.idle_confirmed()) {
             self.clear_mcp(None)?;
         } else if !owner.cancelled && !self.subscriptions.owns(owner.client, owner.generation) {
             let id = owner.wire_id.clone();

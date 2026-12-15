@@ -38,6 +38,7 @@ use super::{
     activation, codex, dsh, lifecycle, measure, pi, presence, BranchLaunch, Command, Registry, Wire,
 };
 
+mod bindings;
 mod branches;
 mod controls;
 mod eligibility;
@@ -59,19 +60,6 @@ use tasks::Tasks;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const DETACHED_IDLE: Duration = Duration::from_secs(30);
 const MAX_QUEUED_PROMPTS: usize = 4;
-
-struct Starting {
-    plan: activation::Plan,
-    route: Route,
-    deadline: Instant,
-    attached: Option<AttachedSession>,
-    catalog: Option<CatalogEvent>,
-    commands: Option<CatalogEvent>,
-    skills: Option<CatalogEvent>,
-    mcp_available: bool,
-    continuation: Option<NativeContinuation>,
-    snapshot: bool,
-}
 
 struct Actor {
     store: Store,
@@ -95,29 +83,24 @@ struct Actor {
     evidence: Evidence,
     dsh_reply: Option<(u64, u64)>,
     dsh_cancellation: Option<DshCancellation>,
-    antigravity_cleanup_unconfirmed: bool,
     title: String,
     text: text::Jobs,
     seed_draft: Option<String>,
     worktree_discovery_us: Option<u64>,
-    worker: Option<RuntimeHandle>,
-    switching: Option<routes::Switching>,
+    bindings: bindings::Bindings,
     native_children_unverified: bool,
-    starting: Option<Starting>,
     prompt: Option<OperationId>,
     steer: Option<OperationId>,
     deferred_steer: Option<u64>,
     submission_echo: Option<(OperationId, u64, String)>,
     queue: Vec<Submission>,
     submission_id: u64,
-    restart: Restart,
     recovery_request: Option<submissions::RecoveryRequest>,
     handoff_interrupt: Option<submissions::HandoffInterrupt>,
     route_control: Option<submissions::RouteControl>,
     native_control: Option<controls::PendingControl>,
     mcp: Option<mcp::Operation>,
     native_record: Option<records::Execution>,
-    pi_idle: Option<watch::Receiver<bool>>,
     log: Option<LiveTranscript>,
     status: AgentStatus,
     live_model: Option<ModelSelection>,
@@ -129,13 +112,6 @@ struct Actor {
     local_shell: Option<(u64, u64, u64)>, // connection, generation, acquisition request ID
     live: LiveState,
     tasks: Tasks,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Restart {
-    Normal,
-    AwaitingSend,
-    Fresh,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -211,7 +187,7 @@ pub(super) async fn run(
                 .get_or_insert_with(|| Instant::now() + std::time::Duration::from_millis(250));
         } else if !actor.temporary
             && actor.subscriptions.is_empty()
-            && actor.worker.is_none()
+            && actor.bindings.worker().is_none()
             && actor.queue.is_empty()
             && !actor.tasks.holds_shutdown()
         {
@@ -219,9 +195,6 @@ pub(super) async fn run(
         } else {
             detached_deadline = None;
         }
-        let deadline =
-            detached_deadline.or_else(|| actor.starting.as_ref().map(|startup| startup.deadline));
-        let switch_deadline = actor.switching.as_ref().map(|candidate| candidate.deadline);
         let route_control_deadline = actor.route_control.as_ref().map(|control| control.deadline);
         let record_deadline = actor
             .native_record
@@ -238,7 +211,7 @@ pub(super) async fn run(
             .and_then(|handoff| handoff.deadline);
         let delivery_deadline = actor.tasks.delivery_deadline();
         // Sample the Pi watch version before evaluating the actor's idle fence.
-        let pi_fence = actor.pi_idle.clone().map(|mut fence| {
+        let pi_fence = actor.bindings.idle().cloned().map(|mut fence| {
             fence.borrow_and_update();
             fence
         });
@@ -246,20 +219,17 @@ pub(super) async fn run(
         activity.report(idle, pi_fence.filter(|_| idle));
         let event = tokio::select! {
             _ = async { let _ = stop.wait_for(|stop| *stop).await; } => break,
-            _ = until(deadline) => Event::Deadline,
-            _ = until(switch_deadline) => Event::SwitchDeadline,
+            _ = until(detached_deadline) => Event::Deadline,
             _ = until(route_control_deadline) => Event::RouteControlDeadline,
             _ = until(native_control_deadline) => Event::NativeControlDeadline,
             _ = until(actor.text.deadline()) => Event::TextDeadline,
             _ = until(mcp_deadline) => Event::McpDeadline,
             _ = until(record_deadline) => Event::RecordDeadline,
             _ = until(handoff_deadline) => Event::HandoffDeadline,
-            event = routes::receive(&mut actor.switching) => Event::Candidate(event),
+            event = actor.bindings.next(pending.is_none()) => event,
             command = commands.recv() => Event::Command(command),
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(delivery_deadline) => Event::Task(progress),
-            _ = idle_changed(&mut actor.pi_idle) => Event::PiIdle,
-            event = receive(&mut actor.worker), if pending.is_none() && !actor.antigravity_cleanup_unconfirmed => Event::Native(event),
             event = tool_preview::receive(&mut pending), if pending.is_some() => Event::Published(event),
         };
         if !activity.begin() {
@@ -272,7 +242,11 @@ pub(super) async fn run(
                     .retire("Timed out waiting for native readiness; nothing was sent")
                     .await
             }
-            Event::SwitchDeadline => actor.fail_candidate("Native route confirmation timed out"),
+            Event::SwitchDeadline => {
+                actor
+                    .fail_candidate("Native route confirmation timed out")
+                    .await
+            }
             Event::RouteControlDeadline => {
                 actor.fail_route_control("Native route confirmation timed out", true)
             }
@@ -383,14 +357,12 @@ pub(super) async fn run(
                     .await
             }
         }
-        if actor
-            .switching
-            .as_ref()
-            .is_some_and(|candidate| !actor.owns_switch(candidate))
-        {
-            actor.fail_candidate("Source binding changed while preparing the route");
+        if actor.bindings.switching() && !actor.owns_switch() {
+            actor
+                .fail_candidate("Source binding changed while preparing the route")
+                .await;
         }
-        if actor.switching.is_some() {
+        if actor.bindings.switching() {
             continue;
         }
         if let Err(error) = async {
@@ -410,7 +382,6 @@ pub(super) async fn run(
     if let Some(write) = pending {
         let _ = write.await;
     }
-    actor.switching = None;
     actor.stop_worker().await;
     if let Err(error) = actor.stop_tasks().await {
         eprintln!("Could not reconcile shared tasks: {error}");
@@ -430,13 +401,6 @@ async fn until(deadline: Option<Instant>) {
         tokio::time::sleep_until(deadline).await;
     } else {
         std::future::pending::<()>().await;
-    }
-}
-
-async fn receive(worker: &mut Option<RuntimeHandle>) -> Option<RuntimeEvent> {
-    match worker {
-        Some(worker) => worker.recv().await,
-        None => std::future::pending().await,
     }
 }
 
@@ -603,15 +567,7 @@ impl Actor {
                 draft,
             )
         };
-        let restart = match &lease {
-            Some(lease)
-                if backend != BackendId::Dsh && !lease.unsettled(None).await?.is_empty() =>
-            {
-                Restart::AwaitingSend
-            }
-            Some(lease) if lease.requires_fresh_binding().await? => Restart::Fresh,
-            _ => Restart::Normal,
-        };
+        let bindings = bindings::Bindings::open(backend, lease.as_ref()).await?;
         let (initial_history, initial_before) = page(lease.as_ref(), None).await?;
         Ok(Self {
             store,
@@ -636,28 +592,23 @@ impl Actor {
             evidence: Evidence::default(),
             dsh_reply: None,
             dsh_cancellation: None,
-            antigravity_cleanup_unconfirmed: false,
             title,
             seed_draft,
             worktree_discovery_us,
-            worker: None,
-            switching: None,
+            bindings,
             native_children_unverified: false,
-            starting: None,
             prompt: None,
             steer: None,
             deferred_steer: None,
             submission_echo: None,
             queue: Vec::new(),
             submission_id: 0,
-            restart,
             recovery_request: None,
             handoff_interrupt: None,
             route_control: None,
             native_control: None,
             mcp: None,
             native_record: None,
-            pi_idle: None,
             log: None,
             status: AgentStatus::Idle,
             live_model: None,
@@ -847,7 +798,7 @@ impl Actor {
                             | Action::CancelQueuedPrompt { .. }
                     ) {
                         ensure!(
-                            self.switching.is_none() && self.route_control.is_none(),
+                            !self.bindings.switching() && self.route_control.is_none(),
                             "Wait for native route preparation"
                         );
                     }
@@ -883,7 +834,7 @@ impl Actor {
                             text,
                         } => self.edit_submission(submission, expected, text),
                         Action::CancelQueuedPrompt { submission } => {
-                            self.cancel_submission(submission)
+                            self.cancel_submission(submission).await
                         }
                         Action::Mcp { request } => self.mcp_request(client, request).await,
                         Action::AcquireLocalShell => {
@@ -893,7 +844,10 @@ impl Actor {
                                 "Wait for Record restoration before starting local shell work"
                             );
                             self.require_no_local_shell()?;
-                            ensure!(self.starting.is_none(), "Wait for native startup to settle");
+                            ensure!(
+                                !self.bindings.starting(),
+                                "Wait for native startup to settle"
+                            );
                             self.local_shell = Some((client, generation, id));
                             Ok(())
                         }
@@ -966,7 +920,7 @@ impl Actor {
     fn binding(&self) -> Option<Binding> {
         self.log
             .as_ref()
-            .and_then(|_| self.worker.as_ref().map(RuntimeHandle::binding))
+            .and_then(|_| self.bindings.worker().map(RuntimeHandle::binding))
     }
 
     fn reply(&mut self, client: u64, id: u64, error: Option<String>) {
@@ -1310,24 +1264,12 @@ impl Actor {
                 (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
             }),
             self.dsh.clone(),
-            self.restart == Restart::Fresh,
+            self.bindings.fresh(),
             self.chart_guidance(),
         )
         .await?;
-        self.pi_idle = plan.pi_idle();
-        self.worker = Some(worker);
-        self.starting = Some(Starting {
-            plan,
-            route,
-            deadline: Instant::now() + STARTUP_TIMEOUT,
-            attached: None,
-            catalog: None,
-            commands: None,
-            skills: None,
-            mcp_available: false,
-            continuation: None,
-            snapshot: false,
-        });
+        self.bindings
+            .start(bindings::Preparation::new(worker, plan, route));
         Ok(())
     }
 
@@ -1337,8 +1279,8 @@ impl Actor {
             .as_mut()
             .context("Wait for a confirmed application binding")?;
         let sender = self
-            .worker
-            .as_ref()
+            .bindings
+            .worker()
             .context("No active worker")?
             .command_sender();
         self.operation = self
@@ -1379,8 +1321,8 @@ impl Actor {
 
     async fn native(&mut self, event: RuntimeEvent) -> anyhow::Result<()> {
         if self
-            .worker
-            .as_ref()
+            .bindings
+            .worker()
             .is_none_or(|worker| worker.binding() != event.binding)
         {
             return Ok(());
@@ -1397,132 +1339,18 @@ impl Actor {
             RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Title(_))) => return Ok(()),
             _ => {}
         }
-        if self.backend == BackendId::Codex {
-            self.native_children_unverified |= codex::observed_collaboration(&event.kind);
-        }
-        if let Some(starting) = &mut self.starting {
-            ensure!(
-                event.operation.is_none(),
-                "Unsolicited operation during native preparation"
-            );
-            match event.kind {
-                RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(attached))) => {
-                    ensure!(
-                        starting.attached.replace(attached).is_none(),
-                        "Ambiguous native startup attachment"
-                    );
-                }
-                RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
-                    records,
-                    truncated,
-                })) => {
-                    ensure!(!starting.snapshot, "Ambiguous native startup snapshot");
-                    starting.plan.validate_snapshot(&records, truncated)?;
-                    starting.snapshot = true;
-                }
-                RuntimeEventKind::Agent(AgentEvent::Catalog(
-                    catalog @ CatalogEvent::Models { .. },
-                )) => starting.catalog = Some(catalog),
-                RuntimeEventKind::Continuation(continuation) => {
-                    ensure!(
-                        starting.continuation.replace(continuation).is_none(),
-                        "Ambiguous native continuation"
-                    );
-                }
-                RuntimeEventKind::Agent(AgentEvent::Catalog(
-                    catalog @ CatalogEvent::Commands(_),
-                )) if starting.route.backend == BackendId::Pi => starting.commands = Some(catalog),
-                RuntimeEventKind::Agent(AgentEvent::Catalog(catalog @ CatalogEvent::Skills(_)))
-                    if starting.route.backend == BackendId::Pi =>
-                {
-                    starting.skills = Some(catalog)
-                }
-                RuntimeEventKind::Agent(AgentEvent::Mcp(e_runtime::mcp::McpEvent::Available(
-                    available,
-                ))) if starting.route.backend == BackendId::Pi => {
-                    starting.mcp_available = available
-                }
-                RuntimeEventKind::Agent(
-                    AgentEvent::Session(
-                        SessionEvent::Cost { .. }
-                        | SessionEvent::Delegation { .. }
-                        | SessionEvent::FastMode(_)
-                        | SessionEvent::Status(AgentStatus::Idle)
-                        | SessionEvent::Title(_),
-                    )
-                    | AgentEvent::Mcp(_),
-                ) if starting.route.backend == BackendId::Pi => {}
-                RuntimeEventKind::Agent(
-                    AgentEvent::Catalog(
-                        CatalogEvent::Commands(_)
-                        | CatalogEvent::Skills(_)
-                        | CatalogEvent::Presets(_),
-                    )
-                    | AgentEvent::Session(
-                        SessionEvent::Title(_) | SessionEvent::Status(AgentStatus::Idle),
-                    ),
-                ) if starting.route.backend == BackendId::Dsh => {}
-                RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::AsapQueue {
-                    prompts,
-                    operation: None,
-                    error: None,
-                    ..
-                })) if starting.route.backend == BackendId::Dsh && prompts.is_empty() => {}
-                RuntimeEventKind::Ready(capabilities) => {
-                    let starting = self.starting.take().expect("startup active");
-                    let attached = starting
-                        .attached
-                        .context("Native readiness omitted attachment")?;
-                    ensure!(
-                        starting.snapshot || !starting.plan.requires_snapshot(),
-                        "Native readiness omitted its startup snapshot"
-                    );
-                    let model = match &starting.catalog {
-                        Some(CatalogEvent::Models { current, .. }) => current.as_ref(),
-                        _ => None,
-                    };
-                    let route = Route {
-                        backend: starting.route.backend,
-                        model: model.cloned(),
-                    };
-                    let (log, notice, bridge, aliases) = starting
-                        .plan
-                        .commit(
-                            self.lease.as_ref().expect("startup lease"),
-                            &attached,
-                            model,
-                            starting.continuation,
-                            Some(serde_json::to_string(&route)?),
-                        )
-                        .await?;
-                    self.restart = Restart::Normal;
-                    self.log = Some(log);
-                    self.tasks.bridge = bridge.map(|bridge| (event.binding, bridge));
-                    self.tasks.aliases = aliases;
-                    self.evidence =
-                        Evidence::ready(route.backend, self.uses_dsh_acp(), &capabilities);
-                    self.models = match &starting.catalog {
-                        Some(CatalogEvent::Models { providers, .. }) => providers.clone(),
-                        _ => Vec::new(),
-                    };
-                    self.publish_confirmed_route(route, starting.route.model.is_none())?;
-                    self.broadcast(Update::Binding(Some(event.binding)))?;
-                    self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Attached(
-                        attached,
-                    ))))?;
-                    self.set_pi_mcp_available(starting.mcp_available)?;
-                    self.submission_ready(notice).await?;
-                    for catalog in [starting.catalog, starting.commands, starting.skills]
-                        .into_iter()
-                        .flatten()
-                    {
-                        self.broadcast(Update::Agent(AgentEvent::Catalog(catalog)))?;
-                    }
-                }
-                RuntimeEventKind::Error(error) => return Err(error.into()),
-                _ => anyhow::bail!("Native worker emitted unexpected work before readiness"),
+        if self.bindings.starting() {
+            if let Some(capabilities) = self.bindings.observe(event)? {
+                let prepared = self.bindings.take_preparation().expect("qualified startup");
+                let ready = prepared
+                    .commit(self.lease.as_ref().expect("startup lease"))
+                    .await?;
+                self.install_binding(ready, capabilities).await?;
             }
             return Ok(());
+        }
+        if self.backend == BackendId::Codex {
+            self.native_children_unverified |= codex::observed_collaboration(&event.kind);
         }
         let operation = event.operation;
         match event.kind {
@@ -1977,25 +1805,16 @@ impl Actor {
         self.tasks.bridge = None;
         self.evidence = Evidence::default();
         self.submission_echo = None;
-        self.starting = None;
-        self.pi_idle = None;
-        if let Some(mut worker) = self.worker.take() {
-            let _ = worker.shutdown().await;
-        }
+        self.bindings.stop().await;
         self.tasks.aliases = None;
     }
 
     async fn stop_unsettled_antigravity(&mut self) -> anyhow::Result<()> {
         ensure!(
-            !self.antigravity_cleanup_unconfirmed,
+            !self.bindings.cleanup_unconfirmed(),
             "Local Antigravity worker cleanup could not be verified; this binding remains held"
         );
-        let worker = self
-            .worker
-            .as_mut()
-            .context("No active Antigravity worker")?;
-        if let Err(error) = worker.shutdown().await {
-            self.antigravity_cleanup_unconfirmed = true;
+        if let Err(error) = self.bindings.stop_active().await {
             return Err(error).context(
                 "Local Antigravity worker cleanup could not be verified; this binding remains held",
             );
@@ -2027,7 +1846,6 @@ impl Actor {
         self.finish_start(Some(error));
         self.recovery_request = None;
         if self.backend != BackendId::Dsh {
-            self.restart = Restart::AwaitingSend;
             if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
                 if let Err(error) = lease
                     .retire_failed_binding(log.task_parent().0, false)
@@ -2054,7 +1872,8 @@ impl Actor {
                 SessionEvent::ControlPending(false),
             )));
         }
-        self.fail_candidate("Source native binding retired before route confirmation");
+        self.fail_candidate("Source native binding retired before route confirmation")
+            .await;
         self.fail_route_control(error, true);
         let pending_prompt = self.prompt.take().is_some();
         let pending_steer = self.steer.take().is_some();
@@ -2097,6 +1916,9 @@ impl Actor {
         self.live_model = None;
         self.status = AgentStatus::Idle;
         self.stop_worker().await;
+        if self.backend != BackendId::Dsh {
+            self.bindings.require_send();
+        }
         if let Err(error) = self.stop_tasks().await {
             let _ = self.broadcast(Update::Failure(format!(
                 "Could not reconcile shared tasks: {error}"
@@ -2108,9 +1930,9 @@ impl Actor {
             model: self.send_model.clone(),
         }));
         let _ = self.publish_queue();
-        if self.restart == Restart::AwaitingSend
+        if self.bindings.awaiting_send()
             && !self.native_children_unverified
-            && !self.antigravity_cleanup_unconfirmed
+            && !self.bindings.cleanup_unconfirmed()
         {
             let _ = self.broadcast(Update::Notice("Send a new message to continue with this history in a fresh native session. Queued work is paused.".into()));
         }

@@ -179,8 +179,8 @@ impl Actor {
             .context("Native operation IDs exhausted")?;
         let operation = OperationId(self.operation);
         let worker = self
-            .worker
-            .as_ref()
+            .bindings
+            .worker()
             .context("Source Pi binding is no longer attached")?;
         let binding = worker.binding();
         worker
@@ -196,10 +196,8 @@ impl Actor {
         tokio::time::timeout(Duration::from_secs(100), async {
             loop {
                 let event = self
-                    .worker
-                    .as_mut()
-                    .context("Pi branch worker retired")?
-                    .recv()
+                    .bindings
+                    .receive_source()
                     .await
                     .context("Pi disconnected during branch preparation")?;
                 if event.binding == binding && event.operation == Some(operation) {

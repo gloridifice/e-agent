@@ -117,10 +117,7 @@ impl Actor {
             .native_control
             .as_ref()
             .is_some_and(|control| control.confirmed)
-            && self
-                .pi_idle
-                .as_ref()
-                .is_some_and(|idle| idle.has_changed().is_ok() && *idle.borrow())
+            && self.bindings.idle_confirmed()
             && self.status == AgentStatus::Idle
             && !self.live.compacting()
         {

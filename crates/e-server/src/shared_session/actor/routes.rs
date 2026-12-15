@@ -1,27 +1,5 @@
 use super::*;
-
-pub(super) struct Switching {
-    submission: u64,
-    pub(super) deadline: Instant,
-    source: Binding,
-    route: Route,
-    worker: RuntimeHandle,
-    plan: activation::Plan,
-    attached: Option<AttachedSession>,
-    catalog: Option<CatalogEvent>,
-    commands: Option<CatalogEvent>,
-    skills: Option<CatalogEvent>,
-    mcp_available: bool,
-    continuation: Option<NativeContinuation>,
-    snapshot: bool,
-}
-
-pub(super) async fn receive(candidate: &mut Option<Switching>) -> Option<RuntimeEvent> {
-    match candidate {
-        Some(candidate) => candidate.worker.recv().await,
-        None => std::future::pending().await,
-    }
-}
+use bindings::Preparation;
 
 impl Actor {
     pub(super) fn publish_confirmed_route(
@@ -73,33 +51,24 @@ impl Actor {
             self.chart_guidance(),
         )
         .await?;
-        self.switching = Some(Switching {
-            submission,
-            deadline: Instant::now() + STARTUP_TIMEOUT,
-            source,
-            route,
-            worker,
-            plan,
-            attached: None,
-            catalog: None,
-            commands: None,
-            skills: None,
-            mcp_available: false,
-            continuation: None,
-            snapshot: false,
-        });
+        self.bindings
+            .prepare_switch(source, submission, Preparation::new(worker, plan, route));
         Ok(())
     }
 
-    pub(super) fn owns_switch(&self, candidate: &Switching) -> bool {
-        self.binding() == Some(candidate.source)
-            && self.queue.first().is_some_and(|head| {
-                head.id == candidate.submission && head.phase == SubmissionPhase::Preparing
-            })
+    pub(super) fn owns_switch(&self) -> bool {
+        self.bindings.reservation().is_some_and(|(source, id)| {
+            self.binding() == Some(source)
+                && self
+                    .queue
+                    .first()
+                    .is_some_and(|head| head.id == id && head.phase == SubmissionPhase::Preparing)
+        })
     }
 
-    pub(super) fn fail_candidate(&mut self, reason: &str) {
-        if self.switching.take().is_some() {
+    pub(super) async fn fail_candidate(&mut self, reason: &str) {
+        if self.bindings.switching() {
+            self.bindings.cancel_preparation().await;
             self.fail_submission(reason, false);
         }
     }
@@ -107,165 +76,86 @@ impl Actor {
     pub(super) async fn candidate_event(&mut self, event: Option<RuntimeEvent>) {
         let result = self.advance_candidate(event).await;
         if let Err(error) = result {
-            self.fail_candidate(&error.to_string());
+            self.fail_candidate(&error.to_string()).await;
         }
     }
 
     async fn advance_candidate(&mut self, event: Option<RuntimeEvent>) -> anyhow::Result<()> {
         let event = event.context("Candidate disconnected before route confirmation")?;
-        let candidate = self.switching.as_mut().expect("candidate is active");
-        ensure!(
-            event.binding == candidate.worker.binding(),
-            "Unexpected candidate binding"
-        );
-        ensure!(
-            event.operation.is_none(),
-            "Candidate emitted an unsolicited native operation"
-        );
-        let capabilities = match event.kind {
-            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(attached))) => {
-                ensure!(
-                    candidate.attached.replace(attached).is_none(),
-                    "Ambiguous candidate attachment"
-                );
-                return Ok(());
-            }
-            RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
-                records,
-                truncated,
-            })) => {
-                ensure!(!candidate.snapshot, "Ambiguous candidate snapshot");
-                candidate.plan.validate_snapshot(&records, truncated)?;
-                candidate.snapshot = true;
-                return Ok(());
-            }
-            RuntimeEventKind::Agent(AgentEvent::Catalog(catalog @ CatalogEvent::Models { .. })) => {
-                candidate.catalog = Some(catalog);
-                return Ok(());
-            }
-            RuntimeEventKind::Continuation(continuation) => {
-                ensure!(
-                    candidate.continuation.replace(continuation).is_none(),
-                    "Ambiguous candidate continuation"
-                );
-                return Ok(());
-            }
-            RuntimeEventKind::Agent(AgentEvent::Catalog(catalog @ CatalogEvent::Commands(_)))
-                if candidate.route.backend == BackendId::Pi =>
-            {
-                candidate.commands = Some(catalog);
-                return Ok(());
-            }
-            RuntimeEventKind::Agent(AgentEvent::Catalog(catalog @ CatalogEvent::Skills(_)))
-                if candidate.route.backend == BackendId::Pi =>
-            {
-                candidate.skills = Some(catalog);
-                return Ok(());
-            }
-            RuntimeEventKind::Agent(AgentEvent::Mcp(e_runtime::mcp::McpEvent::Available(
-                available,
-            ))) if candidate.route.backend == BackendId::Pi => {
-                candidate.mcp_available = available;
-                return Ok(());
-            }
-            RuntimeEventKind::Agent(
-                AgentEvent::Session(
-                    SessionEvent::Cost { .. }
-                    | SessionEvent::Delegation { .. }
-                    | SessionEvent::FastMode(_),
-                )
-                | AgentEvent::Mcp(_),
-            ) if candidate.route.backend == BackendId::Pi => return Ok(()),
-            RuntimeEventKind::Ready(capabilities) => capabilities,
-            RuntimeEventKind::Error(error) => return Err(error.into()),
-            _ => anyhow::bail!("Candidate emitted unexpected work before readiness"),
+        let Some(capabilities) = self.bindings.observe(event)? else {
+            return Ok(());
         };
-
-        // A simultaneously ready source event must not be hidden by candidate readiness.
-        match self
-            .worker
-            .as_mut()
-            .context("Source native binding retired")?
-            .try_recv()
-        {
-            Ok(source_event) => {
-                if let Err(error) = self.native(source_event).await {
-                    self.retire(&error.to_string()).await;
-                }
-                anyhow::bail!("Source emitted native activity while preparing the route");
-            }
-            Err(mpsc::error::TryRecvError::Disconnected) => {
-                anyhow::bail!("Source worker disconnected")
-            }
-            Err(mpsc::error::TryRecvError::Empty) => {}
-        }
-        let candidate = self.switching.as_ref().expect("candidate is active");
         ensure!(
-            self.owns_switch(candidate),
+            worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
+            "Saved workspace is unavailable or changed"
+        );
+        // A simultaneously ready source event must not be hidden by candidate readiness.
+        if let Some(source_event) = self.bindings.pending_source_event()? {
+            if let Err(error) = self.native(source_event).await {
+                self.retire(&error.to_string()).await;
+            }
+            anyhow::bail!("Source emitted native activity while preparing the route");
+        }
+        ensure!(
+            self.owns_switch(),
             "Source binding or submission changed while preparing the route"
         );
-        self.facts().check(Operation::Handoff(candidate.source))?;
-        ensure!(
-            candidate.snapshot || !candidate.plan.requires_snapshot(),
-            "Candidate readiness omitted its startup snapshot"
-        );
-        let candidate = self.switching.take().expect("candidate is active");
-        let result: anyhow::Result<()> = async {
-            let attached = candidate
-                .attached
-                .context("Candidate readiness omitted attachment")?;
-            let catalog = candidate.catalog;
-            let model = match &catalog {
-                Some(CatalogEvent::Models { current, .. }) => current.clone(),
-                _ => None,
-            };
-            let pi_idle = candidate.plan.pi_idle();
-            let route = Route {
-                backend: candidate.route.backend,
-                model,
-            };
-            let (log, notice, bridge, aliases) = candidate
-                .plan
-                .commit(
-                    self.lease.as_ref().context("Missing source lease")?,
-                    &attached,
-                    route.model.as_ref(),
-                    candidate.continuation,
-                    Some(serde_json::to_string(&route)?),
-                )
-                .await?;
-
-            let binding = candidate.worker.binding();
-            self.worker = Some(candidate.worker);
-            self.models = match &catalog {
-                Some(CatalogEvent::Models { providers, .. }) => providers.clone(),
-                _ => Vec::new(),
-            };
-            self.log = Some(log);
-            self.pi_idle = pi_idle;
-            self.pi_decision_ids.clear();
-            self.native_children_unverified = false;
-            self.evidence = Evidence::ready(route.backend, false, &capabilities);
-            self.tasks.replace_parent(binding, bridge, aliases);
-            self.live = LiveState::default();
-            self.publish_confirmed_route(route, candidate.route.model.is_none())?;
-            self.broadcast(Update::Binding(Some(binding)))?;
-            self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Attached(
-                attached,
-            ))))?;
-            self.set_pi_mcp_available(candidate.mcp_available)?;
-            self.submission_ready(notice).await?;
-            for catalog in [catalog, candidate.commands, candidate.skills]
-                .into_iter()
-                .flatten()
-            {
-                self.broadcast(Update::Agent(AgentEvent::Catalog(catalog)))?;
+        let (source, _) = self.bindings.reservation().expect("validated reservation");
+        self.facts().check(Operation::Handoff(source))?;
+        let prepared = self
+            .bindings
+            .take_preparation()
+            .expect("qualified candidate");
+        match prepared
+            .commit(self.lease.as_ref().expect("source lease"))
+            .await
+        {
+            Err(error) => self.fail_submission(&error.to_string(), false),
+            Ok(ready) => {
+                // From this point the durable binding is the destination. Never roll back to the source.
+                if let Err(error) = self.install_binding(ready, capabilities).await {
+                    self.retire(&error.to_string()).await;
+                }
             }
-            Ok(())
         }
-        .await;
-        if let Err(error) = result {
-            self.fail_submission(&error.to_string(), false);
+        Ok(())
+    }
+
+    pub(super) async fn install_binding(
+        &mut self,
+        ready: bindings::Ready,
+        capabilities: e_runtime::Capabilities,
+    ) -> anyhow::Result<()> {
+        let binding = ready.worker.binding();
+        let switching = self.binding().is_some();
+        let retired = self.bindings.install(ready.worker, ready.idle).await;
+        self.log = Some(ready.log);
+        self.tasks
+            .replace_parent(binding, ready.bridge, ready.aliases);
+        self.pi_decision_ids.clear();
+        self.native_children_unverified = ready.collaboration;
+        self.evidence = Evidence::ready(ready.route.backend, self.uses_dsh_acp(), &capabilities);
+        self.models = match &ready.catalog {
+            Some(CatalogEvent::Models { providers, .. }) => providers.clone(),
+            _ => Vec::new(),
+        };
+        if switching {
+            self.text.reset_binding();
+            self.live = LiveState::default();
+        }
+        self.publish_confirmed_route(ready.route, ready.using_default)?;
+        retired?;
+        self.broadcast(Update::Binding(Some(binding)))?;
+        self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Attached(
+            ready.attached,
+        ))))?;
+        self.set_pi_mcp_available(ready.mcp_available)?;
+        self.submission_ready(ready.notice).await?;
+        for catalog in [ready.catalog, ready.commands, ready.skills]
+            .into_iter()
+            .flatten()
+        {
+            self.broadcast(Update::Agent(AgentEvent::Catalog(catalog)))?;
         }
         Ok(())
     }

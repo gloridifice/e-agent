@@ -1,0 +1,462 @@
+use super::*;
+use e_runtime::Capabilities;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Intent {
+    Normal,
+    AwaitingSend,
+    Fresh,
+}
+
+pub(super) struct Bindings {
+    state: State,
+    cleanup_unconfirmed: bool,
+}
+
+enum State {
+    Detached(Intent),
+    Starting(Box<Preparation>, Intent),
+    Active {
+        worker: RuntimeHandle,
+        idle: Option<watch::Receiver<bool>>,
+        candidate: Option<Box<Candidate>>,
+    },
+}
+
+struct Candidate {
+    source: Binding,
+    submission: u64,
+    pending: Preparation,
+}
+
+pub(super) struct Preparation {
+    worker: RuntimeHandle,
+    plan: activation::Plan,
+    route: Route,
+    deadline: Instant,
+    attached: Option<AttachedSession>,
+    catalog: Option<CatalogEvent>,
+    commands: Option<CatalogEvent>,
+    skills: Option<CatalogEvent>,
+    mcp_available: bool,
+    continuation: Option<NativeContinuation>,
+    snapshot: bool,
+    collaboration: bool,
+}
+
+pub(super) struct Ready {
+    pub worker: RuntimeHandle,
+    pub idle: Option<watch::Receiver<bool>>,
+    pub log: LiveTranscript,
+    pub notice: Option<String>,
+    pub bridge: Option<crate::delegation::Bridge>,
+    pub aliases: Option<crate::model_aliases::Snapshot>,
+    pub route: Route,
+    pub using_default: bool,
+    pub attached: AttachedSession,
+    pub catalog: Option<CatalogEvent>,
+    pub commands: Option<CatalogEvent>,
+    pub skills: Option<CatalogEvent>,
+    pub mcp_available: bool,
+    pub collaboration: bool,
+}
+
+impl Preparation {
+    pub(super) fn new(worker: RuntimeHandle, plan: activation::Plan, route: Route) -> Self {
+        Self {
+            worker,
+            plan,
+            route,
+            deadline: Instant::now() + STARTUP_TIMEOUT,
+            attached: None,
+            catalog: None,
+            commands: None,
+            skills: None,
+            mcp_available: false,
+            continuation: None,
+            snapshot: false,
+            collaboration: false,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        event: RuntimeEvent,
+        candidate: bool,
+    ) -> anyhow::Result<Option<Capabilities>> {
+        ensure!(
+            event.binding == self.worker.binding(),
+            "Unexpected preparation binding"
+        );
+        ensure!(
+            event.operation.is_none(),
+            "Unsolicited operation during native preparation"
+        );
+        let backend = self.route.backend;
+        if backend == BackendId::Codex {
+            self.collaboration |= codex::observed_collaboration(&event.kind);
+        }
+        match event.kind {
+            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(attached))) => {
+                ensure!(
+                    self.attached.replace(attached).is_none(),
+                    "Ambiguous native startup attachment"
+                );
+            }
+            RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
+                records,
+                truncated,
+            })) => {
+                ensure!(!self.snapshot, "Ambiguous native startup snapshot");
+                self.plan.validate_snapshot(&records, truncated)?;
+                self.snapshot = true;
+            }
+            RuntimeEventKind::Agent(AgentEvent::Catalog(catalog @ CatalogEvent::Models { .. })) => {
+                self.catalog = Some(catalog)
+            }
+            RuntimeEventKind::Continuation(continuation) => {
+                ensure!(
+                    self.continuation.replace(continuation).is_none(),
+                    "Ambiguous native continuation"
+                );
+            }
+            RuntimeEventKind::Agent(AgentEvent::Catalog(catalog @ CatalogEvent::Commands(_)))
+                if backend == BackendId::Pi =>
+            {
+                self.commands = Some(catalog)
+            }
+            RuntimeEventKind::Agent(AgentEvent::Catalog(catalog @ CatalogEvent::Skills(_)))
+                if backend == BackendId::Pi =>
+            {
+                self.skills = Some(catalog)
+            }
+            RuntimeEventKind::Agent(AgentEvent::Mcp(e_runtime::mcp::McpEvent::Available(
+                available,
+            ))) if backend == BackendId::Pi => self.mcp_available = available,
+            RuntimeEventKind::Agent(
+                AgentEvent::Session(
+                    SessionEvent::Cost { .. }
+                    | SessionEvent::Delegation { .. }
+                    | SessionEvent::FastMode(_),
+                )
+                | AgentEvent::Mcp(_),
+            ) if backend == BackendId::Pi => {}
+            RuntimeEventKind::Agent(AgentEvent::Session(
+                SessionEvent::Status(AgentStatus::Idle) | SessionEvent::Title(_),
+            )) if !candidate && matches!(backend, BackendId::Pi | BackendId::Dsh) => {}
+            RuntimeEventKind::Agent(AgentEvent::Catalog(
+                CatalogEvent::Commands(_) | CatalogEvent::Skills(_) | CatalogEvent::Presets(_),
+            )) if backend == BackendId::Dsh => {}
+            RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::AsapQueue {
+                prompts,
+                operation: None,
+                error: None,
+                ..
+            })) if backend == BackendId::Dsh && prompts.is_empty() => {}
+            RuntimeEventKind::Ready(capabilities) => {
+                ensure!(
+                    self.attached.is_some(),
+                    "Native readiness omitted attachment"
+                );
+                ensure!(
+                    self.snapshot || !self.plan.requires_snapshot(),
+                    "Native readiness omitted its startup snapshot"
+                );
+                return Ok(Some(capabilities));
+            }
+            RuntimeEventKind::Error(error) => return Err(error.into()),
+            _ => anyhow::bail!("Native worker emitted unexpected work before readiness"),
+        }
+        Ok(None)
+    }
+
+    pub(super) async fn commit(mut self, lease: &Conversation) -> anyhow::Result<Ready> {
+        let attached = self.attached.expect("qualified attachment");
+        let route = Route {
+            backend: self.route.backend,
+            model: match &self.catalog {
+                Some(CatalogEvent::Models { current, .. }) => current.clone(),
+                _ => None,
+            },
+        };
+        let idle = self.plan.pi_idle();
+        let result = async {
+            self.plan
+                .commit(
+                    lease,
+                    &attached,
+                    route.model.as_ref(),
+                    self.continuation,
+                    Some(serde_json::to_string(&route)?),
+                )
+                .await
+        }
+        .await;
+        let (log, notice, bridge, aliases) = match result {
+            Ok(committed) => committed,
+            Err(error) => {
+                let _ = self.worker.shutdown().await;
+                return Err(error);
+            }
+        };
+        Ok(Ready {
+            worker: self.worker,
+            idle,
+            log,
+            notice,
+            bridge,
+            aliases,
+            route,
+            using_default: self.route.model.is_none(),
+            attached,
+            catalog: self.catalog,
+            commands: self.commands,
+            skills: self.skills,
+            mcp_available: self.mcp_available,
+            collaboration: self.collaboration,
+        })
+    }
+}
+
+impl Bindings {
+    pub(super) async fn open(
+        backend: BackendId,
+        lease: Option<&Conversation>,
+    ) -> anyhow::Result<Self> {
+        let intent = match lease {
+            Some(lease)
+                if backend != BackendId::Dsh && !lease.unsettled(None).await?.is_empty() =>
+            {
+                Intent::AwaitingSend
+            }
+            Some(lease) if lease.requires_fresh_binding().await? => Intent::Fresh,
+            _ => Intent::Normal,
+        };
+        Ok(Self {
+            state: State::Detached(intent),
+            cleanup_unconfirmed: false,
+        })
+    }
+
+    pub(super) fn cleanup_unconfirmed(&self) -> bool {
+        self.cleanup_unconfirmed
+    }
+
+    pub(super) fn starting(&self) -> bool {
+        matches!(self.state, State::Starting(..))
+    }
+
+    pub(super) fn switching(&self) -> bool {
+        matches!(
+            self.state,
+            State::Active {
+                candidate: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub(super) fn awaiting_send(&self) -> bool {
+        matches!(self.state, State::Detached(Intent::AwaitingSend))
+    }
+
+    pub(super) fn require_send(&mut self) {
+        debug_assert!(self.worker().is_none());
+        self.state = State::Detached(Intent::AwaitingSend);
+    }
+
+    pub(super) fn confirm_send(&mut self) {
+        if self.awaiting_send() {
+            self.state = State::Detached(Intent::Fresh);
+        }
+    }
+
+    pub(super) fn fresh(&self) -> bool {
+        matches!(self.state, State::Detached(Intent::Fresh))
+    }
+
+    pub(super) fn worker(&self) -> Option<&RuntimeHandle> {
+        match &self.state {
+            State::Starting(start, _) => Some(&start.worker),
+            State::Active { worker, .. } => Some(worker),
+            _ => None,
+        }
+    }
+
+    pub(super) fn idle(&self) -> Option<&watch::Receiver<bool>> {
+        match &self.state {
+            State::Active { idle, .. } => idle.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn idle_confirmed(&self) -> bool {
+        self.idle()
+            .is_some_and(|idle| idle.has_changed().is_ok() && *idle.borrow())
+    }
+
+    pub(super) fn start(&mut self, pending: Preparation) {
+        let intent = match self.state {
+            State::Detached(intent @ (Intent::Normal | Intent::Fresh)) => intent,
+            _ => unreachable!("startup requires an eligible detached binding"),
+        };
+        self.state = State::Starting(Box::new(pending), intent);
+    }
+
+    pub(super) fn prepare_switch(
+        &mut self,
+        source: Binding,
+        submission: u64,
+        pending: Preparation,
+    ) {
+        let State::Active {
+            worker, candidate, ..
+        } = &mut self.state
+        else {
+            unreachable!("missing source")
+        };
+        assert!(candidate.is_none() && worker.binding() == source);
+        *candidate = Some(Box::new(Candidate {
+            source,
+            submission,
+            pending,
+        }));
+    }
+
+    pub(super) fn reservation(&self) -> Option<(Binding, u64)> {
+        match &self.state {
+            State::Active {
+                candidate: Some(candidate),
+                ..
+            } => Some((candidate.source, candidate.submission)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn observe(&mut self, event: RuntimeEvent) -> anyhow::Result<Option<Capabilities>> {
+        match &mut self.state {
+            State::Starting(start, _) => start.observe(event, false),
+            State::Active {
+                candidate: Some(candidate),
+                ..
+            } => candidate.pending.observe(event, true),
+            _ => anyhow::bail!("Native preparation retired"),
+        }
+    }
+
+    pub(super) fn take_preparation(&mut self) -> Option<Preparation> {
+        match &mut self.state {
+            State::Active { candidate, .. } => candidate.take().map(|candidate| candidate.pending),
+            State::Starting(_, _) => {
+                let State::Starting(start, intent) =
+                    std::mem::replace(&mut self.state, State::Detached(Intent::Normal))
+                else {
+                    unreachable!()
+                };
+                self.state = State::Detached(intent);
+                Some(*start)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) async fn cancel_preparation(&mut self) {
+        if let Some(mut pending) = self.take_preparation() {
+            let _ = pending.worker.shutdown().await;
+        }
+    }
+
+    pub(super) async fn receive_source(&mut self) -> Option<RuntimeEvent> {
+        match &mut self.state {
+            State::Active { worker, .. } => worker.recv().await,
+            _ => None,
+        }
+    }
+
+    pub(super) fn pending_source_event(&mut self) -> anyhow::Result<Option<RuntimeEvent>> {
+        let State::Active { worker, .. } = &mut self.state else {
+            anyhow::bail!("Source native binding retired")
+        };
+        match worker.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                anyhow::bail!("Source worker disconnected")
+            }
+            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
+        }
+    }
+
+    pub(super) async fn install(
+        &mut self,
+        worker: RuntimeHandle,
+        idle: Option<watch::Receiver<bool>>,
+    ) -> anyhow::Result<()> {
+        let previous = std::mem::replace(
+            &mut self.state,
+            State::Active {
+                worker,
+                idle,
+                candidate: None,
+            },
+        );
+        if let State::Active {
+            mut worker,
+            candidate,
+            ..
+        } = previous
+        {
+            debug_assert!(candidate.is_none());
+            if let Err(error) = worker.shutdown().await {
+                self.cleanup_unconfirmed = true;
+                return Err(error).context(
+                    "Retired source cleanup could not be verified; destination input was not sent",
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn stop_active(&mut self) -> anyhow::Result<()> {
+        let State::Active { worker, .. } = &mut self.state else {
+            anyhow::bail!("No active worker")
+        };
+        if let Err(error) = worker.shutdown().await {
+            self.cleanup_unconfirmed = true;
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn stop(&mut self) {
+        self.cancel_preparation().await;
+        if let State::Active { worker, .. } = &mut self.state {
+            let _ = worker.shutdown().await;
+            self.state = State::Detached(Intent::Normal);
+        }
+    }
+
+    pub(super) async fn next(&mut self, accept_source: bool) -> Event {
+        match &mut self.state {
+            State::Detached(_) => std::future::pending().await,
+            State::Starting(start, _) => tokio::select! {
+                _ = tokio::time::sleep_until(start.deadline) => Event::Deadline,
+                event = start.worker.recv() => Event::Native(event),
+            },
+            State::Active {
+                worker,
+                idle,
+                candidate,
+            } => tokio::select! {
+                event = worker.recv(), if accept_source && !self.cleanup_unconfirmed => Event::Native(event),
+                _ = idle_changed(idle) => Event::PiIdle,
+                event = async {
+                    let Some(candidate) = candidate else { return std::future::pending().await };
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(candidate.pending.deadline) => Event::SwitchDeadline,
+                        event = candidate.pending.worker.recv(), if accept_source => Event::Candidate(event),
+                    }
+                } => event,
+            },
+        }
+    }
+}

@@ -31,13 +31,9 @@ impl Actor {
         delivery: PromptDelivery,
     ) -> anyhow::Result<Option<ServerMessage>> {
         let entry = self.prepare_submission(text, route, delivery, None)?;
-        if self.restart == Restart::AwaitingSend {
+        if self.bindings.awaiting_send() {
             ensure!(
-                self.worker.is_none(),
-                "The previous worker is still attached"
-            );
-            ensure!(
-                !self.native_children_unverified && !self.antigravity_cleanup_unconfirmed,
+                !self.native_children_unverified && !self.bindings.cleanup_unconfirmed(),
                 "Cannot verify that the previous native work stopped"
             );
             ensure!(
@@ -77,11 +73,7 @@ impl Actor {
         let pending = self
             .recovery_request
             .take()
-            .filter(|pending| {
-                pending.id == request
-                    && self.restart == Restart::AwaitingSend
-                    && self.worker.is_none()
-            })
+            .filter(|pending| pending.id == request && self.bindings.awaiting_send())
             .context("This recovery request is no longer active")?;
         if !proceed {
             return Ok(());
@@ -180,7 +172,7 @@ impl Actor {
     }
 
     fn failed_restart_head(&self) -> bool {
-        self.restart == Restart::AwaitingSend
+        self.bindings.awaiting_send()
             && self.queue.first().is_some_and(|head| {
                 matches!(
                     head.phase,
@@ -214,9 +206,7 @@ impl Actor {
             }
             return Err(error);
         }
-        if self.restart == Restart::AwaitingSend {
-            self.restart = Restart::Fresh;
-        }
+        self.bindings.confirm_send();
         self.submission_id = id;
         Ok(())
     }
@@ -379,7 +369,7 @@ impl Actor {
         Ok(())
     }
 
-    pub(super) fn cancel_submission(&mut self, id: u64) -> anyhow::Result<()> {
+    pub(super) async fn cancel_submission(&mut self, id: u64) -> anyhow::Result<()> {
         ensure!(
             cancellable_submission(&self.queue) == Some(id),
             "No matching cancellable submission"
@@ -392,8 +382,8 @@ impl Actor {
         if index == 0 {
             if self.queue[0].phase == SubmissionPhase::Steering {
                 let operation = self.steer.context("Missing staged steering operation")?;
-                self.worker
-                    .as_ref()
+                self.bindings
+                    .worker()
                     .context("No active worker")?
                     .command_sender()
                     .try_send(CommandEnvelope {
@@ -404,7 +394,7 @@ impl Actor {
                 return self.phase(SubmissionPhase::CancellingSteer);
             }
             ensure!(
-                !self.uses_dsh_acp() || self.starting.is_none(),
+                !self.uses_dsh_acp() || !self.bindings.starting(),
                 "Wait for DSH ACP startup before cancelling its prompt"
             );
             ensure!(
@@ -415,11 +405,7 @@ impl Actor {
                 self.route_control.is_none(),
                 "Wait for native model confirmation before cancelling"
             );
-            self.switching = None;
-            if self.starting.take().is_some() {
-                self.pi_idle = None;
-                self.worker = None;
-            }
+            self.bindings.cancel_preparation().await;
         }
         self.queue.remove(index);
         if self.deferred_steer == Some(id) {
@@ -476,7 +462,7 @@ impl Actor {
     }
 
     pub(super) async fn dispatch_queued(&mut self) -> anyhow::Result<()> {
-        if self.restart == Restart::AwaitingSend {
+        if self.bindings.awaiting_send() {
             return Ok(());
         }
         if self.handoff_interrupt.is_some() && self.verified_idle() {
@@ -488,8 +474,8 @@ impl Actor {
         if matches!(
             head.phase,
             SubmissionPhase::Failed | SubmissionPhase::Uncertain | SubmissionPhase::Dispatched
-        ) || self.starting.is_some()
-            || self.switching.is_some()
+        ) || self.bindings.starting()
+            || self.bindings.switching()
             || self.route_control.is_some()
         {
             return Ok(());
@@ -507,8 +493,8 @@ impl Actor {
                     .queue
                     .first()
                     .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched);
-            if self.worker.is_none() && self.backend != BackendId::Dsh {
-                self.restart = Restart::AwaitingSend;
+            if self.bindings.worker().is_none() && self.backend != BackendId::Dsh {
+                self.bindings.require_send();
             }
             self.fail_submission(&format!("Submission was not retried: {error}"), uncertain);
         }

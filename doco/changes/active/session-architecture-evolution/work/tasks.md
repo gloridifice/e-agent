@@ -39,7 +39,7 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 - [x] 2.3 Separate backend support, negotiated evidence and operation eligibility.
   - Dependencies: 2.1
   - Acceptance: [S4](specs/session-coordination.md#s4-provider-evidence) passes for qualified, unavailable and uncertain cases. The same policy reports distinct typed holds for dispatch, handoff, worktree switch, Record advancement, reload, delivery and shutdown. No unsupported path gains a permission.
-- [ ] 2.4 Isolate binding lifecycle, startup evidence and handoff rollback.
+- [x] 2.4 Isolate binding lifecycle, startup evidence and handoff rollback.
   - Dependencies: 2.2, 2.3
   - Acceptance: [S3](specs/session-coordination.md#s3-handoff-and-recovery) verifies candidate failure and retirement, source revalidation, fresh-only recovery and scoped cleanup. A candidate cannot send before commit; retired callbacks cannot mutate a replacement.
 - [ ] 2.5 Move submission ordering, steering and operation barriers behind scoped transitions.
@@ -140,6 +140,10 @@ Verification: On Windows, `CARGO_PROFILE_DEV_DEBUG=0`, `e-server` history tests 
 Verification: On Windows, `CARGO_PROFILE_DEV_DEBUG=0`, 14 scoped actor, recording and Pi reload tests passed. Negative cases include a DSH socket advertising features the shared path cannot use, settlement without admission, a disabled steering binding receiving a turn signal, a stale handoff epoch and an open Record awaiting the Pi idle fence. The Record can reconcile without unlocking dispatch, delivery, handoff or shutdown. An eligible live child does not prohibit a handoff, but the ledger still blocks worktree changes and reload. The complete architecture target passed 12 tests. Scoped Clippy finished with warnings.
 
 Verification: `pi_shared`, `codex_native`, `antigravity_native`, `dsh_shared` (3 cases) and Windows `dsh_acp` passed. These include matching Pi admission and idle, Codex steering in both evidence orders and ambiguous/rejected outcomes, unconfirmed ACP background work, disabled/invalid experimental configurations, incompatible DSH framing and admission without settlement. These are native process fixtures, not hosted provider tests.
+
+### 2.4 Binding transitions and handoff
+
+Verification: Windows, `CARGO_PROFILE_DEV_DEBUG=0`. `codex_native` exercised both delivery classes, failed readiness, cancellation, changed checkout identity during preparation, target rejection after commit, retired MCP access and a live child outlasting the switch. Fixture-owned file locks verified candidate exit before cancellation returned and source exit before the destination read its first prompt. On checkout change the candidate sent nothing and the original source accepted the next prompt after restoration. `pi_shared` now transfers control during recovery and rejects the previous owner's confirmation even with a reused request ID. Decline followed by a new confirmation starts exactly one fresh worker; the native log contains the uncertain attempt only once. The durable ledger retains that uncertainty. Antigravity, DSH socket and ACP fixtures, presence, 7 scoped actor and recording cases and all 12 architecture checks passed.
 
 ### Integrated gates
 

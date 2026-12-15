@@ -593,7 +593,56 @@ async fn queue_after_turn() {
         tokio::time::sleep(Duration::from_millis(10)).await;
         c = endpoint.connect().await.unwrap();
     };
-    for (id, proceed) in [(1, false), (3, true)] {
+    c.send(&ClientMessage::Act {
+        generation,
+        id: 1,
+        binding: None,
+        action: queue("previous controller"),
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        next(&mut c).await,
+        ServerMessage::RecoveryRequired { id: 1 }
+    ));
+    let mut successor = endpoint.connect().await.unwrap();
+    successor
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: conversation.clone(),
+                cursor: Some(unretained_cursor()),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(next(&mut successor).await, ServerMessage::Attached { control, .. } if !control.controller && control.generation == generation)
+    );
+    successor
+        .send(&ClientMessage::TakeControl { generation, id: 1 })
+        .await
+        .unwrap();
+    assert_eq!(reply(&mut successor, 1).await, None);
+    let generation = generation + 1;
+    successor
+        .send(&ClientMessage::Act {
+            generation,
+            id: 2,
+            binding: None,
+            action: Action::ConfirmRecovery {
+                request: 1,
+                proceed: true,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(reply(&mut successor, 2)
+        .await
+        .unwrap()
+        .contains("no longer active"));
+    drop(c);
+    let mut c = successor;
+    for (id, proceed) in [(3, false), (5, true)] {
         c.send(&ClientMessage::Act {
             generation,
             id,

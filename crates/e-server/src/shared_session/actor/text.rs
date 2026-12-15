@@ -97,12 +97,12 @@ impl Actor {
             || (self.backend == BackendId::Dsh && !self.uses_dsh_acp());
         if !supported
             || self.live_model.is_none()
-            || self.starting.is_some()
+            || self.bindings.starting()
             || text.trim().is_empty()
         {
             return None;
         }
-        let sender = self.worker.as_ref()?.command_sender();
+        let sender = self.bindings.worker()?.command_sender();
         self.operation = self.operation.checked_add(1)?;
         let id = self.operation;
         sender

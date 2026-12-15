@@ -191,9 +191,9 @@ impl Actor {
         Facts {
             backend: self.backend,
             binding: self.binding(),
-            worker: self.worker.is_some(),
-            starting: self.starting.is_some(),
-            routing: self.switching.is_some() || self.route_control.is_some(),
+            worker: self.bindings.worker().is_some(),
+            starting: self.bindings.starting(),
+            routing: self.bindings.switching() || self.route_control.is_some(),
             interrupting: self.handoff_interrupt.is_some(),
             shell: self.local_shell.is_some(),
             queued: !self.queue.is_empty(),
@@ -216,11 +216,7 @@ impl Actor {
             confirmed: self.dsh_cancellation.is_none()
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::switch_ready),
-            worker_fence: self.backend != BackendId::Pi
-                || self
-                    .pi_idle
-                    .as_ref()
-                    .is_some_and(|idle| idle.has_changed().is_ok() && *idle.borrow()),
+            worker_fence: self.backend != BackendId::Pi || self.bindings.idle_confirmed(),
             collaboration: self.native_children_unverified,
             child_decision: !self.tasks.decisions.is_empty(),
             delivery: self.tasks.delivering(),

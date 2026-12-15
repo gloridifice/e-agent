@@ -1363,6 +1363,7 @@ fn server() {
     let managed_fixture = std::path::Path::new("managed-fixture").exists();
     let queue_fixture = std::path::Path::new("queue-fixture").exists();
     let route_fixture = std::path::Path::new("routed-submission-fixture").exists();
+    let mut _route_source = None;
     let steering_fixture = std::path::Path::new("steering-fixture").exists();
     if managed_fixture || queue_fixture || route_fixture || steering_fixture {
         std::panic::set_hook(Box::new(|error| mark(&error.to_string())));
@@ -1520,7 +1521,12 @@ fn server() {
             }
             Some("turn/steer") if steering_fixture => shared_steering::native_steer(id, p, &thread),
             Some("turn/start") if steering_fixture => shared_steering::native_start(id, p, &thread),
-            Some("turn/start") if route_fixture => shared_routes::native_start(id, p, &thread),
+            Some("turn/start") if route_fixture => {
+                if p["input"][0]["text"] == shared_routes::FIRST {
+                    _route_source = Some(shared_routes::hold_worker("source-lifetime"));
+                }
+                shared_routes::native_start(id, p, &thread);
+            }
             Some("turn/interrupt") if route_fixture => {
                 shared_routes::native_interrupt(id, p, &thread)
             }
