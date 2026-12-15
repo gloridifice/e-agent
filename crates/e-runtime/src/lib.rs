@@ -18,6 +18,7 @@ pub mod side;
 pub mod temp_paste;
 pub mod tool_data;
 pub mod tool_snapshot;
+pub mod transcript_image;
 
 pub use action::{AgentRequest, PromptImage, PromptInput, PromptPart, QuestionAnswer};
 pub use agent::AgentEvent;

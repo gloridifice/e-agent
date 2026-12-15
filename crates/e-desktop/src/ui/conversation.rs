@@ -272,26 +272,52 @@ fn chat(
         }));
     let viewport = if let Some(state) = c.list.clone() {
         let view = cx.weak_entity();
-        container.child(
-            list(state, move |index, w, cx| {
-                view.update(cx, |s, cx| {
-                    let Some(chat) = s.chats.get(&k) else {
-                        return div().into_any_element();
-                    };
-                    w.with_element_namespace(("chat-row", k), |w| {
-                        w.with_element_namespace(index, |w| {
-                            column()
-                                .w_full()
-                                .items_center()
-                                .child(frame.render(chat, Some(index), w, cx))
-                                .into_any_element()
+        let frame = std::rc::Rc::new(frame);
+        let measure = frame.clone();
+        let monitor = view.clone();
+        let gallery_width = (width.min(920.) - 2. * chat_inset(width)).max(1.);
+        if c.gallery.width != gallery_width {
+            c.gallery.width = gallery_width;
+            c.gallery.heights.clear();
+            c.gallery.dirty = true;
+        }
+        container
+            .child(
+                list(state, move |index, w, cx| {
+                    view.update(cx, |s, cx| {
+                        let Some(chat) = s.chats.get(&k) else {
+                            return div().into_any_element();
+                        };
+                        w.with_element_namespace(("chat-row", k), |w| {
+                            w.with_element_namespace(index, |w| {
+                                column()
+                                    .w_full()
+                                    .items_center()
+                                    .child(frame.render(chat, Some(index), w, cx))
+                                    .into_any_element()
+                            })
                         })
                     })
+                    .unwrap_or_else(|_| div().into_any_element())
                 })
-                .unwrap_or_else(|_| div().into_any_element())
+                .size_full(),
+            )
+            .when(c.gallery.active(), |container| {
+                container.child(
+                    canvas(
+                        move |bounds, w, cx| {
+                            let _ = monitor.update(cx, |s, cx| {
+                                if let Some(chat) = s.chats.get_mut(&k) {
+                                    measure.trim_images(chat, bounds.size, w, cx);
+                                }
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
             })
-            .size_full(),
-        )
     } else {
         container
             .overflow_y_scroll()
@@ -330,6 +356,63 @@ struct ChatFrame {
 }
 
 impl ChatFrame {
+    fn trim_images(&self, c: &mut Chat, viewport: Size<Pixels>, w: &mut Window, cx: &mut Cx) {
+        let height = f32::from(viewport.height);
+        if height <= 0. || (!c.gallery.dirty && c.gallery.viewport == height) {
+            return;
+        }
+        c.gallery.viewport = height;
+        c.gallery.dirty = false;
+        let mut remaining = height * 3.;
+        let mut expired = Vec::new();
+        let Some(list) = &c.list else { return };
+        let Some(first) = c.rows.iter().position(|row| {
+            c.items[row.items.clone()]
+                .iter()
+                .any(|item| !item.read_images().is_empty())
+        }) else {
+            return;
+        };
+        for index in (first..c.rows.len()).rev() {
+            let row = &c.rows[index];
+            let items = &c.items[row.items.clone()];
+            if remaining < 0. || row.fold.is_none() {
+                c.gallery.expired(items, remaining, cx, &mut expired);
+            }
+            if remaining < 0. || index == first {
+                continue;
+            }
+            // The virtual list may never have visited the tail while reading older messages.
+            let measured = list
+                .bounds_for_item(index)
+                .map(|b| f32::from(b.size.height))
+                .or_else(|| c.gallery.heights.get(&index).copied())
+                .unwrap_or_else(|| {
+                    w.with_element_namespace(("gallery-measure", index), |w| {
+                        let mut row = self.render(c, Some(index), w, cx).into_any_element();
+                        f32::from(
+                            row.layout_as_root(
+                                size(
+                                    AvailableSpace::Definite(viewport.width),
+                                    AvailableSpace::MaxContent,
+                                ),
+                                w,
+                                cx,
+                            )
+                            .height,
+                        )
+                    })
+                });
+            c.gallery.heights.insert(index, measured);
+            remaining -= measured;
+        }
+        if !expired.is_empty() {
+            c.evict_images(&expired);
+            // This frame already laid out the list before the tail measurement.
+            w.request_animation_frame();
+        }
+    }
+
     fn render(&self, c: &Chat, row_index: Option<usize>, w: &mut Window, cx: &mut Cx) -> Div {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);

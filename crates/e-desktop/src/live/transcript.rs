@@ -466,7 +466,11 @@ impl Transcript {
             ActivityState::Running | ActivityState::Waiting => ToolTiming::Running(Instant::now()),
             _ => ToolTiming::Unknown,
         };
-        let detail = tool::call(&tool);
+        let mut detail = tool::call(&tool);
+        if !self.restoring {
+            detail.images = tool::images(&tool);
+            detail.succeeded = tool.state == ActivityState::Success;
+        }
         let mut label = tool.label;
         if let Some(operand) = tool
             .preview
@@ -542,6 +546,7 @@ impl Transcript {
                 *timing = duration.map_or(ToolTiming::Unknown, ToolTiming::Finished);
             }
             detail.restored = false;
+            detail.succeeded = !self.restoring && state == ActivityState::Success;
             match state {
                 ActivityState::Failure => label.push_str(tr(" · 失败", " · Failed")),
                 ActivityState::Cancelled => label.push_str(tr(" · 已取消", " · Canceled")),
@@ -560,6 +565,8 @@ impl Transcript {
                 {
                     path.push_str(hint);
                 }
+                patch.images = std::mem::take(&mut detail.images);
+                patch.succeeded = detail.succeeded;
                 *detail = patch;
             } else if !output.raw.is_empty()
                 && !detail.sections.iter().any(|(range, kind)| {
@@ -1182,6 +1189,78 @@ mod tests {
             call: Some("ab".into()),
             result: None,
         }
+    }
+
+    #[test]
+    fn gallery_follows_successful_live_snapshot_calls_in_call_order() {
+        let mut t = Transcript::default();
+        t.source(Path::new("state").into(), "own".into());
+        let send = |t: &mut Transcript, fact| {
+            t.fact(TimelineFact::ToolSnapshot {
+                fact: Box::new(fact),
+                snapshot: snapshot("own"),
+            })
+        };
+        let call = |id: &str, capability| {
+            TimelineFact::ToolCall(ToolActivity {
+                id: id.into(),
+                capability,
+                label: "Read".into(),
+                summary: "ignored.png".into(),
+                state: ActivityState::Running,
+                reference: Some(ToolReference::Path {
+                    path: format!("{id}.JPEG"),
+                }),
+                items: vec![],
+                preview: None,
+            })
+        };
+        let finish = |id: &str, state| TimelineFact::ToolResult {
+            activity_id: id.into(),
+            state,
+            output: "output.png".into(),
+            output_truncated: false,
+            execution_metrics: None,
+            starts_thinking: false,
+            mutation_diff: None,
+            mutation_hunks: vec![],
+        };
+        t.restoring = true;
+        send(&mut t, call("restored", ToolCapability::Read));
+        send(&mut t, finish("restored", ActivityState::Success));
+        t.finish_restore();
+        for (id, capability) in [
+            ("a", ToolCapability::Read),
+            ("b", ToolCapability::View),
+            ("shell", ToolCapability::Command),
+            ("c", ToolCapability::Read),
+            ("failed", ToolCapability::View),
+        ] {
+            send(&mut t, call(id, capability));
+        }
+        let decisions = Decisions::default();
+        assert!(
+            t.items(&decisions)
+                .iter()
+                .all(|i| i.read_images().is_empty())
+        );
+        for id in ["b", "shell", "a", "c"] {
+            send(&mut t, finish(id, ActivityState::Success));
+        }
+        send(&mut t, finish("failed", ActivityState::Failure));
+        let items = t.items(&decisions);
+        let groups: Vec<Vec<_>> = crate::content::rows(&items, &Default::default())
+            .into_iter()
+            .map(|row| {
+                items[row.items]
+                    .iter()
+                    .flat_map(Item::read_images)
+                    .map(|r| r.path.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|group| !group.is_empty())
+            .collect();
+        assert_eq!(groups, [vec!["a.JPEG", "b.JPEG"], vec!["c.JPEG"]]);
     }
 
     #[test]

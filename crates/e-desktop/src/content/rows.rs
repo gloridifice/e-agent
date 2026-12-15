@@ -20,10 +20,18 @@ pub fn rows(items: &[Item], expanded: &HashSet<usize>) -> Vec<Row> {
         if matches!(item, Item::Thinking(s) if s.trim().is_empty()) {
             continue;
         }
-        if matches!(item, Item::Tool { label, .. } if foldable_file(label)) {
+        let pictures = !item.read_images().is_empty();
+        if pictures || matches!(item, Item::Tool { label, .. } if foldable_file(label)) {
             // Bound the work per virtualized row even for a long series of reads.
             while i - first < 32
-                && matches!(items.get(i), Some(Item::Tool { label, .. }) if foldable_file(label))
+                && items.get(i).is_some_and(|next| {
+                    if pictures {
+                        !next.read_images().is_empty()
+                    } else {
+                        next.read_images().is_empty()
+                            && matches!(next, Item::Tool { label, .. } if foldable_file(label))
+                    }
+                })
             {
                 i += 1;
             }

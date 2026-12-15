@@ -1273,6 +1273,19 @@ mod tests {
                 ..
             }))
         ));
+        let view = adapter.record(record(serde_json::json!({
+            "type":"tool_execution_start", "toolCallId":"c2", "toolName":"view_image",
+            "args":{"image_path":"shots/result.png"}
+        })));
+        assert!(matches!(
+            &view.events[0],
+            AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+                fact: TimelineFact::ToolCall(ToolActivity {
+                    capability: ToolCapability::View,
+                    reference: Some(ToolReference::Path { path }), ..
+                }), ..
+            })) if path == "shots/result.png"
+        ));
     }
 
     #[test]
