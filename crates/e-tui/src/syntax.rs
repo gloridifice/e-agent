@@ -7,6 +7,9 @@
 use crate::theme::{CodeTheme, ThemeStyle};
 #[cfg(feature = "gpu-syntax")]
 use e_frontend::syntax::normalize_token;
+use e_frontend::syntax::{
+    exceeds_limits, highlight, Fallback, Grammar, HighlightCursor, Role::*, Runs,
+};
 pub use e_frontend::syntax::{
     warm_up, SyntaxHint, MAX_HIGHLIGHT_BYTES, MAX_HIGHLIGHT_LINES, MAX_HIGHLIGHT_LINE_BYTES,
 };
@@ -15,6 +18,7 @@ use ratatui::text::{Line, Span};
 use std::path::Path;
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -69,37 +73,39 @@ pub(crate) fn highlight_code(
     code: &CodeTheme,
     requests: Option<&SyntaxRequests>,
 ) -> Vec<Line<'static>> {
+    highlight_impl(lines, hint, code, requests, false)
+}
+
+pub(crate) fn highlight_fence(
+    lines: &[&str],
+    language: &str,
+    code: &CodeTheme,
+    requests: Option<&SyntaxRequests>,
+) -> Vec<Line<'static>> {
+    highlight_impl(lines, SyntaxHint::Token(language), code, requests, true)
+}
+
+fn highlight_impl(
+    lines: &[&str],
+    hint: SyntaxHint<'_>,
+    code: &CodeTheme,
+    requests: Option<&SyntaxRequests>,
+    fence: bool,
+) -> Vec<Line<'static>> {
     let fallback = || plain_lines(lines, code.text);
-    use e_frontend::syntax::{highlight, Fallback, Role::*};
     let _zone = crate::tracy_zone!("syntax highlight");
-    match highlight(lines, hint) {
-        Ok(rows) => {
-            return rows
-                .into_iter()
+    let highlighted = if fence && lines.len() > 1 {
+        highlight_growing_fence(lines, hint, code)
+    } else {
+        highlight(lines, hint).map(|rows| {
+            rows.iter()
                 .zip(lines)
-                .map(|(runs, line)| {
-                    Line::from(
-                        runs.into_iter()
-                            .map(|(range, role)| {
-                                let style = match role {
-                                    Text => code.text,
-                                    Comment => code.comment,
-                                    Keyword => code.keyword,
-                                    Type => code.r#type,
-                                    Function => code.function,
-                                    String => code.string,
-                                    Constant => code.constant,
-                                    Attribute => code.attribute,
-                                    Escape => code.escape,
-                                    Invalid => code.invalid,
-                                };
-                                Span::styled(line[range].to_owned(), style.style())
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                })
+                .map(|(runs, line)| styled_runs(line, runs, code))
                 .collect()
-        }
+        })
+    };
+    match highlighted {
+        Ok(rows) => return rows,
         Err(Fallback::Unknown) => {}
         Err(_) => return fallback(),
     }
@@ -118,6 +124,105 @@ pub(crate) fn highlight_code(
     #[cfg(not(feature = "gpu-syntax"))]
     let _ = requests;
     fallback()
+}
+
+fn styled_runs(line: &str, runs: &Runs, code: &CodeTheme) -> Line<'static> {
+    Line::from(
+        runs.iter()
+            .map(|(range, role)| {
+                let style = match role {
+                    Text => code.text,
+                    Comment => code.comment,
+                    Keyword => code.keyword,
+                    Type => code.r#type,
+                    Function => code.function,
+                    String => code.string,
+                    Constant => code.constant,
+                    Attribute => code.attribute,
+                    Escape => code.escape,
+                    Invalid => code.invalid,
+                };
+                Span::styled(line[range.clone()].to_owned(), style.style())
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+struct FencePrefix {
+    grammar: Grammar,
+    cursor: HighlightCursor,
+    rows: Vec<(Box<str>, Runs)>,
+}
+
+// A few interleaved fences can grow on the render thread. Each entry is
+// bounded by the grammar input limits and holds no theme or layout state.
+const FENCE_CACHE_ENTRIES: usize = 4;
+thread_local! {
+    static FENCE_CACHE: RefCell<VecDeque<FencePrefix>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn highlight_growing_fence(
+    lines: &[&str],
+    hint: SyntaxHint<'_>,
+    code: &CodeTheme,
+) -> Result<Vec<Line<'static>>, Fallback> {
+    if exceeds_limits(lines) {
+        return Err(Fallback::Limit);
+    }
+    let grammar = Grammar::resolve(hint)?;
+    // The last line can still change in place without invalidating the prefix.
+    let (tail, prefix) = lines.split_last().expect("nonempty fence");
+    let cached = FENCE_CACHE.with_borrow_mut(|cache| {
+        let best = cache
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                entry.grammar == grammar
+                    && prefix.get(..entry.rows.len()).is_some_and(|source| {
+                        entry
+                            .rows
+                            .iter()
+                            .map(|(line, _)| line.as_ref())
+                            .eq(source.iter().copied())
+                    })
+            })
+            .max_by_key(|(_, entry)| entry.rows.len())
+            .map(|(index, _)| index);
+        best.and_then(|index| cache.remove(index))
+    });
+    let FencePrefix {
+        cursor, mut rows, ..
+    } = cached.unwrap_or_else(|| FencePrefix {
+        grammar,
+        cursor: grammar.start(),
+        rows: Vec::new(),
+    });
+    let suffix = &prefix[rows.len()..];
+    let (cursor, added) = cursor.advance(suffix)?;
+    rows.extend(
+        suffix
+            .iter()
+            .zip(added)
+            .map(|(&line, runs)| (line.into(), runs)),
+    );
+    let (_, last) = cursor.clone().advance(std::slice::from_ref(tail))?;
+    let mut rendered = Vec::with_capacity(lines.len());
+    rendered.extend(
+        rows.iter()
+            .map(|(line, runs)| styled_runs(line, runs, code)),
+    );
+    rendered.push(styled_runs(tail, &last[0], code));
+    FENCE_CACHE.with_borrow_mut(|cache| {
+        if cache.len() == FENCE_CACHE_ENTRIES {
+            cache.pop_front();
+        }
+        cache.push_back(FencePrefix {
+            grammar,
+            cursor,
+            rows,
+        });
+    });
+    Ok(rendered)
 }
 
 #[cfg(feature = "gpu-syntax")]
@@ -190,7 +295,7 @@ pub fn highlight_source(
     highlight_lines(&lines, hint, code)
 }
 
-fn plain_lines(lines: &[&str], style: ThemeStyle) -> Vec<Line<'static>> {
+pub(crate) fn plain_lines(lines: &[&str], style: ThemeStyle) -> Vec<Line<'static>> {
     lines
         .iter()
         .map(|line| Line::from(Span::styled((*line).to_owned(), style.style())))
