@@ -11,6 +11,7 @@ pub mod history;
 pub mod live_transcript;
 pub(crate) mod model_aliases;
 mod native_acp;
+mod native_process;
 #[doc(hidden)]
 pub mod shared_session;
 pub mod storage;

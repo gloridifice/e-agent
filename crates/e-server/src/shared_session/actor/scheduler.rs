@@ -94,6 +94,11 @@ impl Scheduler {
         self.queue.is_empty()
     }
 
+    pub fn only_dispatched_prompt(&self) -> bool {
+        self.prompt().is_some()
+            && matches!(self.queue.as_slice(), [entry] if entry.phase == SubmissionPhase::Dispatched && entry.record.is_none())
+    }
+
     pub fn project(&self, mut agent: Option<BackendId>) -> Vec<Submission> {
         self.queue
             .iter()

@@ -556,7 +556,7 @@ impl Conversation {
                 "INSERT INTO retired_bindings (conversation, binding)
                  SELECT c.id, b.id FROM conversations c JOIN bindings b
                  ON b.conversation = c.id AND b.id = c.active_binding
-                 WHERE c.id = ?1 AND b.id = ?2 AND b.agent_instance IN ('pi', 'codex', 'antigravity', 'cursor')
+                 WHERE c.id = ?1 AND b.id = ?2 AND b.agent_instance IN ('pi', 'codex', 'antigravity', 'claude', 'cursor')
                  AND NOT EXISTS (SELECT 1 FROM unresolved_deliveries
                     WHERE conversation = ?1 AND (binding <> ?2 OR NOT ?3))",
                 params![id, binding, confirmed],

@@ -11,9 +11,7 @@ use tokio::{
     time::timeout,
 };
 
-pub(crate) use self::process::{OwnedProcess, ProcessError};
-
-mod process;
+pub(crate) use crate::native_process::{OwnedProcess, ProcessError};
 
 pub(crate) const MAX_FRAME: usize = 8 * 1024 * 1024;
 const INBOX: usize = 8;

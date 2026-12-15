@@ -730,7 +730,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        17
+        18
     );
     Ok(())
 }
@@ -819,7 +819,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
         sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
         17
     );
-    drop(Store::open(Some(state.clone())).await?);
+    let store = Store::open(Some(state.clone())).await?;
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
         18
@@ -830,9 +830,9 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
         |r| r.get(0),
     )?;
     assert_eq!(preserved, legacy);
-    sql.execute_batch(
-        "INSERT INTO detached_model_catalogs VALUES ('cursor', x'5b5d'), ('claude', x'5b5d');",
-    )?;
+    for backend in [BackendId::Claude, BackendId::Cursor] {
+        store.save_detached_model_catalog(backend, &[]).await?;
+    }
     for invalid in [
         "INSERT INTO detached_model_catalogs VALUES ('unknown', x'5b5d')",
         "INSERT INTO detached_model_catalogs VALUES ('cursor', x'5b5d')",
@@ -844,10 +844,12 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     let inspected = Inspection::new(Some(state))
         .detached_model_catalogs()
         .await?;
-    assert_eq!(inspected.len(), 2);
-    assert!(inspected
+    let mut names: Vec<_> = inspected
         .iter()
-        .any(|(backend, _)| *backend == BackendId::Cursor));
+        .map(|(backend, _)| backend.name())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["claude", "cursor", "pi"]);
     Ok(())
 }
 

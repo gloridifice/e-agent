@@ -57,7 +57,7 @@ impl Catalog {
         if backend == BackendId::Dsh {
             return Ok(());
         }
-        if backend == BackendId::Cursor {
+        if matches!(backend, BackendId::Claude | BackendId::Cursor) {
             if !providers.is_empty() {
                 self.directories.insert(backend, providers);
             }
@@ -78,6 +78,7 @@ impl Catalog {
                 BackendId::Codex,
                 BackendId::Antigravity,
                 BackendId::Dsh,
+                BackendId::Claude,
                 BackendId::Cursor,
             ]
             .map(|backend| Route {
@@ -89,6 +90,7 @@ impl Catalog {
             BackendId::Pi,
             BackendId::Codex,
             BackendId::Antigravity,
+            BackendId::Claude,
             BackendId::Cursor,
         ] {
             for provider in self.directories.get(&backend).into_iter().flatten() {
@@ -154,6 +156,7 @@ impl Catalog {
             BackendId::Pi => "EAGENT_PI_EXECUTABLE",
             BackendId::Codex => "EAGENT_CODEX_EXECUTABLE",
             BackendId::Antigravity => "EAGENT_ANTIGRAVITY_EXECUTABLE",
+            BackendId::Claude => "EAGENT_CLAUDE_EXECUTABLE",
             BackendId::Cursor => "EAGENT_CURSOR_EXECUTABLE",
             BackendId::Dsh => {
                 ensure!(
@@ -191,6 +194,11 @@ impl Catalog {
                 route: route.model,
             },
             BackendId::Antigravity => AttachTarget::NewAntigravity {
+                cwd,
+                executable,
+                route: route.model,
+            },
+            BackendId::Claude => AttachTarget::NewClaude {
                 cwd,
                 executable,
                 route: route.model,
@@ -242,4 +250,28 @@ pub(super) async fn recent(inspection: &Inspection) -> Result<Vec<Session>> {
         }
     }
     Ok(sessions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn desktop_discovery_offers_claude_without_live_metadata() {
+        let catalog = Catalog {
+            prefs: Preferences::default(),
+            last_used: None,
+            directories: HashMap::new(),
+        };
+        let (sender, receiver) = async_channel::bounded(3);
+        catalog.publish(&sender).await.unwrap();
+        let Event::Models(routes) = receiver.recv().await.unwrap() else {
+            panic!("expected model routes");
+        };
+        let claude: Vec<_> = routes
+            .iter()
+            .filter(|r| r.backend == BackendId::Claude)
+            .collect();
+        assert!(matches!(claude.as_slice(), [route] if route.model.is_none()));
+    }
 }

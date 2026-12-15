@@ -376,7 +376,10 @@ async fn fresh_target(
                 continue;
             }
             (_, "--cwd") => &mut cwd,
-            (BackendId::Codex | BackendId::Antigravity | BackendId::Cursor, "--executable")
+            (
+                BackendId::Codex | BackendId::Antigravity | BackendId::Claude | BackendId::Cursor,
+                "--executable",
+            )
             | (BackendId::Pi, "--pi") => &mut executable,
             _ => bail!("unsupported shared {} option `{arg}`", backend.name()),
         };
@@ -406,6 +409,7 @@ async fn fresh_target(
         BackendId::Pi => "EAGENT_PI_EXECUTABLE",
         BackendId::Codex => "EAGENT_CODEX_EXECUTABLE",
         BackendId::Antigravity => "EAGENT_ANTIGRAVITY_EXECUTABLE",
+        BackendId::Claude => "EAGENT_CLAUDE_EXECUTABLE",
         BackendId::Cursor => "EAGENT_CURSOR_EXECUTABLE",
         _ => bail!("Unsupported shared-session backend"),
     };
@@ -435,6 +439,11 @@ async fn fresh_target(
             route,
         },
         BackendId::Antigravity => AttachTarget::NewAntigravity {
+            cwd,
+            executable,
+            route,
+        },
+        BackendId::Claude => AttachTarget::NewClaude {
             cwd,
             executable,
             route,
@@ -539,6 +548,9 @@ async fn run(
         AttachTarget::NewAntigravity { executable, .. } => executable
             .clone()
             .map(|path| (BackendId::Antigravity, path)),
+        AttachTarget::NewClaude { executable, .. } => {
+            executable.clone().map(|path| (BackendId::Claude, path))
+        }
         _ => None,
     };
     let attached = attach_timed(&endpoint, target, &mut phases).await?;
@@ -684,13 +696,7 @@ fn project_child_tasks(state: &mut RuntimeState, tasks: impl IntoIterator<Item =
 }
 
 fn frontend(backend: BackendId) -> FrontendKind {
-    match backend {
-        BackendId::Codex => FrontendKind::Codex,
-        BackendId::Pi => FrontendKind::Pi,
-        BackendId::Antigravity => FrontendKind::Antigravity,
-        BackendId::Cursor => FrontendKind::Cursor,
-        BackendId::Dsh => FrontendKind::Dsh,
-    }
+    backend.into()
 }
 
 fn route_intent(backend: BackendId, model: Option<ModelSelection>) -> ModelRouteIntent {
@@ -1102,6 +1108,8 @@ impl Client {
                     .queued
                     .first()
                     .is_some_and(|head| head.record.is_some())
+                    || (self.backend == BackendId::Claude
+                        && matches!(self.queued.as_slice(), [head] if head.phase == SubmissionPhase::Dispatched))
                 {
                     self.request(Some(Action::Interrupt), None).await?;
                 } else if !self
@@ -1604,7 +1612,8 @@ impl Client {
                 InteractionEvent::SetEditorText { .. } | InteractionEvent::AsapQueue { .. },
             ) => return Vec::new(),
             AgentEvent::Catalog(e_runtime::agent::CatalogEvent::Models { providers, .. })
-                if self.backend == BackendId::Cursor && !providers.is_empty() =>
+                if matches!(self.backend, BackendId::Claude | BackendId::Cursor)
+                    && !providers.is_empty() =>
             {
                 self.state.lock().unwrap().publish_model_discovery(
                     self.backend,

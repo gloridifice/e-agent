@@ -18,11 +18,12 @@ use anyhow::{bail, Context};
 use e_agent::storage::{ArtifactId, ConversationId, Inspection, TaskId};
 use e_runtime::BackendId;
 
-const HELP: &str = "e [--state-dir <path>] [--agent pi|dsh|codex|antigravity|cursor] [native options]\n\n\
+const HELP: &str = "e [--state-dir <path>] [--agent pi|dsh|codex|antigravity|claude|cursor] [native options]\n\n\
     Pi (default): --cwd <dir>, --approve | --no-approve, --pi <absolute path>\n\
     DSH:         --url <ws-url>\n\
     Codex:       --cwd <dir>, --executable <absolute path>\n\
-    Antigravity: --cwd <dir>, --executable <absolute path> (requires installed agy; live ACP unverified)\n\n\
+    Antigravity: --cwd <dir>, --executable <absolute path> (requires installed agy; live ACP unverified)\n\
+    Claude Code: e claude [--cwd <dir>] [--executable <absolute path>] (requires native CLI)\n\
     Cursor:      e cursor [--cwd <dir>] [--executable <absolute path>] (requires official Cursor Agent CLI)\n\n\
     Interactive sessions require a compatible local e-server; install both binaries together.\n\
     DSH currently supports one prompt attempt per live conversation; settlement is unconfirmed.\n\
@@ -129,7 +130,7 @@ async fn run() -> anyhow::Result<()> {
     if scratch {
         args.next();
     }
-    let mut agent = if args.peek().is_some_and(|arg| arg == "cursor") {
+    let mut agent = if matches!(args.peek().map(String::as_str), Some("claude" | "cursor")) {
         args.next()
     } else {
         None

@@ -120,6 +120,7 @@ pub enum FrontendKind {
     Pi,
     Codex,
     Antigravity,
+    Claude,
     Cursor,
 }
 
@@ -130,6 +131,7 @@ impl From<e_runtime::BackendId> for FrontendKind {
             e_runtime::BackendId::Dsh => Self::Dsh,
             e_runtime::BackendId::Codex => Self::Codex,
             e_runtime::BackendId::Antigravity => Self::Antigravity,
+            e_runtime::BackendId::Claude => Self::Claude,
             e_runtime::BackendId::Cursor => Self::Cursor,
         }
     }
@@ -151,6 +153,7 @@ impl FrontendKind {
             Self::Pi => BackendId::Pi,
             Self::Codex => BackendId::Codex,
             Self::Antigravity => BackendId::Antigravity,
+            Self::Claude => BackendId::Claude,
             Self::Cursor => BackendId::Cursor,
         }
     }

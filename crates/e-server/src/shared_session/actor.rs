@@ -893,6 +893,16 @@ impl Actor {
         self.facts().check(Operation::Shutdown).is_ok()
     }
 
+    async fn cache_live_models(&self) {
+        if matches!(self.backend, BackendId::Claude | BackendId::Cursor) && !self.models.is_empty()
+        {
+            let _ = self
+                .store
+                .save_detached_model_catalog(self.backend, &self.models)
+                .await;
+        }
+    }
+
     fn executable_for(&self, backend: BackendId) -> Option<PathBuf> {
         self.executable
             .as_ref()
@@ -1028,7 +1038,9 @@ impl Actor {
                     return Ok(Some(operation));
                 }
                 ensure!(
-                    self.scheduler.is_empty(),
+                    self.scheduler.is_empty()
+                        || (self.backend == BackendId::Claude
+                            && self.scheduler.only_dispatched_prompt()),
                     "Cancel queued prompts before interrupting"
                 );
                 if self.antigravity_work_unconfirmed() {
@@ -1466,17 +1478,11 @@ impl Actor {
                         }
                     }
                     AgentEvent::Catalog(CatalogEvent::Models { current, providers }) => {
-                        if self.backend == BackendId::Cursor
-                            && !providers.is_empty()
-                            && *providers != self.models
-                        {
-                            let _ = self
-                                .store
-                                .save_detached_model_catalog(self.backend, providers)
-                                .await;
-                        }
                         self.live_model.clone_from(current);
-                        self.models.clone_from(providers);
+                        if *providers != self.models {
+                            self.models.clone_from(providers);
+                            self.cache_live_models().await;
+                        }
                     }
                     AgentEvent::Interaction(InteractionEvent::Approval {
                         review: Some(review),

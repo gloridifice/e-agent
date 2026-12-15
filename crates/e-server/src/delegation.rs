@@ -774,6 +774,7 @@ pub fn missing_executable(backend: BackendId) -> &'static str {
         BackendId::Pi => "Pi executable not found; install Pi or configure --pi or EAGENT_PI_EXECUTABLE before delegating",
         BackendId::Codex => "Codex executable not found; install Codex or set EAGENT_CODEX_EXECUTABLE to its absolute path before delegating",
         BackendId::Antigravity => "Antigravity executable not found; install agy or set EAGENT_ANTIGRAVITY_EXECUTABLE to its absolute path before delegating",
+        BackendId::Claude => "Claude Code does not support application delegation",
         BackendId::Dsh => "DSH executable not found; install a compatible DSH CLI or set EAGENT_DSH_ACP_EXECUTABLE to its absolute path before delegating",
         BackendId::Cursor => "Managed Cursor delegation is not supported",
     }

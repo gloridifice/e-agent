@@ -102,7 +102,7 @@ impl Evidence {
         let interactive = matches!(backend, BackendId::Pi | BackendId::Codex);
         let reviews = matches!(
             backend,
-            BackendId::Codex | BackendId::Antigravity | BackendId::Cursor
+            BackendId::Codex | BackendId::Antigravity | BackendId::Claude | BackendId::Cursor
         ) || (backend == BackendId::Dsh && dsh_acp);
         let dsh_admission = qualify(backend == BackendId::Dsh, &caps.prompt_admission).is_ok();
         Self {
@@ -142,7 +142,7 @@ pub(super) fn implements(backend: BackendId, dsh_acp: bool, action: &Action) -> 
         Action::Delegate { .. } => matches!(backend, BackendId::Pi | BackendId::Codex),
         Action::DecideApproval { .. } => matches!(
             backend,
-            BackendId::Codex | BackendId::Antigravity | BackendId::Cursor
+            BackendId::Codex | BackendId::Antigravity | BackendId::Claude | BackendId::Cursor
         ),
         Action::CancelChild { .. } | Action::RespondToChild { .. } => true,
         Action::AnswerQuestions { .. } | Action::CancelQuestions { .. } => {
