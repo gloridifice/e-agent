@@ -847,9 +847,6 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         matches!(rx.try_recv(),Ok(Command::Send(key,text,_,PromptDelivery::AfterTurn)) if key==k && text=="draft")
     );
     assert!(rx.is_empty());
-    tx.try_send(Event::Accepted(k)).unwrap();
-    tx.try_send(Event::State(k, Status::Idle)).unwrap();
-    cx.run_until_parked();
     cx.update_window(handle, |_, w, cx| {
         editor.update(cx, |field, cx| {
             field.set_value("a\nb\nc", w, cx);
@@ -857,7 +854,10 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         })
     })
     .unwrap();
+    tx.try_send(Event::Accepted(k)).unwrap();
+    tx.try_send(Event::State(k, Status::Idle)).unwrap();
     cx.run_until_parked();
+    cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "a\nb\nc"));
     for position in [3, 1] {
         press(handle, cx, "up", false);
         cx.update(|cx| assert_eq!(editor.read(cx).cursor(), position));

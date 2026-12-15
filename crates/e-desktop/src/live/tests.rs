@@ -9,6 +9,130 @@ use e_server::{
     storage::{self, BindingId, ConversationId, Record, RecordContent, RecordId},
 };
 
+mod trace {
+    include!("../../../e-agent/tests/support/session_v1.rs");
+}
+
+#[tokio::test]
+async fn session_trace_v1() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let endpoint = Endpoint::new(tmp.path().join("state"))?;
+    let server = trace::serve(endpoint.listen()?, true);
+    let (commands, rx) = bounded(8);
+    let (out, events) = bounded(16);
+    let (models, _updates) = bounded(1);
+    let driver = subscribe(
+        &endpoint,
+        AttachTarget::Existing {
+            conversation: trace::ID.into(),
+            cursor: None,
+        },
+        1,
+        &rx,
+        &out,
+        models,
+        tmp.path().into(),
+    );
+    let client = async {
+        let send = |text: &str| {
+            Command::Send(
+                1,
+                text.into(),
+                Route {
+                    backend: BackendId::Pi,
+                    model: None,
+                },
+                PromptDelivery::AfterTurn,
+            )
+        };
+        let mut attached = 0;
+        let mut queues = Vec::new();
+        let mut accepted = 0;
+        let mut rejected = Vec::new();
+        let mut titles = Vec::new();
+        let mut tasks = false;
+        let mut replaced = false;
+        let mut sent = false;
+        let mut takeover = false;
+        loop {
+            match next(&events).await {
+                Event::Attached(1, session) => {
+                    assert_eq!(session.id, trace::ID);
+                    attached += 1;
+                }
+                Event::Queue(1, entries) => {
+                    queues.push(entries.iter().map(|e| e.entry.id).collect::<Vec<_>>());
+                    if queues.len() == 1 {
+                        assert_eq!(entries[0].entry.route.backend, BackendId::Pi);
+                        commands.send(send("first")).await?;
+                    }
+                }
+                Event::Accepted(1) => accepted += 1,
+                Event::Rejected(1, text, _) => rejected.push(text),
+                Event::Title(1, title) => {
+                    titles.push(title);
+                    commands.send(Command::TakeControl(1)).await?;
+                }
+                Event::Control(1, true) if attached == 1 && !titles.is_empty() => takeover = true,
+                Event::Children(1, rows) if attached == 2 => {
+                    assert!(
+                        matches!(rows.as_slice(), [row] if row.waiting && row.task.task == "child")
+                    );
+                    tasks = true;
+                }
+                Event::Transcript(1, items, older, _) => {
+                    let users = items
+                        .iter()
+                        .filter_map(|item| match item {
+                            Item::User(s) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    if attached == 2 {
+                        assert_eq!(users, ["same", "same"]);
+                        assert_eq!(
+                            items
+                                .iter()
+                                .filter(
+                                    |item| matches!(item, Item::Answer(s) if s.text == "partial")
+                                )
+                                .count(),
+                            1
+                        );
+                        assert!(items.iter().any(
+                            |item| matches!(item, Item::Notice(s) if s.contains("Child question"))
+                        ));
+                        replaced = true;
+                    } else if older {
+                        assert_eq!(users, ["same", "same"]);
+                    } else if !sent {
+                        assert_eq!(users, ["one", "five", "same", "same"]);
+                        assert_eq!(accepted, 1);
+                        commands.send(send("unknown")).await?;
+                        sent = true;
+                    }
+                }
+                Event::State(1, Status::Blocked) if attached == 2 => break,
+                _ => (),
+            }
+        }
+        assert_eq!(queues, [vec![40], vec![], vec![40]]);
+        assert_eq!(accepted, 1);
+        assert_eq!(rejected, ["unknown"]);
+        assert_eq!(titles, ["resumed"]);
+        assert!(takeover && tasks && replaced);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::select! {
+            result = driver => panic!("subscription stopped: {result:?}"),
+            result = async { tokio::try_join!(server, client) } => result,
+        }
+    })
+    .await??;
+    Ok(())
+}
+
 async fn next(events: &Events) -> Event {
     match timeout(Duration::from_secs(8), events.recv())
         .await

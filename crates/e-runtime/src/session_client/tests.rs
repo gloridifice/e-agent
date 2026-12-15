@@ -107,6 +107,11 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
             ServerMessage::SnapshotChildDecisions { decisions: vec![] },
         ],
         vec![snapshot(1), page(), page()],
+        vec![
+            snapshot(1),
+            page(),
+            ServerMessage::Reply { id: 1, error: None },
+        ],
         vec![snapshot(usize::MAX)],
         vec![header(AttachMode::Resume)],
     ] {

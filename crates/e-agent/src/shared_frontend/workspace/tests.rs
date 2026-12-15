@@ -4,6 +4,143 @@ use e_runtime::{
     shared_session::{AttachMode, ClientMessage},
 };
 
+mod trace {
+    include!("../../../tests/support/session_v1.rs");
+}
+
+#[tokio::test]
+async fn session_trace_v1() -> anyhow::Result<()> {
+    use e_tui::display::{CardRole, DisplayItem};
+    let tmp = tempfile::tempdir()?;
+    let endpoint = Endpoint::new(tmp.path().join("state"))?;
+    let server = trace::serve(endpoint.listen()?, false);
+    let client = async {
+        let attached = attach(
+            &endpoint,
+            AttachTarget::Existing {
+                conversation: trace::ID.into(),
+                cursor: None,
+            },
+        )
+        .await?;
+        let client = new_client(
+            attached,
+            Config::default(),
+            vec![],
+            None,
+            &mut HashMap::new(),
+        )
+        .await?;
+        let mut pane = Pane::new(client);
+        let users = |pane: &Pane<'_>| {
+            pane.client
+                .state
+                .lock()
+                .unwrap()
+                .transcript
+                .nodes()
+                .iter()
+                .filter_map(|n| match &n.item {
+                    DisplayItem::Card(c) if c.role == CardRole::User => Some(c.copy_source.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(users(&pane), ["same", "same"]);
+        apply(&mut pane, &endpoint).await?;
+        apply(&mut pane, &endpoint).await?;
+        assert!(
+            matches!(pane.client.queued.as_slice(), [entry] if entry.id == 40 && entry.route.backend == BackendId::Pi)
+        );
+        let older = || AgentRequest::History {
+            before_sequence: 0,
+            limit: 32,
+        };
+        pane.client.agent_request(older()).await?;
+        pane.client
+            .prompt(PromptInput::text("first"), PromptDelivery::AfterTurn)
+            .await?;
+        pane.client
+            .state
+            .lock()
+            .unwrap()
+            .interaction
+            .input
+            .restore_text("newer".into());
+        apply(&mut pane, &endpoint).await?;
+        assert!(pane.client.pending.is_none());
+        assert_eq!(
+            pane.client.state.lock().unwrap().interaction.input.buf,
+            "newer"
+        );
+        apply(&mut pane, &endpoint).await?;
+        apply(&mut pane, &endpoint).await?;
+        assert!(pane.client.queued.is_empty());
+        pane.client.agent_request(older()).await?;
+        apply(&mut pane, &endpoint).await?;
+        assert_eq!(users(&pane), ["one", "five", "same", "same"]);
+        pane.client
+            .prompt(PromptInput::text("unknown"), PromptDelivery::AfterTurn)
+            .await?;
+        apply(&mut pane, &endpoint).await?;
+        pane.refresh(&endpoint, false);
+        assert!(pane.uncertain.is_some());
+        let event = pane.next().await;
+        pane.apply(event, &endpoint, &mut None, &mut HashMap::new())
+            .await?;
+        assert!(!pane.client.control.controller);
+        assert_eq!(pane.client.binding.unwrap().epoch, 5);
+        apply(&mut pane, &endpoint).await?;
+        assert_eq!(
+            pane.client
+                .state
+                .lock()
+                .unwrap()
+                .session
+                .session_title
+                .as_deref(),
+            Some("resumed")
+        );
+        pane.client.request(None, None).await?;
+        apply(&mut pane, &endpoint).await?;
+        assert!(pane.client.control.controller);
+        apply(&mut pane, &endpoint).await?;
+        assert!(pane.client.pending.is_none());
+        apply(&mut pane, &endpoint).await?;
+        assert_eq!(
+            pane.client
+                .state
+                .lock()
+                .unwrap()
+                .session
+                .session_title
+                .as_deref(),
+            Some("resumed")
+        );
+        pane.refresh(&endpoint, false);
+        let event = pane.next().await;
+        pane.apply(event, &endpoint, &mut None, &mut HashMap::new())
+            .await?;
+        assert_eq!(users(&pane), ["same", "same"]);
+        assert!(matches!(pane.client.queued.as_slice(), [entry] if entry.id == 40));
+        let state = pane.client.state.lock().unwrap();
+        assert_eq!(state.interaction.input.buf, "newer");
+        assert_eq!(state.interaction.question.as_deref(), Some("q"));
+        assert!(state.session.has_active_delegated_tasks());
+        assert!(state
+            .transcript
+            .nodes()
+            .iter()
+            .any(|node| matches!(&node.item, DisplayItem::Block(b) if b.content == "partial")));
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    Ok(())
+}
+
 async fn open<'a>(
     endpoint: &'a Endpoint,
     listener: &mut Listener,

@@ -34,6 +34,8 @@ use e_runtime::prompt_queue::{PromptDelivery, SubmissionPhase};
 
 #[path = "pi_shared/controls.rs"]
 mod controls;
+#[path = "pi_shared/convergence.rs"]
+mod convergence;
 
 const CHILD_BRIEF: &str = "Return the shared Pi fixture's child answer";
 const CHILD_ANSWER: &str = "Deterministic Codex child answer";
@@ -49,6 +51,7 @@ async fn main() {
             .await
             .unwrap(),
         Some("controls") => controls::check().await,
+        Some("convergence") => convergence::check().await,
         None => {
             tokio::time::timeout(Duration::from_secs(30), sharing())
                 .await
@@ -58,6 +61,7 @@ async fn main() {
                 .expect("shared Pi queue timeout");
             check_steering().await;
             controls::check().await;
+            convergence::check().await;
             println!("Pi native worker, shared handoff, managed delegation, and queues passed");
         }
         _ => panic!("unexpected fixture arguments: {args:?}"),
@@ -348,35 +352,38 @@ async fn steering() {
     server.kill().await.unwrap();
 }
 
-async fn queue_after_turn() {
-    let temp = tempfile::tempdir().unwrap();
-    let cwd = temp.path().join("workspace");
+async fn queue_fixture(root: &Path) -> (Endpoint, tokio::process::Child, Connection, AttachTarget) {
+    let cwd = root.join("workspace");
     fs::create_dir(&cwd).unwrap();
     fs::write(cwd.join("queue-fixture"), []).unwrap();
-    let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    let endpoint = Endpoint::new(root.join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let mut a = loop {
+    let connection = loop {
         assert!(server.try_wait().unwrap().is_none());
         if let Ok(client) = endpoint.connect().await {
             break client;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    a.send(&ClientMessage::Attach {
-        target: AttachTarget::NewPi {
-            cwd: Some(cwd.clone()),
-            executable: Some(std::env::current_exe().unwrap()),
-            route: None,
-            project_approval: Some(false),
-        },
-    })
-    .await
-    .unwrap();
+    let target = AttachTarget::NewPi {
+        cwd: Some(cwd),
+        executable: Some(std::env::current_exe().unwrap()),
+        route: None,
+        project_approval: Some(false),
+    };
+    (endpoint, server, connection, target)
+}
+
+async fn queue_after_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("workspace");
+    let (endpoint, mut server, mut a, target) = queue_fixture(temp.path()).await;
+    a.send(&ClientMessage::Attach { target }).await.unwrap();
     let ServerMessage::Attached {
         conversation,
         control,
