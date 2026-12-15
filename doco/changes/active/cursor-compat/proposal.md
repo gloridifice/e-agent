@@ -13,4 +13,4 @@ Let terminal and desktop users send ordinary work to the installed Cursor Agent,
 
 ## Result
 
-Pending.
+The Cursor backend, native frontend selection, shared history, model cache, delivery recovery and IPC/storage upgrades are implemented. The hermetic service checks passed. The official Windows x64 CLI negotiated ACP v1 and its missing-authentication rejection was verified both directly and through the service. Authenticated inference, real model selection, streaming, native tool approvals and cancellation remain unverified without an isolated authorized Cursor account. The change remains active.
