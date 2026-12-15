@@ -1,5 +1,12 @@
 [
   {
+    "id": "demo-gallery",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "图片预览",
+    "route": {"backend":"codex","model":null},
+    "gallery": true
+  },
+  {
     "id": "demo-charts",
     "cwd": "D:/MyProjects/Rust/e-agent-tui",
     "title": "表格与图表",

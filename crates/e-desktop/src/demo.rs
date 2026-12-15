@@ -1,3 +1,5 @@
+mod gallery;
+
 use crate::{i18n::tr, live::Preferences, port::*};
 use e_runtime::{
     BackendId,
@@ -42,6 +44,8 @@ struct Fixture {
     #[serde(default)]
     items: Vec<Item>,
     #[serde(default)]
+    gallery: bool,
+    #[serde(default)]
     status: Status,
     context: Option<String>,
     #[serde(default)]
@@ -74,6 +78,7 @@ impl Fixture {
 
 struct Demo {
     rows: Vec<Fixture>,
+    samples: gallery::Samples,
     prefs: Preferences,
     active: HashMap<Key, usize>,
     pending: HashMap<usize, usize>,
@@ -113,6 +118,7 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
         .spawn(move || {
             let mut demo = Demo {
                 rows,
+                samples: Default::default(),
                 prefs: Preferences::default(),
                 active: HashMap::new(),
                 pending: HashMap::new(),
@@ -187,6 +193,7 @@ impl Demo {
                 };
                 self.rows.push(Fixture {
                     info: info.clone(),
+                    gallery: false,
                     items: vec![],
                     status: Status::Idle,
                     context: None,
@@ -352,6 +359,7 @@ impl Demo {
                             title: tr("新会话", "New session").into(),
                             route,
                         },
+                        gallery: false,
                         items: vec![],
                         status: Status::Idle,
                         context: None,
@@ -359,7 +367,13 @@ impl Demo {
                     });
                     self.rows.len() - 1
                 };
-                let r = &self.rows[i];
+                let r = &mut self.rows[i];
+                let origin = if r.gallery && r.items.is_empty() {
+                    self.samples.reply(&mut r.items, "6");
+                    TranscriptOrigin::Live
+                } else {
+                    TranscriptOrigin::History
+                };
                 self.active.insert(key, i);
                 batch.extend([
                     Event::Attached(key, r.info.clone()),
@@ -372,7 +386,7 @@ impl Demo {
                             |item| matches!(item, Item::Answer(s) if !s.text.trim().is_empty()),
                         ),
                     ),
-                    Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::History),
+                    Event::Transcript(key, r.items.clone(), false, origin),
                     Event::State(key, r.activity()),
                 ]);
                 if !r.children.is_empty() {
@@ -393,7 +407,11 @@ impl Demo {
                 }
             }
             Command::Detach(key) => {
-                self.active.remove(&key);
+                if let Some(i) = self.active.remove(&key)
+                    && self.rows[i].gallery
+                {
+                    self.rows[i].items.iter_mut().for_each(Item::mark_restored);
+                }
             }
             Command::Native(key, text, catalog, delivery) => {
                 let Some(&i) = self.active.get(&key) else {
@@ -446,6 +464,14 @@ impl Demo {
                         )
                         .into(),
                     ));
+                } else if r.gallery {
+                    r.info.route = route;
+                    self.samples.reply(&mut r.items, &text);
+                    batch.extend([
+                        Event::Accepted(key),
+                        Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::Live),
+                        Event::LastAnswer(key, r.items.len().checked_sub(1)),
+                    ]);
                 } else {
                     r.info.route = route;
                     r.status = Status::Working;

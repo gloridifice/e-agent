@@ -21,6 +21,50 @@ async fn next(events: &Events) -> Event {
 }
 
 #[tokio::test]
+async fn gallery_fixture_reads_only_new_samples_after_reattach() -> Result<()> {
+    let (commands, events, _) = crate::demo::start(include_str!("../demo.json"))?;
+    let route = Route {
+        backend: BackendId::Codex,
+        model: None,
+    };
+    let attach = |key| Command::Attach {
+        key,
+        cwd: Default::default(),
+        route: route.clone(),
+        existing: Some("demo-gallery".into()),
+    };
+    let send = |text: &str| Command::Send(2, text.into(), route.clone(), PromptDelivery::Asap);
+    let check = async |command, origin, visible: usize| -> Result<()> {
+        commands.send(command).await?;
+        let items = loop {
+            if let Event::Transcript(_, items, _, actual) = next(&events).await {
+                assert!(actual == origin);
+                break items;
+            }
+        };
+        let loaded = items
+            .iter()
+            .flat_map(Item::read_images)
+            .filter(|read| {
+                e_runtime::transcript_image::load(
+                    std::path::Path::new(""),
+                    &read.path,
+                    20 * 1024 * 1024,
+                )
+                .is_some_and(|data| image::load_from_memory(&data).is_ok())
+            })
+            .count();
+        assert_eq!(loaded, visible);
+        Ok(())
+    };
+    check(attach(1), TranscriptOrigin::Live, 6).await?;
+    commands.send(Command::Detach(1)).await?;
+    check(attach(2), TranscriptOrigin::History, 0).await?;
+    check(send("异常"), TranscriptOrigin::Live, 1).await?;
+    check(send("2"), TranscriptOrigin::Live, 3).await
+}
+
+#[tokio::test]
 async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<()> {
     let (commands, events, _) = crate::demo::start("[]")?;
     commands.send(Command::List).await?;
