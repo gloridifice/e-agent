@@ -73,6 +73,85 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
 }
 
 #[tokio::test]
+async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_workspace()
+-> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("state");
+    let store = Store::open(Some(root.clone())).await?;
+    let service = Service::new(store.clone());
+    let mut listener = Endpoint::new(&root)?.listen()?;
+    let server = service.clone();
+    let handler = tokio::spawn(async move {
+        server
+            .serve(listener.accept().await?.negotiate().await?)
+            .await
+    });
+    let (commands, inbox) = bounded(8);
+    let (out, events) = bounded(16);
+    let driver = tokio::spawn(run(root, Preferences::default(), inbox, out));
+    let route = Route {
+        backend: BackendId::Codex,
+        model: None,
+    };
+    commands
+        .send(Command::CreateTemporary(None, route.clone(), None))
+        .await?;
+    let Event::TemporaryCreated(info, _) = next(&events).await else {
+        panic!("expected temporary session")
+    };
+    commands
+        .send(Command::Attach {
+            key: 1,
+            cwd: info.cwd.clone(),
+            route,
+            existing: Some(info.id.clone()),
+        })
+        .await?;
+    while !matches!(next(&events).await, Event::Control(1, true)) {}
+    let file = info.cwd.join("open.txt");
+    std::fs::write(&file, "work")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)?;
+        commands
+            .send(Command::DeleteTemporary(1, info.id.clone()))
+            .await?;
+        loop {
+            if let Event::TemporaryDeleted(1, result) = next(&events).await {
+                assert!(result.is_err());
+                break;
+            }
+        }
+        assert!(file.exists());
+        assert!(
+            catalog::recent(&store)
+                .await?
+                .iter()
+                .any(|r| r.id == info.id && r.temporary)
+        );
+        drop(locked);
+    }
+    commands.send(Command::DeleteTemporary(1, info.id)).await?;
+    loop {
+        if let Event::TemporaryDeleted(1, result) = next(&events).await {
+            result.map_err(anyhow::Error::msg)?;
+            break;
+        }
+    }
+    assert!(!info.cwd.exists());
+    assert!(catalog::recent(&store).await?.is_empty());
+    drop(commands);
+    driver.await??;
+    handler.await??;
+    service.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn shared_history_takeover_and_rejection_without_native_activation() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("state");

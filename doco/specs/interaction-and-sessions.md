@@ -32,6 +32,10 @@ The active desktop key mapping takes precedence only for actions applicable at t
 
 ## Desktop sessions
 
+Temporary sessions is a permanent, collapsible group above ordinary projects. It stays visible even when empty and has a hover action for creating a session, but no Git label or project management menu. New conversations from a temporary session, including `/new`, open separately with a new empty directory. They never settle or replace their source. Closing tabs and exiting preserve temporary sessions for later use.
+
+Only the minus action on a temporary row requests permanent deletion of both the session and its workspace, without confirmation. Its tooltip names both. Stop work, resolve outstanding tasks and close other connections or terminals first. On failure, show the reason and keep the row available for retry. The same-workspace and settlement rules below apply to ordinary sessions.
+
 The desktop `/new` command starts a fresh conversation in the same workspace. Like other desktop new-conversation actions, it prefers the global startup agent, provider and model with its supported default effort. Without a startup model, `/new` keeps the selected model and uses its saved effort if supported, otherwise the selected effort. It replaces the idle tab in place and hides the old conversation from the unfiltered project tree without deleting its searchable history. If the tab is working, needs attention or still has an unresolved send or queue edit, keep it open and create another tab. Menu and shortcut actions for new conversations always open a separate tab.
 
 The desktop lists resumable conversations across projects. Each open conversation has one service subscription. Switching tabs does not detach. Closing a tab with × detaches its subscription without deleting history or interrupting accepted work. A separate subscriber may observe or take control.

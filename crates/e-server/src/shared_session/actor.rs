@@ -93,6 +93,7 @@ struct Actor {
     backend: BackendId,
     cwd: PathBuf,
     owned_scratch: Option<PathBuf>,
+    temporary: bool,
     pi_approval: Option<(PathBuf, bool)>,
     checkout: Option<GitCheckout>,
     previous_workspace: Option<PathBuf>,
@@ -223,7 +224,11 @@ pub(super) async fn run(
                 FrontendPresence::ObserversOnly
             }
         }));
-        if actor.peers.is_empty()
+        if actor.temporary && actor.peers.is_empty() && pending.is_none() && actor.shutdown_idle() {
+            detached_deadline
+                .get_or_insert_with(|| Instant::now() + std::time::Duration::from_millis(250));
+        } else if !actor.temporary
+            && actor.peers.is_empty()
             && actor.worker.is_none()
             && actor.queue.is_empty()
             && !actor.tasks.coordinator.has_live_children()
@@ -465,6 +470,7 @@ impl Actor {
         registry: Weak<Registry>,
     ) -> anyhow::Result<Self> {
         let mut owned_scratch = None;
+        let mut temporary = false;
         let mut pi_approval = branch.pi_approval;
         let mut worktree_discovery_us = None;
         let (
@@ -491,6 +497,7 @@ impl Actor {
                 cwd.is_absolute() && cwd.is_dir(),
                 "The workspace must be an existing absolute directory"
             );
+            store.check_ordinary_workspace(cwd.clone()).await?;
             if let Some(approve) = new.project_approval {
                 pi_approval = Some((cwd.canonicalize()?, approve));
             }
@@ -514,6 +521,7 @@ impl Actor {
             )
         } else {
             let lease = store.acquire(id.clone()).await?;
+            temporary = lease.temporary().await?;
             let mut info = lease.info().await?;
             let draft = lease.draft().await?;
             let decoded: Option<SavedDraft> =
@@ -549,8 +557,21 @@ impl Actor {
                     })
                 }),
             };
+            let dsh = if temporary && backend == BackendId::Dsh && bindings.is_empty() {
+                let mode = lease
+                    .temporary_dsh_mode()
+                    .await?
+                    .unwrap_or_else(|| "standard".into());
+                Some(dsh::Options::new(
+                    "ws://127.0.0.1:3080/dsh-tui".into(),
+                    mode,
+                )?)
+            } else {
+                branch.dsh
+            };
             lease.recover_tasks().await?;
-            if info.checkout.is_none()
+            if !temporary
+                && info.checkout.is_none()
                 && !store.is_scratch_workspace(info.workspace.clone()).await?
             {
                 if let Some(checkout) =
@@ -568,7 +589,7 @@ impl Actor {
                 info.previous_workspace,
                 branch.executable,
                 route,
-                branch.dsh,
+                dsh,
                 info.title,
                 draft,
             )
@@ -590,6 +611,7 @@ impl Actor {
             instance,
             epoch: 0,
             owned_scratch,
+            temporary,
             pi_approval,
             operation: 0,
             text: text::Jobs::load(lease.as_ref()).await?,

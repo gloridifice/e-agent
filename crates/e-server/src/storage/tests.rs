@@ -475,7 +475,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     // Legacy v11 had delegated history but no shared-route column.
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
     sql.execute_batch(
-        "DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
+        "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
          ALTER TABLE records DROP COLUMN tool_preview;
          ALTER TABLE conversations DROP COLUMN manual_title;
          ALTER TABLE conversations DROP COLUMN shared_route; PRAGMA user_version = 11;",
@@ -506,6 +506,96 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
 }
 
 #[tokio::test]
+async fn temporary_workspace_survives_restart_and_rejects_replacement_until_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    #[cfg(unix)]
+    let root = dir.path().canonicalize()?;
+    #[cfg(not(unix))]
+    let root = dir.path().to_owned();
+    let state = root.join("state");
+    let store = Store::open(Some(state.clone())).await?;
+    let route = e_runtime::shared_session::Route {
+        backend: BackendId::Pi,
+        model: None,
+    };
+    let (id, path) = store.create_temporary(None, route.clone(), None).await?;
+    let (second, other) = store
+        .create_temporary(Some(root.join("custom")), route, None)
+        .await?;
+    assert!(
+        other.starts_with(root.join("custom"))
+            && path.starts_with(state.join("cache/temporary-sessions"))
+    );
+    assert!(fs::read_dir(&path)?.next().is_none());
+    let lease = store.acquire(id.clone()).await?;
+    lease.save_draft("draft".into()).await?;
+    fs::write(path.join("work"), "keep")?;
+    let private = state.join("private-drafts/client-test");
+    fs::create_dir_all(&private)?;
+    let checkpoint = private.join(format!("{}.json", id.as_str()));
+    fs::write(&checkpoint, "private draft")?;
+    assert!(matches!(
+        store.delete_temporary(id.clone()).await,
+        Err(Error::Locked)
+    ));
+    drop(lease);
+    drop(store);
+    let store = Store::open(Some(state)).await?;
+    assert!(store
+        .recent()
+        .await?
+        .iter()
+        .any(|row| row.id == id && row.temporary));
+    assert!(store.delete_project(path.clone()).await.is_err());
+    assert!(store
+        .create(ConversationId::random()?, path.clone(), "Other".into())
+        .await
+        .is_err());
+    let moved = root.join("saved");
+    fs::rename(&path, &moved)?;
+    fs::create_dir(&path)?;
+    fs::write(path.join("foreign"), "safe")?;
+    assert!(matches!(
+        store.delete_temporary(id.clone()).await,
+        Err(Error::UnsafePath(_))
+    ));
+    assert!(path.join("foreign").is_file());
+    assert_eq!(
+        store.acquire(id.clone()).await?.draft().await?.as_deref(),
+        Some("draft")
+    );
+    fs::remove_dir_all(&path)?;
+    let target = path.parent().unwrap().join("foreign");
+    fs::create_dir(&target)?;
+    fs::write(target.join("data"), "safe")?;
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd.exe")
+        .current_dir(path.parent().unwrap())
+        .args(["/d", "/c", "mklink", "/J", id.as_str(), "foreign"])
+        .output()?
+        .status
+        .success());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &path)?;
+    assert!(matches!(
+        store.delete_temporary(id.clone()).await,
+        Err(Error::UnsafePath(_))
+    ));
+    assert!(target.join("data").is_file() && checkpoint.is_file());
+    #[cfg(windows)]
+    fs::remove_dir(&path)?;
+    #[cfg(unix)]
+    fs::remove_file(&path)?;
+    fs::rename(moved, &path)?;
+    store.delete_temporary(id.clone()).await?;
+    assert!(!checkpoint.exists());
+    assert!(!path.exists() && path.parent().unwrap().is_dir());
+    assert!(store.acquire(id).await.is_err());
+    assert!(other.is_dir() && store.acquire(second).await.is_ok());
+    Ok(())
+}
+
+#[tokio::test]
 async fn shared_route_v11_survives_upgrade() -> Result<()> {
     let dir = tempfile::tempdir()?;
     #[cfg(unix)]
@@ -522,7 +612,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     drop(store);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
     sql.execute_batch(
-        "DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
+        "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
         ALTER TABLE records DROP COLUMN tool_preview;
         ALTER TABLE conversations DROP COLUMN manual_title;
         DROP INDEX delegated_conversation_by_task;
@@ -542,7 +632,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        15
+        16
     );
     Ok(())
 }

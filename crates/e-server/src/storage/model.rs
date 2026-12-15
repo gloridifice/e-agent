@@ -74,6 +74,8 @@ pub const DEFAULT_CONVERSATION_TITLE: &str = "Conversation";
 #[derive(Debug, Serialize)]
 pub struct ResumeSummary {
     pub id: ConversationId,
+    #[serde(skip)]
+    pub temporary: bool,
     pub title: String,
     pub workspace: String,
     pub last_bound_agent: Option<String>,

@@ -351,6 +351,74 @@ impl Desktop {
                         "Applies to the desktop only, not the terminal.",
                     )),
             )
+            .child(section(tr("临时会话目录", "Temporary session directory"), cx).mt(px(10.)))
+            .child(
+                div()
+                    .text_size(type_size(13.))
+                    .text_color(rgb(c.text_secondary))
+                    .child(
+                        self.temporary_root
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| {
+                                tr(
+                                    "默认：e 缓存目录 / temporary-sessions",
+                                    "Default: e cache / temporary-sessions",
+                                )
+                                .into()
+                            }),
+                    ),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        button(w, cx, "choose-temporary")
+                            .bg(rgb(c.panel))
+                            .child(tr("选择目录", "Choose directory"))
+                            .on_click(click(cx, |_, w, cx| {
+                                let pick = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some(
+                                        tr("临时会话目录", "Temporary session directory").into(),
+                                    ),
+                                });
+                                cx.spawn_in(w, async move |view, cx| {
+                                    let Ok(result) = pick.await else { return };
+                                    let _ = view.update_in(cx, |s, _, cx| {
+                                        match result {
+                                            Ok(Some(paths)) => {
+                                                if let Some(path) = paths.into_iter().next() {
+                                                    s.temporary_root = Some(path);
+                                                }
+                                            }
+                                            Err(e) => s.error = Some(e.to_string()),
+                                            _ => {}
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            })),
+                    )
+                    .child(
+                        button(w, cx, "reset-temporary")
+                            .child(tr("恢复默认", "Restore default"))
+                            .on_click(click(cx, |s, _, _| s.temporary_root = None)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(type_size(13.))
+                    .text_color(rgb(c.text_secondary))
+                    .child(tr(
+                        "仅影响以后新建的临时会话。",
+                        "Applies only to new temporary sessions.",
+                    )),
+            )
             .child(section(tr("服务", "Service"), cx).mt(px(10.)))
             .child(service)
     }

@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 pub(super) const BLOCKING_TASK: &str = "dismissed_unix_ms IS NULL AND delivery_state <> 'Consumed'";
 
 pub(super) struct Database {
@@ -134,6 +134,14 @@ impl Database {
             }
             if version < 15 {
                 tx.execute_batch("ALTER TABLE conversations ADD COLUMN manual_title INTEGER NOT NULL DEFAULT 0 CHECK (manual_title IN (0,1));")?;
+            }
+            if version < 16 {
+                tx.execute_batch(
+                    "CREATE TABLE temporary_sessions (
+                    conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                    workspace TEXT NOT NULL UNIQUE, identity TEXT NOT NULL, dsh_mode TEXT
+                ) STRICT;",
+                )?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -278,7 +286,8 @@ impl Database {
 
     pub(super) fn recent(&self) -> Result<Vec<ResumeSummary>> {
         let mut query = self.sql.prepare(
-            "SELECT c.id, c.title, c.workspace, b.agent_instance, nullif(c.activity_ms, 0)
+            "SELECT c.id, c.title, c.workspace, b.agent_instance, nullif(c.activity_ms, 0),
+                EXISTS(SELECT 1 FROM temporary_sessions WHERE conversation=c.id)
              FROM recoverable_conversations c LEFT JOIN bindings b ON b.conversation = c.id AND b.id = c.active_binding
              WHERE c.delegated_task IS NULL ORDER BY c.activity_ms DESC, c.id DESC LIMIT ?",
         )?;
@@ -289,6 +298,7 @@ impl Database {
                 workspace: row.get(2)?,
                 last_bound_agent: row.get(3)?,
                 activity_unix_ms: row.get(4)?,
+                temporary: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -303,7 +313,8 @@ impl Database {
         // Allow for activation and other records ahead of the first prompt without scanning a long transcript.
         const TITLE_HEAD_RECORDS: i64 = 128;
         let mut query = self.sql.prepare(
-            "SELECT c.id, c.title, c.workspace, nullif(c.activity_ms, 0), b.agent_instance
+            "SELECT c.id, c.title, c.workspace, nullif(c.activity_ms, 0), b.agent_instance,
+                EXISTS(SELECT 1 FROM temporary_sessions WHERE conversation=c.id)
              FROM recoverable_conversations c LEFT JOIN bindings b ON b.conversation = c.id AND b.id = c.active_binding
              WHERE c.delegated_task IS NULL
                AND (?2 IS NULL OR c.git_common_dir = ?1 OR (c.git_common_dir IS NULL AND c.workspace = ?2))
@@ -320,6 +331,7 @@ impl Database {
                     workspace: row.get(2)?,
                     activity_unix_ms: row.get(3)?,
                     last_bound_agent: row.get(4)?,
+                    temporary: row.get(5)?,
                 })
             },
         )?;
@@ -440,6 +452,11 @@ impl Database {
     ) -> Result<Option<String>> {
         use e_runtime::shared_session::BranchPoint;
         let tx = self.sql.transaction_with_behavior(Immediate)?;
+        if super::temporary::is_temporary(&tx, source)? {
+            return Err(Error::Conflict(
+                "cannot share a temporary workspace with a branch",
+            ));
+        }
         let (before, editor) = match point {
             BranchPoint::SettledHead => {
                 let before: Option<i64> = tx.query_row(
@@ -842,7 +859,11 @@ impl Database {
         })
     }
 
-    pub(super) fn delete_project(&mut self, workspace: &str) -> Result<()> {
+    pub(super) fn delete_group(
+        &mut self,
+        workspace: &str,
+        temporary: Option<&ConversationId>,
+    ) -> Result<()> {
         // Freeze membership through admission. A parent's FK cascade must never reach
         // a child in another checkout. Include tombstones so interrupted cleanup retries.
         let tx = Transaction::new_unchecked(&self.sql, Immediate)?;
@@ -866,6 +887,23 @@ impl Database {
                 "delegated history spans multiple workspaces",
             ));
         }
+        if let Some(id) = temporary {
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE workspace=? AND delegated_task IS NULL AND id<>?)",
+                params![workspace,id], |r| r.get::<_,bool>(0),
+            )? {
+                return Err(Error::Conflict("another conversation uses this workspace"));
+            }
+        } else if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM temporary_sessions WHERE workspace=?)",
+            [workspace],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Error::Conflict(
+                "delete temporary conversations individually",
+            ));
+        }
+        let mut checkpoints = Vec::new();
         let mut leases = Vec::with_capacity(ids.len());
         let drafts = self.root.join("private-drafts");
         let mut clients = Vec::new();
@@ -879,19 +917,24 @@ impl Database {
         let mut blocked = tx.prepare(&format!(
             "SELECT EXISTS (SELECT 1 FROM app_tasks WHERE conversation = ?1 AND {BLOCKING_TASK})
              OR EXISTS (SELECT 1 FROM unresolved_deliveries WHERE conversation = ?1)
-             OR EXISTS (SELECT 1 FROM drafts WHERE conversation = ?1 AND body <> '')"
+             OR (?2 AND EXISTS (SELECT 1 FROM drafts WHERE conversation = ?1 AND body <> ''))"
         ))?;
         for (id, _) in &ids {
-            leases.push(self.acquire(id)?);
-            if blocked.query_row([id], |r| r.get::<_, bool>(0))? {
-                return Err(Error::Conflict(
-                    "resolve pending tasks, deliveries or drafts first",
-                ));
+            if blocked.query_row(params![id, temporary.is_none()], |r| r.get::<_, bool>(0))? {
+                return Err(Error::Conflict(if temporary.is_some() {
+                    "resolve pending tasks or deliveries first"
+                } else {
+                    "resolve pending tasks, deliveries or drafts first"
+                }));
             }
-            // Client checkpoints are private. Never decode or remove them here.
+            leases.push(self.acquire(id)?);
             for client in &clients {
-                if root::check_if_exists(&client.join(format!("{}.json", id.as_str())), false)? {
-                    return Err(Error::Conflict("private draft checkpoint exists"));
+                let checkpoint = client.join(format!("{}.json", id.as_str()));
+                if root::check_if_exists(&checkpoint, false)? {
+                    if temporary.is_none() {
+                        return Err(Error::Conflict("private draft checkpoint exists"));
+                    }
+                    checkpoints.push(checkpoint);
                 }
             }
             for name in ["artifacts", "snapshots"] {
@@ -905,6 +948,18 @@ impl Database {
             }
         }
         drop(blocked);
+        if let Some(id) = temporary {
+            super::temporary::remove_workspace(&tx, id, workspace, &ids)?;
+            for path in checkpoints {
+                fs::remove_file(path)?;
+            }
+            for (key, _) in &ids {
+                self.remove_files(key)?;
+            }
+            tx.execute("DELETE FROM conversations WHERE id=?", [id])?;
+            tx.commit()?;
+            return Ok(());
+        }
         for (id, _) in &ids {
             tx.execute("UPDATE conversations SET deleted = 1 WHERE id = ?", [id])?;
         }
@@ -924,6 +979,11 @@ impl Database {
     }
 
     pub(super) fn delete(&mut self, id: &ConversationId) -> Result<()> {
+        if super::temporary::is_temporary(&self.sql, id)? {
+            return Err(Error::Conflict(
+                "delete temporary conversation with workspace",
+            ));
+        }
         // Commit the tombstone first: after an interruption, never resume with only some files.
         if self
             .sql

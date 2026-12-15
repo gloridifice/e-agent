@@ -68,9 +68,7 @@ impl Desktop {
                 cx.focus_view(&self.search, w);
             }
             "/new" => {
-                let previous = self.current;
-                self.new_from_tab(k, w, cx);
-                if previous == self.current || !self.chats.contains_key(&k) {
+                if !self.new_from_tab(k, w, cx) || !self.chats.contains_key(&k) {
                     return true;
                 }
             }

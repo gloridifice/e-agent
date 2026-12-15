@@ -6,6 +6,7 @@ pub(crate) mod model;
 pub use environment::{config_root, initialize_environment};
 pub(crate) mod root;
 mod tasks;
+mod temporary;
 #[cfg(test)]
 mod tests;
 
@@ -293,11 +294,14 @@ impl Store {
         let file = self
             .request(move |db| {
                 let file = db.acquire(&key)?;
-                db.sql.execute(
+                let tx = db.sql.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                temporary::reject_nested(&tx, Path::new(&workspace))?;
+                tx.execute(
                     "INSERT INTO conversations (id, workspace, title, project_root, git_common_dir, worktree_root, previous_workspace, saved)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     params![key, workspace, title, main, common, root, previous, saved],
                 )?;
+                tx.commit()?;
                 Ok(file)
             })
             .await?;
@@ -368,7 +372,8 @@ impl Store {
     /// Deletes application history for one exact execution directory, never a Git scope.
     pub async fn delete_project(&self, workspace: PathBuf) -> Result<()> {
         let workspace = workspace_path(&workspace)?;
-        self.request(move |db| db.delete_project(&workspace)).await
+        self.request(move |db| db.delete_group(&workspace, None))
+            .await
     }
 
     /// Also retries interrupted deletion. Stop native control and drop every lease first.
@@ -501,13 +506,17 @@ impl Conversation {
         let previous = workspace_path(previous)?;
         let target = workspace_path(target)?;
         self.request(move |db, id| {
-            let changed = db.sql.execute(
+            let tx = db.sql.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            temporary::reject_nested(&tx,Path::new(&target))?;
+            if temporary::is_temporary(&tx,id)? {return Err(Error::Conflict("temporary workspace cannot change"));}
+            let changed = tx.execute(
                 "UPDATE conversations SET previous_workspace = workspace, workspace = ?1, worktree_root = ?1,
                     activity_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
                  WHERE id = ? AND deleted = 0 AND project_root IS NOT NULL AND workspace = ?",
                 params![target, id, previous],
             )?;
             if changed != 1 { return Err(Error::Conflict("conversation workspace changed or is unavailable")); }
+            tx.commit()?;
             Ok(())
         }).await
     }

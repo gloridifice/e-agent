@@ -109,6 +109,8 @@ The shared actor correlates bounded title and dictation requests outside the sub
 
 ## Shared session IPC
 
+Temporary sessions attach by saved conversation ID. Their actors skip Git project discovery and release the worker and lease promptly after the last subscriber leaves and the actor settles. Detach alone never deletes their workspaces. An ordinary new session cannot take over a registered temporary directory.
+
 Desktop advertises [inline chart support](presentation.md#native-desktop-charts) with `attach_with_charts` on initial attach and reconnect. Ordinary `attach` does not advertise it. At parent worker launch or replacement the service uses the current controller's capability to include concise chart guidance in Codex, Pi, Antigravity and DSH ACP instructions. Observer changes do not restart a worker. The WebSocket DSH bridge has no instruction channel; its ordinary input stays unchanged. Chart guidance is not user input, an application history record or a child-task instruction.
 
 Shared tool calls and results carry compact display metadata and conversation-scoped snapshot IDs, not file bodies, mutation contents or terminal output. The service publishes the file before announcing its ID, preserving native event order while accepting client controls. A failed write must not cause a full-body IPC fallback. A client resolves IDs only within its attached conversation and trusted state root, never as provider-specified paths. The changed protocol requires matching client and service binaries.

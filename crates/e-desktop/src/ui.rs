@@ -429,6 +429,8 @@ impl Desktop {
             .px(px(12.))
             .pb(px(16.));
         let mut grouped = self.session_groups(&q);
+        let mut pinned = None;
+        let has_matches = !grouped.is_empty();
         let candidate = self
             .navigation
             .as_ref()
@@ -450,6 +452,7 @@ impl Desktop {
                     && (!q.trim().is_empty() || !self.hidden_projects.contains(*path))
             })
             .map(|(i, path)| (path.clone(), i));
+        let projects = std::iter::once((std::path::PathBuf::new(), usize::MAX)).chain(projects);
         let projects = effects::slots("project-motion", projects, q.is_empty(), w, cx);
         for effects::SlotFrame {
             key: path,
@@ -463,11 +466,15 @@ impl Desktop {
             let expanded = !self.collapsed.contains(&path) || !q.is_empty();
             let p = path.clone();
             let dir = path.clone();
-            let name = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .to_string();
+            let temporary = path.as_os_str().is_empty();
+            let name = if temporary {
+                tr("临时会话", "Temporary sessions").to_owned()
+            } else {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .to_string()
+            };
             if !active {
                 list = list.child(
                     div()
@@ -496,7 +503,9 @@ impl Desktop {
                     MouseButton::Right,
                     cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
-                        s.popup(Menu::Project(i), w, cx);
+                        if !temporary {
+                            s.popup(Menu::Project(i), w, cx);
+                        }
                         cx.notify();
                     }),
                 )
@@ -527,10 +536,14 @@ impl Desktop {
                                 .text_color(rgb(colors.text))
                                 .child(name),
                         )
-                        .child(self.branches.label(&path, over, cx))
+                        .when(!temporary, |row| {
+                            row.child(self.branches.label(&path, over, cx))
+                        })
                         .on_click(click(cx, move |s, _, _| {
                             if !s.collapsed.remove(&p) {
                                 s.collapsed.insert(p.clone());
+                            } else if temporary {
+                                s.project_scroll.set_offset(point(px(0.), px(0.)));
                             }
                         })),
                 )
@@ -544,18 +557,20 @@ impl Desktop {
                         .when(over > 0., |action| {
                             let folder = path.clone();
                             action
-                                .child(
-                                    tool(
-                                        w,
-                                        cx,
-                                        ("project-folder", i),
-                                        Glyph::FolderOpen,
-                                        workspace_label(),
+                                .when(!temporary, |action| {
+                                    action.child(
+                                        tool(
+                                            w,
+                                            cx,
+                                            ("project-folder", i),
+                                            Glyph::FolderOpen,
+                                            workspace_label(),
+                                        )
+                                        .on_click(click(cx, move |_, _, cx| {
+                                            open_workspace(&folder, cx)
+                                        })),
                                     )
-                                    .on_click(click(cx, move |_, _, cx| {
-                                        open_workspace(&folder, cx)
-                                    })),
-                                )
+                                })
                                 .child(
                                     tool(
                                         w,
@@ -661,10 +676,17 @@ impl Desktop {
                                         cx,
                                         ("settle", key),
                                         Glyph::Minus,
-                                        tr(
-                                            "收起会话，可通过搜索找回",
-                                            "Hide conversation; find it again with search",
-                                        ),
+                                        if temporary {
+                                            tr(
+                                                "立即删除临时会话及工作区（不可撤销）",
+                                                "Permanently delete session and workspace now",
+                                            )
+                                        } else {
+                                            tr(
+                                                "收起会话，可通过搜索找回",
+                                                "Hide conversation; find it again with search",
+                                            )
+                                        },
                                     )
                                     .map_button(|b| {
                                         b.rounded(
@@ -748,15 +770,18 @@ impl Desktop {
                 .gap(px(6.))
                 .child(guide)
                 .child(rows);
-            visible.push(path);
-            list = list.child(
-                column()
-                    .flex_shrink_0()
-                    .opacity(project_alpha)
-                    .mb(px(8. + 4. * reveal))
-                    .child(header)
-                    .child(branch),
-            );
+            let group = column()
+                .flex_shrink_0()
+                .opacity(project_alpha)
+                .mb(px(8. + 4. * reveal));
+            let group = if temporary {
+                pinned = Some(column().flex_shrink_0().px(px(12.)).child(header));
+                group
+            } else {
+                visible.push(path);
+                group.child(header)
+            };
+            list = list.child(group.child(branch));
         }
         self.branches
             .watch(&visible.iter().collect::<Vec<_>>(), w, cx);
@@ -764,7 +789,8 @@ impl Desktop {
             .flex_1()
             .child(input)
             .child(head)
-            .child(list.when(visible.is_empty(), |l| {
+            .children(pinned)
+            .child(list.when(!has_matches && !q.is_empty(), |l| {
                 l.child(
                     div()
                         .p(px(12.))
