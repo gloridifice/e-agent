@@ -76,6 +76,13 @@ try {
         $archive = "$out/e-desktop-$version-windows-x64-portable.zip"
         Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
         if ($Mode -ne 'local') {
+            # Keep MSBuild's nested CMake scratch paths below MAX_PATH.
+            $voiceBuild = Join-Path $env:TEMP ("ev-" + [guid]::NewGuid().ToString('N').Substring(0, 6))
+            try {
+                & ./tools/voice/build.ps1 -TargetDir $voiceBuild -Out $out
+            } finally {
+                if (Test-Path $voiceBuild) { Remove-Item -LiteralPath $voiceBuild -Recurse -Force }
+            }
             python tools/windows/release.py finalize $out
             if ($LASTEXITCODE) { throw 'Archive validation failed' }
         }

@@ -497,6 +497,7 @@ impl Desktop {
                     .map(|s| s.voice.clone())
                     .unwrap_or_default(),
                 path.with_file_name("voice-models"),
+                demo,
                 window,
                 cx,
             ),

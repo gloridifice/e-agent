@@ -317,7 +317,9 @@ impl Desktop {
                     .child(tr("模拟数据", "Demo")),
             );
         }
-        bar = bar.child(chrome::title_drag_space());
+        bar = bar
+            .children(self.voice_indicator(w, cx))
+            .child(chrome::title_drag_space());
         #[cfg(target_os = "windows")]
         {
             bar = bar.child(chrome::window_controls(w, cx, |_, w, _| w.remove_window()));

@@ -18,7 +18,11 @@ E names the application conversation, never the native session. First send and s
 
 Use the microphone, the configurable window shortcut (Ctrl+Shift+M by default), or hold Space in the composer. Short taps type spaces. Disable hold in Voice settings. First use without a configured recognizer opens settings. Stop to insert editable text at the cursor, not to submit. Escape cancels. Recordings use the default input device for up to two minutes and are not saved.
 
-Select and download a multilingual Whisper model for local CPU recognition, or configure a full OpenAI-compatible transcription URL, model and API key environment variable (optional for loopback). Cloud recognition sends audio and vocabulary to that endpoint on stop. Optional refinement sends recognized text to the connected model even after local recognition; it defaults off and falls back to the transcript on failure.
+In Voice, choose Whisper, SenseVoice or Cloud API. Selection alone neither downloads nor removes resources. Download and install fetches the missing CPU engine and selected model. Whisper supports vocabulary hints; SenseVoice Small does not. Local controls show installed versions and disk usage, check for engine updates, open the resource folder, remove a model or uninstall one engine with all its models. Destructive actions require confirmation.
+
+One download can run at a time. Closing Settings leaves it running. The title bar links to its settings, shows progress and speed, and collapses the completion notice to a check mark after ten seconds. The detailed view shows bytes and an estimated time remaining. Speed below 1 MB/s is highlighted, below 100 KB/s more strongly, and sustained stalls in the error color. Pause and application exit retain unfinished data. Resume is explicit. Cancel removes the task's temporary files; only successful cleanup may be reported as such, with retry offered on failure.
+
+For cloud recognition configure a full OpenAI-compatible transcription URL, model and API key environment variable (optional for loopback). Cloud recognition sends audio and vocabulary to that endpoint on stop. Optional refinement sends recognized text to the connected model even after local recognition; it defaults off and falls back to the transcript on failure.
 
 ## Desktop sessions
 

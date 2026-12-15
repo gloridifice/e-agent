@@ -60,7 +60,8 @@ def inputs(stage, version):
                       '--prefix', 'none', '--format', '{p}', '--no-dedupe')
     server_ids = set(re.findall(r'^([\w-]+) v(\S+)', server_deps, re.M))
     require(('e-server', version) in server_ids, 'Missing server dependency graph')
-    client = dict(common, lock=lock, submodule=run('git', 'rev-parse', 'HEAD:vendor/yummy-gpui'))
+    client = dict(common, lock=lock, submodule=run('git', 'rev-parse', 'HEAD:vendor/yummy-gpui'),
+                  voice_key=os.getenv('UPDATE_PUBLIC_KEY', ''))
     server = dict(common, crt=info((stage / 'vcruntime140.dll').read_bytes()),
                   lock=[p for p in lock if (p['name'], p['version']) in server_ids or p['name'] in ('e-runtime', 'e-server')])
     for path in sorted(run('git', 'ls-files', '-z', 'crates', '.cargo').split('\0')):
@@ -151,6 +152,8 @@ def validate(out, finalize=False):
     for key, members in [('client', CLIENT), ('server', SERVER)]:
         part = manifest['components'][key]
         require(part['revision'] > 0 and set(part['files']) == set(members), 'Invalid component ' + key)
+    for engine in ('whisper', 'sensevoice'):
+        assets[engine] = f'e-voice-{engine}-v1-windows-x64.exe'
     records = {name: info((out / name).read_bytes()) for name in assets.values()}
     for kind, members in [('client', CLIENT), ('update', FILES), ('portable', FILES)]:
         with ZipFile(out / assets[kind]) as archive:

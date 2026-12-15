@@ -10,8 +10,10 @@
   Acceptance: selectable verified downloads and cancellation, explicit endpoint, no recorded files.
 - [x] 2.2 Integrate Desktop settings, activation and draft insertion.
   Acceptance: first-use guidance, all three triggers, optional cleanup, cancellation, no automatic submission.
+- [x] 2.3 Separate CPU helpers from Desktop and manage the installed resources.
+  Acceptance: both Windows helpers build outside the client; signed release metadata binds each executable; settings and title bar share background progress. Tests cover stalled I/O, byte-range resume, restart, cleanup failure and retry.
 - [x] 3.1 Synchronize documentation and verify integration.
-
-Deferred: real microphone and IME checks, recognition quality on downloaded models, live provider and deployed DSH checks. Isolated generation is available only on Pi and DSH WebSocket, and retitling requires successful summary evidence.
-  Dependencies: 1.1, 1.2, 1.3, 2.1, 2.2
+  Dependencies: 1.1, 1.2, 1.3, 2.1, 2.2, 2.3
   Acceptance: relevant tests, build and user-flow checks recorded with any remaining limitations.
+
+Deferred: real microphone and IME checks, recognition quality on downloaded models, live provider and deployed DSH checks, and installation from the first signed release with helper assets. Isolated generation is available only on Pi and DSH WebSocket, and retitling requires successful summary evidence.

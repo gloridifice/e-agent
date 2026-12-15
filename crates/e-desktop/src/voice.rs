@@ -16,12 +16,16 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+pub mod downloads;
+mod engine;
+use engine::Engine;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub cloud: bool,
+    pub sensevoice: bool,
+    pub mirror: String,
     pub model: String,
     pub endpoint: String,
     pub cloud_model: String,
@@ -34,7 +38,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             cloud: false,
-            model: String::new(),
+            sensevoice: false,
+            mirror: String::new(),
+            model: "base".into(),
             endpoint: "https://api.openai.com/v1/audio/transcriptions".into(),
             cloud_model: "whisper-1".into(),
             key_env: "OPENAI_API_KEY".into(),
@@ -45,10 +51,11 @@ impl Default for Config {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Model {
     pub id: &'static str,
     pub label: &'static str,
-    size: u64,
+    pub size: u64,
     digest: &'static str,
 }
 pub const MODELS: &[Model] = &[
@@ -70,83 +77,58 @@ pub const MODELS: &[Model] = &[
         size: 487601967,
         digest: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
     },
+    Model {
+        id: "sensevoice",
+        label: "SenseVoice Small · 240 MB",
+        size: 239233841,
+        digest: "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+    },
 ];
 impl Model {
+    pub fn engine(&self) -> &'static str {
+        if self.id == "sensevoice" {
+            "sensevoice"
+        } else {
+            "whisper"
+        }
+    }
     fn path(&self, dir: &Path) -> PathBuf {
-        dir.join(format!("ggml-{}.bin", self.id))
+        if self.id == "sensevoice" {
+            dir.join("sensevoice-small/model.int8.onnx")
+        } else {
+            dir.join(format!("ggml-{}.bin", self.id))
+        }
     }
     pub fn installed(&self, dir: &Path) -> bool {
         self.path(dir)
             .metadata()
             .is_ok_and(|m| m.is_file() && m.len() == self.size)
     }
-    pub fn remove(&self, dir: &Path) -> Result<()> {
-        std::fs::remove_file(self.path(dir))?;
-        Ok(())
-    }
-    pub fn download(&'static self, dir: PathBuf) -> Job {
-        Job::start(move |worker| {
-            std::fs::create_dir_all(&dir)?;
-            let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-            let url = format!(
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin",
-                self.id
-            );
-            let mut reader = ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(1800)))
-                .timeout_recv_body(Some(Duration::from_secs(60)))
-                .build()
-                .new_agent()
-                .get(url)
-                .call()?
-                .into_body()
-                .into_reader();
-            let mut digest = Sha256::new();
-            let mut bytes = 0;
-            let mut buffer = vec![0; 65536];
-            let mut progress = 0;
-            loop {
-                worker.check()?;
-                let n = reader.read(&mut buffer)?;
-                if n == 0 {
-                    break;
-                }
-                bytes += n as u64;
-                ensure!(bytes <= self.size, "Model exceeds expected size");
-                file.write_all(&buffer[..n])?;
-                digest.update(&buffer[..n]);
-                let percent = 100 * bytes / self.size;
-                if percent != progress {
-                    progress = percent;
-                    worker.emit(Event::Progress(percent));
-                }
-            }
-            ensure!(
-                bytes == self.size
-                    && digest
-                        .finalize()
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
-                        == self.digest,
-                "Model checksum mismatch"
-            );
-            file.as_file().sync_all()?;
-            worker.check()?;
-            file.persist(self.path(&dir))?;
-            Ok(Event::Installed(self.id))
-        })
+    pub fn ready(&self, dir: &Path) -> bool {
+        self.installed(dir)
+            && (self.id != "sensevoice" || dir.join("sensevoice-small/tokens.txt").is_file())
+            && downloads::binary(dir, self).is_file()
     }
 }
 
 impl Config {
+    pub fn selected(&self) -> &'static Model {
+        MODELS
+            .iter()
+            .find(|m| {
+                if self.sensevoice {
+                    m.id == "sensevoice"
+                } else {
+                    m.id == self.model && m.engine() == "whisper"
+                }
+            })
+            .unwrap_or(&MODELS[1])
+    }
     pub fn ready(&self, dir: &Path) -> bool {
         if self.cloud {
             self.credentials().is_ok()
         } else {
-            MODELS
-                .iter()
-                .any(|m| m.id == self.model && m.installed(dir))
+            self.selected().ready(dir)
         }
     }
     fn credentials(&self) -> Result<Option<String>> {
@@ -240,8 +222,6 @@ pub enum Event {
     Partial(String),
     Final(String),
     Error(String),
-    Progress(u64),
-    Installed(&'static str),
     Transcribing,
 }
 #[derive(Default)]
@@ -326,27 +306,6 @@ where
     )?)
 }
 
-fn transcribe(ctx: &WhisperContext, samples: &[f32], words: &str) -> Result<String> {
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_language(None);
-    params.set_print_progress(false);
-    params.set_print_realtime(false);
-    params.set_print_timestamps(false);
-    params.set_print_special(false);
-    params.set_no_context(true);
-    params.set_temperature_inc(0.);
-    if !words.is_empty() {
-        params.set_initial_prompt(words);
-    }
-    let mut state = ctx.create_state()?;
-    state.full(params, samples)?;
-    let mut text = String::new();
-    for seg in state.as_iter() {
-        text.push_str(&seg.to_str_lossy()?);
-    }
-    Ok(text)
-}
-
 fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<Event> {
     ensure!(config.ready(&dir), "Configure voice input first");
     ensure!(
@@ -375,24 +334,17 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<Event> {
     let local = if config.cloud {
         None
     } else {
-        let model = MODELS
-            .iter()
-            .find(|m| m.id == config.model)
-            .context("Unknown speech model")?;
+        let model = config.selected();
         let tx = worker.tx.clone();
         let words = config.vocabulary.clone();
         let control = worker.control.clone();
-        Some(std::thread::spawn(move || -> Result<WhisperContext> {
-            whisper_rs::install_logging_hooks();
-            let ctx = WhisperContext::new_with_params(
-                model.path(&dir),
-                WhisperContextParameters::default(),
-            )?;
+        Some(std::thread::spawn(move || -> Result<Engine> {
+            let mut ctx = Engine::start(&dir, model, &words, control.clone())?;
             while let Ok(samples) = preview_rx.recv() {
                 if control.cancel.load(Relaxed) || control.stop.load(Relaxed) {
                     break;
                 }
-                let text = transcribe(&ctx, &samples, &words)?;
+                let text = ctx.transcribe(&samples)?;
                 if !control.stop.load(Relaxed) {
                     let _ = tx.try_send(Event::Partial(text));
                 }
@@ -447,11 +399,11 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<Event> {
     ensure!(voiced && audio.len() >= 3200, "No speech detected");
     worker.emit(Event::Transcribing);
     let text = if let Some(local) = local {
-        let ctx = local
+        let mut ctx = local
             .join()
             .map_err(|_| anyhow::anyhow!("Local transcription failed"))??;
         worker.check()?;
-        transcribe(&ctx, &audio, &config.vocabulary)?
+        ctx.transcribe(&audio)?
     } else {
         config.cloud_text(&audio)?
     };

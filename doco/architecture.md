@@ -44,6 +44,10 @@ Antigravity ACP <----- JSONL stdio <-> antigravity
 
 See [runtime and adapter contracts](specs/runtime-and-adapters.md), [interaction and session contracts](specs/interaction-and-sessions.md), and [presentation contracts](specs/presentation.md).
 
+## Desktop speech
+
+Desktop owns microphone capture, the draft and a single background resource manager. Settings and the title bar consume its snapshots; neither owns a download. Local CPU inference runs in a separate, on-demand process built from the independent `tools/voice` workspace, not in the application or service. Cloud transcription needs no local engine. The helper receives a model path, a length-prefixed UTF-8 prompt and length-prefixed mono 16 kHz float32 audio frames (little-endian u32 byte counts). It returns one JSON string per audio frame on stdout. A recording owns the child and its pipes. Neither recordings nor provisional text enter application history.
+
 ## Bridge
 
 `bridge/` is the authoritative Node.js DSH plugin. It composes host services, owns socket/session lifecycles, projects bounded history, and routes client controls. `index.js` is composition and socket wiring; domain behavior stays in focused modules. The package copied into `crates/e-server/assets/bridge` is generated from this directory.

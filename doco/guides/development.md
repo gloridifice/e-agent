@@ -55,6 +55,12 @@ Use `e history list` to find application history IDs, `e history read <id>` to r
 
 In the TUI, use `/resume` to search recent e conversations in the current workspace and its Git worktrees, and subscribe to the selected conversation. From the shell, use `e resume` to list recent conversations and `e resume <e-id>` (also `--resume` or `-r`) to reopen one in its saved workspace. This restores only application data; a native session ID or file is not accepted. New and reopened panes do not start a backend until an eligible send. Use `e --help` for launch options and application maintenance commands.
 
+## Optional Windows speech engines
+
+The Windows x64 release builds the two CPU helpers separately with `tools/voice/build.ps1` in the VS developer shell. Their versioned protocol filenames and hashes are part of the signed `latest.json` assets, not the installer, application update archives or portable ZIP. The independent helper lockfile keeps native inference dependencies out of normal Desktop builds. Build one helper with `cargo build --manifest-path tools/voice/Cargo.toml --release --locked --features whisper` or use the packaging script for both and pinned Sherpa libraries.
+
+Desktop embeds `UPDATE_PUBLIC_KEY` at compile time. Local recognition requires a build with the trusted public key and a published stable release containing both the signed manifest and matching helper asset. An unsigned local build without this key cannot install or launch downloaded executables. Do not copy signing secrets into build environments. Cloud transcription is independent of release signing.
+
 ## Native desktop (Windows)
 
 For UI changes, follow the [desktop style guide](desktop-style.md) and check the result with the fixtures below.

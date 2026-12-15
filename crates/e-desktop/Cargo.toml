@@ -17,7 +17,9 @@ tracy-client = { version = "0.18", optional = true, default-features = false, fe
 anyhow = "1"
 cpal = "0.17"
 ureq = "3"
-whisper-rs = { version = "0.16", features = ["log_backend"] }
+base64 = "0.22"
+ring = "0.17"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 directories = "6"
 ignore = "0.4"
 markdown = "1"
