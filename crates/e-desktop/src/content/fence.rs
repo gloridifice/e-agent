@@ -4,7 +4,8 @@ use yummy_gpui::kit::{
     *,
 };
 
-use super::{code, code_size, mono_font, type_size};
+use super::{code, mono_font, type_size};
+use crate::typography::code_size;
 
 pub(super) fn highlight(language: &str, body: &str) -> code::Spans {
     use e_frontend::syntax::{Role::*, SyntaxHint, highlight, normalize_token};

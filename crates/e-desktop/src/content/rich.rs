@@ -1,10 +1,36 @@
-use super::{graphics::Graphic, *};
+use super::{graphics::Graphic, links::icons::Icons, *};
 use base::{MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin};
 use markdown::mdast::Node;
-use std::sync::LazyLock;
+use std::{path::Path, sync::LazyLock};
 
-pub(super) fn extensions(cwd: Arc<std::path::Path>) -> MarkdownExtensions {
-    inner_extensions().plugin(Table(cwd))
+pub(crate) struct MarkdownWorkspace {
+    cwd: Arc<Path>,
+    extensions: MarkdownExtensions,
+    no_links: MarkdownExtensions,
+}
+
+impl MarkdownWorkspace {
+    pub(crate) fn new(cwd: &Path) -> Self {
+        let cwd = Arc::<Path>::from(cwd);
+        let extensions = inner_extensions()
+            .plugin(Table(cwd.clone()))
+            .raw_html(false);
+        let no_links = extensions.clone().plugin(Icons::default());
+        Self {
+            cwd,
+            extensions,
+            no_links,
+        }
+    }
+
+    pub(super) fn view(&self, view: base::TextView, icons: Icons, cx: &App) -> base::TextView {
+        let extensions = if icons.is_empty() {
+            self.no_links.clone()
+        } else {
+            self.extensions.clone().plugin(icons)
+        };
+        markdown(view, self.cwd.clone(), extensions, cx)
+    }
 }
 
 fn inner_extensions() -> MarkdownExtensions {
@@ -203,10 +229,10 @@ impl MarkdownPlugin for Table {
         );
         let table = markdown(
             base::TextView::markdown(("table", offset), display),
-            &self.0,
+            self.0.clone(),
+            inner_extensions().plugin(icons),
             cx,
-        )
-        .markdown_extensions(inner_extensions().plugin(icons));
+        );
         controls::block_copy(
             ("table-block", offset),
             || crate::i18n::tr("复制表格", "Copy table"),

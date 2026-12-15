@@ -17,7 +17,13 @@ struct Part {
 }
 
 #[derive(Clone, Default)]
-pub(in crate::content) struct Icons(Arc<HashMap<usize, Part>>);
+pub(in crate::content) struct Icons(Option<Arc<HashMap<usize, Part>>>);
+
+impl Icons {
+    pub(in crate::content) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+}
 
 impl base::MarkdownPlugin for Icons {
     fn name(&self) -> &str {
@@ -43,7 +49,7 @@ impl base::MarkdownPlugin for Icons {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<base::InlineElement> {
-        let part = self.0.get(&node.source_range()?.start)?;
+        let part = self.0.as_ref()?.get(&node.source_range()?.start)?;
         let colors = crate::theme::colors(cx);
         let over = cx
             .default_global::<Hover>()
@@ -307,5 +313,5 @@ fn insert_icons(body: &str, cwd: &Path, table: bool) -> Option<(SharedString, Ic
         return None;
     }
     display.push_str(&body[start..]);
-    Some((display.into(), Icons(Arc::new(parts))))
+    Some((display.into(), Icons(Some(Arc::new(parts)))))
 }

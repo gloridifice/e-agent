@@ -1,4 +1,4 @@
-use super::{Target, icons, markdown, overlay, resolve};
+use super::{MarkdownWorkspace, Target, icons, overlay, resolve};
 use gpui::{
     Context, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
     Render, TestAppContext, Window, div, point, px,
@@ -45,7 +45,11 @@ impl Render for Reply {
         let (body, icons) = icons::decorate(self.0.into(), cwd, false, "icons", w, cx);
         div()
             .child(base::TextSelectionLayer)
-            .child(markdown(base::TextView::markdown("reply", body), cwd, cx).plugin(icons))
+            .child(MarkdownWorkspace::new(cwd).view(
+                base::TextView::markdown("reply", body),
+                icons,
+                cx,
+            ))
             .child(overlay(w, cx))
     }
 }

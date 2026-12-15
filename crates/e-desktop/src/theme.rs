@@ -1,11 +1,13 @@
 use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, path::Path};
+use std::{cell::OnceCell, fs, io::ErrorKind, path::Path};
 use yummy_gpui::kit::{
-    App, Global,
+    App, FontWeight, Global, StyleRefinement, Styled, base,
     component::theme::{Theme, ThemeMode},
-    px, rgb,
+    px, rems, rgb, transparent_black,
 };
+
+use crate::typography::{code_size, mono, mono_font};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,6 +32,7 @@ impl Preset {
 }
 
 struct Themes {
+    markdown: OnceCell<base::TextViewStyle>,
     selected: Preset,
     ferra: DesktopTheme,
     dark: DesktopTheme,
@@ -39,6 +42,7 @@ struct Themes {
 impl Themes {
     fn new(source: &str) -> anyhow::Result<Self> {
         Ok(Self {
+            markdown: OnceCell::new(),
             selected: Preset::default(),
             ferra: parse(include_str!("../assets/themes/ferra.toml"), source)?,
             dark: parse(include_str!("../assets/themes/dark.toml"), source)?,
@@ -118,6 +122,63 @@ pub fn colors(cx: &App) -> Colors {
 
 pub fn radius(cx: &App) -> Radius {
     cx.global::<Themes>().get(selected(cx)).radius
+}
+
+pub(crate) fn invalidate_markdown_style(cx: &mut App) {
+    if cx.has_global::<Themes>() {
+        cx.global_mut::<Themes>().markdown.take();
+    }
+}
+
+pub(crate) fn markdown_style(cx: &App) -> &base::TextViewStyle {
+    cx.global::<Themes>().markdown.get_or_init(|| {
+        let colors = colors(cx);
+        let radius = radius(cx);
+        base::TextViewStyle::from_theme(&base::Theme::global(cx))
+            .with_foreground(rgb(colors.message).into())
+            .with_muted_foreground(rgb(colors.message_secondary).into())
+            .with_link(rgb(colors.link).into())
+            .with_paragraph_gap(rems(0.55))
+            .with_border(rgb(colors.activity_detail).opacity(0.30).into())
+            .with_table(
+                StyleRefinement::default()
+                    .border_0()
+                    .bg(transparent_black())
+                    .rounded(px(radius.md.into())),
+            )
+            .with_table_head(
+                StyleRefinement::default()
+                    .bg(rgb(colors.surface))
+                    .rounded(px(radius.md.into()))
+                    .border_b_0()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .with_table_cell(
+                StyleRefinement::default()
+                    .border_color(transparent_black())
+                    .pl(px(10.))
+                    .pr(px(30.))
+                    .py(px(5.)),
+            )
+            .with_table_row_hover(transparent_black())
+            .with_code_background(rgb(colors.background).into())
+            .with_code_block(
+                StyleRefinement::default()
+                    .rounded(px(radius.md.into()))
+                    .font(mono_font(cx))
+                    .text_size(code_size(cx, 13.))
+                    .line_height(code_size(cx, 22.)),
+            )
+            .with_inline_code_style(
+                StyleRefinement::default()
+                    .font(mono_font(cx))
+                    .text_size(mono(cx, 13.))
+                    .text_color(rgb(colors.accent))
+                    .bg(rgb(colors.hover).opacity(0.55))
+                    .px(px(4.))
+                    .rounded(px(radius.xs.into())),
+            )
+    })
 }
 
 fn parse(base: &str, source: &str) -> anyhow::Result<DesktopTheme> {
@@ -221,6 +282,7 @@ pub fn apply(preset: Preset, cx: &mut App) {
         t.radius_lg = px(r.lg.into());
         typography.set_theme(t);
     });
+    invalidate_markdown_style(cx);
 }
 
 #[cfg(test)]

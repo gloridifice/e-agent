@@ -1030,7 +1030,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
                 .occlude()
                 .overflow_scroll()
                 .track_scroll(&frame.scroll)
-                .child(content::detail(k, i, &c.info.cwd, &frame, w, cx)),
+                .child(content::detail(k, i, c, &frame, w, cx)),
         );
     } else {
         panel = panel.child(
