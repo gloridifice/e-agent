@@ -37,7 +37,6 @@ pub(super) struct Tasks {
     pub bridge: Option<(Binding, Bridge)>,
     pub aliases: Option<Snapshot>,
     pi_receipt: Option<(Binding, Request)>,
-    pi_followup_settled: bool,
     pending_results: bool,
     started: bool,
 }
@@ -60,7 +59,6 @@ impl Tasks {
         self.bridge = bridge.map(|bridge| (binding, bridge));
         self.aliases = aliases;
         self.pi_receipt = None;
-        self.pi_followup_settled = false;
         self.pending_results = false;
     }
 }
@@ -292,7 +290,7 @@ impl Actor {
                 ));
                 return;
             }
-            if !self.tasks.pi_followup_settled {
+            if !self.tasks.coordinator.pi_followup_settled() {
                 if self
                     .tasks
                     .pi_receipt
@@ -761,13 +759,10 @@ impl Actor {
         }
         let parent = self.task_parent()?;
         if self.backend == BackendId::Pi {
-            if !self.tasks.coordinator.awaiting_receipt() {
-                self.tasks.pi_followup_settled = false;
-                self.tasks
-                    .coordinator
-                    .offer(self.lease.as_ref().expect("committed lease"), &parent)
-                    .await?;
-            }
+            self.tasks
+                .coordinator
+                .offer(self.lease.as_ref().expect("committed lease"), &parent)
+                .await?;
             return Ok(());
         }
         let Some((delivery, prompt)) = NativeDelivery::begin(
@@ -798,7 +793,7 @@ impl Actor {
 
     pub(super) async fn settle_pi_followup(&mut self) {
         if self.tasks.coordinator.awaiting_receipt() {
-            self.tasks.pi_followup_settled = true;
+            self.tasks.coordinator.settle_pi_followup();
             // The companion's agent_end hook can reach HTTP before JSONL settlement.
             if let Some((binding, receipt)) = self.tasks.pi_receipt.take() {
                 self.bridge_request(binding, receipt).await;

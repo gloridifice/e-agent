@@ -2050,6 +2050,11 @@ impl Actor {
                 }
                 if pi_finished {
                     self.settle_pi_followup().await;
+                } else if is_pi
+                    && matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
+                    if matches!(record.fact, e_runtime::agent::TimelineFact::RunStarted))
+                {
+                    self.tasks.coordinator.start_pi_followup();
                 }
                 self.observe_task_result(operation, &event).await?;
                 let dsh_settled = self.backend == BackendId::Dsh

@@ -97,7 +97,7 @@ function registerApplicationDelegation(pi) {
   if (!/^http:\/\/127\.0\.0\.1:[0-9]{1,5}\/tasks$/.test(bridgeUrl ?? "") || !/^[a-f0-9]{64}$/.test(bridgeToken ?? "")) return false;
   const stop = new AbortController();
   const customType = "pie-app-task-result";
-  let inFlight, retry, receiptDeadline;
+  let inFlight, retry;
   const id = { type: "string", pattern: "^[a-f0-9]{32}$" };
   const tool = (name, action, description, properties, required = Object.keys(properties)) => pi.registerTool({
     name, label: name, description, exposure: "direct",
@@ -164,8 +164,6 @@ function registerApplicationDelegation(pi) {
     if (!current()) return;
     const { task_id, receipt, agent, status, result, error } = delivery;
     inFlight = { task_id, receipt };
-    // Resume receiving after the host's receipt deadline without replaying this message.
-    receiptDeadline = setTimeout(() => { inFlight = undefined; void receive(ctx, owner); }, 16 * 60 * 1000).unref();
     const payload = JSON.stringify({ task_id, agent, status, result, error }).replaceAll("<", "\\u003c");
     const followup = ordinaryRunsOnly ? ". Additional delegation requires another ordinary user prompt." : "; start a new e_delegate if another check is needed.";
     try {
@@ -175,24 +173,22 @@ function registerApplicationDelegation(pi) {
       { deliverAs: "followUp", triggerTurn: true });
     } catch {
       ctx.ui.notify("Application task delivery could not be confirmed. Inspect /tasks.", "error");
-      clearTimeout(receiptDeadline);
       inFlight = undefined;
-      void receive(ctx, owner);
     }
+    // The host releases the next delivery only after settlement or expiry.
+    void receive(ctx, owner);
   };
   pi.on("session_start", (_event, ctx) => void receive(ctx, sessionKey(ctx)));
   pi.on("agent_end", (event, ctx) => {
     const pending = inFlight;
     if (!pending || !(event.messages ?? []).some((m) => m.customType === customType &&
       m.details?.task_id === pending.task_id && m.details?.receipt === pending.receipt)) return;
-    clearTimeout(receiptDeadline);
     inFlight = undefined;
     const owner = sessionKey(ctx);
     void bridgeCall("receipt", owner, pending, AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]))
-      .catch(() => { if (!stop.signal.aborted) ctx.ui.notify("Application task receipt could not be confirmed. Inspect /tasks.", "error"); })
-      .finally(() => void receive(ctx, owner));
+      .catch(() => { if (!stop.signal.aborted) ctx.ui.notify("Application task receipt could not be confirmed. Inspect /tasks.", "error"); });
   });
-  pi.on("session_shutdown", () => { stop.abort(); clearTimeout(retry); clearTimeout(receiptDeadline); });
+  pi.on("session_shutdown", () => { stop.abort(); clearTimeout(retry); inFlight = undefined; });
   return true;
 }
 

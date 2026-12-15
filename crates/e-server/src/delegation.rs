@@ -62,7 +62,13 @@ struct Offer {
     command: bool,
     id: TaskId,
     receipt: TaskId,
-    deadline: Instant,
+    followup: PiFollowup,
+}
+
+enum PiFollowup {
+    AwaitingStart(Instant),
+    Running,
+    Settled(Instant),
 }
 
 pub struct ChildTask {
@@ -321,7 +327,7 @@ impl Delegation {
             command: task.target_agent == "command",
             id: task.id.clone(),
             receipt: receipt.clone(),
-            deadline: Instant::now() + Duration::from_secs(15 * 60),
+            followup: PiFollowup::AwaitingStart(Instant::now() + Duration::from_secs(60)),
         });
         let body = json!({"task_id": task.id, "agent": task.target_agent, "status": task.child_state,
             "result": task.result_summary, "error": task.error_reason, "receipt": receipt});
@@ -335,6 +341,32 @@ impl Delegation {
             self.expire(lease).await?;
         }
         Ok(())
+    }
+
+    pub(crate) fn start_pi_followup(&mut self) {
+        if let Some(offer) = self
+            .offer
+            .as_mut()
+            .filter(|o| matches!(o.followup, PiFollowup::AwaitingStart(_)))
+        {
+            offer.followup = PiFollowup::Running;
+        }
+    }
+
+    pub(crate) fn settle_pi_followup(&mut self) {
+        if let Some(offer) = self
+            .offer
+            .as_mut()
+            .filter(|o| !matches!(o.followup, PiFollowup::Settled(_)))
+        {
+            offer.followup = PiFollowup::Settled(Instant::now() + Duration::from_secs(15));
+        }
+    }
+
+    pub(crate) fn pi_followup_settled(&self) -> bool {
+        self.offer
+            .as_ref()
+            .is_some_and(|offer| matches!(offer.followup, PiFollowup::Settled(_)))
     }
 
     pub(crate) fn matches_receipt(&self, task: &str, receipt: &str) -> bool {
@@ -383,9 +415,11 @@ impl Delegation {
             Some(event) = self.events.1.recv() => Progress::Interaction(event),
             _ = self.activity_changed.notified() => Progress::ActivityChanged,
             _ = async {
-                match &self.offer {
-                    Some(offer) => tokio::time::sleep_until(offer.deadline).await,
-                    None => std::future::pending().await,
+                match self.offer.as_ref().map(|offer| &offer.followup) {
+                    Some(PiFollowup::AwaitingStart(deadline) | PiFollowup::Settled(deadline)) => {
+                        tokio::time::sleep_until(*deadline).await
+                    }
+                    Some(PiFollowup::Running) | None => std::future::pending().await,
                 }
             } => Progress::ReceiptExpired,
             _ = async {
