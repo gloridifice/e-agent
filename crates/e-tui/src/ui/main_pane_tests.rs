@@ -83,6 +83,54 @@ fn manual_scrollback_tracks_the_same_wrapped_message_across_pages_growth_and_rep
 }
 
 #[test]
+fn replacement_reading_preview_matches_the_durable_section_not_the_layout_index() {
+    use crate::runtime::{state::LocalTranscriptEntry, RuntimeState};
+    let mut state = RuntimeState::default();
+    let input = InputState::new(&state.config);
+    state.attach_projection("room", "s", None);
+    let answer = |sequence, text: &str| LocalTranscriptEntry::Assistant {
+        sequence,
+        text: text.into(),
+    };
+    state.prepend_local_transcript(&[answer(17, "Selected section")]);
+    let mut terminal = Terminal::new(TestBackend::new(54, 18)).unwrap();
+    let theme = state.theme();
+    let mut draw = |state: &mut RuntimeState| {
+        let mut scroll = std::mem::take(&mut state.interaction.scroll);
+        terminal
+            .draw(|frame| {
+                super::transcript::render_transcript(
+                    frame,
+                    frame.area(),
+                    state,
+                    &mut scroll,
+                    &theme,
+                    true,
+                );
+            })
+            .unwrap();
+        state.interaction.scroll = scroll;
+    };
+    draw(&mut state);
+    assert!(state.enter_reading(&input, &mut ScrollState::default(), 18));
+    state.reset_for_replacement();
+    state.attach_projection("room", "r", None);
+    state.prepend_local_transcript(&[answer(10, "Older section"), answer(17, "Selected section")]);
+    draw(&mut state);
+    assert!(state.reading.is_some());
+    assert!(
+        matches!(&state.preview.state, PreviewState::Ready(PreviewContent::Markdown(text)) if text == "Selected section")
+    );
+
+    state.reset_for_replacement();
+    state.attach_projection("room", "t", None);
+    state.prepend_local_transcript(&[answer(10, "Selected section")]);
+    draw(&mut state);
+    assert!(state.reading.is_none());
+    assert!(state.preview.target.is_none());
+}
+
+#[test]
 fn routed_notice_centers_below_its_message_then_replaces_or_disappears() {
     use crate::runtime::RuntimeState;
 

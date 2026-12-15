@@ -505,6 +505,14 @@ pub struct ReadingViewState {
     pub preview_collapsed: bool,
     pub preview_fullscreen: bool,
     preferred_index: usize,
+    replacement: Option<DurableReadingTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DurableReadingTarget {
+    owner: DisplayId,
+    section: usize,
+    item: Option<usize>,
 }
 
 impl ReadingViewState {
@@ -537,6 +545,7 @@ impl ReadingViewState {
             preview_collapsed: false,
             preview_fullscreen: false,
             preferred_index,
+            replacement: None,
         })
     }
 
@@ -708,7 +717,62 @@ impl ReadingViewState {
         true
     }
 
+    pub(crate) fn keep_for_replacement(
+        &mut self,
+        document: &ReadingDocument,
+        transcript: &crate::projection::TranscriptStore,
+    ) -> bool {
+        let Some(block) = self.current(document) else {
+            return false;
+        };
+        if !transcript
+            .get(&block.owner)
+            .is_some_and(|node| node.persisted)
+        {
+            return false;
+        }
+        let section = document
+            .blocks
+            .iter()
+            .filter(|other| other.owner == block.owner)
+            .take_while(|other| other.id != block.id)
+            .count();
+        let item = self
+            .item_cursor
+            .as_ref()
+            .and_then(|id| block.items.iter().position(|item| &item.id == id));
+        self.replacement = Some(DurableReadingTarget {
+            owner: block.owner.clone(),
+            section,
+            item,
+        });
+        true
+    }
+
+    pub(crate) fn replacing(&self) -> bool {
+        self.replacement.is_some()
+    }
+
     pub fn reconcile(&mut self, document: &ReadingDocument) -> bool {
+        if let Some(target) = self.replacement.take() {
+            let Some((index, block)) = document
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, block)| block.owner == target.owner)
+                .nth(target.section)
+            else {
+                return false;
+            };
+            self.preferred_index = index;
+            self.block_cursor = block.id.clone();
+            self.item_cursor = target
+                .item
+                .and_then(|index| block.items.get(index))
+                .map(|item| item.id.clone());
+            self.retained_x = None;
+            return true;
+        }
         if document.block(&self.block_cursor).is_some() {
             if self.item_cursor.as_ref().is_some_and(|item| {
                 !self

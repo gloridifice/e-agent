@@ -981,12 +981,10 @@ impl Client {
             self.question = None;
             let history_view = {
                 let mut state = self.state.lock().unwrap();
-                let reading = state.reading.take();
                 let preview_fullscreen = state.preview.fullscreen;
                 let history_view = state.history_page.take();
                 state.reset_for_replacement();
                 state.attach_projection(self.conversation.as_str(), &stream, binding);
-                state.reading = reading;
                 state.preview.fullscreen = preview_fullscreen;
                 state.catalogs = Default::default();
                 state.session.session_id = None;

@@ -861,6 +861,10 @@ impl TuiApp {
         }
         self.reading_layout =
             ReadingLayout::derive(&self.timeline, &self.render, &self.reading_document);
+        let replacing = self
+            .reading
+            .as_ref()
+            .is_some_and(ReadingViewState::replacing);
         if self
             .reading
             .as_mut()
@@ -868,6 +872,13 @@ impl TuiApp {
         {
             self.reading = None;
             self.preview.policy = PreviewPolicy::FollowLatestBlock;
+            if replacing {
+                let replaying = std::mem::replace(&mut self.replaying, true);
+                self.reconcile_latest_preview();
+                self.replaying = replaying;
+            }
+        } else if replacing {
+            self.sync_reading_preview();
         }
     }
 

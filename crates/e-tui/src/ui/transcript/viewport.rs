@@ -116,10 +116,16 @@ pub(super) fn render_transcript_impl(
         cache.invalidate();
     }
     let replacement = cache.replacement_anchor.take();
-    let anchor = if !scroll.follow && state.reading.is_none() {
-        replacement.or_else(|| cache.anchor(scroll.offset, false))
-    } else {
+    let anchor = if scroll.follow {
         None
+    } else {
+        replacement.or_else(|| {
+            if state.reading.is_some() {
+                None
+            } else {
+                cache.anchor(scroll.offset, false)
+            }
+        })
     };
     refresh_transcript_cache(state, width);
     state

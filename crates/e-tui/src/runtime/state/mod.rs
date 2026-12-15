@@ -986,7 +986,15 @@ impl RuntimeState {
             .render
             .transcript_cache
             .anchor(self.interaction.scroll.offset, true);
+        let mut reading = self.reading.take();
+        let preserve = reading.as_mut().is_some_and(|reading| {
+            reading.keep_for_replacement(&self.reading_document, &self.transcript)
+        });
         self.reset_transcript();
+        if preserve {
+            self.reading = reading;
+            self.preview.policy = crate::preview::PreviewPolicy::FollowReadingCursor;
+        }
         self.render.transcript_cache.replacement_anchor = anchor;
     }
 
@@ -995,12 +1003,15 @@ impl RuntimeState {
         self.tips.clear_capabilities();
         self.clear_shell();
         self.transcript.clear();
+        self.preview_refs.clear();
+        self.tool_items.clear();
         self.render.markdown_layout.clear();
         self.render.activity_transitions.clear();
         self.render.transcript_reveals.clear();
         self.render.activity_frame = 0;
         self.render.retry_frame = 0;
         self.preview.clear();
+        self.preview.policy = crate::preview::PreviewPolicy::FollowLatestBlock;
         self.clear_reading_layout_anchor();
         self.reading = None;
         self.reading_document = crate::ReadingDocument::default();
@@ -1367,6 +1378,37 @@ mod tests {
         assert_eq!(
             state.preview.reveal_intent,
             crate::PreviewRevealIntent::FreshLive
+        );
+    }
+
+    #[test]
+    fn replacement_history_does_not_inherit_the_retired_tool_snapshot() {
+        let mut state = RuntimeState::default();
+        let entry = |snapshot| LocalTranscriptEntry::Tool {
+            sequence: 17,
+            label: "Command".into(),
+            summary: "Synthetic tool result".into(),
+            state: ActivityState::Success,
+            snapshot,
+        };
+        let snapshot = ToolSnapshot {
+            conversation: "room".into(),
+            call: Some("retired-call".into()),
+            result: None,
+        };
+        state.attach_projection("room", "s", None);
+        state.prepend_local_transcript(&[entry(Some(snapshot.clone()))]);
+        state.reconcile_latest_preview();
+        assert_eq!(
+            state.preview.target.as_ref().unwrap().reference.key(),
+            &tool_snapshot_preview_key(&snapshot)
+        );
+        state.reset_for_replacement();
+        state.attach_projection("room", "r", None);
+        state.prepend_local_transcript(&[entry(None)]);
+        state.reconcile_latest_preview();
+        assert!(
+            matches!(&state.preview.state, crate::PreviewState::Ready(PreviewContent::PlainText(text)) if text.contains("Synthetic tool result"))
         );
     }
 
