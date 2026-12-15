@@ -28,7 +28,7 @@ Save the file, run `/reload`, then reopen `/help` to check the resolved bindings
 
 ## Desktop shortcuts
 
-Use **Alt+J** (previous) and **Alt+K** (next) to browse visible conversations across projects. **Alt+H** and **Alt+L** move left and right within the current tab strip. Hold to repeat. Pause for 250 ms to open the highlighted conversation or terminal, or press **Esc** to cancel. The `[desktop.global]` actions are `previous_session`, `next_session`, `previous_tab` and `next_tab`.
+Use **Alt+J** (down) and **Alt+K** (up) to browse visible conversations across projects. **Alt+H** and **Alt+L** move left and right within the current tab strip. Hold to repeat. Pause for 250 ms to open the highlighted conversation or terminal, or press **Esc** to cancel. The `[desktop.global]` actions are `previous_session`, `next_session`, `previous_tab` and `next_tab`.
 
 **Ctrl+T** opens a [desktop terminal](../specs/interaction-and-sessions.md#desktop-terminals). Rebind or disable `new_terminal` under `[desktop.global]`. In a terminal, applicable desktop actions, including tab switches, take priority over the shell.
 

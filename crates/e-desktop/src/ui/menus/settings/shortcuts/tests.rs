@@ -148,7 +148,7 @@ fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
             assert!(s.layout.dock(side).unwrap().folded.is_some());
         })
     });
-    press(handle, cx, "alt-k", false);
+    press(handle, cx, "alt-j", false);
     cx.update(|cx| {
         assert!(
             view.read(cx)
@@ -159,7 +159,7 @@ fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
         )
     });
     advance(cx, 200);
-    press(handle, cx, "alt-k", false);
+    press(handle, cx, "alt-j", false);
     advance(cx, 249);
     assert_eq!(cx.update(|cx| view.read(cx).current), k);
     assert!(rx.is_empty());
@@ -170,18 +170,18 @@ fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
         s.current
     });
     assert!(matches!(rx.try_recv(), Ok(Command::Attach { key, .. }) if key == last));
-    press(handle, cx, "alt-j", false);
+    press(handle, cx, "alt-k", false);
     press(handle, cx, "escape", false);
     advance(cx, 300);
     assert_eq!(cx.update(|cx| view.read(cx).current), last);
-    press(handle, cx, "alt-j", false);
+    press(handle, cx, "alt-k", false);
     press(handle, cx, "alt-h", false);
     advance(cx, 250);
     assert_eq!(cx.update(|cx| view.read(cx).current), k);
     press(handle, cx, "alt-l", false);
     advance(cx, 250);
     assert_eq!(cx.update(|cx| view.read(cx).current), last);
-    press(handle, cx, "alt-j", true);
+    press(handle, cx, "alt-k", true);
     advance(cx, 250);
     assert_eq!(cx.update(|cx| view.read(cx).current), k);
     assert!(rx.is_empty());
