@@ -32,8 +32,12 @@ assets::icon_assets!(
     [TextCursor, Keyboard, RotateCcw, Terminal, Pencil]
 );
 
-// Monochrome marks from @lobehub/icons-static-svg 1.107.0 (assets/agents/LICENSE-LobeHub).
-const AGENT_MARKS: &[(&str, &[u8])] = &[
+const DESKTOP_ICONS: &[(&str, &[u8])] = &[
+    (
+        "temporary-session.svg",
+        include_bytes!("../assets/temporary-session.svg"),
+    ),
+    // Monochrome marks from @lobehub/icons-static-svg 1.107.0 (assets/agents/LICENSE-LobeHub).
     ("agents/pi.svg", include_bytes!("../assets/agents/pi.svg")),
     ("agents/dsh.svg", include_bytes!("../assets/agents/dsh.svg")),
     (
@@ -50,7 +54,7 @@ struct DesktopAssets;
 
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = AGENT_MARKS.iter().find(|(name, _)| *name == path) {
+        if let Some((_, bytes)) = DESKTOP_ICONS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
         }
         match ExtraIcons.load(path)? {
@@ -63,7 +67,7 @@ impl AssetSource for DesktopAssets {
         let mut names = assets::Assets.list(path)?;
         names.extend(ExtraIcons.list(path)?);
         names.extend(
-            AGENT_MARKS
+            DESKTOP_ICONS
                 .iter()
                 .filter(|(name, _)| name.starts_with(path))
                 .map(|(name, _)| SharedString::from(*name)),

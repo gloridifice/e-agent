@@ -469,6 +469,8 @@ impl Desktop {
             let p = path.clone();
             let dir = path.clone();
             let temporary = path.as_os_str().is_empty();
+            let project_icon = glyph(Glyph::Folder, 15.)
+                .when(temporary, |icon| icon.path("temporary-session.svg"));
             let name = if temporary {
                 tr("临时会话", "Temporary sessions").to_owned()
             } else {
@@ -489,7 +491,7 @@ impl Desktop {
                                 .h(px(33.))
                                 .gap(px(8.))
                                 .pl(px(24.))
-                                .child(glyph(Glyph::Folder, 15.))
+                                .child(project_icon)
                                 .child(div().truncate().child(name)),
                         ),
                 );
@@ -529,7 +531,7 @@ impl Desktop {
                             glyph(Glyph::ChevronRight, CHEVRON)
                                 .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
                         )
-                        .child(glyph(Glyph::Folder, 15.))
+                        .child(project_icon)
                         .child(
                             div()
                                 .flex_1()
