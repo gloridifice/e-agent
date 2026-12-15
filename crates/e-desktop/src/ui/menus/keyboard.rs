@@ -176,10 +176,8 @@ impl Desktop {
             }
             return false;
         }
-        if editor.is_none() && !self.focus.is_focused(w) {
-            return false;
-        }
-        if escape {
+        let child_focus = editor.is_none() && !self.focus.is_focused(w);
+        if escape && !child_focus {
             if held {
                 return true;
             }
@@ -212,6 +210,21 @@ impl Desktop {
             // Enter variants belong to the application, even after removal/rebinding.
             return editor.is_some() && key.code == KeyCode::Enter;
         };
+        if child_focus {
+            if !matches!(action, PageUp | PageDown | MoveStart | MoveEnd) || chat.is_none() {
+                return false;
+            }
+            // Selectable Markdown owns a child focus handle that can scroll out of the list.
+            let contexts = w.context_stack();
+            if contexts.iter().any(|c| c.contains("Preview")) {
+                self.preview_focus = Some(k);
+            } else if contexts.iter().any(|c| c.contains("Transcript")) {
+                self.preview_focus = None;
+            } else if w.focused(cx).is_some() {
+                return false;
+            }
+            w.focus(&self.focus, cx);
+        }
         if held && !action.repeatable() {
             return true;
         }
@@ -280,10 +293,13 @@ impl Desktop {
             PageUp | PageDown | MoveStart | MoveEnd => {
                 if editor.as_ref().is_some_and(|editor| {
                     let e = editor.read(cx);
+                    let value = e.value();
                     !e.selected_range().is_empty()
-                        || e.value().contains('\n')
-                        || e.line_height()
-                            .is_some_and(|h| e.content_height_f64() > f64::from(f32::from(h)) * 1.5)
+                        || value.contains('\n')
+                        || (!value.is_empty()
+                            && e.line_height().is_some_and(|h| {
+                                e.content_height_f64() > f64::from(f32::from(h)) * 1.5
+                            }))
                 }) {
                     return false;
                 }

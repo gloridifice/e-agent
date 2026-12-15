@@ -53,6 +53,11 @@ fn selection_pane(
 mod queue;
 
 impl Desktop {
+    fn focus_preview(&mut self, k: Key, w: &mut Window, cx: &mut Cx) {
+        self.preview_focus = Some(k);
+        w.focus(&self.focus, cx);
+    }
+
     pub(super) fn finish_selection(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.selecting_text {
             TextSelection::end(w, cx);
@@ -115,15 +120,17 @@ impl Desktop {
                 .min_w_0()
                 .h_full()
                 .child(ty.pane(ty.conversation, transcript));
-            body = body.child(selection_pane(pane, c.transcript_scope, owner, cx));
+            body = body.child(selection_pane(
+                pane.key_context("Transcript"),
+                c.transcript_scope,
+                owner,
+                cx,
+            ));
         }
         if width > 1. {
-            let preview = detail(k, c, width, full, w, cx).capture_any_mouse_down(cx.listener(
-                move |s, _, w, cx| {
-                    s.preview_focus = Some(k);
-                    w.focus(&s.focus, cx);
-                },
-            ));
+            let preview = detail(k, c, width, full, w, cx)
+                .key_context("Preview")
+                .capture_any_mouse_down(cx.listener(move |s, _, w, cx| s.focus_preview(k, w, cx)));
             let ty = typography::current(cx);
             let preview = selection_pane(preview, c.preview_scope, owner, cx);
             body = body.child(ty.pane(ty.preview, preview));
@@ -1125,6 +1132,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
                 .flex_1()
                 .min_h_0()
                 .occlude()
+                .capture_any_mouse_down(cx.listener(move |s, _, w, cx| s.focus_preview(k, w, cx)))
                 .overflow_scroll()
                 .track_scroll(&frame.scroll)
                 .child(content::detail(k, i, &c.info.cwd, &frame, w, cx)),

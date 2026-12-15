@@ -477,6 +477,88 @@ fn gallery_releases_layout_from_the_tail_even_when_scrolled_up(cx: &mut TestAppC
     assert_eq!(list.logical_scroll_top().item_ix, 0);
 }
 
+fn selectable_reply(
+    window: &mut gpui::VisualTestContext,
+    bounds: Bounds<gpui::Pixels>,
+) -> gpui::Point<gpui::Pixels> {
+    (50..340)
+        .step_by(12)
+        .find_map(|y| {
+            let p = bounds.origin + gpui::point(px(75.), px(y as f32));
+            window.simulate_mouse_move(p, None, Default::default());
+            window
+                .update(|w, cx| kit::base::TextSelection::is_selectable_at(p, w, cx))
+                .then_some(p)
+        })
+        .expect("selectable answer")
+}
+
+#[gpui::test]
+fn paging_follows_conversation_focus(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    app.tx
+        .try_send(Event::Transcript(
+            k,
+            vec![
+                Item::Thinking("Preview text.\n\n".repeat(60)),
+                Item::Answer("Selectable reply text.\n\n".repeat(60).into()),
+            ],
+            false,
+            TranscriptOrigin::History,
+        ))
+        .unwrap();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    let (scroll, preview, editor) = cx.update(|cx| {
+        let c = &app.view.read(cx).chats[&k];
+        (
+            c.scroll.clone(),
+            c.detail.clone(),
+            c.editor.clone().unwrap(),
+        )
+    });
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    for (draft, selected, pages) in [
+        ("", false, true),
+        ("single line", false, true),
+        ("selected", true, false),
+        ("two\nlines", false, false),
+    ] {
+        window.update(|w, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_value(draft, w, cx);
+                e.focus(w, cx);
+                if selected {
+                    e.set_selected_range(0..draft.len(), cx);
+                }
+            })
+        });
+        window.run_until_parked();
+        let before = scroll.offset().y;
+        press(app.handle, &mut window, "pageup", false);
+        assert_eq!(scroll.offset().y > before, pages, "draft: {draft:?}");
+        press(app.handle, &mut window, "ctrl-end", false);
+    }
+    let click = |window: &mut gpui::VisualTestContext, p| {
+        window.simulate_mouse_move(p, None, Default::default());
+        window.simulate_click(p, Default::default());
+    };
+    let bounds = scroll.bounds();
+    click(&mut window, bounds.origin + gpui::point(px(4.), px(40.)));
+    press(app.handle, &mut window, "ctrl-home", false);
+    assert_eq!(scroll.offset().y, px(0.), "transcript whitespace");
+    let reply = selectable_reply(&mut window, bounds);
+    click(&mut window, reply);
+    press(app.handle, &mut window, "pagedown", false);
+    assert!(scroll.offset().y < px(0.), "reply text");
+    let before = scroll.offset();
+    click(&mut window, preview.bounds().center());
+    press(app.handle, &mut window, "ctrl-end", false);
+    assert!(preview.offset().y < px(0.), "preview body");
+    assert_eq!(scroll.offset(), before);
+}
+
 #[gpui::test]
 fn paging_preview_and_projects(cx: &mut TestAppContext) {
     let OpenDesktop {
@@ -855,16 +937,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     let start = bounds.origin + gpui::point(px(30.), px(30.));
     let blank = bounds.bottom_left() + gpui::point(px(30.), -px(20.));
     let left = window.update(|_, cx| view.read(cx).chats[&k].scroll.bounds());
-    let reply = (50..340)
-        .step_by(12)
-        .find_map(|y| {
-            let p = left.origin + gpui::point(px(75.), px(y as f32));
-            window.simulate_mouse_move(p, None, Default::default());
-            window
-                .update(|w, cx| kit::base::TextSelection::is_selectable_at(p, w, cx))
-                .then_some(p)
-        })
-        .expect("selectable answer");
+    let reply = selectable_reply(&mut window, left);
     let mut copy_drag = |from, to| {
         window.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
         window.simulate_mouse_move(from, None, Default::default());
