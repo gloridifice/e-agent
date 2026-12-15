@@ -8,13 +8,23 @@ pub(super) struct PendingControl {
 }
 
 impl Actor {
+    pub(super) async fn require_reload(&self) -> anyhow::Result<()> {
+        let unsettled = self
+            .lease
+            .as_ref()
+            .context("Missing native conversation")?
+            .has_unsettled_tasks()
+            .await?;
+        self.facts().check(Operation::Reload { unsettled })?;
+        Ok(())
+    }
+
     pub(super) async fn native_control(&mut self, control: NativeControl) -> anyhow::Result<()> {
         ensure!(
             self.backend == BackendId::Pi,
             "Native controls are not supported on this backend"
         );
-        ensure!(self.starting.is_none(), "Wait for native startup");
-        self.switch_idle()?;
+        self.facts().check(Operation::Control)?;
         let line = match control {
             NativeControl::Compact { instructions } => {
                 ensure!(
@@ -41,15 +51,7 @@ impl Actor {
             }
             NativeControl::ResetCompactionModel => "/compact unset-model".into(),
             NativeControl::Reload => {
-                ensure!(
-                    !self
-                        .lease
-                        .as_ref()
-                        .context("Missing native conversation")?
-                        .has_unsettled_tasks()
-                        .await?,
-                    "Wait for application tasks and results before reloading native resources"
-                );
+                self.require_reload().await?;
                 "/reload".into()
             }
         };

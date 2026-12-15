@@ -18,7 +18,7 @@ use e_runtime::{
     },
     AgentEvent, AgentRequest, ApprovalKey, BackendId, Binding, CommandEnvelope, NativeContinuation,
     OperationId, PromptInput, RuntimeCommand, RuntimeErrorKind, RuntimeEvent, RuntimeEventKind,
-    RuntimeHandle, Support,
+    RuntimeHandle,
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -35,11 +35,12 @@ use crate::{
 };
 
 use super::{
-    activation, dsh, lifecycle, measure, pi, presence, BranchLaunch, Command, Registry, Wire,
+    activation, codex, dsh, lifecycle, measure, pi, presence, BranchLaunch, Command, Registry, Wire,
 };
 
 mod branches;
 mod controls;
+mod eligibility;
 mod mcp;
 mod records;
 mod routes;
@@ -49,6 +50,7 @@ mod subscriptions;
 mod tasks;
 mod text;
 mod tool_preview;
+use eligibility::{Evidence, Operation};
 use snapshot::LiveState;
 use subscriptions::SubscriptionSet;
 pub(super) use tasks::Startup;
@@ -90,8 +92,7 @@ struct Actor {
     send_model: Option<ModelSelection>,
     using_backend_default: bool,
     dsh: Option<dsh::Options>,
-    dsh_admission: bool,
-    dsh_settlement: bool,
+    evidence: Evidence,
     dsh_reply: Option<(u64, u64)>,
     dsh_cancellation: Option<DshCancellation>,
     antigravity_cleanup_unconfirmed: bool,
@@ -107,7 +108,6 @@ struct Actor {
     steer: Option<OperationId>,
     deferred_steer: Option<u64>,
     submission_echo: Option<(OperationId, u64, String)>,
-    steering_available: bool,
     queue: Vec<Submission>,
     submission_id: u64,
     restart: Restart,
@@ -116,14 +116,12 @@ struct Actor {
     route_control: Option<submissions::RouteControl>,
     native_control: Option<controls::PendingControl>,
     mcp: Option<mcp::Operation>,
-    pi_mcp_available: bool,
     native_record: Option<records::Execution>,
     pi_idle: Option<watch::Receiver<bool>>,
     log: Option<LiveTranscript>,
     status: AgentStatus,
     live_model: Option<ModelSelection>,
     models: Vec<e_runtime::agent::ModelProvider>,
-    can_review: bool,
     approval: Option<ApprovalKey>,
     question: Option<(String, Vec<e_runtime::agent::Question>)>,
     pi_decision_ids: HashSet<String>,
@@ -635,8 +633,7 @@ impl Actor {
             using_backend_default: route.is_none(),
             send_model: route,
             dsh,
-            dsh_admission: false,
-            dsh_settlement: false,
+            evidence: Evidence::default(),
             dsh_reply: None,
             dsh_cancellation: None,
             antigravity_cleanup_unconfirmed: false,
@@ -651,7 +648,6 @@ impl Actor {
             steer: None,
             deferred_steer: None,
             submission_echo: None,
-            steering_available: false,
             queue: Vec::new(),
             submission_id: 0,
             restart,
@@ -660,14 +656,12 @@ impl Actor {
             route_control: None,
             native_control: None,
             mcp: None,
-            pi_mcp_available: false,
             native_record: None,
             pi_idle: None,
             log: None,
             status: AgentStatus::Idle,
             live_model: None,
             models: Vec::new(),
-            can_review: false,
             approval: None,
             question: None,
             pi_decision_ids: HashSet::new(),
@@ -965,10 +959,7 @@ impl Actor {
     }
 
     fn require_no_local_shell(&self) -> anyhow::Result<()> {
-        ensure!(
-            self.local_shell.is_none(),
-            "Wait for the controller's local shell to finish"
-        );
+        self.facts().check(Operation::Enqueue)?;
         Ok(())
     }
 
@@ -987,37 +978,11 @@ impl Actor {
     }
 
     fn verified_idle(&self) -> bool {
-        self.dsh_cancellation.is_none()
-            && !self.antigravity_work_unconfirmed()
-            && self.status == AgentStatus::Idle
-            && self.native_control.is_none()
-            && self.mcp.is_none()
-            && self.native_record.is_none()
-            && self.steer.is_none()
-            && !self.live.compacting()
-            && self.prompt.is_none()
-            && self.approval.is_none()
-            && self.question.is_none()
-            && self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
-            && (self.backend != BackendId::Pi
-                || self
-                    .pi_idle
-                    .as_ref()
-                    .is_some_and(|idle| idle.has_changed().is_ok() && *idle.borrow()))
+        self.facts().check(Operation::Idle).is_ok()
     }
 
     fn shutdown_idle(&self) -> bool {
-        self.starting.is_none()
-            && self.switching.is_none()
-            && self.route_control.is_none()
-            && self.queue.is_empty()
-            && self.local_shell.is_none()
-            && !self.tasks.holds_shutdown()
-            && if self.worker.is_some() {
-                self.settled_binding().is_ok()
-            } else {
-                self.queue.is_empty()
-            }
+        self.facts().check(Operation::Shutdown).is_ok()
     }
 
     fn executable_for(&self, backend: BackendId) -> Option<PathBuf> {
@@ -1038,19 +1003,13 @@ impl Actor {
         if worktrees::same_path(&self.cwd, &target) {
             return Ok(());
         }
-        ensure!(
-            self.starting.is_none() && self.prompt.is_none() && self.queue.is_empty(),
-            "Wait for input and queues to settle before switching worktrees"
-        );
-        if let Some(lease) = &self.lease {
-            ensure!(
-                lease.unsettled(None).await?.is_empty() && !lease.has_unsettled_tasks().await?,
-                "Unsettled delivery or application tasks block switching worktrees"
-            );
-        }
-        if self.worker.is_some() {
-            self.switch_idle()?;
-        }
+        let unsettled = match &self.lease {
+            Some(lease) => {
+                !lease.unsettled(None).await?.is_empty() || lease.has_unsettled_tasks().await?
+            }
+            None => false,
+        };
+        self.facts().check(Operation::Worktree { unsettled })?;
         if let Some(lease) = &self.lease {
             lease.switch_workspace(&self.cwd, &target).await?;
         }
@@ -1060,7 +1019,6 @@ impl Actor {
         self.log = None;
         self.live_model = None;
         self.status = AgentStatus::Idle;
-        self.can_review = false;
         self.pi_decision_ids.clear();
         self.previous_workspace = Some(std::mem::replace(&mut self.cwd, target.clone()));
         self.checkout.as_mut().expect("validated checkout").root = target.clone();
@@ -1081,47 +1039,8 @@ impl Actor {
     }
 
     async fn act(&mut self, action: Action) -> anyhow::Result<Option<OperationId>> {
-        let supported = if self.backend == BackendId::Dsh {
-            matches!(&action, Action::DismissTask { .. })
-                || (self.uses_dsh_acp()
-                    && matches!(
-                        &action,
-                        Action::Interrupt
-                            | Action::DecideApproval { .. }
-                            | Action::CancelChild { .. }
-                            | Action::RespondToChild { .. }
-                    ))
-        } else {
-            match &action {
-                Action::DelegateCodex { .. } => self.backend == BackendId::Codex,
-                Action::Delegate { .. } => matches!(self.backend, BackendId::Pi | BackendId::Codex),
-                Action::DecideApproval { .. } => self.backend != BackendId::Pi,
-                Action::CancelChild { .. } | Action::RespondToChild { .. } => true,
-                Action::AnswerQuestions { .. } | Action::CancelQuestions { .. } => {
-                    self.backend != BackendId::Antigravity
-                }
-                Action::AnswerConfirmation { .. } | Action::NativeControl { .. } => {
-                    self.backend == BackendId::Pi
-                }
-                Action::Interrupt | Action::DismissTask { .. } => true,
-                Action::Rename { .. }
-                | Action::Refine { .. }
-                | Action::AcquireLocalShell
-                | Action::Branch { .. }
-                | Action::BranchChoices
-                | Action::Mcp { .. }
-                | Action::Submit { .. }
-                | Action::SubmitRecord { .. }
-                | Action::ConfirmRecovery { .. }
-                | Action::EditQueuedPrompt { .. }
-                | Action::CancelQueuedPrompt { .. }
-                | Action::SwitchWorkspace { .. } => {
-                    unreachable!("handled by the session owner")
-                }
-            }
-        };
         ensure!(
-            supported,
+            eligibility::implements(self.backend, self.uses_dsh_acp(), &action),
             "This action is unsupported in shared {} sessions",
             self.backend.name()
         );
@@ -1213,9 +1132,9 @@ impl Actor {
                 AgentRequest::Interrupt
             }
             Action::DecideApproval { key, decision } => {
+                self.evidence.review?;
                 ensure!(
                     self.dsh_cancellation.is_none()
-                        && self.can_review
                         && self.approval.as_ref() == Some(&key)
                         && self.binding() == Some(key.binding),
                     "Approval is no longer pending on this binding"
@@ -1296,6 +1215,7 @@ impl Actor {
         session_id: &str,
         request_id: &str,
     ) -> anyhow::Result<&[e_runtime::agent::Question]> {
+        self.evidence.questions?;
         self.question
             .as_ref()
             .filter(|(id, _)| id == request_id && self.matches_session(session_id))
@@ -1436,7 +1356,7 @@ impl Actor {
                 .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?,
         );
         if self.backend == BackendId::Dsh && is_input {
-            log.prepare_shared_dsh(operation, &mut request, !self.dsh_admission)
+            log.prepare_shared_dsh(operation, &mut request, !self.evidence.dsh_admission)
                 .await?;
         } else if let AgentRequest::Steer { prompt } = &request {
             log.prepare_steer(operation, prompt).await?;
@@ -1478,7 +1398,7 @@ impl Actor {
             _ => {}
         }
         if self.backend == BackendId::Codex {
-            self.native_children_unverified |= routes::observed_collaboration(&event.kind);
+            self.native_children_unverified |= codex::observed_collaboration(&event.kind);
         }
         if let Some(starting) = &mut self.starting {
             ensure!(
@@ -1579,14 +1499,8 @@ impl Actor {
                     self.log = Some(log);
                     self.tasks.bridge = bridge.map(|bridge| (event.binding, bridge));
                     self.tasks.aliases = aliases;
-                    if route.backend == BackendId::Dsh {
-                        self.dsh_admission =
-                            matches!(capabilities.prompt_admission, Support::Available { .. });
-                        self.dsh_settlement =
-                            matches!(capabilities.prompt_settlement, Support::Available { .. });
-                    }
-                    self.can_review = (route.backend != BackendId::Dsh || self.uses_dsh_acp())
-                        && matches!(capabilities.approvals, Support::Available { .. });
+                    self.evidence =
+                        Evidence::ready(route.backend, self.uses_dsh_acp(), &capabilities);
                     self.models = match &starting.catalog {
                         Some(CatalogEvent::Models { providers, .. }) => providers.clone(),
                         _ => Vec::new(),
@@ -1623,7 +1537,7 @@ impl Actor {
                         || self.log.as_ref().is_some_and(|log| log.owns(operation)),
                     "Unexpected native steering capability"
                 );
-                self.steering_available = true;
+                self.evidence.set_steering(true);
             }
             RuntimeEventKind::SteerDeferred => {
                 let steer = self
@@ -1746,7 +1660,7 @@ impl Actor {
                     AgentEvent::Session(SessionEvent::Status(status)) => {
                         self.status = status.clone();
                         if *status == AgentStatus::Idle {
-                            self.steering_available = false;
+                            self.evidence.set_steering(false);
                         }
                     }
                     AgentEvent::Catalog(CatalogEvent::Models { current, providers }) => {
@@ -1760,7 +1674,7 @@ impl Actor {
                     }) => {
                         ensure!(
                             Some(review.key.binding) == self.binding()
-                                && self.can_review
+                                && self.evidence.review.is_ok()
                                 && review.is_reviewable(label),
                             "Native approval review did not match the active binding"
                         );
@@ -1776,6 +1690,10 @@ impl Actor {
                         session_id,
                         questions,
                     }) if self.matches_session(session_id) => {
+                        ensure!(
+                            self.evidence.questions.is_ok(),
+                            "Native questions are not available on this binding"
+                        );
                         if is_pi {
                             self.register_pi_decision(request_id)?;
                         }
@@ -1938,7 +1856,7 @@ impl Actor {
                 )?;
                 if self.backend == BackendId::Dsh {
                     if admitted {
-                        self.dsh_delivery_status(Some(if self.dsh_settlement {
+                        self.dsh_delivery_status(Some(if self.evidence.dsh_settlement {
                             dsh::SETTLING
                         } else {
                             dsh::ADMITTED
@@ -1998,7 +1916,7 @@ impl Actor {
                         .await?
                         .is_some()
                     {
-                        self.steering_available = false;
+                        self.evidence.set_steering(false);
                         self.steer = None;
                         self.fail_submission(
                             &format!("Native backend rejected steering: {error}"),
@@ -2057,8 +1975,7 @@ impl Actor {
     async fn stop_worker(&mut self) {
         self.text.reset_binding();
         self.tasks.bridge = None;
-        self.steering_available = false;
-        self.pi_mcp_available = false;
+        self.evidence = Evidence::default();
         self.submission_echo = None;
         self.starting = None;
         self.pi_idle = None;
@@ -2098,7 +2015,6 @@ impl Actor {
         self.log = None;
         self.live_model = None;
         self.status = AgentStatus::Idle;
-        self.can_review = false;
         self.dsh_cancellation = None;
         self.tasks.coordinator.retire_parent();
         self.broadcast(Update::Binding(None))?;
@@ -2180,7 +2096,6 @@ impl Actor {
         self.log = None;
         self.live_model = None;
         self.status = AgentStatus::Idle;
-        self.can_review = false;
         self.stop_worker().await;
         if let Err(error) = self.stop_tasks().await {
             let _ = self.broadcast(Update::Failure(format!(

@@ -437,6 +437,7 @@ impl Actor {
             history_export: if persistent { available("Idle persisted branch; bounded finalized text only") } else { Support::Unsupported },
             approvals: if self.command_approvals && persistent { available("Explicit one-time commands and patches; supported permissions for this turn only") } else { unqualified("Complete review is disabled for this binding") },
             questions: if persistent { available("Non-secret questions only") } else { Support::Unsupported },
+            steering: if self.shared_steering && persistent { available("Only on a correlated active turn after SteeringAvailable") } else { Support::Unsupported },
             host_tools: unqualified("Dynamic registration and callbacks are unqualified"),
             native_child_observation: unqualified("Native-child liveness and identity have not been qualified"),
             ..Capabilities::default()

@@ -6,9 +6,7 @@ use tokio::sync::watch;
 use anyhow::{ensure, Context};
 use e_runtime::{
     agent::ModelSelection,
-    shared_session::{
-        ChildDecision, ChildResponse, ChildReview, ChildTaskStatus, SubmissionPhase, Update,
-    },
+    shared_session::{ChildDecision, ChildResponse, ChildReview, ChildTaskStatus, Update},
     AgentEvent, AgentRequest, BackendId, Binding, OperationId, PromptInput,
 };
 use serde_json::{json, Value};
@@ -819,19 +817,7 @@ impl Actor {
     }
 
     pub(super) async fn offer_task_result(&mut self) -> anyhow::Result<()> {
-        if !self.tasks.pending_results
-            || self.tasks.delivery.is_some()
-            || self.route_control.is_some()
-            || self.handoff_interrupt.is_some()
-            || self.queue.first().is_some_and(|entry| {
-                matches!(
-                    entry.phase,
-                    SubmissionPhase::Preparing
-                        | SubmissionPhase::Configuring
-                        | SubmissionPhase::Uncertain
-                ) || (entry.phase == SubmissionPhase::Waiting && entry.display.is_some())
-            })
-            || !self.verified_idle()
+        if !self.tasks.pending_results || self.facts().check(super::Operation::OfferResult).is_err()
         {
             return Ok(());
         }

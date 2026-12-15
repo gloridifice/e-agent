@@ -418,14 +418,7 @@ impl Actor {
     }
 
     fn record_native_idle(&self) -> bool {
-        self.status == AgentStatus::Idle
-            && !self.live.compacting()
-            && self.approval.is_none()
-            && self.question.is_none()
-            && self
-                .pi_idle
-                .as_ref()
-                .is_some_and(|idle| idle.has_changed().is_ok() && *idle.borrow())
+        self.facts().check(Operation::AdvanceRecord).is_ok()
     }
 
     pub(super) async fn advance_record(&mut self) -> anyhow::Result<()> {

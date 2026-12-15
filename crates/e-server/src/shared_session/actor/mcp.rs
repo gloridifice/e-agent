@@ -78,7 +78,7 @@ impl Actor {
             "MCP management is unavailable for this agent"
         );
         ensure!(
-            self.backend != BackendId::Pi || self.pi_mcp_available,
+            self.backend != BackendId::Pi || self.evidence.pi_mcp,
             "This Pi binding does not expose its native MCP manager"
         );
         match &request {
@@ -114,17 +114,9 @@ impl Actor {
             }
             _ => unreachable!(),
         }
-        self.switch_idle()?;
+        self.facts().check(super::Operation::Control)?;
         if matches!(request, McpRequest::Save { .. } | McpRequest::Reload { .. }) {
-            ensure!(
-                !self
-                    .lease
-                    .as_ref()
-                    .context("Missing native conversation")?
-                    .has_unsettled_tasks()
-                    .await?,
-                "Wait for application tasks and results before reloading MCP resources"
-            );
+            self.require_reload().await?;
         }
         let local_id = request.id().to_owned();
         let wire_id = format!(
@@ -164,9 +156,9 @@ impl Actor {
     }
 
     pub(super) fn set_pi_mcp_available(&mut self, available: bool) -> anyhow::Result<()> {
-        self.pi_mcp_available = self.backend == BackendId::Pi && available;
+        self.evidence.pi_mcp = self.backend == BackendId::Pi && available;
         self.broadcast(Update::Agent(AgentEvent::Mcp(McpEvent::Available(
-            self.pi_mcp_available,
+            self.evidence.pi_mcp,
         ))))
     }
 

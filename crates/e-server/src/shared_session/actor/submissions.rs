@@ -143,7 +143,7 @@ impl Actor {
                 self.log.as_ref().is_none_or(LiveTranscript::switch_ready),
                 "{}",
                 if self.log.as_ref().is_some_and(LiveTranscript::admitted) {
-                    if self.dsh_settlement {
+                    if self.evidence.dsh_settlement {
                         dsh::SETTLING
                     } else {
                         dsh::ADMITTED
@@ -494,17 +494,7 @@ impl Actor {
         {
             return Ok(());
         }
-        if self.local_shell.is_some()
-            || self.native_control.is_some()
-            || self.mcp.is_some()
-            || self.native_record.is_some()
-            || self.live.compacting()
-            || self.prompt.is_some()
-            || self.steer.is_some()
-            || self.approval.is_some()
-            || self.question.is_some()
-            || self.tasks.delivering()
-        {
+        if self.facts().check(Operation::Dispatch).is_err() {
             return self.wait_submission();
         }
         let result = self.advance_submission(&head).await;
@@ -593,7 +583,7 @@ impl Actor {
                 }
                 if head.display.is_none()
                     && self.deferred_steer != Some(head.id)
-                    && self.steering_available
+                    && self.evidence.steering().is_ok()
                     && self.route_matches(target)
                     && self.log.as_ref().is_some_and(LiveTranscript::can_steer)
                 {
@@ -645,7 +635,7 @@ impl Actor {
         self.submission_echo = Some((operation, head.id, head.text.clone()));
         self.first_title(&head.text);
         self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
-        if self.backend == BackendId::Dsh && !self.dsh_admission {
+        if self.backend == BackendId::Dsh && !self.evidence.dsh_admission {
             self.dsh_delivery_status(Some(dsh::UNCONFIRMED))?;
             self.prompt = None;
             self.fail_submission(dsh::UNCONFIRMED, true);

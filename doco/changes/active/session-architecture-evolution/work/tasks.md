@@ -36,7 +36,7 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 - [x] 2.2 Extract subscription, replay and controller state.
   - Dependencies: 2.1
   - Acceptance: [S1](specs/session-coordination.md#s1-control-and-replay) and [C2](specs/session-client.md#c2-independent-cursors) pass through the service. Replay limits, generation fencing, atomic registration, private responses and cleanup after eviction are preserved.
-- [ ] 2.3 Separate backend support, negotiated evidence and operation eligibility.
+- [x] 2.3 Separate backend support, negotiated evidence and operation eligibility.
   - Dependencies: 2.1
   - Acceptance: [S4](specs/session-coordination.md#s4-provider-evidence) passes for qualified, unavailable and uncertain cases. The same policy reports distinct typed holds for dispatch, handoff, worktree switch, Record advancement, reload, delivery and shutdown. No unsupported path gains a permission.
 - [ ] 2.4 Isolate binding lifecycle, startup evidence and handoff rollback.
@@ -134,6 +134,12 @@ Verification: `pi_shared` now forces both receipt orders against an isolated ser
 ### 2.2 Subscription authority and replay
 
 Verification: On Windows, `CARGO_PROFILE_DEV_DEBUG=0`, `e-server` history tests (2) and the architecture target (12) passed. The new isolated service case resumed from an empty advancing page while a second peer kept its own original cursor. Both received the same contiguous control suffix, no private reply leaked into replay, and the resumed peer reached the oldest record once. The Desktop 60-record history/takeover case and `resume_presence` passed. `codex_native` exercised racing takeovers, a stalled winner, healthy-reader continuity, replay overflow and snapshot replacement, local shell fencing, MCP privacy and mid-turn decisions. `pi_shared` exercised last-detach recovery, both receipt orders and the two-dispatch oracle. Scoped Clippy finished with warnings.
+
+### 2.3 Operation eligibility
+
+Verification: On Windows, `CARGO_PROFILE_DEV_DEBUG=0`, 14 scoped actor, recording and Pi reload tests passed. Negative cases include a DSH socket advertising features the shared path cannot use, settlement without admission, a disabled steering binding receiving a turn signal, a stale handoff epoch and an open Record awaiting the Pi idle fence. The Record can reconcile without unlocking dispatch, delivery, handoff or shutdown. An eligible live child does not prohibit a handoff, but the ledger still blocks worktree changes and reload. The complete architecture target passed 12 tests. Scoped Clippy finished with warnings.
+
+Verification: `pi_shared`, `codex_native`, `antigravity_native`, `dsh_shared` (3 cases) and Windows `dsh_acp` passed. These include matching Pi admission and idle, Codex steering in both evidence orders and ambiguous/rejected outcomes, unconfirmed ACP background work, disabled/invalid experimental configurations, incompatible DSH framing and admission without settlement. These are native process fixtures, not hosted provider tests.
 
 ### Integrated gates
 

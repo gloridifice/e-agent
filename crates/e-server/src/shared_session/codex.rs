@@ -16,6 +16,30 @@ use crate::{
     storage::{BindingId, Conversation, Watermark},
 };
 
+pub(super) fn observed_collaboration(event: &e_runtime::RuntimeEventKind) -> bool {
+    use e_runtime::{
+        agent::{TimelineEvent, ToolCapability},
+        AgentEvent, RuntimeEventKind,
+    };
+    let collaboration = |record: &TimelineRecord| {
+        let fact = match &record.fact {
+            TimelineFact::ToolSnapshot { fact, .. } => fact.as_ref(),
+            fact => fact,
+        };
+        matches!(fact, TimelineFact::ToolCall(tool) if matches!(&tool.capability,
+            ToolCapability::Custom { namespace, name } if namespace == "codex" && name == "collaboration"))
+    };
+    match event {
+        RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
+            records, ..
+        })) => records.iter().any(collaboration),
+        RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
+            collaboration(record)
+        }
+        _ => false,
+    }
+}
+
 pub(super) struct Plan {
     cwd: PathBuf,
     compatibility: String,

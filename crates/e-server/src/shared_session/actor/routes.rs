@@ -1,5 +1,4 @@
 use super::*;
-use e_runtime::agent::{TimelineFact, ToolCapability};
 
 pub(super) struct Switching {
     submission: u64,
@@ -24,22 +23,6 @@ pub(super) async fn receive(candidate: &mut Option<Switching>) -> Option<Runtime
     }
 }
 
-pub(super) fn observed_collaboration(event: &RuntimeEventKind) -> bool {
-    let collaboration = |record: &e_runtime::agent::TimelineRecord| {
-        matches!(super::snapshot::metadata(record), TimelineFact::ToolCall(tool) if matches!(&tool.capability,
-            ToolCapability::Custom { namespace, name } if namespace == "codex" && name == "collaboration"))
-    };
-    match event {
-        RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
-            records, ..
-        })) => records.iter().any(collaboration),
-        RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
-            collaboration(record)
-        }
-        _ => false,
-    }
-}
-
 impl Actor {
     pub(super) fn publish_confirmed_route(
         &mut self,
@@ -51,31 +34,6 @@ impl Actor {
         self.send_model.clone_from(&route.model);
         self.live_model.clone_from(&route.model);
         self.broadcast(Update::Route(route))
-    }
-
-    pub(super) fn switch_idle(&self) -> anyhow::Result<()> {
-        ensure!(
-            self.backend != BackendId::Dsh,
-            "Attached DSH does not participate in route switching"
-        );
-        ensure!(self.queue.is_empty(), "Wait for pending submissions");
-        self.settled_binding().map_err(anyhow::Error::msg)
-    }
-
-    pub(super) fn settled_binding(&self) -> Result<(), &'static str> {
-        if !self.verified_idle() || self.local_shell.is_some() {
-            return Err("Wait for native input, decisions and the local shell to settle");
-        }
-        if self.native_children_unverified {
-            return Err("Cannot verify that native collaboration is settled");
-        }
-        if !self.tasks.decisions.is_empty() {
-            return Err("The source binding still owns a pending child decision");
-        }
-        if self.tasks.delivering() {
-            return Err("Wait for the in-flight child result receipt");
-        }
-        Ok(())
     }
 
     pub(super) async fn begin_switch(
@@ -90,7 +48,7 @@ impl Actor {
                 && route.backend != BackendId::Dsh,
             "Only supported cross-agent handoffs prepare a candidate"
         );
-        self.settled_binding().map_err(anyhow::Error::msg)?;
+        self.facts().check(Operation::Handoff(source))?;
         ensure!(
             worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
             "Saved workspace is unavailable or changed"
@@ -246,7 +204,7 @@ impl Actor {
             self.owns_switch(candidate),
             "Source binding or submission changed while preparing the route"
         );
-        self.settled_binding().map_err(anyhow::Error::msg)?;
+        self.facts().check(Operation::Handoff(candidate.source))?;
         ensure!(
             candidate.snapshot || !candidate.plan.requires_snapshot(),
             "Candidate readiness omitted its startup snapshot"
@@ -287,7 +245,7 @@ impl Actor {
             self.pi_idle = pi_idle;
             self.pi_decision_ids.clear();
             self.native_children_unverified = false;
-            self.can_review = matches!(capabilities.approvals, Support::Available { .. });
+            self.evidence = Evidence::ready(route.backend, false, &capabilities);
             self.tasks.replace_parent(binding, bridge, aliases);
             self.live = LiveState::default();
             self.publish_confirmed_route(route, candidate.route.model.is_none())?;
