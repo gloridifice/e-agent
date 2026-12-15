@@ -1,0 +1,267 @@
+use super::*;
+use crate::{pty::Pty, shell::ShellConfig};
+use alacritty_terminal::{
+    Term,
+    event::{Event, EventListener, WindowSize},
+    grid::{Dimensions, Scroll},
+    term::{Config, Osc52, TermMode},
+    vte::ansi::{Processor, Rgb},
+};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+mod input;
+mod paint;
+#[cfg(test)]
+mod tests;
+use paint::Metrics;
+
+pub(crate) struct TerminalTab {
+    pub title: String,
+    pub cwd: PathBuf,
+    view: Entity<Screen>,
+}
+
+impl TerminalTab {
+    pub fn new(
+        shell: ShellConfig,
+        cwd: PathBuf,
+        demo_dir: Option<PathBuf>,
+        number: usize,
+        cx: &mut Cx,
+    ) -> Self {
+        let title = format!("{} · {number}", shell.label());
+        let dir = cwd.clone();
+        let view = cx.new(|cx: &mut Context<Screen>| {
+            let mut screen = Screen::new();
+            screen.reader = Some(cx.spawn(async move |view, cx| {
+                let opened = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let (program, args) = shell.command()?;
+                        let dir = demo_dir.filter(|_| !dir.is_dir()).unwrap_or(dir);
+                        Pty::open(program, args, dir, 80, 24)
+                    })
+                    .await;
+                let Ok(Some(output)) = view.update(cx, |s, cx| {
+                    cx.notify();
+                    match opened {
+                        Ok((pty, output)) => {
+                            pty.resize(s.term.columns() as u16, s.term.screen_lines() as u16);
+                            s.pty = Some(pty);
+                            if let Some(bytes) = s.pending.take().filter(|v| !v.is_empty()) {
+                                s.write(bytes);
+                            }
+                            Some(output)
+                        }
+                        Err(error) => {
+                            s.pending = None;
+                            s.notice = Some(format!(
+                                "{}: {error:#}",
+                                tr("终端启动失败", "Terminal launch failed")
+                            ));
+                            None
+                        }
+                    }
+                }) else {
+                    return;
+                };
+                while let Ok(mut bytes) = output.recv().await {
+                    while bytes.len() < 128 * 1024 {
+                        let Ok(chunk) = output.try_recv() else { break };
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    if view
+                        .update(cx, |s, cx| {
+                            s.receive(&bytes, cx);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(8))
+                        .await;
+                }
+                let _ = view.update(cx, |s, cx| {
+                    s.pty = None;
+                    s.notice = Some(tr("终端已退出", "Terminal exited").into());
+                    cx.notify();
+                });
+            }));
+            screen
+        });
+        Self { title, cwd, view }
+    }
+
+    pub fn busy(&self, cx: &App) -> bool {
+        self.view.read(cx).pty.as_ref().is_some_and(Pty::busy)
+    }
+
+    pub(super) fn body(&self, focus: Option<FocusHandle>, cx: &mut Cx) -> Div {
+        self.view.update(cx, |s, cx| {
+            if s.focus != focus {
+                s.focus = focus;
+                cx.notify();
+            }
+        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .mx(px(12.))
+            .mb(px(10.))
+            .child(self.view.clone())
+    }
+
+    pub(crate) fn key(&self, event: &KeystrokeEvent, cx: &mut Cx) -> bool {
+        self.view.update(cx, |s, cx| s.key(event, cx))
+    }
+}
+
+#[derive(Clone, Default)]
+struct Replies(Rc<RefCell<Vec<Event>>>);
+
+impl EventListener for Replies {
+    fn send_event(&self, event: Event) {
+        if matches!(
+            event,
+            Event::PtyWrite(_) | Event::ColorRequest(..) | Event::TextAreaSizeRequest(_)
+        ) {
+            self.0.borrow_mut().push(event);
+        }
+    }
+}
+
+struct Screen {
+    term: Term<Replies>,
+    processor: Processor,
+    replies: Replies,
+    metrics: Metrics,
+    focus: Option<FocusHandle>,
+    origin: Point<Pixels>,
+    preedit: String,
+    selecting: bool,
+    reporting_click: bool,
+    pty: Option<Pty>,
+    pending: Option<Vec<u8>>,
+    notice: Option<String>,
+    reader: Option<Task<()>>,
+}
+
+impl Screen {
+    fn new() -> Self {
+        let replies = Replies::default();
+        let metrics = Metrics::default();
+        let config = Config {
+            osc52: Osc52::Disabled,
+            ..Default::default()
+        };
+        Self {
+            term: Term::new(config, &metrics, replies.clone()),
+            processor: Processor::new(),
+            replies,
+            metrics,
+            focus: None,
+            origin: Default::default(),
+            preedit: String::new(),
+            selecting: false,
+            reporting_click: false,
+            pty: None,
+            pending: Some(Vec::new()),
+            notice: None,
+            reader: None,
+        }
+    }
+
+    fn receive(&mut self, bytes: &[u8], cx: &App) {
+        self.processor.advance(&mut self.term, bytes);
+        let replies = std::mem::take(&mut *self.replies.0.borrow_mut());
+        for event in replies {
+            let text = match event {
+                Event::PtyWrite(text) => text,
+                Event::ColorRequest(index, reply) => {
+                    let [_, r, g, b] = self.palette(index, cx).to_be_bytes();
+                    reply(Rgb { r, g, b })
+                }
+                Event::TextAreaSizeRequest(reply) => reply(WindowSize {
+                    num_cols: self.metrics.cols,
+                    num_lines: self.metrics.rows,
+                    cell_width: f32::from(self.metrics.width) as u16,
+                    cell_height: f32::from(self.metrics.height) as u16,
+                }),
+                _ => continue,
+            };
+            self.write(text.into_bytes());
+        }
+    }
+
+    fn write(&mut self, bytes: Vec<u8>) {
+        if let Some(pty) = &self.pty {
+            if let Err(error) = pty.write(bytes) {
+                self.notice = Some(error.to_string());
+            }
+        } else if let Some(pending) = &mut self.pending {
+            if pending.len() + bytes.len() <= 1024 * 1024 {
+                pending.extend(bytes);
+            } else {
+                self.notice = Some(tr("终端输入过长", "Terminal input too large").into());
+            }
+        }
+    }
+}
+
+impl Render for Screen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let colors = crate::theme::colors(cx);
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_scroll(cx.listener(Self::wheel))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, cx| {
+                        view.update(cx, |s, cx| {
+                            if let Some(focus) = &s.focus {
+                                w.handle_input(
+                                    focus,
+                                    ElementInputHandler::new(bounds, view.clone()),
+                                    cx,
+                                );
+                            }
+                            s.origin = bounds.origin;
+                            let metrics = Metrics::new(bounds.size, w, cx);
+                            if s.metrics.cols != metrics.cols || s.metrics.rows != metrics.rows {
+                                s.term.resize(metrics);
+                                if let Some(pty) = &s.pty {
+                                    pty.resize(metrics.cols, metrics.rows);
+                                }
+                            }
+                            s.metrics = metrics;
+                            s.paint(bounds, w, cx);
+                        });
+                    },
+                )
+                .size_full(),
+            )
+            .children(self.notice.clone().map(|text| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .bg(rgb(colors.surface))
+                    .text_color(rgb(colors.text_secondary))
+                    .p(px(6.))
+                    .child(text)
+            }))
+    }
+}

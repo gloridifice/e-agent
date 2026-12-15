@@ -16,6 +16,7 @@ send_after_turn = "osmain-enter"
 [desktop.global]
 print_help = "f1"
 new_conversation = "osmain-n"
+new_terminal = "ctrl-t"
 close_tab = "osmain-w"
 search = "osmain-k"
 toggle_sidebar = "osmain-b"

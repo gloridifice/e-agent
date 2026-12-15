@@ -329,6 +329,9 @@ impl Desktop {
                 } else if let Some(dest) = target {
                     self.layout.move_tabs(from, tab, dest);
                     self.sync_current();
+                    if self.terminals.contains_key(&self.current) {
+                        w.focus(&self.focus, cx);
+                    }
                 }
             }
             Drag::Grip { grip, original } => {

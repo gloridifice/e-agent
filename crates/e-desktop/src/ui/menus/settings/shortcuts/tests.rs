@@ -516,8 +516,9 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     tx.try_send(Event::Accepted(k)).unwrap();
     cx.run_until_parked();
     press(handle, cx, "ctrl-,", false);
-    press(handle, cx, "shift-tab", false);
-    press(handle, cx, "shift-tab", false);
+    for _ in 0..3 {
+        press(handle, cx, "shift-tab", false);
+    }
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| {
             assert!(s.menu.is_some_and(|(m, _)| m == Menu::Settings));

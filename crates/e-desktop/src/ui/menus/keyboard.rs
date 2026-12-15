@@ -62,10 +62,23 @@ impl Desktop {
         }
         let held = !self.pressed.insert(event.keystroke.key.clone());
         if self.route_key(event, held, w, cx) {
-            w.prevent_default();
-            cx.stop_propagation();
             cx.notify();
+        } else if self.active_menu().is_none()
+            && self.viewer.is_none()
+            && self.drag.is_none()
+            && self.focus.is_focused(w)
+            && self
+                .layout
+                .dock(self.layout.focused())
+                .and_then(|d| self.terminals.get(&d.active))
+                .is_some_and(|tab| tab.key(event, cx))
+        {
+            self.pressed.remove(&event.keystroke.key);
+        } else {
+            return;
         }
+        w.prevent_default();
+        cx.stop_propagation();
     }
 
     fn route_key(
@@ -128,6 +141,12 @@ impl Desktop {
         {
             return handled || key.code == KeyCode::Enter;
         }
+        if self.shortcuts.active.resolve(Scope::Global, &key) == Some(NewTerminal) {
+            if !held {
+                self.new_terminal(w, cx);
+            }
+            return true;
+        }
         if self.search.read(cx).focus_handle(cx).is_focused(w) {
             if escape
                 && !held
@@ -167,11 +186,14 @@ impl Desktop {
         } else {
             Scope::MessageIdle
         };
-        let Some(action) = self
-            .shortcuts
-            .active
-            .resolve_stack(&[scope, Scope::Global], &key)
-        else {
+        let action = if self.terminals.contains_key(&k) {
+            self.shortcuts.active.resolve(Scope::Global, &key)
+        } else {
+            self.shortcuts
+                .active
+                .resolve_stack(&[scope, Scope::Global], &key)
+        };
+        let Some(action) = action else {
             // Enter variants belong to the application, even after removal/rebinding.
             return editor.is_some() && key.code == KeyCode::Enter;
         };

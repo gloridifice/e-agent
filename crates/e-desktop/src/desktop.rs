@@ -281,6 +281,7 @@ impl Chat {
 
 pub struct Desktop {
     pub voice: crate::ui::Dictation,
+    pub shell: crate::shell::Editor,
     pub selection_owner: Option<base::TextSelectionScopeId>,
     pub selecting_text: bool,
     pub demo: bool,
@@ -309,6 +310,8 @@ pub struct Desktop {
     pub efforts: Vec<(Route, Vec<String>)>,
     pub layout: Layout,
     pub chats: BTreeMap<Key, Chat>,
+    pub terminals: BTreeMap<Key, crate::ui::TerminalTab>,
+    terminal_count: usize,
     pub projects: Vec<PathBuf>,
     pub branches: crate::ui::Branches,
     pub hidden_projects: HashSet<PathBuf>,
@@ -491,6 +494,14 @@ impl Desktop {
             picker: Default::default(),
             startup: None,
             marks: vec![],
+            shell: crate::shell::Editor::new(
+                initial
+                    .as_ref()
+                    .map(|s| s.terminal.clone())
+                    .unwrap_or_default(),
+                window,
+                cx,
+            ),
             voice: crate::ui::Dictation::new(
                 initial
                     .as_ref()
@@ -522,6 +533,8 @@ impl Desktop {
             efforts: vec![],
             layout: Layout::new(vec![]),
             chats: BTreeMap::new(),
+            terminals: BTreeMap::new(),
+            terminal_count: 0,
             projects: vec![],
             branches: Default::default(),
             hidden_projects: HashSet::new(),
@@ -619,6 +632,9 @@ impl Desktop {
     }
     fn snapshot(&self, cx: &App) -> Saved {
         let mut layout = self.layout.clone();
+        for &key in self.terminals.keys() {
+            layout.close(key);
+        }
         let mut tabs = HashMap::new();
         let mut preview = HashMap::new();
         let mut settled = HashMap::new();
@@ -645,6 +661,7 @@ impl Desktop {
             hidden_projects: self.hidden_projects.clone(),
             collapsed: self.collapsed.clone(),
             voice: self.voice.settings(cx),
+            terminal: self.shell.config(cx),
             aliases: self.aliases.clone(),
             reduced: self.reduced,
             language: self.language,
@@ -655,6 +672,9 @@ impl Desktop {
         }
     }
     pub fn title(&self, key: Key) -> String {
+        if let Some(tab) = self.terminals.get(&key) {
+            return tab.title.clone();
+        }
         let Some(c) = self.chats.get(&key) else {
             return tr("项目", "Projects").into();
         };
@@ -894,7 +914,32 @@ impl Desktop {
         );
         k
     }
+    pub fn new_terminal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.loaded {
+            self.error = Some(tr("工作区尚未就绪", "Workspace not ready").into());
+            return;
+        }
+        let key = self.alloc();
+        let shell = self.shell.config(cx);
+        self.terminal_count += 1;
+        let tab = crate::ui::TerminalTab::new(
+            shell,
+            self.cwd(),
+            self.demo.then(|| self.default_dir.clone()),
+            self.terminal_count,
+            cx,
+        );
+        self.layout
+            .open_terminal(key, self.viewport, |k| self.terminals.contains_key(&k));
+        self.terminals.insert(key, tab);
+        self.tab_motion.open(key);
+        self.activate(key, None, w, cx);
+    }
+
     pub fn cwd(&self) -> PathBuf {
+        if let Some(tab) = self.terminals.get(&self.current) {
+            return tab.cwd.clone();
+        }
         self.chats
             .get(&self.current)
             .map_or_else(|| self.default_dir.clone(), |c| c.info.cwd.clone())
@@ -992,7 +1037,9 @@ impl Desktop {
                 .find(|d| d.active != 0 && d.active == self.current && d.folded.is_none())
                 .map(|d| d.id)
         });
-        if key != 0 {
+        if self.terminals.contains_key(&key) {
+            self.current = key;
+        } else if key != 0 {
             let Some(c) = self.chats.get(&key) else {
                 return;
             };
@@ -1095,8 +1142,24 @@ impl Desktop {
             self.retire(k);
         }
     }
+    pub fn request_close(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+        if self.terminals.get(&k).is_some_and(|tab| tab.busy(cx)) {
+            self.popup(Menu::ConfirmTerminal(k), w, cx);
+        } else {
+            self.close(k);
+        }
+    }
+
     pub fn close(&mut self, k: Key) {
-        if k == 0 || self.editing_queue(k) || !self.dispatch(Command::Detach(k)) {
+        if self.terminals.contains_key(&k) {
+            self.remove_tab(k);
+            self.terminals.remove(&k);
+            return;
+        }
+        if !self.chats.contains_key(&k)
+            || self.editing_queue(k)
+            || !self.dispatch(Command::Detach(k))
+        {
             return;
         }
         self.remove_tab(k);

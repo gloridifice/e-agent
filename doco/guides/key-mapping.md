@@ -28,7 +28,9 @@ Save the file, run `/reload`, then reopen `/help` to check the resolved bindings
 
 ## Desktop shortcuts
 
-Use **Alt+J** (previous) and **Alt+K** (next) to browse visible conversations across projects. **Alt+H** and **Alt+L** move left and right within the current tab strip. Hold to repeat. Pause for 250 ms to open the highlighted conversation, or press **Esc** to cancel. The `[desktop.global]` actions are `previous_session`, `next_session`, `previous_tab` and `next_tab`.
+Use **Alt+J** (previous) and **Alt+K** (next) to browse visible conversations across projects. **Alt+H** and **Alt+L** move left and right within the current tab strip. Hold to repeat. Pause for 250 ms to open the highlighted conversation or terminal, or press **Esc** to cancel. The `[desktop.global]` actions are `previous_session`, `next_session`, `previous_tab` and `next_tab`.
+
+**Ctrl+T** opens a [desktop terminal](../specs/interaction-and-sessions.md#desktop-terminals). Rebind or disable `new_terminal` under `[desktop.global]`. In a terminal, applicable desktop actions, including tab switches, take priority over the shell.
 
 Open **Settings → Keyboard Shortcuts** from the gear. Find an action by label, scope, identifier or shortcut. Click a keycap to replace its binding. Hover the row and click **+** to add an alternative, or open **⋯** to remove one binding, disable the action or reset it. When the recording overlay appears, press the desired combination once. Esc is recordable; use **Cancel recording** to stop without assigning it. If another action owns that key in the same context, remove or disable the other binding first.
 

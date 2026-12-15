@@ -39,8 +39,7 @@ mod grab;
 mod menus;
 mod navigation;
 mod paging;
-pub(crate) use paging::Paging;
-use paging::PageTarget;
+mod terminal;
 use crate::i18n::tr;
 pub(crate) use effects::{TabMotion, entrance};
 pub use gestures::Drag;
@@ -48,6 +47,9 @@ pub use menus::Menu;
 pub(crate) use menus::{FontPicker, ModelPicker, ShortcutMenu};
 pub(crate) use navigation::Navigation;
 use navigation::Track;
+use paging::PageTarget;
+pub(crate) use paging::Paging;
+pub(crate) use terminal::TerminalTab;
 
 const NAV_HOVER: f32 = 0.6;
 const CHAT_MIN: f32 = 360.;
@@ -799,14 +801,16 @@ impl Desktop {
                 );
             } else {
                 let (close, t) = interactive(("close-tab", k), w, cx);
+                let mark = if let Some(chat) = self.chats.get(&k) {
+                    status(("tab-status", k), chat.status, drafted(chat, cx), w, cx)
+                        .into_any_element()
+                } else {
+                    glyph(Glyph::Terminal, 15.)
+                        .text_color(rgb(colors.accent))
+                        .into_any_element()
+                };
                 tab = tab
-                    .child(status(
-                        ("tab-status", k),
-                        self.chats[&k].status,
-                        drafted(&self.chats[&k], cx),
-                        w,
-                        cx,
-                    ))
+                    .child(mark)
                     .child(
                         div()
                             .max_w(px(170.))
@@ -823,7 +827,7 @@ impl Desktop {
                             .bg(rgb(colors.hover).opacity(t))
                             .child(glyph(Glyph::Close, 12.))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(click(cx, move |s, _, _| s.close(k))),
+                            .on_click(click(cx, move |s, w, cx| s.request_close(k, w, cx))),
                     );
             }
             let tab = tab
@@ -835,8 +839,8 @@ impl Desktop {
                 )
                 .on_mouse_down(
                     MouseButton::Middle,
-                    cx.listener(move |s, _, _, cx| {
-                        s.close(k);
+                    cx.listener(move |s, _, w, cx| {
+                        s.request_close(k, w, cx);
                         cx.notify();
                     }),
                 );
@@ -855,11 +859,12 @@ impl Desktop {
                 self.drag.is_none() && !self.tab_motion.opening(key),
             ))
             .h(px(51.))
-            .pl(px(12.))
+            .pl(px(9.))
             .pr(action_inset(radius))
             .gap(px(5.))
             .flex_shrink_0()
             .child(list);
+        let terminal = self.terminals.contains_key(&key);
         if key != 0 {
             bar = bar.child(
                 tool(
@@ -867,10 +872,18 @@ impl Desktop {
                     cx,
                     ("new-tab", id),
                     Glyph::Plus,
-                    tr("新建会话", "New conversation"),
+                    if terminal {
+                        tr("新建终端", "New terminal")
+                    } else {
+                        tr("新建会话", "New conversation")
+                    },
                 )
                 .on_click(click(cx, move |s, w, cx| {
-                    s.create(s.chats[&key].info.cwd.clone(), Some(id), w, cx)
+                    if terminal {
+                        s.new_terminal(w, cx);
+                    } else if let Some(chat) = s.chats.get(&key) {
+                        s.create(chat.info.cwd.clone(), Some(id), w, cx)
+                    }
                 })),
             );
         }
@@ -898,7 +911,7 @@ impl Desktop {
                 )
                 .on_click(click(cx, |s, w, cx| s.sidebar(w, cx))),
             );
-        } else {
+        } else if !terminal {
             bar = bar.child(
                 tool(
                     w,
@@ -1091,6 +1104,12 @@ impl Render for Desktop {
             let head = self.header(&d, w, cx);
             let body = if key == 0 {
                 self.explorer(w, cx)
+            } else if let Some(tab) = self.terminals.get(&key) {
+                let focused = id == self.layout.focused()
+                    && self.menu.is_none()
+                    && self.text_menu.is_none()
+                    && self.viewer.is_none();
+                tab.body(focused.then(|| self.focus.clone()), cx)
             } else {
                 self.conversation(key, rect, w, cx)
             };

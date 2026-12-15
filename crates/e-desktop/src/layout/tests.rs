@@ -26,6 +26,39 @@ fn rect(layout: &Layout, dock: Id) -> Rect {
 }
 
 #[test]
+fn terminal_splits_the_focused_dock_then_reuses_it_even_when_folded() {
+    for (width, right) in [(999., false), (1000., true)] {
+        let mut layout = Layout::new(vec![1]);
+        let main = layout.focused();
+        let grip = layout.geometry(AREA).grips[0];
+        layout.resize(grip.id, AREA, AREA.x + AREA.w - width - 4., 0.);
+        assert_eq!(rect(&layout, main).w, width);
+        layout.open_terminal(2, AREA, |_| false);
+        let terminal = layout.focused();
+        let split = rect(&layout, terminal);
+        let remaining = rect(&layout, main);
+        if right {
+            assert_eq!(split.x, remaining.x + remaining.w + 8.);
+            assert_eq!(split.w, ((width - 8.) * 0.45).round());
+        } else {
+            assert_eq!(split.y, remaining.y + remaining.h + 8.);
+            assert_eq!(split.h, ((AREA.h - 8.) * 0.35).round());
+        }
+        layout.toggle_fold(terminal);
+        layout.focus(main);
+        layout.open_terminal(3, AREA, |key| key == 2);
+        assert_eq!(layout.focused(), terminal);
+        let dock = layout.dock(terminal).unwrap();
+        assert_eq!(dock.tabs, [2, 3]);
+        assert_eq!(dock.active, 3);
+        assert!(layout.valid());
+        layout.close(2);
+        layout.close(3);
+        assert_eq!(rect(&layout, main).w, width);
+    }
+}
+
+#[test]
 fn reorder_then_merge_a_nested_group_keeps_selection_and_reclaims_the_split() {
     let mut layout = Layout::new(vec![1, 2, 3, 4]);
     let main = layout.focused();

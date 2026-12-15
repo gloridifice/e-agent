@@ -39,6 +39,10 @@ The live desktop reads the service's model catalog and shares `config.toml` star
 
 Project deletion targets e history rooted in the confirmed execution directory, not every checkout in a Git project. It includes same-directory delegated history, conversation attachments and tool snapshots. It never removes working files or native agent history. Storage must lock the entire set and reject unresolved tasks or deliveries, nonempty shared drafts, private composer checkpoints (even empty ones), unsafe file paths and delegation across directories before marking any history deleted. A single transaction marks the set deleted before file cleanup. An interrupted cleanup can be retried without reopening partial histories.
 
+### Desktop terminal
+
+Settings → Terminal chooses the shell for new [terminal tabs](interaction-and-sessions.md#desktop-terminals). On Windows, Auto tries PowerShell 7, Windows PowerShell and CMD in that order. Explicit options also include Git Bash, WSL and a custom executable with one argument per line. These preferences belong to the desktop state, not the agent execution environment. Do not save terminal tabs, scrollback or command input in the desktop layout or transcript store. Shell programs may keep their own history.
+
 ### Desktop theme
 
 In Settings > Appearance, select Ferra, Dark or Light. The desktop saves `theme` (`ferra`, `dark` or `light`) in its [desktop state](#desktop-state) and applies the choice immediately. Missing or unknown names select Ferra. Live and demo state keep separate choices. The terminal theme is unaffected.

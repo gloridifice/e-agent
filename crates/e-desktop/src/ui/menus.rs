@@ -26,6 +26,7 @@ pub enum Menu {
     Project(usize),
     HiddenProjects,
     ConfirmDelete(usize),
+    ConfirmTerminal(Key),
     Models(Key),
     Effort(Key),
     Rename(Key),
@@ -40,6 +41,8 @@ impl Menu {
 enum Op {
     Add,
     New,
+    Terminal,
+    StopTerminal(Key),
     Refresh,
     Rename(Key),
     AutoName(Key),
@@ -90,10 +93,11 @@ impl Op {
         match self {
             Self::Add => item.icon(Icon::new(Glyph::Folder)),
             Self::New => item.icon(Icon::new(Glyph::Plus)),
+            Self::Terminal => item.icon(Icon::new(Glyph::Terminal)),
             Self::Search => item.icon(Icon::new(Glyph::Search)),
             Self::Side => item.icon(Icon::new(Glyph::PanelLeft)),
             Self::Hide => item.icon(Icon::new(Glyph::EyeOff)),
-            Self::ConfirmDelete | Self::Delete => {
+            Self::ConfirmDelete | Self::Delete | Self::StopTerminal(_) => {
                 item.icon(Icon::new(Glyph::TriangleAlert)).danger()
             }
             _ => item,
@@ -104,6 +108,7 @@ impl Op {
         let action = match self {
             Self::Text(keys, _) => return Some((*keys).into()),
             Self::New => A::NewConversation,
+            Self::Terminal => A::NewTerminal,
             Self::Close(_) => A::CloseTab,
             Self::Search => A::Search,
             Self::Side => A::ToggleSidebar,
@@ -438,6 +443,8 @@ impl Desktop {
             Op::Cancel => w.focus(&self.focus, cx),
             Op::Add => self.choose(None, w, cx),
             Op::New => self.create(self.cwd(), None, w, cx),
+            Op::Terminal => self.new_terminal(w, cx),
+            Op::StopTerminal(k) => self.close(k),
             Op::Refresh => {
                 self.dispatch(Command::List);
             }
@@ -463,7 +470,7 @@ impl Desktop {
                 self.activate(0, None, w, cx);
                 cx.focus_view(&self.search, w);
             }
-            Op::Close(k) => self.close(k),
+            Op::Close(k) => self.request_close(k, w, cx),
             Op::Side => self.sidebar(w, cx),
             Op::Preview(k) => {
                 if let Some(c) = self.chats.get_mut(&k) {
@@ -550,6 +557,9 @@ impl Desktop {
         } else if self.active_menu() == Some(Menu::Settings) && self.shortcut_menu.is_some() {
             self.shortcut_menu_key(e);
         } else if self.active_menu() == Some(Menu::Settings) {
+            if self.menu_index == 5 && key != "escape" && !self.focus.is_focused(w) {
+                return;
+            }
             if self.menu_index == 4
                 && key != "escape"
                 && self
@@ -583,8 +593,10 @@ impl Desktop {
                 "tab" | "up" | "down" => {
                     w.focus(&self.focus, cx);
                     self.shortcuts.capture = None;
-                    self.menu_index =
-                        (self.menu_index + if key == "up" || m.shift { 4 } else { 1 }) % 5;
+                    let count = settings::pages().len();
+                    self.menu_index = (self.menu_index
+                        + if key == "up" || m.shift { count - 1 } else { 1 })
+                        % count;
                 }
                 "enter" if self.menu_index == 2 && !e.is_held && !m.modified() => {
                     self.apply_paste_limit(cx)
@@ -630,6 +642,7 @@ impl Desktop {
             Menu::Settings | Menu::Models(_) => {}
             Menu::File => {
                 add(tr("新建会话", "New conversation"), Op::New);
+                add(tr("新建终端", "New terminal"), Op::Terminal);
                 add(tr("添加项目文件夹…", "Add project folder…"), Op::Add);
                 add(
                     tr("刷新最近会话", "Refresh recent conversations"),
@@ -670,14 +683,14 @@ impl Desktop {
             }
             Menu::Edit => {
                 add(tr("搜索会话", "Search conversations"), Op::Search);
-                if k != 0 {
+                if self.chats.contains_key(&k) {
                     add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
                     add(tr("复制会话内容", "Copy conversation"), Op::Copy(k));
                 }
             }
             Menu::View => {
                 add(tr("项目栏", "Projects"), Op::Side);
-                if k != 0 {
+                if self.chats.contains_key(&k) {
                     add(tr("切换预览", "Toggle preview"), Op::Preview(k));
                 }
                 add(tr("恢复默认布局", "Reset layout"), Op::Reset);
@@ -699,6 +712,13 @@ impl Desktop {
                     );
                 }
             }
+            Menu::ConfirmTerminal(k) => {
+                add(tr("取消", "Cancel"), Op::Cancel);
+                add(
+                    tr("终止任务并关闭终端", "Stop task and close terminal"),
+                    Op::StopTerminal(k),
+                );
+            }
             Menu::ConfirmDelete(_) => {
                 add(tr("取消", "Cancel"), Op::Cancel);
                 add(tr("永久删除历史", "Delete history permanently"), Op::Delete);
@@ -713,9 +733,11 @@ impl Desktop {
             Menu::Dock(id) => {
                 if let Some(d) = self.layout.dock(id) {
                     let k = d.active;
-                    if k != 0 {
+                    if self.chats.contains_key(&k) {
                         add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
                         add(tr("复制会话内容", "Copy conversation"), Op::Copy(k));
+                    }
+                    if k != 0 {
                         add(tr("关闭标签页", "Close tab"), Op::Close(k));
                     }
                     if d.tabs.contains(&0) {
@@ -805,7 +827,7 @@ impl Desktop {
             list = list.highlighted(self.menu_index.min(count - 1));
         }
         list = match m {
-            Menu::ConfirmDelete(_) => list,
+            Menu::ConfirmDelete(_) | Menu::ConfirmTerminal(_) => list,
             Menu::Project(_) => list.at(p),
             _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),
         };
@@ -842,7 +864,16 @@ impl Desktop {
                 size(px(250.), px(40.)),
             );
         }
-        if matches!(m, Menu::ConfirmDelete(_)) {
+        if let Menu::ConfirmTerminal(k) = m {
+            list = list.header(
+                div().p(px(10.)).child(format!(
+                    "{} · {}",
+                    self.title(k),
+                    tr("任务仍在运行", "Task still running")
+                )),
+                size(w.rem_size() * 23., w.rem_size() * 3.),
+            );
+        } else if matches!(m, Menu::ConfirmDelete(_)) {
             let path = self
                 .menu_project
                 .as_deref()

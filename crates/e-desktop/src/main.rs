@@ -12,7 +12,9 @@ mod layout;
 mod live;
 mod motion;
 mod port;
+mod pty;
 mod settings;
+mod shell;
 mod shortcuts;
 mod theme;
 mod typography;
@@ -25,7 +27,7 @@ use settings::Saved;
 use std::path::PathBuf;
 use yummy_gpui::kit::{self, component::TitleBar, *};
 
-assets::icon_assets!(SettingsIcons, [TextCursor, Keyboard, RotateCcw]);
+assets::icon_assets!(SettingsIcons, [TextCursor, Keyboard, RotateCcw, Terminal]);
 
 // Monochrome marks from @lobehub/icons-static-svg 1.107.0 (assets/agents/LICENSE-LobeHub).
 const AGENT_MARKS: &[(&str, &[u8])] = &[

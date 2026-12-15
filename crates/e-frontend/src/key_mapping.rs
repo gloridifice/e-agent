@@ -78,6 +78,7 @@ pub enum Action {
     Reconnect,
     Refresh,
     NewConversation,
+    NewTerminal,
     CloseTab,
     ToggleSidebar,
     PreviousSession,

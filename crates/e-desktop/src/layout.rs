@@ -183,6 +183,46 @@ impl Layout {
         }
     }
 
+    pub fn open_terminal(&mut self, key: Key, area: Rect, is_terminal: impl Fn(Key) -> bool) {
+        let destination = self
+            .docks()
+            .into_iter()
+            .filter(|d| d.tabs.iter().copied().any(&is_terminal))
+            .max_by_key(|d| {
+                (
+                    d.id == self.focused,
+                    d.folded.is_none(),
+                    is_terminal(d.active),
+                )
+            })
+            .map(|d| d.id);
+        if let Some(id) = destination {
+            self.open(key, Some(id));
+            return;
+        }
+        let wide = self
+            .geometry(area)
+            .docks
+            .iter()
+            .any(|(id, rect)| *id == self.focused && rect.w >= 1000.);
+        let (edge, fraction) = if wide {
+            (Zone::Right, 0.45)
+        } else {
+            (Zone::Bottom, 0.35)
+        };
+        let id = self.allocate();
+        let split = self.allocate();
+        self.root.insert(
+            Some(self.focused),
+            split,
+            Dock::new(id, vec![key]),
+            edge,
+            fraction,
+        );
+        self.focus(id);
+        self.root.repair_folds();
+    }
+
     pub fn replace_tab(&mut self, old: Key, new: Key) {
         let id = self.root.find(|d| d.tabs.contains(&old)).unwrap().id;
         let dock = self.root.dock_mut(id).unwrap();

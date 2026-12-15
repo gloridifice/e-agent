@@ -4,6 +4,17 @@ mod shortcuts;
 mod voice;
 pub(crate) use shortcuts::ShortcutMenu;
 
+pub(super) fn pages() -> [(Glyph, &'static str); 6] {
+    [
+        (Glyph::Settings, tr("常规", "General")),
+        (Glyph::Palette, tr("外观", "Appearance")),
+        (Glyph::TextCursor, tr("输入", "Input")),
+        (Glyph::Keyboard, tr("键盘快捷键", "Keyboard Shortcuts")),
+        (Glyph::Mic, tr("语音输入", "Voice Input")),
+        (Glyph::Terminal, tr("终端", "Terminal")),
+    ]
+}
+
 pub(super) fn section(label: &'static str, cx: &App) -> Div {
     row()
         .flex_none()
@@ -87,12 +98,7 @@ impl Desktop {
     pub(in crate::ui) fn settings_exit(&self, page: usize, t: f32, w: &Window, cx: &App) -> Div {
         let (width, height, rail, compact) = self.settings_size(w);
         let colors = theme::colors(cx);
-        let title = [
-            tr("常规", "General"),
-            tr("外观", "Appearance"),
-            tr("输入", "Input"),
-            tr("键盘快捷键", "Keyboard Shortcuts"),
-        ][page.min(3)];
+        let title = pages()[page].1;
         row()
             .absolute()
             .inset_0()
@@ -374,6 +380,40 @@ impl Desktop {
                 .child(toggle("settings-thumbnails",label,self.thumbnails,w,cx).on_click(click(cx, |s,_,_| s.thumbnails = !s.thumbnails))))
     }
 
+    fn terminal_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+        use crate::shell::ShellKind;
+        let c = theme::colors(cx);
+        let mut choices = row().flex_wrap().gap(px(8.));
+        for shell in ShellKind::ALL {
+            let selected = self.shell.shell == shell;
+            choices = choices.child(
+                button(w, cx, shell.label())
+                    .gap(px(6.))
+                    .bg(rgb(c.panel))
+                    .when(selected, |b| b.text_color(rgb(c.accent)))
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .when(selected, |b| b.child(glyph(Glyph::Check, 14.))),
+                    )
+                    .child(shell.label())
+                    .on_click(click(cx, move |s, w, cx| {
+                        s.shell.shell = shell;
+                        w.focus(&s.focus, cx);
+                    })),
+            );
+        }
+        column().flex_none().gap(px(12.))
+            .child(section(tr("默认 Shell", "Default shell"), cx))
+            .child(choices)
+            .child(div().text_color(rgb(c.text_secondary)).child(tr("仅对新终端生效。自动检测依次尝试 PowerShell 7、Windows PowerShell 和 CMD。", "Applies to new terminals only. Auto tries PowerShell 7, Windows PowerShell, then CMD.")))
+            .when(self.shell.shell == ShellKind::Custom, |body| body
+                .child(section(tr("可执行文件路径", "Executable path"), cx))
+                .child(Input::new(&self.shell.executable))
+                .child(section(tr("启动参数（每行一个）", "Arguments (one per line)"), cx))
+                .child(Textarea::new(&self.shell.args)))
+    }
+
     pub(super) fn settings_modal(&self, progress: f32, w: &mut Window, cx: &Cx) -> Div {
         let colors = theme::colors(cx);
         let radius = theme::radius(cx);
@@ -382,13 +422,7 @@ impl Desktop {
         } else {
             self.menu_index
         };
-        let pages = [
-            (Glyph::Settings, tr("常规", "General")),
-            (Glyph::Palette, tr("外观", "Appearance")),
-            (Glyph::TextCursor, tr("输入", "Input")),
-            (Glyph::Keyboard, tr("键盘快捷键", "Keyboard Shortcuts")),
-            (Glyph::Mic, tr("语音输入", "Voice Input")),
-        ];
+        let pages = pages();
         let (width, height, rail, compact) = self.settings_size(w);
         let inset = px(if compact { 14. } else { 24. });
         let content_width = width - rail - inset * 2.;
@@ -487,6 +521,7 @@ impl Desktop {
                 0 => self.general_settings(w, cx),
                 1 => self.appearance(content_width < w.rem_size() * 35., w, cx),
                 4 => self.voice_settings(w, cx),
+                5 => self.terminal_settings(w, cx),
                 _ => self.input_settings(w, cx),
             };
             body = body.child(
