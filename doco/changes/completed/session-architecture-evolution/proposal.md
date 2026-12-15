@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-15T09:58:00Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-15T09:58:00Z completed-at=2026-12-15T14:35:21Z archived-at=- -->
 # Share session protocol handling and clarify state ownership
 
 ## Purpose
@@ -21,4 +21,7 @@ The intended contract changes are common validation and failure semantics for bo
 **Non-goals:** no new agent, UI feature, universal renderer, plugin system, network service, distributed actors, event-sourced database or rewrite. No automatic creation of `e-client` or `e-store` packages. No general audit cleanup or expansion of the browser replica into a service client. This change does not complete or supersede the original service rollout, shared frontend features or desktop benchmark campaign.
 
 ## Result
-Pending — not completed.
+
+The terminal and Desktop now share one validated IPC client while retaining their own view projectors. Conversation authority remains in one actor with scoped owners for subscriptions, bindings, scheduling, operations and task delivery. Durable tool facts use a compatible schema v17 upgrade and matched local IPC v34. Keyed updates avoid replaying unchanged content during streaming and paging, and replacements restore surviving durable view targets. Offline inspection, guarded publication, catalog refresh and workspace maintenance use separate storage access paths.
+
+Windows acceptance passed against isolated client and native process fixtures, older and current private stores, the unchanged architecture gate, seven real-PTY scenarios and the packaged CLI pair. Opt-in diagnostics were verified disabled, enabled and saturated. The matched Desktop workload reduced full view emissions from 16 to 1 without losing content or suffixes. The dependency and build comparison did not justify extracting either module into a package. No hosted provider, physical-terminal matrix or compositor latency qualification is claimed.
