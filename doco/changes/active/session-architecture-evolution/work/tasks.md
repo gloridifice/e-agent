@@ -117,6 +117,10 @@ Verification: `cargo test --locked -p e-desktop live::` passed 20 on Windows. Th
 
 Schema 17 and local IPC 34 were exercised together. Scoped server checks passed 18 cases including read-only v16 access, upgrade of a copy, forced migration rollback, malformed optional facts, reopen, branch privacy, export JSON and handoff filtering, delegated status, oversized pages and missing blobs. Runtime IPC/client checks passed 11 including incompatible protocol rejection. Desktop `live::` passed 21, terminal `shared_frontend::` 6 and scoped `e-tui` 192. Synthetic Codex (including typed command snapshot on replacement), Pi, Antigravity (native/shared/managed), DSH shared and DSH ACP targets exited successfully. Offline PTY acceptance passed with paired debug binaries (`e-accept-Yw9a2j`). These checks do not yet establish equivalent CLI exports and ledger state across a populated upgrade or the complete cross-client V1 trace. Keep 1.7 open.
 
+### 1.8 Convergence checkpoint (partial)
+
+The desktop scripted peer now withholds a submission reply before delivering the gap. It observes one rejected draft, resumes at sequence 2 and verifies that the next wire action is new input under generation 9, not a replay. The targeted `live::tests::native_commands` test passed. The two integrations still need the same complete v1 trace, including filtered pages, replacement forks and the two-dispatch service oracle. Architecture rerun after the history migration: 11 passed, one failed on the same actor/tasks/session cycle as baseline. No scanner changes or exemptions. Increments 2–4 remain pending the convergence gate.
+
 ### Integrated gates
 
 - Baseline and final: `cargo test --locked -p e-server --test architecture`; `cargo tree --locked -p e-desktop -e normal` and the equivalent for `e-agent`. Compare isolated clean builds and incremental rebuilds after equivalent client and storage edits with identical profiles and toolchains.

@@ -683,6 +683,22 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             _ = ipc.recv::<ClientMessage>() => panic!("a stale command reached the replacement binding"),
         }
     }
+    let route = Route {
+        backend: BackendId::Pi,
+        model: None,
+    };
+    commands
+        .send(Command::Send(
+            1,
+            "lost reply".into(),
+            route.clone(),
+            PromptDelivery::Asap,
+        ))
+        .await?;
+    assert!(
+        matches!(timeout(Duration::from_secs(5), ipc.recv()).await??,
+        Some(ClientMessage::Act { action: Action::Submit { text, .. }, .. }) if text == "lost reply")
+    );
     ipc.send(&ServerMessage::Update {
         sequence: 4,
         update: Update::Title("gap".into()),
@@ -694,6 +710,51 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         .await?;
     assert!(
         matches!(again.recv().await?, Some(ClientMessage::AttachWithCharts { target: AttachTarget::Existing { cursor: Some(cursor), .. } }) if cursor.sequence == 2)
+    );
+    again
+        .send(&ServerMessage::Attached {
+            conversation: "test".into(),
+            backend: BackendId::Pi,
+            route: None,
+            cwd: tmp.path().into(),
+            title: "test".into(),
+            seed_draft: None,
+            stream: "test".into(),
+            mode: AttachMode::Resume,
+            sequence: 2,
+            control: Control {
+                generation: 9,
+                controller: true,
+            },
+            binding: Some(Binding {
+                epoch: 6,
+                ..binding
+            }),
+            before: None,
+            worktree_discovery_us: None,
+        })
+        .await?;
+    let mut rejected = Vec::new();
+    loop {
+        match next(&events).await {
+            Event::Rejected(1, text, _) => rejected.push(text),
+            Event::Accepted(1) => panic!("lost reply was acknowledged"),
+            Event::Control(1, true) => break,
+            _ => {}
+        }
+    }
+    assert_eq!(rejected, ["lost reply"]);
+    commands
+        .send(Command::Send(
+            1,
+            "new input".into(),
+            route,
+            PromptDelivery::Asap,
+        ))
+        .await?;
+    assert!(
+        matches!(timeout(Duration::from_secs(5), again.recv()).await??,
+        Some(ClientMessage::Act { generation: 9, action: Action::Submit { text, .. }, .. }) if text == "new input")
     );
     peer.abort();
     Ok(())
