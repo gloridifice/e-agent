@@ -14,7 +14,31 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
+
+fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
+    use e_runtime::shared_session::{ToolFacts, ToolStatus};
+    if let Some(json) = value {
+        return serde_json::from_str::<ToolFacts>(json)
+            .ok()
+            .filter(ToolFacts::valid)
+            .unwrap_or_default();
+    }
+    let status = match summary
+        .rsplit_once(" · ")
+        .map_or(summary, |(_, token)| token)
+    {
+        "Completed" => ToolStatus::Completed,
+        "Failed" => ToolStatus::Failed,
+        "Cancelled" => ToolStatus::Cancelled,
+        "Started" if summary == "Started" => ToolStatus::Started,
+        _ => ToolStatus::Unknown,
+    };
+    ToolFacts {
+        status,
+        ..Default::default()
+    }
+}
 pub(super) const BLOCKING_TASK: &str = "dismissed_unix_ms IS NULL AND delivery_state <> 'Consumed'";
 
 pub(super) struct Database {
@@ -142,6 +166,9 @@ impl Database {
                     workspace TEXT NOT NULL UNIQUE, identity TEXT NOT NULL, dsh_mode TEXT
                 ) STRICT;",
                 )?;
+            }
+            if version < 17 {
+                tx.execute_batch("ALTER TABLE records ADD COLUMN tool_facts TEXT;")?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -515,8 +542,8 @@ impl Database {
             params![source, target, through],
         )?;
         tx.execute(
-            "INSERT INTO records (conversation, id, binding, run, body, centered_notice)
-             SELECT ?2, id, binding, run, body, centered_notice FROM records
+            "INSERT INTO records (conversation, id, binding, run, body, centered_notice, tool_facts)
+             SELECT ?2, id, binding, run, body, centered_notice, tool_facts FROM records
              WHERE conversation = ?1 AND seq <= ?3 ORDER BY seq",
             params![source, target, through],
         )?;
@@ -703,17 +730,40 @@ impl Database {
         through: Watermark,
     ) -> Result<LocalRecordPage> {
         let page = self.records(id, through, Watermark::default(), true)?;
-        let mut notice = self
-            .sql
-            .prepare("SELECT centered_notice FROM records WHERE seq = ?")?;
+        let version = schema_version(&self.sql)?;
+        let mut notice = self.sql.prepare(if version >= 8 {
+            "SELECT centered_notice FROM records WHERE seq = ?"
+        } else {
+            "SELECT NULL FROM records WHERE seq = ?"
+        })?;
         let mut entries = Vec::with_capacity(page.records.len());
-        let mut previews = self
-            .sql
-            .prepare("SELECT tool_preview FROM records WHERE seq = ?")?;
+        let mut metadata = self.sql.prepare(match version {
+            0..=13 => "SELECT NULL, NULL FROM records WHERE seq = ?",
+            14..=16 => "SELECT tool_preview, NULL FROM records WHERE seq = ?",
+            _ => "SELECT tool_preview, tool_facts FROM records WHERE seq = ?",
+        })?;
         for (sequence, mut record) in page.records {
-            if let RecordContent::ToolSummary { preview, .. } = &mut record.content {
-                let value: Option<String> = previews.query_row([sequence.0], |row| row.get(0))?;
-                *preview = value.and_then(|v| serde_json::from_str(&v).ok());
+            if let RecordContent::ToolSummary {
+                preview,
+                facts,
+                summary,
+                ..
+            } = &mut record.content
+            {
+                metadata.query_row([sequence.0], |row| {
+                    *preview = row
+                        .get::<_, Option<String>>(0)?
+                        .and_then(|v| serde_json::from_str(&v).ok());
+                    *facts = match row.get_ref(1)? {
+                        rusqlite::types::ValueRef::Null => local_tool_facts(None, summary),
+                        value => value
+                            .as_str()
+                            .ok()
+                            .map(|s| local_tool_facts(Some(s), summary))
+                            .unwrap_or_default(),
+                    };
+                    Ok(())
+                })?;
             }
             let entry = if matches!(record.content, RecordContent::BindingChanged { .. }) {
                 let text = notice.query_row([sequence.0], |row| row.get(0))?;
@@ -1224,15 +1274,16 @@ fn append_record(
             params![id, record.binding, run],
         )?;
     }
-    let preview = match &record.content {
-        RecordContent::ToolSummary { preview, .. } => {
-            preview.as_ref().map(serde_json::to_string).transpose()?
-        }
-        _ => None,
+    let (preview, facts) = match &record.content {
+        RecordContent::ToolSummary { preview, facts, .. } => (
+            preview.as_ref().map(serde_json::to_string).transpose()?,
+            Some(serde_json::to_string(facts)?),
+        ),
+        _ => (None, None),
     };
     let mark = tx.query_row(
-        "INSERT INTO records (conversation, id, binding, run, native_item, body, tool_preview)
-        VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+        "INSERT INTO records (conversation, id, binding, run, native_item, body, tool_preview, tool_facts)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
         params![
             id,
             record.id,
@@ -1240,7 +1291,8 @@ fn append_record(
             record.run,
             record.native_item,
             serde_json::to_string(&record.content)?,
-            preview
+            preview,
+            facts
         ],
         |r| r.get(0),
     )?;

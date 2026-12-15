@@ -285,6 +285,8 @@ pub struct ToolDetail {
     #[serde(skip)]
     pub restored: bool,
     #[serde(skip)]
+    pub facts: e_runtime::shared_session::ToolFacts,
+    #[serde(skip)]
     pub images: std::sync::Arc<[ReadImage]>,
     #[serde(skip)]
     pub succeeded: bool,

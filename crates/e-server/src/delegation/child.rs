@@ -227,8 +227,15 @@ pub(super) async fn run(
 }
 
 fn history_content(fact: &TimelineFact) -> Option<RecordContent> {
+    if let TimelineFact::ToolSnapshot { fact, .. } = fact {
+        return history_content(fact);
+    }
     if matches!(fact, TimelineFact::ToolCall(_)) {
         Some(RecordContent::ToolSummary {
+            facts: e_runtime::shared_session::ToolFacts {
+                status: e_runtime::shared_session::ToolStatus::Started,
+                ..Default::default()
+            },
             tool: "native tool".into(),
             summary: "Started".into(),
             preview: None,
@@ -293,6 +300,23 @@ mod tests {
         .iter()
         .filter_map(history_content)
         .collect();
+        use e_runtime::shared_session::{ToolFacts, ToolStatus};
+        for (record, status) in records
+            .iter()
+            .zip([ToolStatus::Started, ToolStatus::Completed])
+        {
+            let RecordContent::ToolSummary { facts, preview, .. } = record else {
+                panic!("expected a child tool summary")
+            };
+            assert_eq!(
+                facts,
+                &ToolFacts {
+                    status,
+                    ..Default::default()
+                }
+            );
+            assert!(preview.is_none());
+        }
         assert_eq!(
             json!(records),
             json!([

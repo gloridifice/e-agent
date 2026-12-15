@@ -597,7 +597,7 @@ pub fn restored_read(item: &Item, cwd: &std::path::Path) -> Option<String> {
         }
         let operand = operand.trim_start();
         if operand.is_empty() {
-            detail.raw.rsplit_once(" · ").map_or("", |(path, _)| path)
+            detail.facts.operand.as_deref().unwrap_or_default()
         } else {
             operand
         }

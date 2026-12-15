@@ -116,6 +116,8 @@ The shared actor correlates bounded title and dictation requests outside the sub
 
 ## Shared session IPC
 
+History pages carry typed tool facts with or without a local snapshot descriptor. Clients require a matching service protocol version and use the recorded status, not the summary or availability of a preview. A recorded start does not indicate live work. If the encoded page exceeds the frame limit, the service returns a smaller newest suffix and keeps the remaining entries reachable through the older-history cursor.
+
 Temporary sessions attach by saved conversation ID. Their actors skip Git project discovery and release the worker and lease promptly after the last subscriber leaves and the actor settles. Detach alone never deletes their workspaces. An ordinary new session cannot take over a registered temporary directory.
 
 Desktop advertises [inline chart support](presentation.md#native-desktop-charts) with `attach_with_charts` on initial attach and reconnect. Ordinary `attach` does not advertise it. At parent worker launch or replacement the service uses the current controller's capability to include concise chart guidance in Codex, Pi, Antigravity and DSH ACP instructions. Observer changes do not restart a worker. The WebSocket DSH bridge has no instruction channel; its ordinary input stays unchanged. Chart guidance is not user input, an application history record or a child-task instruction.

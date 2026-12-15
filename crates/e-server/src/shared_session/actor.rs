@@ -2382,14 +2382,20 @@ async fn page(
                     RecordContent::ToolSummary {
                         tool,
                         summary,
+                        facts,
                         preview,
                     } => match preview {
                         Some((tool, snapshot)) => HistoryFact::ToolSnapshot {
                             tool,
                             summary,
+                            facts,
                             snapshot: *snapshot,
                         },
-                        None => HistoryFact::Tool { tool, summary },
+                        None => HistoryFact::Tool {
+                            tool,
+                            summary,
+                            facts,
+                        },
                     },
                     _ => continue,
                 },
@@ -2400,10 +2406,25 @@ async fn page(
             });
         }
     }
-    let message = ServerMessage::History {
+    let mut message = ServerMessage::History {
         before: next.map(Watermark::sequence),
         entries,
     };
-    measure(&message)?;
+    while serde_json::to_vec(&message)?.len() > e_runtime::local_ipc::MAX_FRAME_BYTES {
+        let ServerMessage::History { before, entries } = &mut message else {
+            unreachable!()
+        };
+        ensure!(
+            entries.len() > 1,
+            "History record exceeds local IPC frame limit"
+        );
+        entries.remove(0);
+        let first = entries[0].sequence;
+        *before = Some(first);
+        next = Some(Watermark::from_sequence(first).context("Invalid history record sequence")?);
+    }
     Ok((Arc::new(message), next))
 }
+
+#[cfg(test)]
+mod history_tests;

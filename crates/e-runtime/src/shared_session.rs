@@ -480,18 +480,65 @@ pub struct HistoryEntry {
     pub fact: HistoryFact,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Command,
+    File,
+    Search,
+    Tool,
+    #[default]
+    Native,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    Started,
+    Completed,
+    Failed,
+    Cancelled,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolFacts {
+    pub kind: ToolKind,
+    pub operand: Option<String>,
+    pub status: ToolStatus,
+}
+
+impl ToolFacts {
+    pub fn valid(&self) -> bool {
+        self.operand.as_deref().is_none_or(|value| {
+            self.kind != ToolKind::Native
+                && value.len() <= 512
+                && crate::tool_data::literal_tool_text(value, 512, false).is_some()
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum HistoryFact {
     User(String),
     Assistant(String),
     Tool {
         tool: String,
         summary: String,
+        facts: ToolFacts,
     },
     ToolSnapshot {
         tool: String,
         summary: String,
+        facts: ToolFacts,
         snapshot: crate::tool_snapshot::ToolSnapshot,
     },
     Notice(String),

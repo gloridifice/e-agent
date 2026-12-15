@@ -113,6 +113,10 @@ Initial PTY runs: Windows development-root resolution in the isolated environmen
 
 Verification: `cargo test --locked -p e-desktop live::` passed 20 on Windows. The driver now consumes staged attachments and committed deliveries, keeps display demand separate from the protocol cursor, and sends typed intents. The scripted peer verifies chart advertisement, edit compare-and-replace, a refinement before its direct reply, stale directory rejection and a deliberate gap (4 after 2) reconnecting from 2. Existing two-subscription service, resumed binding, gallery and fixture tests passed. Full V1 matrix and native manual acceptance outstanding.
 
+### 1.7 Typed history checkpoint (partial)
+
+Schema 17 and local IPC 34 were exercised together. Scoped server checks passed 18 cases including read-only v16 access, upgrade of a copy, forced migration rollback, malformed optional facts, reopen, branch privacy, export JSON and handoff filtering, delegated status, oversized pages and missing blobs. Runtime IPC/client checks passed 11 including incompatible protocol rejection. Desktop `live::` passed 21, terminal `shared_frontend::` 6 and scoped `e-tui` 192. Synthetic Codex (including typed command snapshot on replacement), Pi, Antigravity (native/shared/managed), DSH shared and DSH ACP targets exited successfully. Offline PTY acceptance passed with paired debug binaries (`e-accept-Yw9a2j`). These checks do not yet establish equivalent CLI exports and ledger state across a populated upgrade or the complete cross-client V1 trace. Keep 1.7 open.
+
 ### Integrated gates
 
 - Baseline and final: `cargo test --locked -p e-server --test architecture`; `cargo tree --locked -p e-desktop -e normal` and the equivalent for `e-agent`. Compare isolated clean builds and incremental rebuilds after equivalent client and storage edits with identical profiles and toolchains.

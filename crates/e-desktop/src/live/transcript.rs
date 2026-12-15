@@ -10,7 +10,10 @@ use e_runtime::{
         ActivityState, TimelineFact, TimelineRecord, ToolActivity, ToolReference,
         timeline::{LifecycleOutcome, ToolExecutionMetrics},
     },
-    shared_session::{HistoryEntry, HistoryFact, Submission, SubmissionPhase, SubmissionProgress},
+    shared_session::{
+        HistoryEntry, HistoryFact, Submission, SubmissionPhase, SubmissionProgress, ToolFacts,
+        ToolStatus,
+    },
     tool_snapshot::ToolSnapshot,
 };
 
@@ -71,6 +74,34 @@ pub fn snapshot_detail(facts: Vec<TimelineFact>) -> ToolDetail {
         .unwrap_or_default()
 }
 
+fn history_tool(
+    label: String,
+    raw: String,
+    facts: ToolFacts,
+    snapshot: Option<Arc<Snapshot>>,
+) -> Item {
+    Item::Tool {
+        label,
+        detail: ToolDetail {
+            succeeded: facts.status == ToolStatus::Completed,
+            facts,
+            raw,
+            ..Default::default()
+        },
+        timing: ToolTiming::Unknown,
+        snapshot,
+    }
+}
+
+fn tool_status(state: ActivityState) -> ToolStatus {
+    match state {
+        ActivityState::Success => ToolStatus::Completed,
+        ActivityState::Failure => ToolStatus::Failed,
+        ActivityState::Cancelled => ToolStatus::Cancelled,
+        ActivityState::Running | ActivityState::Waiting => ToolStatus::Started,
+    }
+}
+
 impl Transcript {
     pub fn source(&mut self, root: Arc<Path>, conversation: String) {
         self.source = Some((root, conversation));
@@ -99,22 +130,17 @@ impl Transcript {
             let mut item = match entry.fact {
                 HistoryFact::User(text) => Item::submitted(text),
                 HistoryFact::Assistant(text) => Item::Answer(text.into()),
-                HistoryFact::Tool { tool, summary } => Item::Tool {
-                    label: tool,
-                    detail: summary.into(),
-                    timing: ToolTiming::Unknown,
-                    snapshot: None,
-                },
+                HistoryFact::Tool {
+                    tool,
+                    summary,
+                    facts,
+                } => history_tool(tool, summary, facts, None),
                 HistoryFact::ToolSnapshot {
                     tool,
                     summary,
+                    facts,
                     snapshot,
-                } => Item::Tool {
-                    label: tool,
-                    detail: summary.into(),
-                    snapshot: self.snapshot(snapshot),
-                    timing: ToolTiming::Unknown,
-                },
+                } => history_tool(tool, summary, facts, self.snapshot(snapshot)),
                 HistoryFact::Notice(text) => Item::Notice(text),
             };
             item.mark_restored();
@@ -462,6 +488,7 @@ impl Transcript {
             _ => ToolTiming::Unknown,
         };
         let mut detail = tool::call(&tool);
+        detail.facts.status = tool_status(tool.state);
         if !self.restoring {
             detail.images = tool::images(&tool);
             detail.succeeded = tool.state == ActivityState::Success;
@@ -541,6 +568,7 @@ impl Transcript {
                 *timing = duration.map_or(ToolTiming::Unknown, ToolTiming::Finished);
             }
             detail.restored = false;
+            detail.facts.status = tool_status(state);
             detail.succeeded = !self.restoring && state == ActivityState::Success;
             match state {
                 ActivityState::Failure => label.push_str(tr(" · 失败", " · Failed")),
@@ -562,6 +590,7 @@ impl Transcript {
                 }
                 patch.images = std::mem::take(&mut detail.images);
                 patch.succeeded = detail.succeeded;
+                patch.facts = std::mem::take(&mut detail.facts);
                 *detail = patch;
             } else if !output.raw.is_empty()
                 && !detail.sections.iter().any(|(range, kind)| {
@@ -1104,6 +1133,46 @@ mod tests {
     }
 
     #[test]
+    fn restored_status_ignores_words_and_never_activates_a_historical_start() {
+        let mut transcript = Transcript::default();
+        let statuses = [
+            ToolStatus::Failed,
+            ToolStatus::Cancelled,
+            ToolStatus::Started,
+            ToolStatus::Unknown,
+            ToolStatus::Completed,
+        ];
+        transcript.history(
+            statuses
+                .into_iter()
+                .enumerate()
+                .map(|(index, status)| HistoryEntry {
+                    sequence: 1 + index as u64,
+                    fact: HistoryFact::Tool {
+                        tool: "Command".into(),
+                        summary: "operand · Completed".into(),
+                        facts: ToolFacts {
+                            status,
+                            ..Default::default()
+                        },
+                    },
+                })
+                .collect(),
+            false,
+        );
+        let items = transcript.items(&Decisions::default());
+        assert_eq!(items.len(), statuses.len());
+        for (item, expected) in items.iter().zip(statuses) {
+            let Item::Tool { detail, timing, .. } = item else {
+                panic!("lost history tool")
+            };
+            assert_eq!(detail.facts.status, expected);
+            assert_eq!(detail.succeeded, expected == ToolStatus::Completed);
+            assert!(!timing.active() && item.read_images().is_empty());
+        }
+    }
+
+    #[test]
     fn restored_read_uses_untruncated_metadata_not_the_captured_result() {
         let mut t = Transcript::default();
         let path = format!("src/{} file.rs", "子目录/".repeat(80));
@@ -1113,6 +1182,7 @@ mod tests {
                 fact: HistoryFact::ToolSnapshot {
                     tool: format!("Read {path}"),
                     summary: "not a file path".into(),
+                    facts: ToolFacts::default(),
                     snapshot: snapshot("session"),
                 },
             }],
@@ -1367,6 +1437,7 @@ mod tests {
                 fact: HistoryFact::ToolSnapshot {
                     tool: "读取 b.rs".into(),
                     summary: "b.rs".into(),
+                    facts: ToolFacts::default(),
                     snapshot: snapshot("own"),
                 },
             }],

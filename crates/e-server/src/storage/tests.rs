@@ -1,5 +1,7 @@
 use super::*;
 
+mod tool_facts;
+
 #[tokio::test]
 async fn manual_title_and_auto_restore_survive_reopening_without_writing_history() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -550,6 +552,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
     sql.execute_batch(
         "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
+         ALTER TABLE records DROP COLUMN tool_facts;
          ALTER TABLE records DROP COLUMN tool_preview;
          ALTER TABLE conversations DROP COLUMN manual_title;
          ALTER TABLE conversations DROP COLUMN shared_route; PRAGMA user_version = 11;",
@@ -690,6 +693,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
     sql.execute_batch(
         "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
+        ALTER TABLE records DROP COLUMN tool_facts;
         ALTER TABLE records DROP COLUMN tool_preview;
         ALTER TABLE conversations DROP COLUMN manual_title;
         DROP INDEX delegated_conversation_by_task;
@@ -709,7 +713,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        16
+        17
     );
     Ok(())
 }

@@ -155,7 +155,9 @@ pub enum RecordContent {
     ToolSummary {
         tool: String,
         summary: String,
-        // Stored separately so exports, branch copies and model handoffs stay summary-only.
+        #[serde(skip)]
+        facts: e_runtime::shared_session::ToolFacts,
+        // Branches inherit facts, never preview links. Neither enters exported JSON.
         #[serde(skip)]
         preview: Option<(String, Box<e_runtime::tool_snapshot::ToolSnapshot>)>,
     },

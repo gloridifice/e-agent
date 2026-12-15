@@ -51,6 +51,7 @@ pub fn activity_indicator(state: &TuiApp, row: &ActivityRow) -> &'static str {
 
 pub fn activity_color(theme: &Theme, row: &ActivityRow, color_override: Option<Color>) -> Color {
     color_override.unwrap_or(match row.state {
+        ActivityState::RecordedStart | ActivityState::Unknown => theme.activity.detail.fg,
         ActivityState::Waiting => theme.working_status.waiting.fg,
         ActivityState::Running => theme.working_status.running.fg,
         ActivityState::Success => theme.activity.label.fg,

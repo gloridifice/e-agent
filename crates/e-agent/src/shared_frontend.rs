@@ -204,6 +204,7 @@ async fn restored_answer_only_animates_new_text() {
 #[cfg(test)]
 #[test]
 fn saved_history_retains_message_cards_and_settled_tool_rows() {
+    use e_runtime::shared_session::{ToolFacts, ToolStatus};
     use e_tui::display::{CardRole, DisplayItem, TranscriptFormat};
 
     let mut state = RuntimeState::default();
@@ -227,7 +228,11 @@ fn saved_history_retains_message_cards_and_settled_tool_rows() {
             HistoryFact::User("new prompt".into()),
             HistoryFact::Tool {
                 tool: "File".into(),
-                summary: "src/lib.rs · Completed".into(),
+                summary: "src/lib.rs · Failed".into(),
+                facts: ToolFacts {
+                    status: ToolStatus::Completed,
+                    ..Default::default()
+                },
             },
             HistoryFact::Assistant("**new answer**".into()),
             HistoryFact::Notice("pi -> codex".into()),
@@ -239,11 +244,19 @@ fn saved_history_retains_message_cards_and_settled_tool_rows() {
             HistoryFact::User(long_prompt.clone()),
             HistoryFact::Tool {
                 tool: "Command".into(),
-                summary: "cargo check · Failed".into(),
+                summary: "cargo check · Completed".into(),
+                facts: ToolFacts {
+                    status: ToolStatus::Failed,
+                    ..Default::default()
+                },
             },
             HistoryFact::Tool {
                 tool: "native tool".into(),
-                summary: "Cancelled".into(),
+                summary: "已取消".into(),
+                facts: ToolFacts {
+                    status: ToolStatus::Cancelled,
+                    ..Default::default()
+                },
             },
             HistoryFact::Assistant("**older answer**".into()),
         ],
@@ -2100,14 +2113,14 @@ impl AgentRequestPort for Client {
     }
 }
 
-fn history_tool_state(summary: &str) -> ActivityState {
-    let outcome = summary
-        .rsplit_once(" · ")
-        .map_or(summary, |(_, outcome)| outcome);
-    match outcome {
-        "Failed" => ActivityState::Failure,
-        "Cancelled" => ActivityState::Cancelled,
-        _ => ActivityState::Success,
+fn history_tool_state(status: e_runtime::shared_session::ToolStatus) -> ActivityState {
+    use e_runtime::shared_session::ToolStatus;
+    match status {
+        ToolStatus::Started => ActivityState::RecordedStart,
+        ToolStatus::Completed => ActivityState::Success,
+        ToolStatus::Failed => ActivityState::Failure,
+        ToolStatus::Cancelled => ActivityState::Cancelled,
+        ToolStatus::Unknown => ActivityState::Unknown,
     }
 }
 
@@ -2116,8 +2129,12 @@ fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
     match fact {
         HistoryFact::User(text) => LocalTranscriptEntry::User { sequence, text },
         HistoryFact::Assistant(text) => LocalTranscriptEntry::Assistant { sequence, text },
-        HistoryFact::Tool { tool, summary } => {
-            let state = history_tool_state(&summary);
+        HistoryFact::Tool {
+            tool,
+            summary,
+            facts,
+        } => {
+            let state = history_tool_state(facts.status);
             LocalTranscriptEntry::Tool {
                 sequence,
                 label: tool,
@@ -2130,9 +2147,10 @@ fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
             tool,
             summary,
             snapshot,
+            facts,
         } => LocalTranscriptEntry::Tool {
             sequence,
-            state: history_tool_state(&summary),
+            state: history_tool_state(facts.status),
             label: tool,
             summary,
             snapshot: Some(snapshot),

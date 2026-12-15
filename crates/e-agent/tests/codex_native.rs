@@ -755,7 +755,7 @@ async fn shared_session_handoff() {
     let ServerMessage::History { entries, .. } = shared_message(&mut after).await else {
         panic!("expected settled history");
     };
-    assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::ToolSnapshot { summary, snapshot, .. } if summary.contains(SHARED_COMMAND) && matches!(snapshot.load(endpoint.state_dir(), &conversation).unwrap().last(), Some(TimelineFact::ToolResult { output, .. }) if output == SHARED_RESULT))), "replacement snapshot discarded the settled command operand");
+    assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::ToolSnapshot { summary, snapshot, facts, .. } if summary.contains(SHARED_COMMAND) && facts.kind == e_runtime::shared_session::ToolKind::Command && facts.status == e_runtime::shared_session::ToolStatus::Completed && facts.operand.as_deref() == Some(SHARED_COMMAND) && matches!(snapshot.load(endpoint.state_dir(), &conversation).unwrap().last(), Some(TimelineFact::ToolResult { output, .. }) if output == SHARED_RESULT))), "replacement snapshot discarded the settled command operand");
     assert_eq!(
         entries
             .iter()

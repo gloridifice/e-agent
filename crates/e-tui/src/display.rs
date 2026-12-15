@@ -26,6 +26,8 @@ pub struct TaggedLink {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivityState {
+    RecordedStart,
+    Unknown,
     Waiting,
     Running,
     Success,

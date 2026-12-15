@@ -91,7 +91,9 @@ fn validate_page(
             .windows(2)
             .any(|pair| pair[0].sequence >= pair[1].sequence)
         || entries.iter().any(|entry| {
+            use crate::shared_session::HistoryFact;
             entry.sequence == 0
+                || matches!(&entry.fact, HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. } if !facts.valid())
                 || before.is_some_and(|next| entry.sequence < next)
                 || exclusive.is_some_and(|limit| entry.sequence >= limit)
                 || watermark.is_some_and(|end| entry.sequence > end)

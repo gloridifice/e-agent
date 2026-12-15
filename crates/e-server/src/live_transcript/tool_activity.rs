@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use e_runtime::{
     agent::{ActivityState, TimelineFact, ToolActivity, ToolReference},
+    shared_session::{ToolFacts, ToolKind, ToolStatus},
     tool_data::{literal_tool_text, ToolPreviewPrimary},
 };
 
@@ -14,7 +15,7 @@ pub(super) struct Activities {
 }
 
 struct Call {
-    operand: Option<(&'static str, String)>,
+    operand: Option<(ToolKind, String)>,
     label: String,
     blob: Option<String>,
     started: std::time::Instant,
@@ -90,18 +91,32 @@ impl Activities {
             TimelineFact::ToolResult {
                 activity_id, state, ..
             } => {
-                let outcome = match state {
-                    ActivityState::Success => "Completed",
-                    ActivityState::Failure => "Failed",
-                    ActivityState::Cancelled => "Cancelled",
-                    _ => return None,
+                let (status, outcome) = outcome(*state)?;
+                let mut call = self.calls.remove(activity_id);
+                let (kind, operand) = call
+                    .as_mut()
+                    .and_then(|c| c.operand.take())
+                    .map_or((ToolKind::Native, None), |(kind, operand)| {
+                        (kind, Some(operand))
+                    });
+                let facts = ToolFacts {
+                    kind,
+                    operand,
+                    status,
                 };
-                let call = self.calls.remove(activity_id);
-                let (tool, summary) = match call.as_ref().and_then(|c| c.operand.as_ref()) {
-                    Some((tool, operand)) => (*tool, format!("{operand} · {outcome}")),
-                    None => ("native tool", outcome.into()),
+                let tool = match kind {
+                    ToolKind::Command => "Command",
+                    ToolKind::Search => "Search",
+                    ToolKind::File => "File",
+                    ToolKind::Tool => "Tool",
+                    ToolKind::Native => "native tool",
                 };
+                let summary = facts.operand.as_ref().map_or_else(
+                    || outcome.to_owned(),
+                    |operand| format!("{operand} · {outcome}"),
+                );
                 Some(RecordContent::ToolSummary {
+                    facts,
                     tool: tool.into(),
                     summary,
                     preview: snapshot.map(|s| {
@@ -117,7 +132,16 @@ impl Activities {
     }
 }
 
-fn display_operand(call: &ToolActivity) -> Option<(&'static str, String)> {
+pub(super) fn outcome(state: ActivityState) -> Option<(ToolStatus, &'static str)> {
+    Some(match state {
+        ActivityState::Success => (ToolStatus::Completed, "Completed"),
+        ActivityState::Failure => (ToolStatus::Failed, "Failed"),
+        ActivityState::Cancelled => (ToolStatus::Cancelled, "Cancelled"),
+        _ => return None,
+    })
+}
+
+fn display_operand(call: &ToolActivity) -> Option<(ToolKind, String)> {
     let candidate = match call.preview.as_ref().map(|p| &p.primary) {
         Some(
             primary @ (ToolPreviewPrimary::Command { .. }
@@ -127,21 +151,23 @@ fn display_operand(call: &ToolActivity) -> Option<(&'static str, String)> {
             | ToolPreviewPrimary::Named { .. }),
         ) => {
             let label = match primary {
-                ToolPreviewPrimary::Command { .. } => "Command",
-                ToolPreviewPrimary::Search { .. } => "Search",
-                ToolPreviewPrimary::Named { .. } => "Tool",
-                _ => "File",
+                ToolPreviewPrimary::Command { .. } => ToolKind::Command,
+                ToolPreviewPrimary::Search { .. } => ToolKind::Search,
+                ToolPreviewPrimary::Named { .. } => ToolKind::Tool,
+                _ => ToolKind::File,
             };
             (label, primary.activity_operand()?)
         }
         _ => match call.reference.as_ref()? {
-            ToolReference::Command { command } => ("Command", command.lines().next()?.to_owned()),
+            ToolReference::Command { command } => {
+                (ToolKind::Command, command.lines().next()?.to_owned())
+            }
             ToolReference::Path { path }
             | ToolReference::Lines { path, .. }
             | ToolReference::Diff {
                 path: Some(path), ..
-            } => ("File", path.clone()),
-            ToolReference::SearchResult { query, .. } => ("Search", query.clone()),
+            } => (ToolKind::File, path.clone()),
+            ToolReference::SearchResult { query, .. } => (ToolKind::Search, query.clone()),
             _ => return None,
         },
     };

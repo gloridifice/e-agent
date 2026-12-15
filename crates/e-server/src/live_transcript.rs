@@ -6,8 +6,7 @@ use crate::storage::{
 };
 use e_runtime::{
     agent::{
-        ActivityState, AgentEvent, AttachedSession, InteractionEvent, SessionEvent, TimelineEvent,
-        TimelineFact,
+        AgentEvent, AttachedSession, InteractionEvent, SessionEvent, TimelineEvent, TimelineFact,
     },
     AgentRequest, BackendId, OperationId, RuntimeErrorKind,
 };
@@ -1107,17 +1106,19 @@ pub(crate) fn finalized_content(fact: &TimelineFact) -> Option<RecordContent> {
                 text: bounded(text, storage::MAX_TEXT_BYTES),
             }
         }
-        TimelineFact::ToolResult { state, .. } => RecordContent::ToolSummary {
-            tool: "native tool".into(),
-            preview: None,
-            summary: match state {
-                ActivityState::Success => "Completed",
-                ActivityState::Failure => "Failed",
-                ActivityState::Cancelled => "Cancelled",
-                _ => return None,
+        TimelineFact::ToolResult { state, .. } => {
+            let (status, outcome) = tool_activity::outcome(*state)?;
+            RecordContent::ToolSummary {
+                tool: "native tool".into(),
+                preview: None,
+                facts: e_runtime::shared_session::ToolFacts {
+                    status,
+                    ..Default::default()
+                },
+                summary: outcome.into(),
             }
-            .into(),
-        },
+        }
+        TimelineFact::ToolSnapshot { fact, .. } => return finalized_content(fact),
         _ => return None,
     })
 }

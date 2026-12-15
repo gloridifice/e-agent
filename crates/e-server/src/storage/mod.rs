@@ -1017,7 +1017,15 @@ fn check_record(record: &Record) -> Result<()> {
         {
             Err(Error::Limit("conversation record exceeds 128 KiB"))
         }
-        RecordContent::ToolSummary { tool, summary, .. } => {
+        RecordContent::ToolSummary {
+            tool,
+            summary,
+            facts,
+            ..
+        } => {
+            if !facts.valid() {
+                return Err(Error::Invalid("invalid tool metadata"));
+            }
             label(tool, 256)?;
             if summary.len() > MAX_SUMMARY_BYTES {
                 return Err(Error::Limit("tool summary exceeds 16 KiB"));
