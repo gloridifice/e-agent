@@ -42,10 +42,10 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 - [x] 2.4 Isolate binding lifecycle, startup evidence and handoff rollback.
   - Dependencies: 2.2, 2.3
   - Acceptance: [S3](specs/session-coordination.md#s3-handoff-and-recovery) verifies candidate failure and retirement, source revalidation, fresh-only recovery and scoped cleanup. A candidate cannot send before commit; retired callbacks cannot mutate a replacement.
-- [ ] 2.5 Move submission ordering, steering and operation barriers behind scoped transitions.
+- [x] 2.5 Move submission ordering, steering and operation barriers behind scoped transitions.
   - Dependencies: 2.4
   - Acceptance: [S2](specs/session-coordination.md#s2-queue-and-operation-barriers) and [S4](specs/session-coordination.md#s4-provider-evidence) pass, including compare-and-replace, cancellation races, no-run settlement, compaction and temporary route restoration. The recording path still fences dispatch and persists only qualified outcomes.
-- [ ] 2.6 Verify integrated scheduling, task receipts and shutdown.
+- [x] 2.6 Verify integrated scheduling, task receipts and shutdown.
   - Dependencies: 2.5
   - Acceptance: Run [S1–S5](specs/session-coordination.md#acceptance-scenarios) under interleaved control, queues, slow subscribers and late events. Verify cleanup under backpressure and no idle polling. Update delivered ownership and evidence rules in architecture and runtime contracts.
 
@@ -144,6 +144,12 @@ Verification: `pi_shared`, `codex_native`, `antigravity_native`, `dsh_shared` (3
 ### 2.4 Binding transitions and handoff
 
 Verification: Windows, `CARGO_PROFILE_DEV_DEBUG=0`. `codex_native` exercised both delivery classes, failed readiness, cancellation, changed checkout identity during preparation, target rejection after commit, retired MCP access and a live child outlasting the switch. Fixture-owned file locks verified candidate exit before cancellation returned and source exit before the destination read its first prompt. On checkout change the candidate sent nothing and the original source accepted the next prompt after restoration. `pi_shared` now transfers control during recovery and rejects the previous owner's confirmation even with a reused request ID. Decline followed by a new confirmation starts exactly one fresh worker; the native log contains the uncertain attempt only once. The durable ledger retains that uncertainty. Antigravity, DSH socket and ACP fixtures, presence, 7 scoped actor and recording cases and all 12 architecture checks passed.
+
+### 2.5–2.6 Scheduling, operation barriers and shutdown
+
+Verification: Windows, `CARGO_PROFILE_DEV_DEBUG=0`. Full `codex_native`, `pi_shared`, `antigravity_native`, `dsh_shared`, `resume_presence` and Windows `dsh_acp` fixture targets passed. The Codex queue fixture now gates the first waiting turn between dispatch and native admission. Editing its exact body is refused, while the earlier waiting edit succeeds and a stale edit fails. The native log and delivery ledger still show the original order, a single attempted ambiguous turn and no send of the following entry. Mixed captured routes, preparing cancellation, both steering evidence orders, Pi withdrawal and no-run handling, compaction, MCP ownership, temporary route restoration and lost-worker recovery passed. The two Pi receipt orders, reattachment and lease checks from 2.1 were included. The backpressure scenario was rerun with the evicted reader left open through service exit: timely control release, contiguous healthy stream, pending approval, detached settlement, snapshot, graceful exit and successful offline lease reacquisition.
+
+Verification: 12 architecture, 8 focused server and 11 IPC/client tests passed. Scoped server Clippy finished with warnings outside the actor. Reviewed the event waits: native operations arm only the current owner's deadline, inactive branches remain pending, and service stop uses an independent watch. A local current-thread Tokio probe ran `Service::serve` on a private endpoint with one attached new Pi conversation and no worker launch. After 250 ms warmup, a three-second wait for an external thread wake parked the runtime once, the same count as the empty-runtime control after shutdown. This checks quiescence, not hosted inference or a timing threshold.
 
 ### Integrated gates
 

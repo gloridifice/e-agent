@@ -61,11 +61,11 @@ impl Actor {
                 images: Vec::new(),
             })
             .await?;
-        self.native_control = Some(PendingControl {
+        self.operations.start(Barrier::Control(PendingControl {
             operation,
             confirmed: false,
             deadline: Some(Instant::now() + Duration::from_secs(600)),
-        });
+        }))?;
         self.broadcast(Update::Agent(AgentEvent::Session(
             SessionEvent::ControlPending(true),
         )))?;
@@ -89,8 +89,8 @@ impl Actor {
             return Ok(());
         }
         let Some(control) = self
-            .native_control
-            .as_mut()
+            .operations
+            .control_mut()
             .filter(|control| control.operation.0 == *record_id)
         else {
             return Ok(());
@@ -105,7 +105,7 @@ impl Actor {
     }
 
     pub(super) fn control_unconfirmed(&mut self, message: &str) -> anyhow::Result<()> {
-        if let Some(control) = &mut self.native_control {
+        if let Some(control) = self.operations.control_mut() {
             control.deadline = None;
             self.broadcast(Update::Failure(format!("{message}. Queued work remains held; cancel to reconcile native state. The command will not be replayed.")))?;
         }
@@ -114,14 +114,14 @@ impl Actor {
 
     pub(super) fn settle_control(&mut self) -> anyhow::Result<()> {
         if self
-            .native_control
-            .as_ref()
+            .operations
+            .control()
             .is_some_and(|control| control.confirmed)
             && self.bindings.idle_confirmed()
             && self.status == AgentStatus::Idle
             && !self.live.compacting()
         {
-            self.native_control = None;
+            self.operations.take_control();
             self.broadcast(Update::Agent(AgentEvent::Session(
                 SessionEvent::ControlPending(false),
             )))?;
@@ -131,7 +131,7 @@ impl Actor {
 
     pub(super) async fn reconcile_control(&mut self) -> anyhow::Result<()> {
         let operation = self.dispatch(AgentRequest::Interrupt).await?;
-        let control = self.native_control.as_mut().expect("owned control");
+        let control = self.operations.control_mut().expect("owned control");
         control.operation = operation;
         control.confirmed = false;
         control.deadline = Some(Instant::now() + STARTUP_TIMEOUT);

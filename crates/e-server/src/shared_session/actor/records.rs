@@ -156,7 +156,7 @@ impl Actor {
                 .checked_add(1)
                 .context("Operation IDs exhausted")?,
         );
-        self.native_record = Some(Execution {
+        self.operations.start(Barrier::Record(Execution {
             deadline: Some(Instant::now() + STARTUP_TIMEOUT),
             id: head.id,
             phase: Phase::Baseline,
@@ -172,7 +172,7 @@ impl Actor {
             completed: false,
             cancelled: false,
             error: None,
-        });
+        }))?;
         self.broadcast(Update::Agent(AgentEvent::Session(
             SessionEvent::ControlPending(true),
         )))?;
@@ -187,7 +187,7 @@ impl Actor {
                 .checked_add(1)
                 .context("Operation IDs exhausted")?,
         );
-        let owner = self.native_record.as_mut().expect("owned Record");
+        let owner = self.operations.record_mut().expect("owned Record");
         owner.phase = phase;
         owner.fence = fence;
         owner.deadline = Some(Instant::now() + STARTUP_TIMEOUT);
@@ -207,7 +207,7 @@ impl Actor {
     }
 
     async fn record_body(&mut self) -> anyhow::Result<()> {
-        let head = self.queue.first().context("Missing owned Record")?;
+        let head = self.scheduler.head().context("Missing owned Record")?;
         let request = if head.text.trim_start().starts_with('/') {
             AgentRequest::Command {
                 line: head.text.clone(),
@@ -225,7 +225,7 @@ impl Actor {
         );
         let head_id = head.id;
         let text = head.text.clone();
-        let owner = self.native_record.as_mut().expect("owned Record");
+        let owner = self.operations.record_mut().expect("owned Record");
         owner.phase = Phase::Body;
         owner.deadline = Some(Instant::now() + Duration::from_secs(600));
         owner.body = Some(operation);
@@ -234,16 +234,15 @@ impl Actor {
             request: Box::new(request),
         })
         .await?;
-        self.prompt = Some(operation);
         if !text.trim_start().starts_with('/') || text.trim_start().starts_with("/skill:") {
             self.first_title(&text);
         }
-        self.submission_echo = Some((operation, head_id, text));
+        self.scheduler.sent(operation, head_id, text);
         self.phase(SubmissionPhase::Dispatched)
     }
 
     pub(super) async fn observe_record(&mut self, event: &AgentEvent) -> anyhow::Result<()> {
-        let Some(owner) = &mut self.native_record else {
+        let Some(owner) = self.operations.record_mut() else {
             return Ok(());
         };
         match event {
@@ -291,7 +290,9 @@ impl Actor {
                 record_id,
                 session_id,
                 result,
-            }) if owner.fence.0 == *record_id => {
+            }) if owner.fence.0 == *record_id
+                && !matches!(owner.phase, Phase::Body | Phase::Held) =>
+            {
                 let phase = owner.phase;
                 if !self.matches_session(session_id) {
                     return Ok(());
@@ -299,7 +300,7 @@ impl Actor {
                 let current = match result {
                     Ok(model) => model.clone(),
                     Err(error) => {
-                        let owner = self.native_record.as_mut().unwrap();
+                        let owner = self.operations.record_mut().unwrap();
                         owner.error = Some(error.clone());
                         if phase == Phase::Baseline {
                             return self.finish_record().await;
@@ -313,19 +314,19 @@ impl Actor {
                 if !self.record_native_idle() {
                     let message = "Native work changed during Record preparation; dependent work remains held".to_owned();
                     if phase == Phase::Baseline {
-                        self.native_record.as_mut().unwrap().error = Some(message);
+                        self.operations.record_mut().unwrap().error = Some(message);
                         return self.finish_record().await;
                     }
                     return self.hold_record(message);
                 }
                 match phase {
                     Phase::Baseline => {
-                        if self.native_record.as_ref().unwrap().error.is_some() {
+                        if self.operations.record().unwrap().error.is_some() {
                             return self.finish_record().await;
                         }
                         let state = &self
-                            .queue
-                            .first()
+                            .scheduler
+                            .head()
                             .context("Missing Record")?
                             .record
                             .as_ref()
@@ -338,11 +339,11 @@ impl Actor {
                         ) {
                             Ok(target) => target,
                             Err(error) => {
-                                self.native_record.as_mut().unwrap().error = Some(error);
+                                self.operations.record_mut().unwrap().error = Some(error);
                                 return self.finish_record().await;
                             }
                         };
-                        let owner = self.native_record.as_mut().unwrap();
+                        let owner = self.operations.record_mut().unwrap();
                         owner.baseline = Some(current.clone());
                         owner.target = Some(target.clone());
                         if target == current {
@@ -352,28 +353,25 @@ impl Actor {
                         }
                     }
                     Phase::Selecting => {
-                        if self.native_record.as_ref().unwrap().error.is_some() {
+                        let owner = self.operations.record().unwrap();
+                        if owner.error.is_some() {
                             return self.restore_record().await;
                         }
-                        if self
-                            .native_record
-                            .as_ref()
-                            .unwrap()
+                        if owner
                             .target
                             .as_ref()
                             .is_some_and(|target| super::submissions::confirms(&current, target))
                         {
                             self.record_body().await?;
                         } else {
-                            self.native_record.as_mut().unwrap().error = Some("Native model did not confirm the temporary route; body was not sent".into());
+                            self.operations.record_mut().unwrap().error = Some("Native model did not confirm the temporary route; body was not sent".into());
                             self.restore_record().await?;
                         }
                     }
                     Phase::Settling => {
-                        if !self.native_record.as_ref().unwrap().restore_route {
-                            if self.native_record.as_ref().unwrap().baseline.as_ref()
-                                != Some(&current)
-                            {
+                        let owner = self.operations.record().unwrap();
+                        if !owner.restore_route {
+                            if owner.baseline.as_ref() != Some(&current) {
                                 let route = Route {
                                     backend: self.backend,
                                     model: Some(current),
@@ -387,16 +385,14 @@ impl Actor {
                             }
                             return self.finish_record().await;
                         }
-                        if self.native_record.as_ref().unwrap().baseline.as_ref() == Some(&current)
-                        {
+                        if owner.baseline.as_ref() == Some(&current) {
                             self.finish_record().await?;
                         } else {
                             self.restore_record().await?;
                         }
                     }
                     Phase::Restoring => {
-                        if self.native_record.as_ref().unwrap().baseline.as_ref() == Some(&current)
-                        {
+                        if self.operations.record().unwrap().baseline.as_ref() == Some(&current) {
                             self.finish_record().await?;
                         } else {
                             self.hold_record("Native model restoration is unconfirmed; dependent work remains held. Cancel to reconcile.".into())?;
@@ -411,7 +407,7 @@ impl Actor {
     }
 
     pub(super) fn record_consumed(&mut self) {
-        if let Some(owner) = &mut self.native_record {
+        if let Some(owner) = self.operations.record_mut() {
             owner.consumed = true;
             owner.deadline = None;
         }
@@ -422,7 +418,7 @@ impl Actor {
     }
 
     pub(super) async fn advance_record(&mut self) -> anyhow::Result<()> {
-        if self.native_record.as_ref().is_some_and(|owner| {
+        if self.operations.record().is_some_and(|owner| {
             owner.phase == Phase::Body
                 && (owner.completed
                     || (owner.finished && (owner.expects_run == Some(true) || owner.consumed)))
@@ -435,15 +431,15 @@ impl Actor {
 
     async fn restore_record(&mut self) -> anyhow::Result<()> {
         let baseline = self
-            .native_record
-            .as_ref()
+            .operations
+            .record()
             .and_then(|owner| owner.baseline.clone())
             .context("Missing Record baseline")?;
         self.record_select(baseline, Phase::Restoring).await
     }
 
     async fn finish_record(&mut self) -> anyhow::Result<()> {
-        let owner = self.native_record.as_ref().expect("owned Record");
+        let owner = self.operations.record().expect("owned Record");
         if let Some(operation) = owner.body {
             self.log
                 .as_mut()
@@ -451,27 +447,29 @@ impl Actor {
                 .finish_record(operation, owner.error.is_none())
                 .await?;
         }
-        let owner = self.native_record.take().expect("owned Record");
-        self.prompt = None;
-        self.submission_echo = None;
+        let owner = self.operations.take_record().expect("owned Record");
+        self.scheduler.finish_flight();
+        self.scheduler.clear_echo();
         self.broadcast(Update::Agent(AgentEvent::Session(
             SessionEvent::ControlPending(false),
         )))?;
         ensure!(
-            self.queue.first().is_some_and(|head| head.id == owner.id),
+            self.scheduler
+                .head()
+                .is_some_and(|head| head.id == owner.id),
             "Record queue ownership changed"
         );
         if let Some(error) = owner.error.filter(|_| !owner.cancelled) {
             self.fail_submission(&error, false);
         } else {
-            self.queue.remove(0);
+            self.scheduler.remove(owner.id);
             self.publish_queue()?;
         }
         Ok(())
     }
 
     pub(super) fn hold_record(&mut self, message: String) -> anyhow::Result<()> {
-        let owner = self.native_record.as_mut().expect("owned Record");
+        let owner = self.operations.record_mut().expect("owned Record");
         owner.phase = Phase::Held;
         owner.deadline = None;
         owner.error.get_or_insert_with(|| message.clone());
@@ -480,7 +478,7 @@ impl Actor {
     }
 
     pub(super) fn record_timeout(&mut self) -> anyhow::Result<()> {
-        if let Some(owner) = &mut self.native_record {
+        if let Some(owner) = self.operations.record_mut() {
             owner.deadline = None;
             owner
                 .error
@@ -502,8 +500,8 @@ impl Actor {
         if error.kind != RuntimeErrorKind::Rejected
             || operation.is_none()
             || !self
-                .native_record
-                .as_ref()
+                .operations
+                .record()
                 .is_some_and(|owner| owner.body == operation)
         {
             return Ok(false);
@@ -518,16 +516,16 @@ impl Actor {
         {
             return Ok(false);
         }
-        let owner = self.native_record.as_mut().unwrap();
+        let owner = self.operations.record_mut().unwrap();
         owner.error = Some(error.to_string());
         owner.completed = true;
-        self.prompt = None;
+        self.scheduler.finish_flight();
         Ok(true)
     }
 
     pub(super) async fn cancel_record(&mut self) -> anyhow::Result<()> {
         self.dispatch(AgentRequest::Interrupt).await?;
-        let owner = self.native_record.as_mut().unwrap();
+        let owner = self.operations.record_mut().unwrap();
         owner.cancelled = true;
         owner
             .error

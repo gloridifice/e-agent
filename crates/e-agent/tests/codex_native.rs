@@ -429,7 +429,6 @@ async fn shared_session_handoff() {
         evicted,
         "unread controller was not evicted during streaming"
     );
-    drop(slow);
     assert_eq!(chunks, SHARED_BATCH_SIZE * SHARED_BATCHES);
     assert!(last - base > 2048, "fixture did not overflow replay");
     b.send(&ClientMessage::TakeControl {
@@ -771,7 +770,13 @@ async fn shared_session_handoff() {
         1
     );
     drop(after);
-    server.kill().await.unwrap();
+    // The evicted reader remains open. Its blocked writer must release the attachment too.
+    let status = tokio::time::timeout(Duration::from_secs(10), server.wait())
+        .await
+        .expect("an evicted reader prevented idle shutdown")
+        .unwrap();
+    assert!(status.success());
+    drop(slow);
     assert_eq!(
         fs::read_to_string(log).unwrap().lines().collect::<Vec<_>>(),
         ["spawned", "shared-turn", "shared-approved"]

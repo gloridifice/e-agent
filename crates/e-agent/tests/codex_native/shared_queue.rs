@@ -158,6 +158,29 @@ pub(super) async fn after_turn() {
     );
 
     finish(&cwd, INITIAL);
+    loop {
+        if matches!(shared_message(&mut controller).await, ServerMessage::Update {
+            update: Update::Submissions(entries), ..
+        } if entries.first().is_some_and(|entry| entry.id == 2 && entry.phase == SubmissionPhase::Dispatched))
+        {
+            break;
+        }
+    }
+    // The edit still matches the body, but the native dispatch already owns it.
+    act(
+        &mut controller,
+        generation,
+        10,
+        binding,
+        Action::EditQueuedPrompt {
+            submission: 2,
+            expected: FIRST.into(),
+            text: "too late".into(),
+        },
+        Some("Message changed or no longer waiting. Edit not applied."),
+    )
+    .await;
+    fs::write(cwd.join("admit-first"), []).unwrap();
     // FIRST's owned chunk follows a duplicate completion of INITIAL.
     let sequence = wait_chunk(&mut controller, FIRST).await;
     assert_eq!(
@@ -326,6 +349,9 @@ pub(super) fn native_turn(rpc: &Value, thread: &str, prompt: &str) {
             json!({"turn":turn("conflicting-rpc-turn","inProgress")}),
         );
         return;
+    }
+    if prompt == FIRST {
+        wait_for_gate("admit-first");
     }
     reply(rpc, json!({"turn":turn(prompt,"inProgress")}));
     if prompt == FIRST {

@@ -43,8 +43,10 @@ mod branches;
 mod controls;
 mod eligibility;
 mod mcp;
+mod operations;
 mod records;
 mod routes;
+mod scheduler;
 mod snapshot;
 mod submissions;
 mod subscriptions;
@@ -52,6 +54,8 @@ mod tasks;
 mod text;
 mod tool_preview;
 use eligibility::{Evidence, Operation};
+use operations::{Barrier, Operations};
+use scheduler::Scheduler;
 use snapshot::LiveState;
 use subscriptions::SubscriptionSet;
 pub(super) use tasks::Startup;
@@ -59,7 +63,6 @@ use tasks::Tasks;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const DETACHED_IDLE: Duration = Duration::from_secs(30);
-const MAX_QUEUED_PROMPTS: usize = 4;
 
 struct Actor {
     store: Store,
@@ -81,26 +84,14 @@ struct Actor {
     using_backend_default: bool,
     dsh: Option<dsh::Options>,
     evidence: Evidence,
-    dsh_reply: Option<(u64, u64)>,
-    dsh_cancellation: Option<DshCancellation>,
+    scheduler: Scheduler,
+    operations: Operations,
     title: String,
     text: text::Jobs,
     seed_draft: Option<String>,
     worktree_discovery_us: Option<u64>,
     bindings: bindings::Bindings,
     native_children_unverified: bool,
-    prompt: Option<OperationId>,
-    steer: Option<OperationId>,
-    deferred_steer: Option<u64>,
-    submission_echo: Option<(OperationId, u64, String)>,
-    queue: Vec<Submission>,
-    submission_id: u64,
-    recovery_request: Option<submissions::RecoveryRequest>,
-    handoff_interrupt: Option<submissions::HandoffInterrupt>,
-    route_control: Option<submissions::RouteControl>,
-    native_control: Option<controls::PendingControl>,
-    mcp: Option<mcp::Operation>,
-    native_record: Option<records::Execution>,
     log: Option<LiveTranscript>,
     status: AgentStatus,
     live_model: Option<ModelSelection>,
@@ -109,7 +100,6 @@ struct Actor {
     question: Option<(String, Vec<e_runtime::agent::Question>)>,
     pi_decision_ids: HashSet<String>,
     subscriptions: SubscriptionSet,
-    local_shell: Option<(u64, u64, u64)>, // connection, generation, acquisition request ID
     live: LiveState,
     tasks: Tasks,
 }
@@ -188,27 +178,14 @@ pub(super) async fn run(
         } else if !actor.temporary
             && actor.subscriptions.is_empty()
             && actor.bindings.worker().is_none()
-            && actor.queue.is_empty()
+            && actor.scheduler.is_empty()
             && !actor.tasks.holds_shutdown()
         {
             detached_deadline.get_or_insert_with(|| Instant::now() + DETACHED_IDLE);
         } else {
             detached_deadline = None;
         }
-        let route_control_deadline = actor.route_control.as_ref().map(|control| control.deadline);
-        let record_deadline = actor
-            .native_record
-            .as_ref()
-            .and_then(|owner| owner.deadline);
-        let mcp_deadline = actor.mcp.as_ref().map(|owner| owner.deadline);
-        let native_control_deadline = actor
-            .native_control
-            .as_ref()
-            .and_then(|control| control.deadline);
-        let handoff_deadline = actor
-            .handoff_interrupt
-            .as_ref()
-            .and_then(|handoff| handoff.deadline);
+        let handoff_deadline = actor.scheduler.interrupt_deadline();
         let delivery_deadline = actor.tasks.delivery_deadline();
         // Sample the Pi watch version before evaluating the actor's idle fence.
         let pi_fence = actor.bindings.idle().cloned().map(|mut fence| {
@@ -220,11 +197,8 @@ pub(super) async fn run(
         let event = tokio::select! {
             _ = async { let _ = stop.wait_for(|stop| *stop).await; } => break,
             _ = until(detached_deadline) => Event::Deadline,
-            _ = until(route_control_deadline) => Event::RouteControlDeadline,
-            _ = until(native_control_deadline) => Event::NativeControlDeadline,
+            event = actor.operations.deadline() => event,
             _ = until(actor.text.deadline()) => Event::TextDeadline,
-            _ = until(mcp_deadline) => Event::McpDeadline,
-            _ = until(record_deadline) => Event::RecordDeadline,
             _ = until(handoff_deadline) => Event::HandoffDeadline,
             event = actor.bindings.next(pending.is_none()) => event,
             command = commands.recv() => Event::Command(command),
@@ -283,7 +257,7 @@ pub(super) async fn run(
             })) => {
                 let result = async {
                     ensure!(
-                        actor.lease.is_none() && actor.queue.is_empty(),
+                        actor.lease.is_none() && actor.scheduler.is_empty(),
                         "Session already started"
                     );
                     if title.is_some() {
@@ -590,25 +564,13 @@ impl Actor {
             send_model: route,
             dsh,
             evidence: Evidence::default(),
-            dsh_reply: None,
-            dsh_cancellation: None,
+            scheduler: Scheduler::default(),
+            operations: Operations::default(),
             title,
             seed_draft,
             worktree_discovery_us,
             bindings,
             native_children_unverified: false,
-            prompt: None,
-            steer: None,
-            deferred_steer: None,
-            submission_echo: None,
-            queue: Vec::new(),
-            submission_id: 0,
-            recovery_request: None,
-            handoff_interrupt: None,
-            route_control: None,
-            native_control: None,
-            mcp: None,
-            native_record: None,
             log: None,
             status: AgentStatus::Idle,
             live_model: None,
@@ -621,7 +583,6 @@ impl Actor {
                 initial_history,
                 initial_before,
             ),
-            local_shell: None,
             live: LiveState::default(),
             tasks: Tasks::default(),
         })
@@ -631,8 +592,8 @@ impl Actor {
         let owner = self.subscriptions.owner();
         let result = apply(&mut self.subscriptions);
         if self.subscriptions.owner() != owner {
-            self.local_shell = None;
-            self.recovery_request = None;
+            self.operations.controller_changed();
+            self.scheduler.take_recovery();
         }
         result
     }
@@ -687,8 +648,8 @@ impl Actor {
                 };
                 let (mut history, before) = page(self.lease.as_ref(), None).await?;
                 if let Some(notice) = self
-                    .queue
-                    .first()
+                    .scheduler
+                    .head()
                     .and_then(|head| head.display.as_ref()?.notice.as_ref())
                 {
                     if let Some(ServerMessage::History { entries, .. }) = Arc::get_mut(&mut history)
@@ -713,7 +674,7 @@ impl Actor {
                     measure(&tasks)?;
                     state.push(Arc::new(tasks));
                 }
-                if !self.queue.is_empty() {
+                if !self.scheduler.is_empty() {
                     let queue = ServerMessage::SnapshotSubmissions {
                         entries: self.submission_projection(),
                     };
@@ -788,7 +749,7 @@ impl Actor {
                     );
                     ensure!(binding == self.binding(), "Stale native binding");
                     if !matches!(action, Action::ConfirmRecovery { .. }) {
-                        self.recovery_request = None;
+                        self.scheduler.take_recovery();
                     }
                     if !matches!(
                         action,
@@ -798,7 +759,7 @@ impl Actor {
                             | Action::CancelQueuedPrompt { .. }
                     ) {
                         ensure!(
-                            !self.bindings.switching() && self.route_control.is_none(),
+                            !self.bindings.switching() && self.operations.route().is_none(),
                             "Wait for native route preparation"
                         );
                     }
@@ -815,7 +776,7 @@ impl Actor {
                         } => {
                             private_reply = self.submit_ordinary(id, text, route, delivery).await?;
                             if self.backend == BackendId::Dsh {
-                                self.dsh_reply = Some((client, id));
+                                self.scheduler.defer_reply(client, id);
                             }
                             Ok(())
                         }
@@ -838,18 +799,12 @@ impl Actor {
                         }
                         Action::Mcp { request } => self.mcp_request(client, request).await,
                         Action::AcquireLocalShell => {
-                            ensure!(self.mcp.is_none(), "Wait for native MCP settlement");
-                            ensure!(
-                                self.native_record.is_none(),
-                                "Wait for Record restoration before starting local shell work"
-                            );
                             self.require_no_local_shell()?;
                             ensure!(
                                 !self.bindings.starting(),
                                 "Wait for native startup to settle"
                             );
-                            self.local_shell = Some((client, generation, id));
-                            Ok(())
+                            self.operations.acquire_shell(client, generation, id)
                         }
                         Action::BranchChoices => {
                             private_reply = Some(self.branch_choices(id).await?);
@@ -869,7 +824,7 @@ impl Actor {
                 .await;
                 if let Some(reply) = private_reply {
                     self.direct(client, Arc::new(reply));
-                } else if result.is_err() || self.dsh_reply != Some((client, id)) {
+                } else if result.is_err() || !self.scheduler.awaiting_reply(client, id) {
                     self.reply(client, id, result.err().map(|error| error.to_string()));
                 }
             }
@@ -888,9 +843,7 @@ impl Actor {
                 );
             }
             ClientMessage::ReleaseLocalShell { generation, hold } => {
-                if self.local_shell == Some((client, generation, hold)) {
-                    self.local_shell = None;
-                }
+                self.operations.release_shell(client, generation, hold);
             }
             ClientMessage::Older { before } => {
                 let Some(cursor) = self.subscriptions.older(client, before) else {
@@ -928,7 +881,7 @@ impl Actor {
     }
 
     fn owns_prompt(&self, operation: Option<OperationId>) -> bool {
-        operation.is_some() && self.prompt == operation
+        operation.is_some() && self.scheduler.prompt() == operation
     }
 
     fn verified_idle(&self) -> bool {
@@ -1043,24 +996,25 @@ impl Actor {
             }
             Action::Interrupt => {
                 ensure!(
-                    self.mcp.is_none(),
+                    self.operations.mcp().is_none(),
                     "Close or cancel the MCP operation before interrupting"
                 );
-                if self.native_record.is_some() {
+                if self.operations.record().is_some() {
                     self.cancel_record().await?;
                     return Ok(None);
                 }
-                if self.native_control.is_some() {
+                if self.operations.control().is_some() {
                     self.reconcile_control().await?;
                     return Ok(None);
                 }
                 ensure!(
-                    self.steer.is_none() && self.handoff_interrupt.is_none(),
+                    self.scheduler.steer().is_none()
+                        && self.scheduler.interrupt_operation().is_none(),
                     "Wait for outstanding native input or interruption"
                 );
                 if self.uses_dsh_acp() {
                     ensure!(
-                        self.dsh_cancellation.is_none(),
+                        self.operations.cancellation().is_none(),
                         "DSH ACP cancellation is already pending"
                     );
                     ensure!(
@@ -1068,11 +1022,12 @@ impl Actor {
                         "No active native work to interrupt"
                     );
                     let operation = self.dispatch(AgentRequest::Interrupt).await?;
-                    self.dsh_cancellation = Some(DshCancellation::Requested);
+                    self.operations
+                        .start(Barrier::Cancellation(DshCancellation::Requested))?;
                     return Ok(Some(operation));
                 }
                 ensure!(
-                    self.queue.is_empty(),
+                    self.scheduler.is_empty(),
                     "Cancel queued prompts before interrupting"
                 );
                 if self.antigravity_work_unconfirmed() {
@@ -1088,7 +1043,7 @@ impl Actor {
             Action::DecideApproval { key, decision } => {
                 self.evidence.review?;
                 ensure!(
-                    self.dsh_cancellation.is_none()
+                    self.operations.cancellation().is_none()
                         && self.approval.as_ref() == Some(&key)
                         && self.binding() == Some(key.binding),
                     "Approval is no longer pending on this binding"
@@ -1369,7 +1324,8 @@ impl Actor {
             }
             RuntimeEventKind::SteerDeferred => {
                 let steer = self
-                    .steer
+                    .scheduler
+                    .steer()
                     .filter(|steer| Some(*steer) == operation)
                     .context("Unexpected deferred steering operation")?;
                 ensure!(
@@ -1385,17 +1341,19 @@ impl Actor {
                         .is_some(),
                     "No matching deferred steering delivery"
                 );
-                self.steer = None;
-                self.defer_steering()?;
+                self.scheduler.defer_steer()?;
+                self.publish_queue()?;
             }
             RuntimeEventKind::SteerSending => {
                 ensure!(
-                    self.backend == BackendId::Pi && operation.is_some() && self.steer == operation,
+                    self.backend == BackendId::Pi
+                        && operation.is_some()
+                        && self.scheduler.steer() == operation,
                     "Unexpected steering handoff"
                 );
                 let cancelling = self
-                    .queue
-                    .first()
+                    .scheduler
+                    .head()
                     .is_some_and(|head| head.phase == SubmissionPhase::CancellingSteer);
                 self.phase(SubmissionPhase::Dispatched)?;
                 if cancelling {
@@ -1406,7 +1364,8 @@ impl Actor {
             }
             RuntimeEventKind::SteerConsumed(record) => {
                 let steer = self
-                    .steer
+                    .scheduler
+                    .steer()
                     .filter(|steer| Some(*steer) == operation)
                     .context("Unexpected native steering consumption")?;
                 self.log
@@ -1415,13 +1374,13 @@ impl Actor {
                     .consume_steer(steer)
                     .await?;
                 let submission = self
-                    .queue
-                    .first()
+                    .scheduler
+                    .head()
                     .context("Missing steering submission")?
                     .id;
                 self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
                 self.broadcast(Update::SubmissionEcho { submission, record })?;
-                self.steer = None;
+                self.scheduler.finish_flight();
                 self.consumed_submission()?;
             }
             RuntimeEventKind::Agent(AgentEvent::Mcp(mcp)) => {
@@ -1557,15 +1516,15 @@ impl Actor {
                                 self.log.as_ref().is_some_and(|log| log.owns(operation)),
                                 "Unowned DSH ACP cancellation"
                             );
-                            self.dsh_cancellation = Some(DshCancellation::Matched);
+                            self.operations.match_cancellation()?;
                         }
                         AgentEvent::Interaction(InteractionEvent::PromptSettlement {
                             request_id,
                             session_id,
                             confirmed: true,
-                        }) if self.dsh_cancellation.is_some() => {
+                        }) if self.operations.cancellation().is_some() => {
                             ensure!(
-                                self.dsh_cancellation == Some(DshCancellation::Matched),
+                                self.operations.cancellation() == Some(DshCancellation::Matched),
                                 "DSH ACP prompt ended without confirming cancellation"
                             );
                             cancelled_without_admission = self
@@ -1578,7 +1537,7 @@ impl Actor {
                                 .await?;
                         }
                         AgentEvent::Timeline(TimelineEvent::Append(record))
-                            if self.dsh_cancellation.is_some()
+                            if self.operations.cancellation().is_some()
                                 && !matches!(
                                     record.fact,
                                     e_runtime::agent::TimelineFact::UserMessage { .. }
@@ -1590,7 +1549,7 @@ impl Actor {
                     }
                 }
                 let awaiting_admission =
-                    self.owns_prompt(operation) || (is_pi && self.prompt.is_some());
+                    self.owns_prompt(operation) || (is_pi && self.scheduler.prompt().is_some());
                 let pi_finished = is_pi
                     && matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
                     if matches!(record.fact, e_runtime::agent::TimelineFact::RunFinished));
@@ -1606,15 +1565,16 @@ impl Actor {
                     dsh_echo = self.backend == BackendId::Dsh && log.owns_dsh_user_echo(&event);
                     if is_pi
                         && log.pi_rejection(&event).await?.is_some()
-                        && self.native_record.is_none()
+                        && self.operations.record().is_none()
                     {
-                        self.prompt = None;
+                        self.scheduler.finish_flight();
                         self.fail_submission("Pi rejected the prompt", false);
                         return Ok(());
                     }
                     if is_pi {
-                        handled_locally =
-                            log.pi_handled_input(self.prompt, operation, &event).await?;
+                        handled_locally = log
+                            .pi_handled_input(self.scheduler.prompt(), operation, &event)
+                            .await?;
                     } else {
                         log.original_echo(&mut event);
                     }
@@ -1638,14 +1598,14 @@ impl Actor {
                     admitted = awaiting_admission && log.admitted();
                     if is_pi {
                         log.original_echo(&mut event);
-                        record_echo = self.native_record.is_some()
+                        record_echo = self.operations.record().is_some()
                             && self
-                                .submission_echo
-                                .as_ref()
-                                .is_some_and(|(operation, _, _)| log.owns(Some(*operation)));
+                                .scheduler
+                                .echo_operation()
+                                .is_some_and(|operation| log.owns(Some(operation)));
                         if pi_finished {
                             ensure!(
-                                !awaiting_admission || self.native_record.is_some(),
+                                !awaiting_admission || self.operations.record().is_some(),
                                 "Pi settled without confirming prompt admission"
                             );
                             if log.switch_ready() {
@@ -1693,7 +1653,7 @@ impl Actor {
                         && self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
                     {
                         self.dsh_delivery_status(None)?;
-                        if self.dsh_cancellation == Some(DshCancellation::Matched) {
+                        if self.operations.cancellation() == Some(DshCancellation::Matched) {
                             if cancelled_without_admission {
                                 self.fail_submission("DSH ACP confirmed cancellation without confirming input admission; it was not replayed", false);
                             }
@@ -1702,13 +1662,13 @@ impl Actor {
                     }
                 }
                 if handled_locally {
-                    self.prompt = None;
-                    self.submission_echo = None;
+                    self.scheduler.finish_flight();
+                    self.scheduler.clear_echo();
                     self.consumed_submission()?;
                 } else if admitted {
-                    self.prompt = None;
+                    self.scheduler.finish_flight();
                     self.record_consumed();
-                    if self.native_record.is_none() {
+                    if self.operations.record().is_none() {
                         self.consumed_submission()?;
                     }
                 }
@@ -1727,15 +1687,11 @@ impl Actor {
                     );
                     return Ok(());
                 }
-                if self
-                    .handoff_interrupt
-                    .as_ref()
-                    .is_some_and(|handoff| Some(handoff.operation) == operation)
-                {
+                if operation.is_some() && self.scheduler.interrupt_operation() == operation {
                     self.fail_handoff(&error.to_string(), error.kind != RuntimeErrorKind::Rejected);
                     return Ok(());
                 }
-                if operation.is_some() && self.steer == operation {
+                if operation.is_some() && self.scheduler.steer() == operation {
                     if self
                         .log
                         .as_mut()
@@ -1745,7 +1701,7 @@ impl Actor {
                         .is_some()
                     {
                         self.evidence.set_steering(false);
-                        self.steer = None;
+                        self.scheduler.finish_flight();
                         self.fail_submission(
                             &format!("Native backend rejected steering: {error}"),
                             false,
@@ -1759,7 +1715,7 @@ impl Actor {
                     && self.owns_prompt(operation)
                 {
                     self.dsh_delivery_status(Some(dsh::UNCONFIRMED))?;
-                    self.prompt = None;
+                    self.scheduler.finish_flight();
                     self.fail_submission(dsh::UNCONFIRMED, true);
                     return Ok(());
                 }
@@ -1767,7 +1723,7 @@ impl Actor {
                     if log.rejection(operation, error.kind).await?.is_some()
                         && self.owns_prompt(operation)
                     {
-                        self.prompt = None;
+                        self.scheduler.finish_flight();
                         self.fail_submission(
                             &format!("Native backend rejected the prompt: {error}"),
                             false,
@@ -1804,7 +1760,7 @@ impl Actor {
         self.text.reset_binding();
         self.tasks.bridge = None;
         self.evidence = Evidence::default();
-        self.submission_echo = None;
+        self.scheduler.clear_echo();
         self.bindings.stop().await;
         self.tasks.aliases = None;
     }
@@ -1827,14 +1783,14 @@ impl Actor {
     }
 
     async fn retire_cancelled_acp(&mut self) -> anyhow::Result<()> {
-        self.prompt = None;
+        self.scheduler.finish_flight();
         self.withdraw_approval()?;
         self.retire_pending_task_results().await?;
         self.stop_worker().await;
         self.log = None;
         self.live_model = None;
         self.status = AgentStatus::Idle;
-        self.dsh_cancellation = None;
+        self.operations.retire_cancellation();
         self.tasks.coordinator.retire_parent();
         self.broadcast(Update::Binding(None))?;
         self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Status(
@@ -1844,7 +1800,7 @@ impl Actor {
 
     async fn retire(&mut self, error: &str) {
         self.finish_start(Some(error));
-        self.recovery_request = None;
+        self.scheduler.take_recovery();
         if self.backend != BackendId::Dsh {
             if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
                 if let Err(error) = lease
@@ -1858,7 +1814,7 @@ impl Actor {
             }
         }
         let _ = self.clear_mcp(Some(error));
-        if let Some(record) = self.native_record.take() {
+        if let Some(record) = self.operations.take_record() {
             self.fail_submission(
                 "Native Record retired; its body was not replayed",
                 record.may_have_run(),
@@ -1867,7 +1823,7 @@ impl Actor {
                 SessionEvent::ControlPending(false),
             )));
         }
-        if self.native_control.take().is_some() {
+        if self.operations.take_control().is_some() {
             let _ = self.broadcast(Update::Agent(AgentEvent::Session(
                 SessionEvent::ControlPending(false),
             )));
@@ -1875,26 +1831,24 @@ impl Actor {
         self.fail_candidate("Source native binding retired before route confirmation")
             .await;
         self.fail_route_control(error, true);
-        let pending_prompt = self.prompt.take().is_some();
-        let pending_steer = self.steer.take().is_some();
-        if pending_prompt || pending_steer {
+        if self.scheduler.finish_flight() {
             self.fail_submission(
                 &format!("Native consumption is unknown; input was not retried: {error}"),
                 true,
             );
-        } else if self.handoff_interrupt.is_some() {
+        } else if self.scheduler.interrupt_operation().is_some() {
             self.fail_handoff(
                 "Source interrupt settlement is unknown; target was not started",
                 true,
             );
         } else if self
-            .queue
-            .first()
+            .scheduler
+            .head()
             .is_some_and(|head| head.phase == SubmissionPhase::Preparing)
         {
             self.fail_submission(&format!("Prompt was not sent: {error}"), false);
         }
-        self.handoff_interrupt = None;
+        self.scheduler.settle_interrupt();
         let message = if self.backend == BackendId::Dsh
             && self.log.as_ref().is_some_and(|log| !log.switch_ready())
         {
@@ -1910,7 +1864,7 @@ impl Actor {
         self.pi_decision_ids.clear();
         if self.backend == BackendId::Dsh && (self.log.is_some() || self.uses_dsh_acp()) {
             self.dsh = None;
-            self.dsh_cancellation = None;
+            self.operations.retire_cancellation();
         }
         self.log = None;
         self.live_model = None;

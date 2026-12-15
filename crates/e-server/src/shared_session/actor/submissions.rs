@@ -1,26 +1,6 @@
 use super::*;
-use e_runtime::shared_session::{
-    cancellable_submission, SubmissionDisplay, SubmissionProgress, SwitchNotice,
-};
-
-pub(super) struct RouteControl {
-    submission: u64,
-    operation: OperationId,
-    fence: Option<OperationId>,
-    pub(super) deadline: Instant,
-}
-
-pub(super) struct HandoffInterrupt {
-    submission: u64,
-    pub(super) operation: OperationId,
-    pub(super) deadline: Option<Instant>,
-}
-
-pub(super) struct RecoveryRequest {
-    id: u64,
-    entry: Submission,
-    binding: Option<crate::storage::BindingId>,
-}
+use e_runtime::shared_session::{SubmissionProgress, SwitchNotice};
+use scheduler::{Cancellation, Conditions, Decision, Recovery};
 
 impl Actor {
     pub(super) async fn submit_ordinary(
@@ -37,10 +17,7 @@ impl Actor {
                 "Cannot verify that the previous native work stopped"
             );
             ensure!(
-                !self
-                    .queue
-                    .iter()
-                    .any(|item| item.record.is_some() && item.display.is_none()),
+                !self.scheduler.has_unsent_record(),
                 "Cancel queued commands tied to the previous binding before continuing"
             );
             let binding = match &self.lease {
@@ -53,11 +30,11 @@ impl Actor {
             };
             if binding.is_some()
                 || self
-                    .queue
-                    .first()
+                    .scheduler
+                    .head()
                     .is_some_and(|item| item.phase == SubmissionPhase::Uncertain)
             {
-                self.recovery_request = Some(RecoveryRequest { id, entry, binding });
+                self.scheduler.set_recovery(Recovery { id, entry, binding });
                 return Ok(Some(ServerMessage::RecoveryRequired { id }));
             }
         }
@@ -71,8 +48,8 @@ impl Actor {
         proceed: bool,
     ) -> anyhow::Result<()> {
         let pending = self
-            .recovery_request
-            .take()
+            .scheduler
+            .take_recovery()
             .filter(|pending| pending.id == request && self.bindings.awaiting_send())
             .context("This recovery request is no longer active")?;
         if !proceed {
@@ -124,7 +101,7 @@ impl Actor {
                 "Shared DSH does not participate in routed handoffs"
             );
             ensure!(
-                self.dsh_cancellation.is_none(),
+                self.operations.cancellation().is_none(),
                 "Waiting for DSH ACP cancellation and process-tree teardown"
             );
             ensure!(
@@ -145,22 +122,17 @@ impl Actor {
                 }
             );
             ensure!(
-                delivery == PromptDelivery::Asap && self.queue.is_empty(),
+                delivery == PromptDelivery::Asap && self.scheduler.is_empty(),
                 "Shared DSH only supports ordinary input without a queue"
             );
-        } else if self.live.compacting() || self.native_control.is_some() || self.mcp.is_some() {
+        } else if self.live.compacting()
+            || self.operations.control().is_some()
+            || self.operations.mcp().is_some()
+        {
             delivery = PromptDelivery::AfterTurn;
         }
-        ensure!(
-            self.queue.len() - usize::from(self.failed_restart_head()) < MAX_QUEUED_PROMPTS,
-            "The submission queue is full"
-        );
-        let id = self
-            .submission_id
-            .checked_add(1)
-            .context("Submission IDs exhausted")?;
         Ok(Submission {
-            id,
+            id: self.scheduler.next_id(self.bindings.awaiting_send())?,
             route,
             delivery,
             text,
@@ -171,57 +143,25 @@ impl Actor {
         })
     }
 
-    fn failed_restart_head(&self) -> bool {
-        self.bindings.awaiting_send()
-            && self.queue.first().is_some_and(|head| {
-                matches!(
-                    head.phase,
-                    SubmissionPhase::Failed | SubmissionPhase::Uncertain
-                )
-            })
+    pub(super) fn enqueue_submission(&mut self, entry: Submission) -> anyhow::Result<()> {
+        let undo = self
+            .scheduler
+            .insert(entry, self.bindings.awaiting_send())?;
+        self.publish_change(undo)?;
+        self.bindings.confirm_send();
+        Ok(())
     }
 
-    pub(super) fn enqueue_submission(&mut self, entry: Submission) -> anyhow::Result<()> {
-        let failed = self.failed_restart_head().then(|| self.queue.remove(0));
-        let id = entry.id;
-        let insertion = if entry.delivery == PromptDelivery::Asap {
-            self.queue
-                .iter()
-                .position(|entry| {
-                    entry.delivery == PromptDelivery::AfterTurn
-                        && matches!(
-                            entry.phase,
-                            SubmissionPhase::Queued | SubmissionPhase::Waiting
-                        )
-                })
-                .unwrap_or(self.queue.len())
-        } else {
-            self.queue.len()
-        };
-        self.queue.insert(insertion, entry);
+    fn publish_change(&mut self, undo: scheduler::Undo) -> anyhow::Result<()> {
         if let Err(error) = self.publish_queue() {
-            self.queue.remove(insertion);
-            if let Some(head) = failed {
-                self.queue.insert(0, head);
-            }
+            self.scheduler.rollback(undo);
             return Err(error);
         }
-        self.bindings.confirm_send();
-        self.submission_id = id;
         Ok(())
     }
 
     pub(super) fn submission_projection(&self) -> Vec<Submission> {
-        let mut agent = self.binding().map(|_| self.backend);
-        self.queue
-            .iter()
-            .cloned()
-            .map(|mut entry| {
-                entry.agent_transition = agent.is_some_and(|agent| agent != entry.route.backend);
-                agent = Some(entry.route.backend);
-                entry
-            })
-            .collect()
+        self.scheduler.project(self.binding().map(|_| self.backend))
     }
 
     pub(super) fn publish_queue(&mut self) -> anyhow::Result<()> {
@@ -233,17 +173,10 @@ impl Actor {
         phase: SubmissionPhase,
         progress: SubmissionProgress,
     ) -> anyhow::Result<()> {
-        let head = self.queue.first_mut().expect("scheduled submission");
-        if head.display.is_some() {
-            return self.phase(phase);
+        if self.scheduler.begin(phase, progress) {
+            self.publish_queue()?;
         }
-        head.display = Some(SubmissionDisplay {
-            progress,
-            notice: None,
-            failure: None,
-        });
-        head.phase = phase;
-        self.publish_queue()
+        Ok(())
     }
 
     pub(super) async fn submission_ready(&mut self, notice: Option<String>) -> anyhow::Result<()> {
@@ -259,14 +192,7 @@ impl Actor {
         } else {
             None
         };
-        if let Some(display) = self
-            .queue
-            .first_mut()
-            .and_then(|head| head.display.as_mut())
-        {
-            display.progress = SubmissionProgress::Sending;
-            display.notice = notice;
-        } else if let Some(notice) = notice {
+        if let Some(notice) = self.scheduler.ready(notice) {
             self.broadcast(Update::Notice(notice.text))?;
         }
         self.publish_queue()
@@ -278,18 +204,12 @@ impl Actor {
         owned_echo: bool,
         event: AgentEvent,
     ) -> anyhow::Result<()> {
-        if let Some((expected, submission, text)) = &self.submission_echo {
-            let owned = match self.backend {
-                BackendId::Pi | BackendId::Dsh => owned_echo,
-                _ => operation == Some(*expected),
-            };
-            if owned
-                && matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
-                if matches!(&record.fact, e_runtime::agent::TimelineFact::UserMessage { text: actual, source_kind, .. }
-                    if actual == text && source_kind.as_deref() == Some("user")))
-            {
-                let submission = *submission;
-                self.submission_echo = None;
+        let owned = match self.backend {
+            BackendId::Pi | BackendId::Dsh => owned_echo,
+            _ => operation.is_some() && self.scheduler.echo_operation() == operation,
+        };
+        if owned {
+            if let Some(submission) = self.scheduler.take_echo(&event) {
                 let AgentEvent::Timeline(TimelineEvent::Append(record)) = event else {
                     unreachable!()
                 };
@@ -300,39 +220,26 @@ impl Actor {
     }
 
     pub(super) fn phase(&mut self, phase: SubmissionPhase) -> anyhow::Result<()> {
-        if let Some(head) = self.queue.first_mut() {
-            if head.phase != phase {
-                head.phase = phase;
-                self.publish_queue()?;
-            }
+        if self.scheduler.phase(phase) {
+            self.publish_queue()?;
         }
         Ok(())
     }
 
     pub(super) fn fail_submission(&mut self, error: &str, uncertain: bool) {
         self.finish_start(Some(error));
-        let dsh_reply = self.dsh_reply.take();
-        if let Some(head) = self.queue.first_mut() {
-            let display = head.display.get_or_insert(SubmissionDisplay {
-                progress: SubmissionProgress::Sending,
-                notice: None,
-                failure: None,
-            });
-            display.failure = Some(error.chars().take(512).collect());
-        } else {
+        let dsh_reply = self.scheduler.take_reply();
+        if !self.scheduler.fail(error, uncertain) {
             let _ = self.broadcast(Update::Failure(error.to_owned()));
             return;
         }
-        if let Err(error) = self.phase(if uncertain {
-            SubmissionPhase::Uncertain
-        } else {
-            SubmissionPhase::Failed
-        }) {
+        if let Err(error) = self.publish_queue() {
             eprintln!("Cannot publish submission state: {error}");
         }
         if let Some((client, id)) = dsh_reply {
             self.reply(client, id, Some(error.to_owned()));
-            self.queue.clear();
+            let head = self.scheduler.head().expect("failed DSH prompt").id;
+            self.scheduler.remove(head);
             let _ = self.publish_queue();
         }
     }
@@ -343,45 +250,26 @@ impl Actor {
         expected: String,
         text: String,
     ) -> anyhow::Result<()> {
-        let index = self
-            .queue
-            .iter()
-            .position(|entry| entry.id == id && entry.editable() && entry.text == expected)
-            .context("Message changed or no longer waiting. Edit not applied.")?;
-        if let Some(record) = &self.queue[index].record {
-            ensure!(
-                Some(record.binding) == self.binding(),
-                "Record binding changed"
-            );
-            records::validate(&text, &self.live)?;
-            ensure!(
-                record.restore_route || text.starts_with('/'),
-                "Expected a direct native command"
-            );
-        } else {
-            validate_prompt(&text)?;
-        }
-        self.queue[index].text = text;
-        if let Err(error) = self.publish_queue() {
-            self.queue[index].text = expected;
-            return Err(error);
-        }
-        Ok(())
+        let binding = self.binding();
+        let undo = self.scheduler.edit(id, &expected, text, |entry, text| {
+            if let Some(record) = &entry.record {
+                ensure!(Some(record.binding) == binding, "Record binding changed");
+                records::validate(text, &self.live)?;
+                ensure!(
+                    record.restore_route || text.starts_with('/'),
+                    "Expected a direct native command"
+                );
+            } else {
+                validate_prompt(text)?;
+            }
+            Ok(())
+        })?;
+        self.publish_change(undo)
     }
 
     pub(super) async fn cancel_submission(&mut self, id: u64) -> anyhow::Result<()> {
-        ensure!(
-            cancellable_submission(&self.queue) == Some(id),
-            "No matching cancellable submission"
-        );
-        let index = self
-            .queue
-            .iter()
-            .position(|entry| entry.id == id)
-            .expect("matched submission");
-        if index == 0 {
-            if self.queue[0].phase == SubmissionPhase::Steering {
-                let operation = self.steer.context("Missing staged steering operation")?;
+        match self.scheduler.cancellation(id)? {
+            Cancellation::Withdraw(operation) => {
                 self.bindings
                     .worker()
                     .context("No active worker")?
@@ -393,25 +281,25 @@ impl Actor {
                     .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?;
                 return self.phase(SubmissionPhase::CancellingSteer);
             }
-            ensure!(
-                !self.uses_dsh_acp() || !self.bindings.starting(),
-                "Wait for DSH ACP startup before cancelling its prompt"
-            );
-            ensure!(
-                self.native_record.is_none(),
-                "Wait for Record restoration before removing its submission"
-            );
-            ensure!(
-                self.route_control.is_none(),
-                "Wait for native model confirmation before cancelling"
-            );
-            self.bindings.cancel_preparation().await;
+            Cancellation::Head => {
+                ensure!(
+                    !self.uses_dsh_acp() || !self.bindings.starting(),
+                    "Wait for DSH ACP startup before cancelling its prompt"
+                );
+                ensure!(
+                    self.operations.record().is_none(),
+                    "Wait for Record restoration before removing its submission"
+                );
+                ensure!(
+                    self.operations.route().is_none(),
+                    "Wait for native model confirmation before cancelling"
+                );
+                self.bindings.cancel_preparation().await;
+            }
+            Cancellation::Waiting => (),
         }
-        self.queue.remove(index);
-        if self.deferred_steer == Some(id) {
-            self.deferred_steer = None;
-        }
-        if let Some((client, id)) = self.dsh_reply.take() {
+        self.scheduler.remove(id);
+        if let Some((client, id)) = self.scheduler.take_reply() {
             self.reply(
                 client,
                 id,
@@ -422,29 +310,15 @@ impl Actor {
     }
 
     pub(super) fn fail_handoff(&mut self, error: &str, uncertain: bool) {
-        let Some(handoff) = &mut self.handoff_interrupt else {
-            return;
-        };
-        if handoff.deadline.take().is_some()
-            && self
-                .queue
-                .first()
-                .is_some_and(|head| head.id == handoff.submission)
-        {
+        if self.scheduler.fail_interrupt() {
             self.fail_submission(error, uncertain);
         }
     }
 
     pub(super) fn consumed_submission(&mut self) -> anyhow::Result<()> {
-        ensure!(
-            self.queue
-                .first()
-                .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched),
-            "Unowned submission consumption"
-        );
-        self.queue.remove(0);
+        self.scheduler.consume()?;
         self.finish_start(None);
-        if let Some((client, id)) = self.dsh_reply.take() {
+        if let Some((client, id)) = self.scheduler.take_reply() {
             self.reply(client, id, None);
         }
         self.publish_queue()
@@ -465,33 +339,25 @@ impl Actor {
         if self.bindings.awaiting_send() {
             return Ok(());
         }
-        if self.handoff_interrupt.is_some() && self.verified_idle() {
-            self.handoff_interrupt = None;
+        let idle = self.verified_idle();
+        if idle {
+            self.scheduler.settle_interrupt();
         }
-        let Some(head) = self.queue.first().cloned() else {
-            return Ok(());
-        };
-        if matches!(
-            head.phase,
-            SubmissionPhase::Failed | SubmissionPhase::Uncertain | SubmissionPhase::Dispatched
-        ) || self.bindings.starting()
+        if self.scheduler.is_empty()
+            || self.bindings.starting()
             || self.bindings.switching()
-            || self.route_control.is_some()
+            || self.operations.route().is_some()
         {
             return Ok(());
         }
-        if self.facts().check(Operation::Dispatch).is_err() {
-            return self.wait_submission();
-        }
-        let result = self.advance_submission(&head).await;
-        if let Err(error) = result {
-            if self.native_record.is_some() {
+        if let Err(error) = self.advance_submission(idle).await {
+            if self.operations.record().is_some() {
                 return self.hold_record(format!("Record preparation could not be confirmed: {error}. Cancel to reconcile; the body will not be replayed."));
             }
             let uncertain = self.log.as_ref().is_some_and(|log| !log.switch_ready())
                 && self
-                    .queue
-                    .first()
+                    .scheduler
+                    .head()
                     .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched);
             if self.bindings.worker().is_none() && self.backend != BackendId::Dsh {
                 self.bindings.require_send();
@@ -501,102 +367,68 @@ impl Actor {
         Ok(())
     }
 
-    pub(super) fn defer_steering(&mut self) -> anyhow::Result<()> {
-        let head = self.queue.first().context("Missing deferred submission")?;
-        if head.phase == SubmissionPhase::CancellingSteer {
-            self.queue.remove(0);
-            return self.publish_queue();
-        }
-        self.deferred_steer = Some(head.id);
-        self.phase(SubmissionPhase::Waiting)
-    }
-
-    fn wait_submission(&mut self) -> anyhow::Result<()> {
-        if self
-            .queue
-            .first()
-            .is_some_and(|entry| entry.phase == SubmissionPhase::Queued)
-        {
-            self.phase(SubmissionPhase::Waiting)?;
-        }
-        Ok(())
-    }
-
-    async fn advance_submission(&mut self, head: &Submission) -> anyhow::Result<()> {
-        if head.record.is_some() {
-            if !self.verified_idle() {
-                return self.wait_submission();
-            }
-            return self.start_record(head).await;
-        }
-        let target = &head.route;
-        let cross_agent = self.binding().is_some() && target.backend != self.backend;
-        let idle = self.verified_idle();
-        if self.handoff_interrupt.is_some() {
-            return self.wait_submission();
-        }
-        if cross_agent {
-            ensure!(
-                !self.native_children_unverified,
-                "Cannot verify that native collaboration is settled"
-            );
-            if !self.tasks.decisions.is_empty() {
-                return self.wait_submission();
-            }
-        }
-        let busy = self.binding().is_some() && !idle;
-        if busy {
-            if head.delivery == PromptDelivery::Asap && self.status == AgentStatus::Running {
-                if cross_agent
-                    && !self.antigravity_work_unconfirmed()
-                    && self.log.as_ref().is_some_and(LiveTranscript::admitted)
-                {
-                    ensure!(
-                        worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
-                        "Saved workspace is unavailable or changed"
-                    );
-                    self.begin_submission(
-                        SubmissionPhase::Interrupting,
-                        SubmissionProgress::Switching,
-                    )?;
-                    let operation = self.dispatch(AgentRequest::Interrupt).await?;
-                    self.handoff_interrupt = Some(HandoffInterrupt {
-                        submission: head.id,
-                        operation,
-                        deadline: Some(Instant::now() + STARTUP_TIMEOUT),
-                    });
-                    return Ok(());
+    async fn advance_submission(&mut self, idle: bool) -> anyhow::Result<()> {
+        let head = self
+            .scheduler
+            .head()
+            .context("Missing scheduled submission")?;
+        let decision = self.scheduler.next(Conditions {
+            bound: self.binding().map(|_| self.backend),
+            idle,
+            running: self.status == AgentStatus::Running,
+            dispatch: self.facts().check(Operation::Dispatch).is_ok(),
+            route_matches: self.route_matches(&head.route),
+            can_interrupt: !self.antigravity_work_unconfirmed()
+                && self.log.as_ref().is_some_and(LiveTranscript::admitted),
+            can_steer: self.evidence.steering().is_ok()
+                && self.log.as_ref().is_some_and(LiveTranscript::can_steer),
+            collaboration_unconfirmed: self.native_children_unverified,
+            child_decision: !self.tasks.decisions.is_empty(),
+        })?;
+        match decision {
+            Decision::Hold => return Ok(()),
+            Decision::Wait => {
+                if head.phase == SubmissionPhase::Queued {
+                    self.phase(SubmissionPhase::Waiting)?;
                 }
-                if head.display.is_none()
-                    && self.deferred_steer != Some(head.id)
-                    && self.evidence.steering().is_ok()
-                    && self.route_matches(target)
-                    && self.log.as_ref().is_some_and(LiveTranscript::can_steer)
-                {
-                    self.send_submission(head, true).await?;
-                    return Ok(());
-                }
+                return Ok(());
             }
-            return self.wait_submission();
+            Decision::Record => return self.start_record(&head.clone()).await,
+            Decision::Steer => return self.send_submission(&head.clone(), true).await,
+            _ => (),
         }
+        let head = head.clone();
         ensure!(
             worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
             "Saved workspace is unavailable or changed"
         );
-        if self.binding().is_none() {
-            self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Starting)?;
-            return self.activate(target.clone()).await;
+        if !matches!(decision, Decision::Activate | Decision::Interrupt) && !self.verified_idle() {
+            if head.phase == SubmissionPhase::Queued {
+                self.phase(SubmissionPhase::Waiting)?;
+            }
+            return Ok(());
         }
-        if !self.verified_idle() {
-            return self.wait_submission();
-        }
-        if cross_agent {
-            self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Switching)?;
-            self.begin_switch(target.clone(), head.id).await
-        } else if self.route_matches(target) {
-            self.send_submission(head, false).await
-        } else {
-            self.prepare_live_model(head).await
+        match decision {
+            Decision::Interrupt => {
+                self.begin_submission(
+                    SubmissionPhase::Interrupting,
+                    SubmissionProgress::Switching,
+                )?;
+                let operation = self.dispatch(AgentRequest::Interrupt).await?;
+                self.scheduler.interrupted(head.id, operation);
+                Ok(())
+            }
+            Decision::Activate => {
+                self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Starting)?;
+                self.activate(head.route).await
+            }
+            Decision::Switch => {
+                self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Switching)?;
+                self.begin_switch(head.route, head.id).await
+            }
+            Decision::Send => self.send_submission(&head, false).await,
+            Decision::Configure => self.prepare_live_model(&head).await,
+            _ => unreachable!(),
         }
     }
 
@@ -609,21 +441,19 @@ impl Actor {
         };
         let operation = self.dispatch(request).await?;
         if steer {
-            self.steer = Some(operation);
+            self.scheduler.steering(operation);
             return self.phase(if self.backend == BackendId::Pi {
                 SubmissionPhase::Steering
             } else {
                 SubmissionPhase::Dispatched
             });
         }
-        self.deferred_steer = None;
-        self.prompt = Some(operation);
-        self.submission_echo = Some((operation, head.id, head.text.clone()));
+        self.scheduler.sent(operation, head.id, head.text.clone());
         self.first_title(&head.text);
         self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
         if self.backend == BackendId::Dsh && !self.evidence.dsh_admission {
             self.dsh_delivery_status(Some(dsh::UNCONFIRMED))?;
-            self.prompt = None;
+            self.scheduler.finish_flight();
             self.fail_submission(dsh::UNCONFIRMED, true);
         }
         Ok(())
@@ -648,12 +478,13 @@ impl Actor {
                 reasoning_effort,
             })
             .await?;
-        self.route_control = Some(RouteControl {
-            submission: head.id,
-            operation,
-            fence: None,
-            deadline: Instant::now() + STARTUP_TIMEOUT,
-        });
+        self.operations
+            .start(Barrier::Route(operations::RouteControl {
+                submission: head.id,
+                operation,
+                fence: None,
+                deadline: Instant::now() + STARTUP_TIMEOUT,
+            }))?;
         if self.backend == BackendId::Pi {
             match self
                 .dispatch(AgentRequest::CapturePromptState {
@@ -662,8 +493,8 @@ impl Actor {
                 .await
             {
                 Ok(fence) => {
-                    self.route_control
-                        .as_mut()
+                    self.operations
+                        .route_mut()
                         .expect("owned model control")
                         .fence = Some(fence)
                 }
@@ -674,10 +505,10 @@ impl Actor {
     }
 
     pub(super) fn fail_route_control(&mut self, error: &str, uncertain: bool) {
-        if let Some(control) = self.route_control.take() {
+        if let Some(control) = self.operations.take_route() {
             if self
-                .queue
-                .first()
+                .scheduler
+                .head()
                 .is_some_and(|entry| entry.id == control.submission)
             {
                 self.fail_submission(error, uncertain);
@@ -692,7 +523,7 @@ impl Actor {
         operation: Option<OperationId>,
         event: &AgentEvent,
     ) -> anyhow::Result<()> {
-        let Some(control) = &self.route_control else {
+        let Some(control) = self.operations.route() else {
             return Ok(());
         };
         let confirmed = match event {
@@ -714,11 +545,11 @@ impl Actor {
             _ => return Ok(()),
         };
         let Some(head) = self
-            .queue
-            .first()
+            .scheduler
+            .head()
             .filter(|entry| entry.id == control.submission)
         else {
-            self.route_control = None;
+            self.operations.take_route();
             return Ok(());
         };
         if let Some(model) = confirmed.filter(|model| {
@@ -736,7 +567,7 @@ impl Actor {
                 .context("Missing live lease")?
                 .save_shared_route(serde_json::to_string(&route)?)
                 .await?;
-            self.route_control = None;
+            self.operations.take_route();
             self.publish_confirmed_route(route, false)?;
         } else {
             self.fail_route_control(
@@ -749,7 +580,7 @@ impl Actor {
 
     pub(super) fn owns_route_control(&self, operation: Option<OperationId>) -> bool {
         operation.is_some()
-            && self.route_control.as_ref().is_some_and(|control| {
+            && self.operations.route().is_some_and(|control| {
                 Some(control.operation) == operation || control.fence == operation
             })
     }

@@ -185,7 +185,7 @@ impl Actor {
 
     pub(super) async fn start_child(&mut self, agent: &str, brief: String) -> anyhow::Result<()> {
         ensure!(
-            self.native_control.is_none() && self.native_record.is_none() && self.mcp.is_none(),
+            !self.operations.busy(),
             "Wait for native resource controls to settle"
         );
         let parent = self.task_parent()?;
@@ -352,7 +352,7 @@ impl Actor {
         if request.reply.is_closed() {
             return;
         }
-        let caller_matches = self.dsh_cancellation.is_none()
+        let caller_matches = self.operations.cancellation().is_none()
             && match (&request.caller, self.backend) {
                 (Caller::Mcp, BackendId::Codex | BackendId::Antigravity) => true,
                 (Caller::Mcp, BackendId::Dsh) => self.uses_dsh_acp(),
@@ -666,7 +666,7 @@ impl Actor {
     fn sync_child_decisions(&mut self) -> anyhow::Result<()> {
         let parent = self
             .binding()
-            .filter(|_| self.dsh_cancellation.is_none())
+            .filter(|_| self.operations.cancellation().is_none())
             .and_then(|_| self.task_parent().ok());
         let decisions: Vec<_> = parent
             .iter()

@@ -29,8 +29,8 @@ impl Actor {
         );
         if request.is_continuation() {
             let owner = self
-                .mcp
-                .as_mut()
+                .operations
+                .mcp_mut()
                 .filter(|owner| {
                     owner.client == client
                         && self.subscriptions.owns(client, owner.generation)
@@ -65,7 +65,7 @@ impl Actor {
             if !cancel || self.backend == BackendId::Pi {
                 self.dispatch(AgentRequest::Mcp(request)).await?;
             }
-            let owner = self.mcp.as_mut().expect("MCP owner");
+            let owner = self.operations.mcp_mut().expect("MCP owner");
             owner.cancelled = cancel;
             if reply {
                 owner.prompt = None;
@@ -138,7 +138,7 @@ impl Actor {
             200
         };
         self.dispatch(AgentRequest::Mcp(request)).await?;
-        self.mcp = Some(Operation {
+        self.operations.start(Barrier::Mcp(Operation {
             client,
             generation: self.subscriptions.generation(),
             binding,
@@ -149,7 +149,7 @@ impl Actor {
             prompt: None,
             link: None,
             deadline: Instant::now() + Duration::from_secs(timeout),
-        });
+        }))?;
         self.broadcast(Update::Agent(AgentEvent::Session(
             SessionEvent::ControlPending(true),
         )))
@@ -174,7 +174,11 @@ impl Actor {
             }
             _ => (),
         }
-        let Some(owner) = self.mcp.as_mut().filter(|owner| owner.binding == binding) else {
+        let Some(owner) = self
+            .operations
+            .mcp_mut()
+            .filter(|owner| owner.binding == binding)
+        else {
             return Ok(());
         };
         if let Some(id) = event.request_id_mut() {
@@ -205,7 +209,7 @@ impl Actor {
     }
 
     pub(super) async fn advance_mcp(&mut self) -> anyhow::Result<()> {
-        let Some(owner) = &self.mcp else {
+        let Some(owner) = self.operations.mcp() else {
             return Ok(());
         };
         if owner.finished && (self.backend != BackendId::Pi || self.bindings.idle_confirmed()) {
@@ -216,13 +220,13 @@ impl Actor {
                 self.dispatch(AgentRequest::Mcp(McpRequest::Cancel { id }))
                     .await?;
             }
-            self.mcp.as_mut().expect("MCP owner").cancelled = true;
+            self.operations.mcp_mut().expect("MCP owner").cancelled = true;
         }
         Ok(())
     }
 
     pub(super) fn clear_mcp(&mut self, error: Option<&str>) -> anyhow::Result<()> {
-        let Some(owner) = self.mcp.take() else {
+        let Some(owner) = self.operations.take_mcp() else {
             return Ok(());
         };
         if let Some(error) = error.filter(|_| {

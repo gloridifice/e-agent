@@ -60,8 +60,8 @@ impl Actor {
         self.bindings.reservation().is_some_and(|(source, id)| {
             self.binding() == Some(source)
                 && self
-                    .queue
-                    .first()
+                    .scheduler
+                    .head()
                     .is_some_and(|head| head.id == id && head.phase == SubmissionPhase::Preparing)
         })
     }

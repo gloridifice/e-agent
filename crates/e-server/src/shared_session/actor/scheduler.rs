@@ -1,0 +1,434 @@
+use super::*;
+use e_runtime::shared_session::{cancellable_submission, SubmissionDisplay, SwitchNotice};
+
+const MAX_QUEUED_PROMPTS: usize = 4;
+
+#[derive(Default)]
+pub(super) struct Scheduler {
+    queue: Vec<Submission>,
+    last_id: u64,
+    recovery: Option<Recovery>,
+    flight: Option<Flight>,
+    echo: Option<(OperationId, u64, String)>,
+    deferred: Option<u64>,
+    interrupt: Option<Interrupt>,
+    dsh_reply: Option<(u64, u64)>,
+}
+
+enum Flight {
+    Prompt(OperationId),
+    Steer(OperationId),
+}
+
+struct Interrupt {
+    submission: u64,
+    operation: OperationId,
+    deadline: Option<Instant>,
+}
+
+pub(super) struct Recovery {
+    pub id: u64,
+    pub entry: Submission,
+    pub binding: Option<crate::storage::BindingId>,
+}
+
+pub(super) struct Conditions {
+    pub bound: Option<BackendId>,
+    pub idle: bool,
+    pub running: bool,
+    pub dispatch: bool,
+    pub route_matches: bool,
+    pub can_interrupt: bool,
+    pub can_steer: bool,
+    pub collaboration_unconfirmed: bool,
+    pub child_decision: bool,
+}
+
+pub(super) enum Decision {
+    Hold,
+    Wait,
+    Record,
+    Interrupt,
+    Steer,
+    Activate,
+    Switch,
+    Send,
+    Configure,
+}
+
+pub(super) enum Cancellation {
+    Withdraw(OperationId),
+    Head,
+    Waiting,
+}
+
+pub(super) enum Undo {
+    Insert {
+        index: usize,
+        replaced: Option<Box<Submission>>,
+        previous: u64,
+    },
+    Edit {
+        index: usize,
+        previous: String,
+    },
+}
+
+impl Scheduler {
+    pub fn head(&self) -> Option<&Submission> {
+        self.queue.first()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    pub fn project(&self, mut agent: Option<BackendId>) -> Vec<Submission> {
+        self.queue
+            .iter()
+            .cloned()
+            .map(|mut entry| {
+                entry.agent_transition = agent.is_some_and(|agent| agent != entry.route.backend);
+                agent = Some(entry.route.backend);
+                entry
+            })
+            .collect()
+    }
+
+    pub fn has_unsent_record(&self) -> bool {
+        self.queue
+            .iter()
+            .any(|entry| entry.record.is_some() && entry.display.is_none())
+    }
+
+    pub fn set_recovery(&mut self, recovery: Recovery) {
+        self.recovery = Some(recovery);
+    }
+
+    pub fn take_recovery(&mut self) -> Option<Recovery> {
+        self.recovery.take()
+    }
+
+    fn replacing(&self, restart: bool) -> bool {
+        restart
+            && self.head().is_some_and(|head| {
+                matches!(
+                    head.phase,
+                    SubmissionPhase::Failed | SubmissionPhase::Uncertain
+                )
+            })
+    }
+
+    pub fn next_id(&self, restart: bool) -> anyhow::Result<u64> {
+        ensure!(
+            self.queue.len() - usize::from(self.replacing(restart)) < MAX_QUEUED_PROMPTS,
+            "The submission queue is full"
+        );
+        self.last_id
+            .checked_add(1)
+            .context("Submission IDs exhausted")
+    }
+
+    pub fn insert(&mut self, entry: Submission, restart: bool) -> anyhow::Result<Undo> {
+        ensure!(entry.id == self.next_id(restart)?, "Stale submission");
+        let replaced = self
+            .replacing(restart)
+            .then(|| Box::new(self.queue.remove(0)));
+        let index = self
+            .queue
+            .iter()
+            .position(|item| {
+                entry.delivery == PromptDelivery::Asap
+                    && item.delivery == PromptDelivery::AfterTurn
+                    && item.editable()
+            })
+            .unwrap_or(self.queue.len());
+        let previous = std::mem::replace(&mut self.last_id, entry.id);
+        self.queue.insert(index, entry);
+        Ok(Undo::Insert {
+            index,
+            replaced,
+            previous,
+        })
+    }
+
+    pub fn edit(
+        &mut self,
+        id: u64,
+        expected: &str,
+        text: String,
+        validate: impl FnOnce(&Submission, &str) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Undo> {
+        let (index, entry) = self
+            .queue
+            .iter_mut()
+            .enumerate()
+            .find(|(_, entry)| entry.id == id && entry.editable() && entry.text == expected)
+            .context("Message changed or no longer waiting. Edit not applied.")?;
+        validate(entry, &text)?;
+        Ok(Undo::Edit {
+            index,
+            previous: std::mem::replace(&mut entry.text, text),
+        })
+    }
+
+    pub fn rollback(&mut self, undo: Undo) {
+        match undo {
+            Undo::Insert {
+                index,
+                replaced,
+                previous,
+            } => {
+                self.queue.remove(index);
+                self.last_id = previous;
+                if let Some(head) = replaced {
+                    self.queue.insert(0, *head);
+                }
+            }
+            Undo::Edit { index, previous } => self.queue[index].text = previous,
+        }
+    }
+
+    pub fn cancellation(&self, id: u64) -> anyhow::Result<Cancellation> {
+        ensure!(
+            cancellable_submission(&self.queue) == Some(id),
+            "No matching cancellable submission"
+        );
+        let head = self.head().expect("cancellable entry");
+        Ok(if head.id != id {
+            Cancellation::Waiting
+        } else if head.phase == SubmissionPhase::Steering {
+            Cancellation::Withdraw(self.steer().context("Missing staged steering operation")?)
+        } else {
+            Cancellation::Head
+        })
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.queue.retain(|entry| entry.id != id);
+        if self.deferred == Some(id) {
+            self.deferred = None;
+        }
+    }
+
+    pub fn consume(&mut self) -> anyhow::Result<()> {
+        ensure!(
+            self.head()
+                .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched),
+            "Unowned submission consumption"
+        );
+        self.queue.remove(0);
+        Ok(())
+    }
+
+    pub fn phase(&mut self, phase: SubmissionPhase) -> bool {
+        let Some(head) = self.queue.first_mut() else {
+            return false;
+        };
+        std::mem::replace(&mut head.phase, phase) != phase
+    }
+
+    pub fn begin(&mut self, phase: SubmissionPhase, progress: SubmissionProgress) -> bool {
+        let head = self.queue.first_mut().expect("scheduled submission");
+        if head.display.is_some() {
+            return self.phase(phase);
+        }
+        head.display = Some(SubmissionDisplay {
+            progress,
+            notice: None,
+            failure: None,
+        });
+        head.phase = phase;
+        true
+    }
+
+    pub fn ready(&mut self, notice: Option<SwitchNotice>) -> Option<SwitchNotice> {
+        let Some(display) = self
+            .queue
+            .first_mut()
+            .and_then(|head| head.display.as_mut())
+        else {
+            return notice;
+        };
+        display.progress = SubmissionProgress::Sending;
+        display.notice = notice;
+        None
+    }
+
+    pub fn fail(&mut self, error: &str, uncertain: bool) -> bool {
+        let Some(head) = self.queue.first_mut() else {
+            return false;
+        };
+        let display = head.display.get_or_insert(SubmissionDisplay {
+            progress: SubmissionProgress::Sending,
+            notice: None,
+            failure: None,
+        });
+        display.failure = Some(error.chars().take(512).collect());
+        head.phase = if uncertain {
+            SubmissionPhase::Uncertain
+        } else {
+            SubmissionPhase::Failed
+        };
+        true
+    }
+
+    pub fn defer_reply(&mut self, client: u64, id: u64) {
+        self.dsh_reply = Some((client, id));
+    }
+
+    pub fn awaiting_reply(&self, client: u64, id: u64) -> bool {
+        self.dsh_reply == Some((client, id))
+    }
+
+    pub fn take_reply(&mut self) -> Option<(u64, u64)> {
+        self.dsh_reply.take()
+    }
+
+    pub fn prompt(&self) -> Option<OperationId> {
+        match self.flight {
+            Some(Flight::Prompt(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn steer(&self) -> Option<OperationId> {
+        match self.flight {
+            Some(Flight::Steer(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn sent(&mut self, operation: OperationId, id: u64, text: String) {
+        self.deferred = None;
+        self.flight = Some(Flight::Prompt(operation));
+        self.echo = Some((operation, id, text));
+    }
+
+    pub fn steering(&mut self, operation: OperationId) {
+        self.flight = Some(Flight::Steer(operation));
+    }
+
+    pub fn finish_flight(&mut self) -> bool {
+        self.flight.take().is_some()
+    }
+
+    pub fn echo_operation(&self) -> Option<OperationId> {
+        self.echo.as_ref().map(|(op, _, _)| *op)
+    }
+
+    pub fn clear_echo(&mut self) {
+        self.echo = None;
+    }
+
+    pub fn take_echo(&mut self, event: &AgentEvent) -> Option<u64> {
+        let (_, _, text) = self.echo.as_ref()?;
+        if matches!(event, AgentEvent::Timeline(TimelineEvent::Append(record))
+            if matches!(&record.fact, e_runtime::agent::TimelineFact::UserMessage { text: actual, source_kind, .. }
+                if actual == text && source_kind.as_deref() == Some("user")))
+        {
+            return self.echo.take().map(|(_, submission, _)| submission);
+        }
+        None
+    }
+
+    pub fn defer_steer(&mut self) -> anyhow::Result<()> {
+        let head = self
+            .queue
+            .first_mut()
+            .context("Missing deferred submission")?;
+        self.flight = None;
+        if head.phase == SubmissionPhase::CancellingSteer {
+            self.queue.remove(0);
+        } else {
+            self.deferred = Some(head.id);
+            head.phase = SubmissionPhase::Waiting;
+        }
+        Ok(())
+    }
+
+    pub fn interrupted(&mut self, submission: u64, operation: OperationId) {
+        self.interrupt = Some(Interrupt {
+            submission,
+            operation,
+            deadline: Some(Instant::now() + STARTUP_TIMEOUT),
+        });
+    }
+
+    pub fn interrupt_operation(&self) -> Option<OperationId> {
+        self.interrupt.as_ref().map(|i| i.operation)
+    }
+
+    pub fn interrupt_deadline(&self) -> Option<Instant> {
+        self.interrupt.as_ref().and_then(|i| i.deadline)
+    }
+
+    pub fn fail_interrupt(&mut self) -> bool {
+        let Some(interrupt) = &mut self.interrupt else {
+            return false;
+        };
+        interrupt.deadline.take().is_some()
+            && self
+                .queue
+                .first()
+                .is_some_and(|head| head.id == interrupt.submission)
+    }
+
+    pub fn settle_interrupt(&mut self) {
+        self.interrupt = None;
+    }
+
+    pub fn next(&self, conditions: Conditions) -> anyhow::Result<Decision> {
+        use Decision::*;
+        let Some(head) = self.head() else {
+            return Ok(Hold);
+        };
+        if matches!(
+            head.phase,
+            SubmissionPhase::Failed | SubmissionPhase::Uncertain | SubmissionPhase::Dispatched
+        ) {
+            return Ok(Hold);
+        }
+        if !conditions.dispatch || self.interrupt.is_some() {
+            return Ok(Wait);
+        }
+        if head.record.is_some() {
+            return Ok(if conditions.idle { Record } else { Wait });
+        }
+        let Some(source) = conditions.bound else {
+            return Ok(Activate);
+        };
+        let switch = source != head.route.backend;
+        if switch {
+            ensure!(
+                !conditions.collaboration_unconfirmed,
+                "Cannot verify that native collaboration is settled"
+            );
+            if conditions.child_decision {
+                return Ok(Wait);
+            }
+        }
+        if conditions.idle {
+            return Ok(if switch {
+                Switch
+            } else if conditions.route_matches {
+                Send
+            } else {
+                Configure
+            });
+        }
+        if head.delivery == PromptDelivery::Asap && conditions.running {
+            if switch && conditions.can_interrupt {
+                return Ok(Interrupt);
+            }
+            if head.display.is_none()
+                && self.deferred != Some(head.id)
+                && conditions.can_steer
+                && conditions.route_matches
+            {
+                return Ok(Steer);
+            }
+        }
+        Ok(Wait)
+    }
+}

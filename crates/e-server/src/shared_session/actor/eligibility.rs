@@ -193,11 +193,11 @@ impl Actor {
             binding: self.binding(),
             worker: self.bindings.worker().is_some(),
             starting: self.bindings.starting(),
-            routing: self.bindings.switching() || self.route_control.is_some(),
-            interrupting: self.handoff_interrupt.is_some(),
-            shell: self.local_shell.is_some(),
-            queued: !self.queue.is_empty(),
-            reserved_head: self.queue.first().is_some_and(|entry| {
+            routing: self.bindings.switching() || self.operations.route().is_some(),
+            interrupting: self.scheduler.interrupt_operation().is_some(),
+            shell: self.operations.shell(),
+            queued: !self.scheduler.is_empty(),
+            reserved_head: self.scheduler.head().is_some_and(|entry| {
                 matches!(
                     entry.phase,
                     SubmissionPhase::Preparing
@@ -205,15 +205,15 @@ impl Actor {
                         | SubmissionPhase::Uncertain
                 ) || (entry.phase == SubmissionPhase::Waiting && entry.display.is_some())
             }),
-            prompt: self.prompt.is_some(),
-            steer: self.steer.is_some(),
-            control: self.native_control.is_some(),
-            record: self.native_record.is_some(),
-            mcp: self.mcp.is_some(),
+            prompt: self.scheduler.prompt().is_some(),
+            steer: self.scheduler.steer().is_some(),
+            control: self.operations.control().is_some(),
+            record: self.operations.record().is_some(),
+            mcp: self.operations.mcp().is_some(),
             compacting: self.live.compacting(),
             decision: self.approval.is_some() || self.question.is_some(),
             idle: self.status == AgentStatus::Idle,
-            confirmed: self.dsh_cancellation.is_none()
+            confirmed: self.operations.cancellation().is_none()
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::switch_ready),
             worker_fence: self.backend != BackendId::Pi || self.bindings.idle_confirmed(),
