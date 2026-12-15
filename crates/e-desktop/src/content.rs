@@ -11,6 +11,7 @@ mod rows;
 pub use rows::{Row, rows};
 mod send;
 pub(crate) use reveal::Reveal;
+pub(crate) use rich::MarkdownWorkspace;
 pub(crate) use send::BubbleFrame;
 pub(crate) use send::SendFlight;
 
@@ -28,7 +29,7 @@ use crate::port::{Item, Section, Snapshot, ToolDetail};
 use crate::ui::Surface;
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
-use crate::typography::{code_size, mono, mono_font, text as type_size};
+use crate::typography::{mono, mono_font, text as type_size};
 
 pub fn auto_preview(item: &Item) -> bool {
     match item {
@@ -74,74 +75,29 @@ pub fn text(item: &Item) -> &str {
     }
 }
 
-fn shared_body(
-    id: impl Into<ElementId>,
-    text: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> SharedString {
-    let state = window.use_keyed_state(id, cx, |_, _| SharedString::from(text.to_owned()));
-    if state.read(cx).as_str() != text {
-        state.update(cx, |body, _| *body = text.to_owned().into());
-    }
-    state.read(cx).clone()
+fn shared_body(id: impl Into<ElementId>, text: &str, window: &mut Window) -> SharedString {
+    window.with_global_id(id.into(), |id, window| {
+        window.with_element_state(id, |previous: Option<SharedString>, _| {
+            let body = previous
+                .filter(|body| body.as_str() == text)
+                .unwrap_or_else(|| text.to_owned().into());
+            (body.clone(), body)
+        })
+    })
 }
 
-fn markdown(view: base::TextView, cwd: &std::path::Path, cx: &App) -> base::TextView {
-    let cwd = Arc::from(cwd);
-    let colors = crate::theme::colors(cx);
-    let radius = crate::theme::radius(cx);
-    let style = base::TextViewStyle::from_theme(&base::Theme::global(cx))
-        .with_foreground(rgb(colors.message).into())
-        .with_muted_foreground(rgb(colors.message_secondary).into())
-        .with_link(rgb(colors.link).into())
-        .with_paragraph_gap(rems(0.55))
-        .with_border(rgb(colors.activity_detail).opacity(0.30).into())
-        .with_table(
-            StyleRefinement::default()
-                .border_0()
-                .bg(transparent_black())
-                .rounded(px(radius.md.into())),
-        )
-        .with_table_head(
-            StyleRefinement::default()
-                .bg(rgb(colors.surface))
-                .rounded(px(radius.md.into()))
-                .border_b_0()
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .with_table_cell(
-            StyleRefinement::default()
-                .border_color(transparent_black())
-                .pl(px(10.))
-                .pr(px(30.))
-                .py(px(5.)),
-        )
-        .with_table_row_hover(transparent_black())
-        .with_code_background(rgb(colors.background).into())
-        .with_code_block(
-            StyleRefinement::default()
-                .rounded(px(radius.md.into()))
-                .font(mono_font(cx))
-                .text_size(code_size(cx, 13.))
-                .line_height(code_size(cx, 22.)),
-        )
-        .with_inline_code_style(
-            StyleRefinement::default()
-                .font(mono_font(cx))
-                .text_size(mono(cx, 13.))
-                .text_color(rgb(colors.accent))
-                .bg(rgb(colors.hover).opacity(0.55))
-                .px(px(4.))
-                .rounded(px(radius.xs.into())),
-        );
-    view.style(style)
-        .markdown_extensions(rich::extensions(Arc::clone(&cwd)))
+fn markdown(
+    view: base::TextView,
+    cwd: Arc<std::path::Path>,
+    extensions: base::MarkdownExtensions,
+    cx: &App,
+) -> base::TextView {
+    view.style(crate::theme::markdown_style(cx).clone())
+        .markdown_extensions(extensions)
         .link_tooltip(links::tooltip)
         .shared_code_block_highlighter(code::fences(crate::theme::is_light(cx)))
         .scrollable(false)
         .selectable(true)
-        .markdown_raw_html(false)
         // A transcript must never load an agent-supplied file or URL on paint.
         .image_source(|_| {
             ImageSource::Custom(Arc::new(|_, _| {
@@ -415,7 +371,9 @@ pub fn transcript(
                     None
                 };
                 let message = files.map_or(message.as_str(), |(body, _)| body);
-                let body = shared_body(format!("message:{key}:{i}"), message, window, cx);
+                let body = window.with_element_namespace(("message-body", key), |window| {
+                    shared_body(i, message, window)
+                });
                 let bubble =
                     div()
                         .id(("bubble", i))
@@ -534,23 +492,28 @@ pub fn transcript(
                 );
             }
             Item::Answer(answer) => {
-                let body = shared_body(format!("reply:{key}:{i}"), &answer.text, window, cx);
-                let prose = rich::prose(body.clone(), format!("tex:{key}:{i}"), window, cx);
-                let cwd = &chat.info.cwd;
-                let (prose, icons) = links::icons::decorate(
-                    prose,
-                    cwd,
-                    false,
-                    format!("links:{key}:{i}"),
-                    window,
-                    cx,
-                );
+                let (body, prose, icons) =
+                    window.with_element_namespace(("reply-body", key), |window| {
+                        window.with_element_namespace(i, |window| {
+                            let body = shared_body("source", &answer.text, window);
+                            let prose = rich::prose(body.clone(), "tex", window, cx);
+                            let (prose, icons) = links::icons::decorate(
+                                prose,
+                                &chat.info.cwd,
+                                false,
+                                "links",
+                                window,
+                                cx,
+                            );
+                            (body, prose, icons)
+                        })
+                    });
                 let reply = reveal.reply(i, prose, window, cx);
                 stack = stack.child(
                     div()
                         .w_full()
                         .min_w_0()
-                        .child(markdown(reply, cwd, cx).plugin(icons)),
+                        .child(chat.markdown().view(reply, icons, cx)),
                 );
                 if matches!(
                     items.get(i + 1),
@@ -706,7 +669,7 @@ pub(crate) fn preview_frame(
 pub(crate) fn detail(
     key: u64,
     item: &Item,
-    cwd: &std::path::Path,
+    chat: &crate::desktop::Chat,
     frame: &PreviewFrame,
     window: &mut Window,
     cx: &mut App,
@@ -720,7 +683,7 @@ pub(crate) fn detail(
     }
     let body = match item {
         Item::Skill { name, message, .. } => format!("[skill] {name}\n{message}").into(),
-        _ => shared_body(("preview-body", key), text(item), window, cx),
+        _ => shared_body(("preview-body", key), text(item), window),
     };
     let container = div()
         .id(("preview-text", key))
@@ -734,16 +697,19 @@ pub(crate) fn detail(
         .line_height(type_size(27.));
     if matches!(item, Item::Thinking(_)) {
         let prose = rich::prose(body, ("preview-tex", key), window, cx);
-        let (prose, icons) =
-            links::icons::decorate(prose, cwd, false, ("preview-links", key), window, cx);
-        container.child(
-            markdown(
-                base::TextView::markdown(("detail-markdown", key), prose),
-                cwd,
-                cx,
-            )
-            .plugin(icons),
-        )
+        let (prose, icons) = links::icons::decorate(
+            prose,
+            &chat.info.cwd,
+            false,
+            ("preview-links", key),
+            window,
+            cx,
+        );
+        container.child(chat.markdown().view(
+            base::TextView::markdown(("detail-markdown", key), prose),
+            icons,
+            cx,
+        ))
     } else {
         container.child(base::SelectableText::new("body", body))
     }

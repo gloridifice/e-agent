@@ -1,9 +1,9 @@
 //! Session attach, deferred `/new` draft, and queued-prompt state.
 
 use super::{
-    is_surface_node, AccessoryStateEffect, AgentRequest, DisplayItem, NewConversationDraft,
-    PageStateEffect, ProjectionEffect, RuntimeState, SurfaceOperation, TimelineRecord,
-    FRONTEND_REPLAY_EVENT_CAP,
+    is_surface_node, AccessoryStateEffect, AgentRequest, DisplayId, DisplayItem,
+    NewConversationDraft, PageStateEffect, ProjectionEffect, RuntimeState, SurfaceOperation,
+    TimelineRecord, FRONTEND_REPLAY_EVENT_CAP,
 };
 #[cfg(test)]
 use super::{Msg, ThinkingCard};
@@ -412,14 +412,12 @@ impl RuntimeState {
             }
         }
         self.pending_transcript_insert = None;
-        let active_ids = self
-            .transcript
-            .nodes()
-            .iter()
-            .map(|node| node.id().clone())
-            .collect::<std::collections::HashSet<_>>();
-        self.preview_refs.retain(|id, _| active_ids.contains(id));
-        self.tool_items.retain(|id, _| active_ids.contains(id));
+        let timeline = &mut self.timeline;
+        if timeline.transcript.take_owner_invalidation() {
+            let active = |id: &DisplayId| timeline.transcript.position(id).is_some();
+            timeline.preview_refs.retain(|id, _| active(id));
+            timeline.tool_items.retain(|id, _| active(id));
+        }
         self.reconcile_latest_preview();
     }
 

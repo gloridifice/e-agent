@@ -89,6 +89,22 @@ fn skill_echo_replaces_local_card_and_keeps_full_copy_source_without_thinking() 
 }
 
 #[test]
+fn surface_replacement_drops_only_the_superseded_skill_preview() {
+    let mut state = RuntimeState::default();
+    state.apply_host_event(&echo(1, "first instructions", Some("review")));
+    state.apply_host_event(&echo(2, "second instructions", Some("audit")));
+    let first = state.transcript.nodes()[0].id().clone();
+    let second = state.transcript.nodes()[1].id().clone();
+    assert!(state.preview_refs.contains_key(&first));
+
+    let mut replacement = echo(3, "plain text", None);
+    replacement.surface = Some(SurfaceOperation::Replace { start: 1, end: 1 });
+    state.apply_host_event(&replacement);
+    assert!(!state.preview_refs.contains_key(&first));
+    assert!(state.preview_refs.contains_key(&second));
+}
+
+#[test]
 fn late_skill_echo_is_inserted_before_streamed_reasoning() {
     let mut state = RuntimeState::default();
     state.session.status = crate::SessionStatus::Running;

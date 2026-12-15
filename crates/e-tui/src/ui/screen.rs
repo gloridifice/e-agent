@@ -339,7 +339,6 @@ pub(super) fn render_with_cursor(
                     pane_overlays,
                     collapsed,
                 );
-                state.rebuild_reading_model();
                 render_reading_rail(frame, main, state, scroll, theme, collapsed);
                 render_reading_item(frame, main, state, scroll, theme, collapsed);
                 cursor
@@ -437,15 +436,13 @@ fn render_reading_rail(
     if rail_x >= main.right() {
         return;
     }
+    let first = rows.start.max(scroll.offset);
+    let last = rows
+        .end
+        .min(scroll.offset.saturating_add(usize::from(main.height)));
     let buffer = frame.buffer_mut();
-    for global_row in rows {
-        let Some(local_row) = global_row.checked_sub(scroll.offset) else {
-            continue;
-        };
-        if local_row >= usize::from(main.height) {
-            continue;
-        }
-        let y = main.y + local_row as u16;
+    for global_row in first..last {
+        let y = main.y + (global_row - scroll.offset) as u16;
         buffer[(rail_x, y)]
             .set_symbol("│")
             .set_fg(theme.overlay.border.fg)

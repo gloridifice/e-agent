@@ -4,9 +4,11 @@ use std::{
     sync::{LazyLock, OnceLock},
 };
 use syntect::{
-    easy::HighlightLines,
-    highlighting::{Color, StyleModifier, Theme, ThemeItem},
-    parsing::{SyntaxReference, SyntaxSet},
+    highlighting::{
+        Color, HighlightState, Highlighter, RangedHighlightIterator, StyleModifier, Theme,
+        ThemeItem,
+    },
+    parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet},
 };
 /// Match the existing bounded deferred Preview budget.
 pub const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
@@ -116,7 +118,7 @@ const RULES: &[(Role, &str)] = &[
 ];
 
 // Syntect resolves selector precedence. Its red channel carries a rule index, not paint.
-static ROLES: LazyLock<Theme> = LazyLock::new(|| Theme {
+static ROLE_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
     scopes: RULES
         .iter()
         .enumerate()
@@ -134,6 +136,8 @@ static ROLES: LazyLock<Theme> = LazyLock::new(|| Theme {
     ..Default::default()
 });
 
+static ROLES: LazyLock<Highlighter<'static>> = LazyLock::new(|| Highlighter::new(&ROLE_THEME));
+
 pub type Runs = Vec<(Range<usize>, Role)>;
 #[derive(Debug)]
 pub enum Fallback {
@@ -142,36 +146,95 @@ pub enum Fallback {
     Parse,
 }
 
+/// Exact grammar identity after resolving file extensions, tokens and aliases.
+#[derive(Clone, Copy)]
+pub struct Grammar(&'static SyntaxReference);
+
+impl PartialEq for Grammar {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+impl Eq for Grammar {}
+
+impl Grammar {
+    pub fn resolve(hint: SyntaxHint<'_>) -> Result<Self, Fallback> {
+        resolve_syntax(syntaxes(), hint)
+            .map(Self)
+            .ok_or(Fallback::Unknown)
+    }
+
+    pub fn start(self) -> HighlightCursor {
+        HighlightCursor {
+            parse: ParseState::new(self.0),
+            highlight: HighlightState::new(&ROLES, ScopeStack::new()),
+            lines: 0,
+            bytes: 0,
+        }
+    }
+}
+
+/// A checkpoint at a logical line boundary. Resume only after the same source
+/// prefix; the caller owns any retained source and semantic runs.
+#[derive(Clone)]
+pub struct HighlightCursor {
+    parse: ParseState,
+    highlight: HighlightState,
+    lines: usize,
+    bytes: usize,
+}
+
+impl HighlightCursor {
+    /// Append logical lines without line breaks. Ranges exclude the synthetic
+    /// newline passed to the grammar. An error discards the cursor.
+    pub fn advance(mut self, lines: &[&str]) -> Result<(Self, Vec<Runs>), Fallback> {
+        if lines.len() > MAX_HIGHLIGHT_LINES - self.lines {
+            return Err(Fallback::Limit);
+        }
+        self.lines += lines.len();
+        let mut input = std::string::String::new();
+        let mut rows = Vec::with_capacity(lines.len());
+        for line in lines {
+            if line.len() > MAX_HIGHLIGHT_LINE_BYTES
+                || line.len() + 1 > MAX_HIGHLIGHT_BYTES - self.bytes
+            {
+                return Err(Fallback::Limit);
+            }
+            self.bytes += line.len() + 1;
+            input.clear();
+            input.push_str(line);
+            input.push('\n');
+            let ops = self
+                .parse
+                .parse_line(&input, syntaxes())
+                .map_err(|_| Fallback::Parse)?;
+            let runs = RangedHighlightIterator::new(&mut self.highlight, &ops, &input, &ROLES)
+                .filter_map(|(style, _, mut range)| {
+                    range.end = range.end.min(line.len());
+                    if range.start >= range.end {
+                        return None;
+                    }
+                    let role = style
+                        .foreground
+                        .r
+                        .checked_sub(1)
+                        .map_or(Text, |index| RULES[index as usize].0);
+                    Some((range, role))
+                })
+                .collect();
+            rows.push(runs);
+        }
+        Ok((self, rows))
+    }
+}
+
 /// Each range is local to the corresponding logical line, excluding its line break.
 pub fn highlight(lines: &[&str], hint: SyntaxHint<'_>) -> Result<Vec<Runs>, Fallback> {
     if exceeds_limits(lines) {
         return Err(Fallback::Limit);
     }
-    let set = syntaxes();
-    let syntax = resolve_syntax(set, hint).ok_or(Fallback::Unknown)?;
-    let mut parser = HighlightLines::new(syntax, &ROLES);
-    lines
-        .iter()
-        .map(|line| {
-            let input = format!("{line}\n");
-            let mut offset = 0;
-            let mut runs = vec![];
-            for (style, part) in parser
-                .highlight_line(&input, set)
-                .map_err(|_| Fallback::Parse)?
-            {
-                let start = offset;
-                offset = (offset + part.len()).min(line.len());
-                if start < offset {
-                    let role = style
-                        .foreground
-                        .r
-                        .checked_sub(1)
-                        .map_or(Text, |i| RULES[i as usize].0);
-                    runs.push((start..offset, role));
-                }
-            }
-            Ok(runs)
-        })
-        .collect()
+    Grammar::resolve(hint)?
+        .start()
+        .advance(lines)
+        .map(|(_, rows)| rows)
 }

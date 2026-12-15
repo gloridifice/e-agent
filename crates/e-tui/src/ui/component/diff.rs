@@ -1,3 +1,8 @@
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    LazyLock,
+};
+
 use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
@@ -14,6 +19,27 @@ const ELLIPSIS: &str = "\u{2026}";
 const ELLIPSIS_MARGIN: usize = 2;
 const LINE_NUM_WIDTH: usize = 4;
 const GUTTER: &str = "\u{258c}";
+const PARALLEL_HIGHLIGHT_ROWS: usize = 128;
+static CAN_PARALLELIZE: LazyLock<bool> =
+    LazyLock::new(|| std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1));
+static HIGHLIGHT_HELPER_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct HighlightHelper;
+
+impl HighlightHelper {
+    fn try_acquire() -> Option<Self> {
+        HIGHLIGHT_HELPER_BUSY
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for HighlightHelper {
+    fn drop(&mut self) {
+        HIGHLIGHT_HELPER_BUSY.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffKind {
@@ -110,17 +136,21 @@ fn styled_row(
         }
     }
 
-    let mut spans = prefix;
-    spans.extend(body);
-    let used = spans_width(&spans);
     if let Some(bg) = bg {
-        if used < width {
-            spans.push(Span::styled(
-                " ".repeat(width - used),
+        let used = if content_width <= room {
+            content_width
+        } else {
+            spans_width(&body)
+        };
+        if used < room {
+            body.push(Span::styled(
+                " ".repeat(room - used),
                 Style::default().bg(bg),
             ));
         }
     }
+    let mut spans = prefix;
+    spans.extend(body);
     Line::from(spans)
 }
 
@@ -309,36 +339,63 @@ fn syntax_hint(path: Option<&str>) -> SyntaxHint<'_> {
     path.map_or(SyntaxHint::Token(""), SyntaxHint::Path)
 }
 
+fn highlight_hunk(
+    old_source: &[&str],
+    new_source: &[&str],
+    hint: SyntaxHint<'_>,
+    theme: &Theme,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+    let old = || syntax::highlight_lines(old_source, hint, &theme.code);
+    let new = || syntax::highlight_lines(new_source, hint, &theme.code);
+    if old_source.len().min(new_source.len()) >= PARALLEL_HIGHLIGHT_ROWS
+        && *CAN_PARALLELIZE
+        && !e_frontend::syntax::exceeds_limits(old_source)
+        && !e_frontend::syntax::exceeds_limits(new_source)
+        && e_frontend::syntax::Grammar::resolve(hint).is_ok()
+    {
+        if let Some(_helper) = HighlightHelper::try_acquire() {
+            let result = std::thread::scope(|scope| {
+                let worker = std::thread::Builder::new().spawn_scoped(scope, old).ok()?;
+                let new = new();
+                let old = worker
+                    .join()
+                    .unwrap_or_else(|_| syntax::plain_lines(old_source, theme.code.text));
+                Some((old, new))
+            });
+            if let Some(rows) = result {
+                return rows;
+            }
+        }
+    }
+    (old(), new())
+}
+
 fn render_hunk(hunk: ClassifiedHunk, theme: &Theme, width: Option<usize>) -> Vec<Line<'static>> {
-    let old_source = hunk
-        .rows
-        .iter()
-        .filter_map(|row| match row {
-            ClassifiedRow::Body {
-                kind: DiffKind::Removed | DiffKind::Context,
-                content,
-                ..
-            } => Some(content.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let new_source = hunk
-        .rows
-        .iter()
-        .filter_map(|row| match row {
-            ClassifiedRow::Body {
-                kind: DiffKind::Added | DiffKind::Context,
-                content,
-                ..
-            } => Some(content.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let hint = syntax_hint(hunk.path.as_deref());
-    let old = syntax::highlight_lines(&old_source, hint, &theme.code);
-    let new = syntax::highlight_lines(&new_source, hint, &theme.code);
-    let mut old_index = 0usize;
-    let mut new_index = 0usize;
+    let mut old_source = Vec::new();
+    let mut new_source = Vec::new();
+    let mut has_removals = false;
+    for row in &hunk.rows {
+        if let ClassifiedRow::Body { kind, content, .. } = row {
+            if *kind != DiffKind::Added {
+                old_source.push(content.as_str());
+            }
+            if *kind != DiffKind::Removed {
+                new_source.push(content.as_str());
+            }
+            has_removals |= *kind == DiffKind::Removed;
+        }
+    }
+    if !has_removals {
+        old_source.clear();
+    }
+    let (old, new) = highlight_hunk(
+        &old_source,
+        &new_source,
+        syntax_hint(hunk.path.as_deref()),
+        theme,
+    );
+    let mut old = old.into_iter();
+    let mut new = new.into_iter();
     let mut lines = Vec::new();
     if let Some(header) = hunk.header {
         lines.push(styled_row(
@@ -365,24 +422,20 @@ fn render_hunk(hunk: ClassifiedHunk, theme: &Theme, width: Option<usize>) -> Vec
                 ..
             } => {
                 let (body, number) = match kind {
-                    DiffKind::Removed => {
-                        let body = old[old_index].spans.clone();
-                        old_index += 1;
-                        (body, old_line)
-                    }
-                    DiffKind::Added => {
-                        let body = new[new_index].spans.clone();
-                        new_index += 1;
-                        (body, new_line)
-                    }
+                    DiffKind::Removed => (old.next(), old_line),
+                    DiffKind::Added => (new.next(), new_line),
                     DiffKind::Context => {
-                        old_index += 1;
-                        let body = new[new_index].spans.clone();
-                        new_index += 1;
-                        (body, new_line)
+                        old.next();
+                        (new.next(), new_line)
                     }
                 };
-                lines.push(styled_row(theme, kind, number, body, width));
+                lines.push(styled_row(
+                    theme,
+                    kind,
+                    number,
+                    body.expect("highlighted diff row").spans,
+                    width,
+                ));
             }
         }
     }
@@ -470,20 +523,30 @@ mod tests {
     #[test]
     fn unified_counts_lines_and_highlights_old_and_new_streams() {
         let theme = Theme::ferra();
-        let source = "@@ -3,2 +3,3 @@\n fn before() {}\n-fn old() {}\n+fn new() {}\n";
-        let lines = unified(source, Some("src/main.rs"), &theme, 48);
-        let texts = lines.iter().map(concat).collect::<Vec<_>>();
-        assert_eq!(texts[0], "\u{258c}      \u{2502} @@ -3,2 +3,3 @@");
-        assert_eq!(texts[1], "\u{258c}    3 \u{2502} fn before() {}");
-        assert_eq!(texts[2].trim_end(), "\u{258c}    4 \u{2502} fn old() {}");
-        assert_eq!(texts[3].trim_end(), "\u{258c}    4 \u{2502} fn new() {}");
-        for row in &lines[1..] {
-            let keyword = row
-                .spans
-                .iter()
-                .find(|span| span.content == "fn")
-                .expect("Rust keyword");
-            assert_eq!(keyword.style.fg, Some(theme.code.keyword.fg));
+        let mut source = String::from(
+            "@@ -3,131 +3,131 @@\n fn before() {}\n-/* old comment\n+// new line comment\n",
+        );
+        source.push_str(&" fn context() {}\n".repeat(128));
+        source.push_str("-fn old() {} */\n+fn new() {}\n");
+        let lines = unified(&source, Some("src/main.rs"), &theme, 48);
+        assert_eq!(lines.len(), 134);
+        assert_eq!(
+            concat(&lines[0]),
+            "\u{258c}      \u{2502} @@ -3,131 +3,131 @@"
+        );
+        assert_eq!(concat(&lines[1]), "\u{258c}    3 \u{2502} fn before() {}");
+        assert_eq!(
+            concat(&lines[132]).trim_end(),
+            "\u{258c}  133 \u{2502} fn old() {} */"
+        );
+        assert_eq!(
+            concat(&lines[133]).trim_end(),
+            "\u{258c}  133 \u{2502} fn new() {}"
+        );
+        assert_eq!(lines[132].spans[6].style.fg, Some(theme.code.comment.fg));
+        for row in [&lines[131], &lines[133]] {
+            assert_eq!(row.spans[6].content, "fn");
+            assert_eq!(row.spans[6].style.fg, Some(theme.code.keyword.fg));
         }
     }
 

@@ -1420,18 +1420,38 @@ mod tests {
     }
 
     #[test]
-    fn streaming_fenced_code_keeps_the_current_unclosed_line() {
-        let first = plain(&render("```rust\nfn main() {"));
-        assert!(first.iter().any(|line| line == "  fn main() {"));
+    fn streaming_fenced_code_keeps_logical_rows_and_multiline_grammar() {
+        let theme = Theme::ferra();
+        let first = plain(&render("```rs\r\n/* open\r\n\r\n*/"));
+        assert_eq!(&first[1..4], &["  /* open", "  ", "  */"]);
 
-        let grown = plain(&render("```rust\nfn main() {\n    println!(\"hi\");"));
-        assert!(grown.iter().any(|line| line == "  fn main() {"));
-        assert!(grown.iter().any(|line| line.contains("println!")));
-
-        let settled = plain(&render("```rust\nfn main() {\n    println!(\"hi\");\n```"));
+        let partial = "/* open\n\nfn looks_like_code() {}";
+        let grown = render(&format!("```rust\n{partial}"));
         assert_eq!(
-            grown, settled,
-            "closing the fence must not repaint earlier rows"
+            &plain(&grown)[1..4],
+            &["  /* open", "  ", "  fn looks_like_code() {}"]
+        );
+        assert_eq!(grown[3].raw_line, Some(3));
+        assert_eq!(grown[3].line.spans[1].style.fg, Some(theme.code.comment.fg));
+
+        let other_grammar = render(&format!("```python\n{partial}"));
+        assert_ne!(
+            other_grammar[3].line.spans[1].style.fg,
+            Some(theme.code.comment.fg)
+        );
+
+        let body = format!("{partial}\n*/\nfn after() {{}}");
+        let open = render(&format!("```rust\n{body}"));
+        let settled = render(&format!("```rust\n{body}\n```"));
+        assert_eq!(plain(&open), plain(&settled));
+        assert_eq!(
+            settled[3].line.spans[1].style.fg,
+            Some(theme.code.comment.fg)
+        );
+        assert_eq!(settled[5].line.spans[1].content, "fn");
+        assert_eq!(
+            settled[5].line.spans[1].style.fg,
+            Some(theme.code.keyword.fg)
         );
     }
 

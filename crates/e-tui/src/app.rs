@@ -689,50 +689,50 @@ impl TuiApp {
         if self.preview.policy != PreviewPolicy::FollowLatestBlock {
             return;
         }
-        let candidate = self
-            .timeline
-            .transcript
-            .nodes()
-            .iter()
-            .rev()
-            .find(|node| {
-                is_normal_preview_eligible(&node.item)
-                    && (self.session.new_conversation.is_none()
-                        || self.shell.draft_ids.contains(node.id()))
-            })
-            .map(|node| (node.id().clone(), node.revision(), node.item.clone()));
-        let Some((id, node_revision, item)) = candidate else {
+        let candidate = self.timeline.transcript.nodes().iter().rev().find(|node| {
+            is_normal_preview_eligible(&node.item)
+                && (self.session.new_conversation.is_none()
+                    || self.shell.draft_ids.contains(node.id()))
+        });
+        let Some(node) = candidate else {
             self.select_preview(None);
             return;
         };
-        let revision = PreviewRevision(node_revision);
+        let id = node.id();
         let reference = self
             .timeline
             .preview_refs
-            .get(&id)
+            .get(id)
             .cloned()
             .unwrap_or_else(|| {
-                let content = match item {
+                let revision = PreviewRevision(node.revision());
+                let content = match &node.item {
                     DisplayItem::Block(block) => match block.format {
-                        TranscriptFormat::Markdown => PreviewContent::Markdown(block.copy_source),
-                        TranscriptFormat::Reasoning => PreviewContent::Reasoning(block.copy_source),
-                        _ => PreviewContent::PlainText(block.copy_source),
+                        TranscriptFormat::Markdown => {
+                            PreviewContent::Markdown(block.copy_source.clone())
+                        }
+                        TranscriptFormat::Reasoning => {
+                            PreviewContent::Reasoning(block.copy_source.clone())
+                        }
+                        _ => PreviewContent::PlainText(block.copy_source.clone()),
                     },
                     DisplayItem::Card(card) => match card.role {
                         CardRole::Skill | CardRole::Context => {
-                            PreviewContent::MutedMarkdown(card.copy_source)
+                            PreviewContent::MutedMarkdown(card.copy_source.clone())
                         }
-                        _ => PreviewContent::PlainText(card.copy_source),
+                        _ => PreviewContent::PlainText(card.copy_source.clone()),
                     },
                     DisplayItem::Activity(row) => {
                         PreviewContent::PlainText(row.source_text(self.config.language))
                     }
-                    DisplayItem::Thinking(node) => PreviewContent::Reasoning(node.copy_source),
+                    DisplayItem::Thinking(node) => {
+                        PreviewContent::Reasoning(node.copy_source.clone())
+                    }
                     DisplayItem::Composite { detail, .. } => {
                         if detail.role == CardRole::Terminal {
-                            PreviewContent::Terminal(detail.copy_source)
+                            PreviewContent::Terminal(detail.copy_source.clone())
                         } else {
-                            PreviewContent::PlainText(detail.copy_source)
+                            PreviewContent::PlainText(detail.copy_source.clone())
                         }
                     }
                 };
@@ -743,7 +743,7 @@ impl TuiApp {
                 }
             });
         self.select_preview(Some(PreviewTarget {
-            id: id.0,
+            id: id.0.clone(),
             reference,
         }));
     }

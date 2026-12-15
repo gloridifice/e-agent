@@ -104,6 +104,7 @@ impl Typography {
             mono: resolve(&self.mono, &self.mono_fallback),
             settings: self,
         });
+        crate::theme::invalidate_markdown_style(cx);
     }
 
     pub fn set_theme(&self, theme: &mut Theme) {

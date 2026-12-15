@@ -74,9 +74,9 @@ impl<'a> NestedFence<'a> {
         }
         let closed = self.last_text_end > range.start && closes_fence(&raw[range], tail);
         let rows = self.body.lines().collect::<Vec<_>>();
-        syntax::highlight_code(
+        syntax::highlight_fence(
             &rows,
-            SyntaxHint::Token(&self.language),
+            &self.language,
             &theme.code,
             syntax.filter(|_| closed),
         )
@@ -301,12 +301,17 @@ pub(super) fn render_code_block(
     };
     block_header(lang, content.len(), unit, theme, options, out);
     let dim = theme.code.meta.style();
-    let highlighted = syntax::highlight_code(
-        content,
-        SyntaxHint::Token(lang.unwrap_or_default()),
-        &theme.code,
-        options.syntax.filter(|_| closed),
-    );
+    let language = lang.unwrap_or_default();
+    let highlighted = if fenced {
+        syntax::highlight_fence(
+            content,
+            language,
+            &theme.code,
+            options.syntax.filter(|_| closed),
+        )
+    } else {
+        syntax::highlight_lines(content, SyntaxHint::Token(language), &theme.code)
+    };
     for (i, line) in highlighted.into_iter().enumerate() {
         let mut spans = vec![Span::styled(CODE_INSET, dim)];
         spans.extend(line.spans);

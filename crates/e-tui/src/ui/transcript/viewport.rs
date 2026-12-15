@@ -75,6 +75,9 @@ pub(super) fn render_transcript_impl(
             .style(Style::default().fg(theme.fg)),
             area,
         );
+        if state.reading.is_some() {
+            state.rebuild_reading_model();
+        }
         return bottom_y;
     }
     let picture_layout = crate::math_graphics::picture_layout();
@@ -117,7 +120,9 @@ pub(super) fn render_transcript_impl(
         .render
         .transcript_cache
         .ensure_layout(width, wrapped_rows);
-    state.rebuild_reading_model();
+    if state.reading.is_some() {
+        state.rebuild_reading_model();
+    }
     // History prepend anchors are display-row totals, not unwrapped base lines.
     if let Some(anchor) = state.render.transcript_cache.prepend_anchor.take() {
         let delta = state
@@ -189,6 +194,11 @@ pub(super) fn render_transcript_impl(
     let first_base = base_index;
     let mut display: Vec<Line<'static>> = Vec::with_capacity(available);
     let visual_row_offset = usize::from(show_hint);
+    let reading_rows = state
+        .reading
+        .as_ref()
+        .and_then(|reading| state.reading_layout.block(&reading.block_cursor))
+        .map(|block| &block.rows);
     let mut reading_rail_rows = Vec::new();
     while base_index < state.render.transcript_cache.lines.len() && display.len() < available {
         let base_start = state.render.transcript_cache.layout.prefix[base_index];
@@ -205,12 +215,7 @@ pub(super) fn render_transcript_impl(
             if global_row >= end {
                 break;
             }
-            let reading_selected = state
-                .reading
-                .as_ref()
-                .and_then(|reading| state.reading_layout.block(&reading.block_cursor))
-                .is_some_and(|block| block.rows.contains(&global_row));
-            if reading_selected {
+            if reading_rows.is_some_and(|rows| rows.contains(&global_row)) {
                 // A line-level Night background leaves explicit span-local
                 // backgrounds (inline code, diff chips) authoritative.
                 row.line = row.line.patch_style(Style::default().bg(theme.bg));

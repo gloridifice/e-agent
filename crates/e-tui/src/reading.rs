@@ -1,10 +1,7 @@
 //! Width-independent semantic Reading Document and shared-layout geometry.
 
 use crate::agent::tool::ToolPreviewExt;
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::{collections::HashSet, ops::Range};
 
 use crate::{
     config::Config,
@@ -413,14 +410,10 @@ impl ReadingLayout {
         document: &ReadingDocument,
     ) -> Self {
         let cache = &render.transcript_cache;
-        let mut owner_positions = HashMap::new();
-        for (index, node) in timeline.transcript.nodes().iter().enumerate() {
-            owner_positions.insert(node.id().clone(), index);
-        }
         let display_row = |base: usize| cache.layout.prefix.get(base).copied().unwrap_or(base);
         let mut blocks = Vec::new();
         for block in &document.blocks {
-            let Some(index) = owner_positions.get(&block.owner).copied() else {
+            let Some(index) = timeline.transcript.position(&block.owner) else {
                 continue;
             };
             let Some(message_range) = cache.message_ranges.get(index).copied().flatten() else {
@@ -757,6 +750,7 @@ mod tests {
         ui::{render, RenderOverlays, ScrollState},
     };
     use ratatui::{backend::TestBackend, Terminal};
+    use std::collections::HashMap;
 
     fn document(app: &TuiApp) -> ReadingDocument {
         ReadingDocument::derive(&app.timeline, &app.render, &app.config)

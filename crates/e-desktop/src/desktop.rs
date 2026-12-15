@@ -7,6 +7,7 @@ use crate::{
 };
 use e_runtime::{prompt_queue::PromptDelivery, shared_session::Route};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     time::{Duration, Instant},
@@ -59,6 +60,7 @@ pub struct Chat {
     pub decision: Option<(u64, String)>,
     pub children: Vec<crate::port::ChildRow>,
     pub items: Vec<Item>,
+    markdown: OnceCell<crate::content::MarkdownWorkspace>,
     pub rows: Vec<crate::content::Row>,
     pub gallery: crate::ui::Gallery,
     expanded: HashSet<usize>,
@@ -112,6 +114,7 @@ impl Chat {
             decision: None,
             children: Vec::new(),
             items: vec![],
+            markdown: OnceCell::new(),
             rows: vec![],
             gallery: Default::default(),
             expanded: HashSet::new(),
@@ -150,6 +153,10 @@ impl Chat {
         self.status
             .session_working()
             .then(|| (self.work_elapsed + self.work_since.elapsed()).as_secs())
+    }
+    pub(crate) fn markdown(&self) -> &crate::content::MarkdownWorkspace {
+        self.markdown
+            .get_or_init(|| crate::content::MarkdownWorkspace::new(&self.info.cwd))
     }
     pub fn route(&self) -> &Route {
         self.selection.as_ref().unwrap_or(&self.info.route)
@@ -1462,6 +1469,9 @@ impl Desktop {
                         c.flight = None;
                     }
                     info.temporary = c.info.temporary;
+                    if c.info.cwd != info.cwd {
+                        c.markdown.take();
+                    }
                     c.info = info;
                     c.connected = true;
                     if !c.info.temporary && !self.projects.contains(&c.info.cwd) {
