@@ -493,14 +493,11 @@ fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn gallery_releases_layout_from_the_tail_even_when_scrolled_up(cx: &mut TestAppContext) {
+fn read_image(app: &OpenDesktop) -> Item {
     use crate::port::{ReadImage, ToolDetail};
-    let app = open_desktop(cx);
     let path = app._dir.path().join("shot.png");
     image::RgbImage::new(64, 64).save(&path).unwrap();
-    let k = app.k;
-    let mut items = vec![Item::Tool {
+    Item::Tool {
         label: "Read shot.png".into(),
         detail: ToolDetail {
             images: [ReadImage {
@@ -513,7 +510,41 @@ fn gallery_releases_layout_from_the_tail_even_when_scrolled_up(cx: &mut TestAppC
         },
         timing: Default::default(),
         snapshot: None,
-    }];
+    }
+}
+
+#[gpui::test]
+fn gallery_reflow_keeps_markdown_painted_on_the_first_frame(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    app.tx
+        .try_send(Event::Transcript(
+            app.k,
+            vec![
+                read_image(&app),
+                Item::Answer("**Check:** keep ~~this paragraph~~ visible.".into()),
+            ],
+            false,
+            TranscriptOrigin::Live,
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.handle, |_, w, cx| {
+        // GPUI paints the paragraph's strikethrough as an underline primitive.
+        assert_eq!(w.painted_underlines().len(), 1);
+        app.view
+            .update(cx, |s, _| s.chats.get_mut(&app.k).unwrap().toggle());
+        w.draw(cx).clear(cx);
+        assert_eq!(w.painted_underlines().len(), 1);
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn gallery_releases_layout_from_the_tail_even_when_scrolled_up(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    let mut items = vec![read_image(&app)];
     let publish = |cx: &mut TestAppContext, items: &[Item]| {
         app.tx
             .try_send(Event::Transcript(

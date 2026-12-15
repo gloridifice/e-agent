@@ -160,11 +160,18 @@ fn file_tool(label: &str) -> bool {
 const ACTIVITY_GROUP_MARGIN: f32 = 8.;
 const ACTIVITY_PADDING: f32 = 5.;
 const ACTIVITY_HEIGHT: f32 = 20.;
+const MARKER_WIDTH: f32 = 14.;
+const MARKER_GAP: f32 = 4.;
+
+pub(crate) fn activity_text_inset(cx: &App) -> Pixels {
+    let ty = crate::typography::current(cx);
+    mono(cx, MARKER_WIDTH).to_pixels(ty.rem(ty.conversation)) + px(ACTIVITY_PADDING + MARKER_GAP)
+}
 
 fn activity_marker(symbol: &'static str, cx: &App) -> Div {
     div()
-        .w(mono(cx, 14.))
-        .mr(px(4.))
+        .w(mono(cx, MARKER_WIDTH))
+        .mr(px(MARKER_GAP))
         .flex_none()
         .text_center()
         .child(symbol)
@@ -242,7 +249,9 @@ fn activity_row(
                 .when(offset == 0, |this| {
                     if active {
                         return this.child(
-                            crate::ui::status_icon(crate::port::Status::Working, cx).mr(px(4.)),
+                            crate::ui::status_icon(crate::port::Status::Working, cx)
+                                .w(mono(cx, MARKER_WIDTH))
+                                .mr(px(MARKER_GAP)),
                         );
                     }
                     this.child(activity_marker("•", cx))
@@ -567,7 +576,7 @@ pub fn transcript(
                     .mb(px(margin(after, 8.))),
                 );
                 if let Some(gallery) = chat.gallery.render(&items[range.clone()], window, cx) {
-                    stack = stack.child(gallery);
+                    stack = stack.child(div().pl(activity_text_inset(cx)).child(gallery));
                 }
             }
         }

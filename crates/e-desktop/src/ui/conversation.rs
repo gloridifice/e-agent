@@ -270,6 +270,7 @@ fn chat(
         animate,
         reveal,
         flight,
+        visible_heights: Default::default(),
         top: c.list.as_ref().map(|list| list.viewport_bounds().top()),
         responding: c.status == Status::Working && c.responding && c.at_end(),
     };
@@ -299,7 +300,8 @@ fn chat(
         let frame = std::rc::Rc::new(frame);
         let measure = frame.clone();
         let monitor = view.clone();
-        let gallery_width = (width.min(920.) - 2. * chat_inset(width)).max(1.);
+        let inset = f32::from(content::activity_text_inset(cx));
+        let gallery_width = (width.min(920.) - 2. * chat_inset(width) - inset).max(1.);
         if c.gallery.width != gallery_width {
             c.gallery.width = gallery_width;
             c.gallery.heights.clear();
@@ -312,12 +314,24 @@ fn chat(
                         let Some(chat) = s.chats.get(&k) else {
                             return div().into_any_element();
                         };
+                        let capture_height = chat.gallery.active()
+                            && index < chat.rows.len()
+                            && !chat.gallery.heights.contains_key(&index);
                         w.with_element_namespace(("chat-row", k), |w| {
                             w.with_element_namespace(index, |w| {
                                 column()
                                     .w_full()
                                     .items_center()
                                     .child(frame.render(chat, Some(index), w, cx))
+                                    .when(capture_height, |row| {
+                                        let frame = frame.clone();
+                                        row.on_prepaint(move |bounds, _, _| {
+                                            frame
+                                                .visible_heights
+                                                .borrow_mut()
+                                                .push((index, f32::from(bounds.size.height)));
+                                        })
+                                    })
                                     .into_any_element()
                             })
                         })
@@ -376,6 +390,7 @@ struct ChatFrame {
     animate: bool,
     reveal: content::Reveal,
     flight: Option<content::BubbleFrame>,
+    visible_heights: std::cell::RefCell<Vec<(usize, f32)>>,
     top: Option<Pixels>,
 }
 
@@ -387,6 +402,9 @@ impl ChatFrame {
         }
         c.gallery.viewport = height;
         c.gallery.dirty = false;
+        // At the tail, bounds_for_item misses even visible rows. Laying them out again
+        // between prepaint and paint consumes Markdown's retained text layouts.
+        c.gallery.heights.extend(self.visible_heights.take());
         let mut remaining = height * 3.;
         let mut expired = Vec::new();
         let Some(list) = &c.list else { return };
@@ -449,6 +467,7 @@ impl ChatFrame {
             ref flight,
             top: list_top,
             responding: working,
+            ..
         } = *self;
         let inset = chat_inset(width);
         let footer = row_index.is_none_or(|i| i == c.rows.len());
