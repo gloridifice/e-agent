@@ -1,9 +1,42 @@
 use super::*;
+use e_runtime::spawn_runtime;
+
+#[tokio::test]
+async fn uncertain_source_retirement_does_not_authorize_candidate_dispatch() -> anyhow::Result<()> {
+    let mut bindings = Bindings::open(BackendId::Codex, None).await?;
+    let source = spawn_runtime(
+        Binding {
+            instance: 1,
+            epoch: 1,
+        },
+        |mut endpoint| async move {
+            let _ = endpoint.shutdown.wait_for(|stop| *stop).await;
+            Err(RuntimeError::new(
+                RuntimeErrorKind::Uncertain,
+                "source work not settled",
+            ))
+        },
+    );
+    bindings.install(source, None).await?;
+    let candidate = spawn_runtime(
+        Binding {
+            instance: 1,
+            epoch: 2,
+        },
+        |mut endpoint| async move {
+            let _ = endpoint.shutdown.wait_for(|stop| *stop).await;
+            Ok(())
+        },
+    );
+    assert!(bindings.install(candidate, None).await.is_err());
+    assert!(!bindings.cleanup_unconfirmed());
+    bindings.stop().await?;
+    Ok(())
+}
 
 #[tokio::test]
 async fn process_cleanup_not_run_error_controls_the_recovery_hold() -> anyhow::Result<()> {
     use crate::shared_session::actor::eligibility::Hold;
-    use e_runtime::spawn_runtime;
 
     let tmp = tempfile::tempdir()?;
     for (instance, kind) in [

@@ -502,10 +502,15 @@ impl Bindings {
         } = previous
         {
             debug_assert!(candidate.is_none());
-            let result = worker.shutdown().await;
-            self.observe_cleanup(result).context(
-                "Retired source cleanup could not be verified; destination input was not sent",
-            )?;
+            if let Err(error) = worker.shutdown().await {
+                let cleanup = cleanup_unconfirmed(&error);
+                self.cleanup_unconfirmed |= cleanup;
+                return Err(error).context(if cleanup {
+                    "Retired source cleanup could not be verified; destination input was not sent"
+                } else {
+                    "Retired source settlement could not be confirmed; destination input was not sent"
+                });
+            }
         }
         Ok(())
     }
