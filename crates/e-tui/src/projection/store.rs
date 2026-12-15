@@ -38,6 +38,7 @@ pub struct TranscriptStore {
     unit_owners: HashMap<u64, DisplayId>,
     surface_owners: HashMap<u64, DisplayId>,
     generation: u64,
+    owners_checked: bool,
 }
 
 impl TranscriptStore {
@@ -57,6 +58,7 @@ impl TranscriptStore {
         if self.nodes.is_empty() {
             return;
         }
+        self.owners_checked = false;
         self.nodes.clear();
         self.positions.clear();
         self.unit_owners.clear();
@@ -114,7 +116,11 @@ impl TranscriptStore {
                 revision: self.generation,
             },
         );
-        self.reindex();
+        if index + 1 == self.nodes.len() {
+            self.index_node(index);
+        } else {
+            self.reindex();
+        }
         index
     }
 
@@ -133,6 +139,7 @@ impl TranscriptStore {
         if index >= self.nodes.len() {
             return None;
         }
+        self.owners_checked = false;
         let removed = self.nodes.remove(index);
         self.reindex();
         self.generation = self.generation.wrapping_add(1);
@@ -151,6 +158,7 @@ impl TranscriptStore {
         }
         removed.reverse();
         if !removed.is_empty() {
+            self.owners_checked = false;
             self.reindex();
             self.generation = self.generation.wrapping_add(1);
         }
@@ -209,19 +217,29 @@ impl TranscriptStore {
         true
     }
 
+    /// A fresh store (including history swaps) or a removal may orphan annotations.
+    pub(crate) fn take_owner_invalidation(&mut self) -> bool {
+        !std::mem::replace(&mut self.owners_checked, true)
+    }
+
+    fn index_node(&mut self, index: usize) {
+        let node = &self.nodes[index];
+        let id = node.id();
+        self.positions.insert(id.clone(), index);
+        if let Some(unit) = node.unit() {
+            self.unit_owners.insert(unit, id.clone());
+        }
+        if let Some(seq) = node.surface_seq {
+            self.surface_owners.insert(seq, id.clone());
+        }
+    }
+
     fn reindex(&mut self) {
         self.positions.clear();
         self.unit_owners.clear();
         self.surface_owners.clear();
-        for (index, node) in self.nodes.iter().enumerate() {
-            let id = node.id().clone();
-            self.positions.insert(id.clone(), index);
-            if let Some(unit) = node.unit() {
-                self.unit_owners.insert(unit, id.clone());
-            }
-            if let Some(seq) = node.surface_seq {
-                self.surface_owners.insert(seq, id);
-            }
+        for index in 0..self.nodes.len() {
+            self.index_node(index);
         }
     }
 }

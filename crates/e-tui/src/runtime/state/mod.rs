@@ -590,6 +590,9 @@ impl RuntimeState {
         let Some(row_id) = self.projector.tool_calls.get(activity_id).cloned() else {
             return;
         };
+        if self.transcript.position(&row_id).is_none() {
+            return;
+        }
         self.preview_refs.insert(
             row_id,
             PreviewRef::Deferred {
