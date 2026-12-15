@@ -22,4 +22,4 @@ No installer, login/account UI, implicit fallback, native history resume/import,
 
 ## Result
 
-Pending.
+The shared Claude Code backend is implemented for the terminal and desktop. Native CLI 2.1.185 passed the isolated Windows loopback gate for context, streaming, exact model changes, tool consent and interruption. Deterministic service tests passed for fresh and cross-agent handoffs, persistence, refusal, recovery and cleanup. The change remains active: genuine authenticated hosted inference was not run because no isolated test credential and endpoint were explicitly authorized.
