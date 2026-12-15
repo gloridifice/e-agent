@@ -5,7 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, ensure};
 use e_runtime::{
     agent::{
         ActivityState, TimelineFact, TimelineRecord, ToolActivity, ToolReference,
@@ -38,7 +37,7 @@ enum Id {
 
 #[derive(Default)]
 pub(super) struct Transcript {
-    pub before: Option<u64>,
+    pub has_older: bool,
     pub origin: TranscriptOrigin,
     pub deadline: Option<Instant>,
     published_bytes: usize,
@@ -93,19 +92,9 @@ impl Transcript {
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(32));
     }
 
-    pub fn history(&mut self, entries: Vec<HistoryEntry>, before: Option<u64>) -> Result<()> {
-        ensure!(
-            entries
-                .windows(2)
-                .all(|pair| pair[0].sequence < pair[1].sequence)
-                && self
-                    .before
-                    .is_none_or(|last| before.is_none_or(|next| next < last)
-                        && entries.iter().all(|entry| entry.sequence < last)),
-            tr("历史记录顺序错误", "History entries are out of order")
-        );
+    pub fn history(&mut self, entries: Vec<HistoryEntry>, has_older: bool) {
         self.origin = TranscriptOrigin::History;
-        self.before = before;
+        self.has_older = has_older && !self.clipped;
         for entry in entries.into_iter().rev() {
             let mut item = match entry.fact {
                 HistoryFact::User(text) => Item::submitted(text),
@@ -132,7 +121,6 @@ impl Transcript {
             self.rows.push_front((Id::Fixed, item));
         }
         self.dirty();
-        Ok(())
     }
 
     pub fn finish_restore(&mut self) {
@@ -174,7 +162,7 @@ impl Transcript {
         if keep < self.rows.len() {
             self.rows.drain(..self.rows.len() - keep);
             self.clipped = true;
-            self.before = None;
+            self.has_older = false;
         }
         let mut items = Vec::with_capacity(self.rows.len() + 1);
         if self.clipped {
@@ -993,15 +981,14 @@ mod tests {
                 materialized += view.len();
             }
         };
-        t.history(history(49), Some(49)).unwrap();
+        t.history(history(49), true);
         publish(&mut t);
         t.origin = TranscriptOrigin::Live;
         t.append(chunk("first"));
         publish(&mut t);
         for page in (0..12).rev() {
             let first = page * 4 + 1;
-            t.history(history(first), (first > 1).then_some(first))
-                .unwrap();
+            t.history(history(first), first > 1);
             publish(&mut t);
             t.origin = TranscriptOrigin::Live;
             t.append(chunk("中"));
@@ -1129,9 +1116,8 @@ mod tests {
                     snapshot: snapshot("session"),
                 },
             }],
-            None,
-        )
-        .unwrap();
+            false,
+        );
         let cwd = std::env::current_dir().unwrap();
         let items = t.items(&Decisions::default());
         assert_eq!(
@@ -1224,15 +1210,13 @@ mod tests {
             if name == "review" && message == "检查这段代码" && original == injected)
         );
         let mut reopened = Transcript::default();
-        reopened
-            .history(
-                vec![HistoryEntry {
-                    sequence: 1,
-                    fact: HistoryFact::User(line.into()),
-                }],
-                None,
-            )
-            .unwrap();
+        reopened.history(
+            vec![HistoryEntry {
+                sequence: 1,
+                fact: HistoryFact::User(line.into()),
+            }],
+            false,
+        );
         assert!(
             matches!(reopened.items(&Decisions::default()).as_slice(), [Item::Skill { name, message, original }]
             if name == "review" && message == "检查这段代码" && original == line)
@@ -1377,19 +1361,17 @@ mod tests {
         };
         transcript.fact(edit("own"));
         transcript.fact(edit("other"));
-        transcript
-            .history(
-                vec![HistoryEntry {
-                    sequence: 1,
-                    fact: HistoryFact::ToolSnapshot {
-                        tool: "读取 b.rs".into(),
-                        summary: "b.rs".into(),
-                        snapshot: snapshot("own"),
-                    },
-                }],
-                None,
-            )
-            .unwrap();
+        transcript.history(
+            vec![HistoryEntry {
+                sequence: 1,
+                fact: HistoryFact::ToolSnapshot {
+                    tool: "读取 b.rs".into(),
+                    summary: "b.rs".into(),
+                    snapshot: snapshot("own"),
+                },
+            }],
+            false,
+        );
         let rows: Vec<_> = transcript
             .rows
             .iter()

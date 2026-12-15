@@ -49,13 +49,30 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
+#[derive(Debug)]
+struct ServiceFailure(String);
+
+impl std::fmt::Display for ServiceFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "e-server: {}", self.0)
+    }
+}
+
+impl std::error::Error for ServiceFailure {}
+
+pub fn reconnectable(error: &io::Error) -> bool {
+    !error
+        .get_ref()
+        .is_some_and(|source| source.is::<ServiceFailure>())
+}
+
 async fn receive(reader: &mut Reader) -> io::Result<ServerMessage> {
     match reader.recv().await? {
         None => Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "e-server disconnected",
         )),
-        Some(ServerMessage::Error { message }) => Err(io::Error::other(message)),
+        Some(ServerMessage::Error { message }) => Err(io::Error::other(ServiceFailure(message))),
         Some(message) => Ok(message),
     }
 }

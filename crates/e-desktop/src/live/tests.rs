@@ -506,6 +506,71 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         }
     }
     let catalog = catalog.expect("Pi catalog");
+    commands
+        .send(Command::Refine(1, 81, "dictation".into()))
+        .await?;
+    let Some(ClientMessage::Act {
+        id,
+        action: Action::Refine { request: 81, .. },
+        ..
+    }) = timeout(Duration::from_secs(5), ipc.recv()).await??
+    else {
+        panic!("expected a private refinement")
+    };
+    ipc.send(&ServerMessage::Refined {
+        request: 81,
+        text: Some("revised".into()),
+    })
+    .await?;
+    ipc.send(&ServerMessage::Reply { id, error: None }).await?;
+    assert!(matches!(next(&events).await, Event::Refined(1, 81, Some(s)) if s == "revised"));
+    // Gate on a later update, not on the private result which can precede its acknowledgment.
+    ipc.send(&ServerMessage::Update {
+        sequence: 1,
+        update: Update::Submissions(vec![e_runtime::shared_session::Submission {
+            id: 40,
+            route: Route {
+                backend: BackendId::Pi,
+                model: None,
+            },
+            delivery: PromptDelivery::AfterTurn,
+            text: "original".into(),
+            record: None,
+            phase: e_runtime::shared_session::SubmissionPhase::Waiting,
+            agent_transition: false,
+            display: None,
+        }]),
+    })
+    .await?;
+    let Event::Queue(1, entries) = next(&events).await else {
+        panic!("no waiting submission")
+    };
+    commands
+        .send(Command::Edit(1, entries[0].clone(), "edited".into()))
+        .await?;
+    let Some(ClientMessage::Act {
+        id,
+        binding: Some(owner),
+        generation: 7,
+        action:
+            Action::EditQueuedPrompt {
+                submission: 40,
+                expected,
+                text,
+            },
+    }) = timeout(Duration::from_secs(5), ipc.recv()).await??
+    else {
+        panic!("missing fenced edit")
+    };
+    assert_eq!(owner, binding);
+    assert_eq!((expected.as_str(), text.as_str()), ("original", "edited"));
+    ipc.send(&ServerMessage::Reply { id, error: None }).await?;
+    loop {
+        if let Event::Edited(1, result) = next(&events).await {
+            assert_eq!(result.unwrap(), "edited");
+            break;
+        }
+    }
     for delivery in [PromptDelivery::Asap, PromptDelivery::AfterTurn] {
         commands
             .send(Command::Send(
@@ -590,7 +655,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         }
     }
     ipc.send(&ServerMessage::Update {
-        sequence: 1,
+        sequence: 2,
         update: Update::Binding(Some(Binding {
             epoch: 6,
             ..binding
@@ -618,6 +683,18 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             _ = ipc.recv::<ClientMessage>() => panic!("a stale command reached the replacement binding"),
         }
     }
+    ipc.send(&ServerMessage::Update {
+        sequence: 4,
+        update: Update::Title("gap".into()),
+    })
+    .await?;
+    let mut again = timeout(Duration::from_secs(5), listener.accept())
+        .await??
+        .negotiate()
+        .await?;
+    assert!(
+        matches!(again.recv().await?, Some(ClientMessage::AttachWithCharts { target: AttachTarget::Existing { cursor: Some(cursor), .. } }) if cursor.sequence == 2)
+    );
     peer.abort();
     Ok(())
 }

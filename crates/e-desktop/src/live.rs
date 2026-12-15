@@ -6,23 +6,30 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender, bounded};
+#[cfg(test)]
+use e_runtime::shared_session::{AttachMode, ClientMessage};
 use e_runtime::{
     BackendId, Binding,
     agent::{
         AgentEvent, AgentStatus, CatalogEvent, InteractionEvent, ModelProvider, SessionEvent,
         TimelineEvent, TimelineFact, TokenUsage,
     },
-    local_ipc::{Endpoint, Reader, Writer},
+    local_ipc::Endpoint,
     prompt_queue::PromptDelivery,
+    session_client::{
+        self, Advertisement, Attachment, Intent, RequestKey, SendError, SessionClient,
+    },
     shared_session::{
-        Action, AttachMode, AttachTarget, ChildTaskStatus, ClientMessage, Control, Route,
-        ServerMessage, Update, cancellable_submission,
+        Action, AttachTarget, ChildTaskStatus, Control, Route, ServerMessage, Update,
+        cancellable_submission,
     },
 };
 use e_server::storage::{MAX_TEXT_BYTES, Store, resolve_state_root};
-use tokio::{task::JoinSet, time::timeout};
+use tokio::task::JoinSet;
+#[cfg(test)]
+use tokio::time::timeout;
 
 use crate::port::{
     Command, Commands, Directory, Event, Events, Key, Queued, Session, Status, TranscriptOrigin,
@@ -411,25 +418,6 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
     let _ = out.send(event).await;
 }
 
-async fn send(writer: &mut Writer, message: ClientMessage) -> Result<()> {
-    timeout(Duration::from_secs(3), writer.send(&message))
-        .await
-        .context(tr("写入 e-server 超时", "Timed out writing to e-server"))??;
-    Ok(())
-}
-
-async fn receive(reader: &mut Reader) -> Result<ServerMessage> {
-    match reader.recv().await?.ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            tr("e-server 已断开连接", "e-server disconnected"),
-        )
-    })? {
-        ServerMessage::Error { message } => bail!("e-server: {message}"),
-        message => Ok(message),
-    }
-}
-
 async fn subscribe(
     endpoint: &Endpoint,
     target: AttachTarget,
@@ -439,29 +427,28 @@ async fn subscribe(
     models: Sender<Models>,
     snapshots: Arc<std::path::Path>,
 ) -> Result<()> {
-    let (mut reader, mut writer) = endpoint
+    let connection = endpoint
         .connect_or_launch()
         .await
-        .context(tr("连接 e-server 失败", "Failed to connect to e-server"))?
-        .split();
-    send(&mut writer, ClientMessage::AttachWithCharts { target }).await?;
-    let mut client = timeout(
-        Duration::from_secs(15),
-        Client::attach(
-            &mut reader,
-            key,
-            out.clone(),
-            models.clone(),
-            &snapshots,
-            None,
-        ),
+        .context(tr("连接 e-server 失败", "Failed to connect to e-server"))?;
+    let (mut subscription, attachment) =
+        session_client::attach(connection, target, Advertisement::Charts)
+            .await
+            .context(tr("打开会话失败", "Failed to open session"))?;
+    let mut client = Client::attach(
+        attachment,
+        key,
+        out.clone(),
+        models.clone(),
+        &snapshots,
+        None,
     )
-    .await
-    .context(tr("打开会话超时", "Timed out opening session"))??;
+    .await?;
     loop {
         let connected = std::time::Instant::now();
-        let result = client.listen(&mut reader, &mut writer, rx).await;
-        drop((reader, writer));
+        let result = client.listen(&mut subscription, rx).await;
+        let resume = subscription.resume_point();
+        drop(subscription);
         if client.transcript.deadline.is_some() {
             client.flush().await?;
         }
@@ -482,7 +469,10 @@ async fn subscribe(
             })
             .await?;
         }
-        if !result.as_ref().is_err_and(|e| e.is::<std::io::Error>()) {
+        if !result.as_ref().is_err_and(|e| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(session_client::reconnectable)
+        }) {
             return result;
         }
         out.send(Event::Directory(key, None)).await?;
@@ -490,16 +480,11 @@ async fn subscribe(
         if connected.elapsed() < Duration::from_secs(2) {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        let target = AttachTarget::Existing {
-            conversation: client.session.id.clone(),
-            cursor: Some(e_runtime::shared_session::Cursor {
-                stream: client.stream.clone(),
-                sequence: client.sequence,
-                before: client.transcript.before,
-            }),
-        };
-        (reader, writer) = endpoint.connect_or_launch().await?.split();
-        send(&mut writer, ClientMessage::AttachWithCharts { target }).await?;
+        let (replacement, attachment) = resume
+            .reconnect(endpoint.connect_or_launch().await?, Advertisement::Charts)
+            .await
+            .context(tr("重新连接失败", "Reconnection failed"))?;
+        subscription = replacement;
         while let Ok(command) = rx.try_recv() {
             reject(
                 out,
@@ -509,24 +494,20 @@ async fn subscribe(
             )
             .await;
         }
-        client = timeout(
-            Duration::from_secs(15),
-            Client::attach(
-                &mut reader,
-                key,
-                out.clone(),
-                models.clone(),
-                &snapshots,
-                Some(client),
-            ),
+        client = Client::attach(
+            attachment,
+            key,
+            out.clone(),
+            models.clone(),
+            &snapshots,
+            Some(client),
         )
-        .await
-        .context(tr("重新连接超时", "Reconnection timed out"))??;
+        .await?;
     }
 }
 
 struct Request {
-    id: u64,
+    key: RequestKey,
     text: Option<String>,
     recovering: bool,
     edit: bool,
@@ -539,14 +520,10 @@ struct Client {
     out: Sender<Event>,
     models: Sender<Models>,
     session: Session,
-    stream: String,
-    sequence: u64,
     control: Control,
     binding: Option<Binding>,
     directory: Arc<Directory>,
-    next_id: u64,
     pending: Option<Request>,
-    loading: bool,
     history_remaining: usize,
     transcript: Transcript,
     waiting: Vec<Arc<Queued>>,
@@ -563,49 +540,31 @@ struct Client {
 
 impl Client {
     async fn attach(
-        reader: &mut Reader,
+        attachment: Attachment,
         key: Key,
         out: Sender<Event>,
         models: Sender<Models>,
         snapshots: &Arc<std::path::Path>,
         previous: Option<Self>,
     ) -> Result<Self> {
-        let ServerMessage::Attached {
+        let Attachment {
             conversation,
             backend,
             route,
             cwd,
             title,
-            stream,
-            mode,
-            sequence,
             control,
             binding,
-            before,
+            page,
+            events,
+            children,
+            child_tasks,
+            submissions,
             ..
-        } = receive(reader).await?
-        else {
-            bail!(tr("缺少会话标识", "Missing session ID"))
-        };
-        if let Some(old) = &previous {
-            ensure!(
-                old.session.id == conversation,
-                tr(
-                    "重新连接时会话标识不匹配",
-                    "Session ID mismatch on reconnect"
-                )
-            );
-        }
-        if matches!(mode, AttachMode::Resume) {
+        } = attachment;
+        let Some(session_client::HistoryPage { before, entries }) = page else {
             let mut client = previous.context(tr("未请求续传", "Resume not requested"))?;
-            ensure!(
-                client.stream == stream
-                    && client.sequence == sequence
-                    && client.transcript.before == before,
-                tr("续传位置不一致", "Resume position mismatch")
-            );
             client.control = control;
-            client.loading = false;
             client.decisions.control_changed();
             client.renew_directory().await?;
             client
@@ -613,33 +572,6 @@ impl Client {
                 .send(Event::Control(key, control.controller))
                 .await?;
             return Ok(client);
-        }
-        let ServerMessage::History {
-            before: cursor,
-            entries,
-        } = receive(reader).await?
-        else {
-            bail!(tr("缺少初始历史记录", "Missing initial history"))
-        };
-        ensure!(
-            cursor == before,
-            tr("历史游标不匹配", "History cursor mismatch")
-        );
-        let count = match mode {
-            AttachMode::Initial => 0,
-            AttachMode::Snapshot {
-                durable_through,
-                state_events,
-            } => {
-                ensure!(
-                    entries
-                        .iter()
-                        .all(|entry| entry.sequence <= durable_through),
-                    tr("历史记录超出快照范围", "History outside snapshot range")
-                );
-                state_events
-            }
-            AttachMode::Resume => bail!(tr("未请求续传", "Resume not requested")),
         };
         let mut client = Self {
             key,
@@ -655,14 +587,10 @@ impl Client {
                     model: route,
                 },
             },
-            stream,
-            sequence,
             control,
             binding,
             directory: Arc::default(),
-            next_id: 0,
             pending: None,
-            loading: false,
             history_remaining: HISTORY_BATCH.saturating_sub(entries.len()),
             transcript: Transcript::default(),
             waiting: vec![],
@@ -691,24 +619,15 @@ impl Client {
         client
             .transcript
             .source(snapshots.clone(), client.session.id.clone());
-        client.transcript.history(entries, before)?;
+        client.transcript.history(entries, before.is_some());
         client.transcript.restoring = true;
-        for _ in 0..count {
-            match receive(reader).await? {
-                ServerMessage::SnapshotEvent { event } => client.agent_event(event).await?,
-                ServerMessage::SnapshotChildDecisions { decisions } if binding.is_some() => {
-                    client.decisions.children(decisions)
-                }
-                ServerMessage::SnapshotChildTasks { tasks } => {
-                    client.tasks = tasks;
-                    client.tasks_changed = true;
-                }
-                ServerMessage::SnapshotSubmissions { entries } => {
-                    client.transcript.submissions(entries)
-                }
-                _ => bail!(tr("无效的会话快照", "Invalid session snapshot")),
-            }
+        for event in events {
+            client.agent_event(event).await?;
         }
+        client.decisions.children(children);
+        client.tasks_changed |= !child_tasks.is_empty();
+        client.tasks = child_tasks;
+        client.transcript.submissions(submissions);
         client
             .out
             .send(Event::Attached(key, client.session.clone()))
@@ -726,20 +645,15 @@ impl Client {
 
     async fn listen(
         &mut self,
-        reader: &mut Reader,
-        writer: &mut Writer,
+        subscription: &mut SessionClient,
         rx: &Receiver<Command>,
     ) -> Result<()> {
         let mut batch = 0;
         let mut since = Instant::now();
         loop {
             self.publish_state().await?;
-            if self.history_remaining > 0
-                && !self.loading
-                && let Some(before) = self.transcript.before
-            {
-                self.loading = true;
-                send(writer, ClientMessage::Older { before }).await?;
+            if self.history_remaining > 0 && self.transcript.has_older && subscription.can_page() {
+                subscription.older().await?;
             }
             if batch >= 64 || since.elapsed() >= Duration::from_millis(2) {
                 plot!("Live.BatchSize", batch);
@@ -750,8 +664,12 @@ impl Client {
             batch += 1;
             tokio::select! {
                 _ = e_runtime::wait_for_deadline(self.transcript.deadline) => self.flush().await?,
-                Ok(command) = rx.recv() => self.command(writer, command).await?,
-                message = receive(reader) => self.inbound(message?).await?,
+                Ok(command) = rx.recv() => self.command(subscription, command).await?,
+                delivery = subscription.next() => {
+                    let delivery = delivery?;
+                    self.inbound(delivery.message).await?;
+                    subscription.commit(delivery.token)?;
+                },
             }
         }
     }
@@ -808,7 +726,7 @@ impl Client {
             .send(Event::Transcript(
                 self.key,
                 items,
-                self.transcript.before.is_some(),
+                self.transcript.has_older,
                 std::mem::replace(&mut self.transcript.origin, TranscriptOrigin::Live),
             ))
             .await?;
@@ -859,7 +777,7 @@ impl Client {
         Ok(())
     }
 
-    async fn command(&mut self, writer: &mut Writer, command: Command) -> Result<()> {
+    async fn command(&mut self, subscription: &mut SessionClient, command: Command) -> Result<()> {
         if matches!(command, Command::Older(_)) {
             if self.history_remaining == 0 {
                 self.history_remaining = HISTORY_BATCH;
@@ -908,6 +826,7 @@ impl Client {
         }
         let edit = matches!(command, Command::Edit(..));
         let mut text = None;
+        let mut confirmation = None;
         let delivery = |requested| {
             if self.transcript.compacting() {
                 PromptDelivery::AfterTurn
@@ -972,7 +891,12 @@ impl Client {
                     return Ok(());
                 };
                 if matches!(action, Action::ConfirmRecovery { .. }) {
-                    text = self.pending.take().and_then(|request| request.text);
+                    let original = self.pending.take().context("missing recovery owner")?;
+                    confirmation = Some(Intent::Confirm {
+                        original: original.key,
+                        proceed: allow,
+                    });
+                    text = original.text;
                     if !allow && let Some(original) = text.take() {
                         self.out
                             .send(Event::Rejected(
@@ -987,28 +911,43 @@ impl Client {
             }
             _ => unreachable!(),
         };
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .context(tr("请求编号耗尽", "Request IDs exhausted"))?;
-        let id = self.next_id;
-        let generation = self.control.generation;
+        let refinement = match &action {
+            Some(Action::Refine { request, .. }) => Some(*request),
+            _ => None,
+        };
+        let intent =
+            confirmation.unwrap_or_else(|| action.map_or(Intent::TakeControl, Intent::Act));
+        let (key, failure) = match subscription.request(intent).await {
+            Ok(key) => (key, None),
+            Err(SendError::Unknown(key, error)) => (key, Some(error)),
+            Err(SendError::Unsent(_)) => {
+                let reason = tr(
+                    "请求未发送，请检查会话状态",
+                    "Request not sent. Check session state.",
+                );
+                let event = if edit {
+                    Event::Edited(self.key, Err(reason.into()))
+                } else if let Some(text) = text {
+                    Event::Rejected(self.key, text, reason.into())
+                } else if let Some(id) = refinement {
+                    Event::Refined(self.key, id, None)
+                } else {
+                    Event::Error(Some(self.key), reason.into())
+                };
+                self.out.send(event).await?;
+                return Ok(());
+            }
+        };
         self.pending = Some(Request {
-            id,
+            key,
             text,
             recovering: false,
             edit,
         });
-        let message = match action {
-            Some(action) => ClientMessage::Act {
-                generation,
-                id,
-                binding: self.binding,
-                action,
-            },
-            None => ClientMessage::TakeControl { generation, id },
-        };
-        send(writer, message).await
+        if let Some(error) = failure {
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     async fn inbound(&mut self, message: ServerMessage) -> Result<()> {
@@ -1018,27 +957,18 @@ impl Client {
                     .send(Event::Refined(self.key, request, text))
                     .await?
             }
-            ServerMessage::History { before, entries } if self.loading => {
-                self.loading = false;
+            ServerMessage::History { before, entries } => {
                 self.history_remaining = self.history_remaining.saturating_sub(entries.len());
-                self.transcript.history(entries, before)?;
+                self.transcript.history(entries, before.is_some());
             }
-            ServerMessage::Update { sequence, update } => {
-                ensure!(
-                    self.sequence.checked_add(1) == Some(sequence),
-                    tr(
-                        "会话更新不连续，请重新打开",
-                        "Missing updates. Reopen this session."
-                    )
-                );
-                self.sequence = sequence;
+            ServerMessage::Update { update, .. } => {
                 self.update(update).await?;
             }
             ServerMessage::RecoveryRequired { id } => {
                 let request = self
                     .pending
                     .as_mut()
-                    .filter(|request| request.id == id && !request.recovering)
+                    .filter(|request| !request.recovering)
                     .context(tr("无效的恢复请求", "Invalid recovery request"))?;
                 self.decisions.recovery(
                     id,
@@ -1049,14 +979,8 @@ impl Client {
                 );
                 request.recovering = true;
             }
-            ServerMessage::Reply { id, error } => {
-                ensure!(
-                    self.pending
-                        .as_ref()
-                        .is_some_and(|request| request.id == id),
-                    tr("请求编号不匹配", "Request ID mismatch")
-                );
-                let request = self.pending.take().unwrap();
+            ServerMessage::Reply { error, .. } => {
+                let request = self.pending.take().context("missing desktop request")?;
                 if request.edit {
                     let result = match error {
                         Some(error) => Err(error),

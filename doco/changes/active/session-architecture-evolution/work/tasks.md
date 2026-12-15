@@ -103,6 +103,10 @@ Verification: `cargo test --locked -p e-runtime --lib -- session_client:: local_
 
 Verification: `cargo test --locked -p e-server --lib storage::tests::` 11 passed. Empty private file, changed diagnostics, crossing child history, held lease, pending task, an uncertain input after dropping the transition wait, temporary ownership and replaced directory, tombstone retry. `cargo test --locked -p e-desktop live::tests::` 7 passed with pinned GPUI, including localized refusal through the offline driver and the Windows locked-file retry. Only the pre-existing temporary lease wait retries automatically. `cargo fmt --all --check` passed.
 
+### 1.5 Desktop migration
+
+Verification: `cargo test --locked -p e-desktop live::` passed 20 on Windows. The driver now consumes staged attachments and committed deliveries, keeps display demand separate from the protocol cursor, and sends typed intents. The scripted peer verifies chart advertisement, edit compare-and-replace, a refinement before its direct reply, stale directory rejection and a deliberate gap (4 after 2) reconnecting from 2. Existing two-subscription service, resumed binding, gallery and fixture tests passed. Full V1 matrix and native manual acceptance outstanding.
+
 ### Integrated gates
 
 - Baseline and final: `cargo test --locked -p e-server --test architecture`; `cargo tree --locked -p e-desktop -e normal` and the equivalent for `e-agent`. Compare isolated clean builds and incremental rebuilds after equivalent client and storage edits with identical profiles and toolchains.
