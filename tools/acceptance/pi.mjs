@@ -27,6 +27,7 @@ export async function settings(ctx) {
 // Model transport only. Input handling, RPC, commands and model selection belong to the installed Pi.
 async function startPi(ctx) {
   const requests = [];
+  const titles = [];
   const server = http.createServer(async (req, res) => {
     try {
       assert.equal(req.url, '/v1/chat/completions');
@@ -35,12 +36,21 @@ async function startPi(ctx) {
         body += chunk;
         assert(body.length <= 1024 * 1024, 'Oversized request');
       }
-      const { messages, model } = JSON.parse(body);
+      const { messages, model, tools, max_tokens, max_completion_tokens } = JSON.parse(body);
       const { content, role } = messages.at(-1);
       assert.equal(role, 'user');
       const text = typeof content === 'string' ? content : content.map(part => part.text).join('');
-      requests.push([model, text]);
-      const answer = `Receipt-${requests.length}-${model}`;
+      const title = (max_completion_tokens ?? max_tokens) === 48;
+      if (title) {
+        assert.equal(messages.length, 2, 'Title request included history');
+        assert.equal(messages[0].role, 'system');
+        assert.match(messages[0].content, /conversation title/i);
+        assert.equal(tools?.length ?? 0, 0, 'Title request exposed tools');
+        titles.push([model, text]);
+      } else {
+        requests.push([model, text]);
+      }
+      const answer = title ? 'Acceptance title' : `Receipt-${requests.length}-${model}`;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       for (const stop of [false, true]) {
         const delta = stop ? {} : { role: 'assistant', content: answer };
@@ -94,6 +104,8 @@ prompt_macros = [{ id = "alternate", model = "acceptance/temporary", prompt = "t
     expected.push([model, body]);
     await ctx.submit(input);
     await ctx.expect(`Receipt-${expected.length}-${model}`);
+    await ctx.until(() => titles.length > 0, 'isolated first-turn title request');
+    assert.deepEqual(titles, [['baseline', 'first turn']]);
     assert.deepEqual(requests, expected);
     ctx.step(`Turn ${expected.length}: ${body} on ${model}`);
   }
