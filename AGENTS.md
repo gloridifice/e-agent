@@ -7,6 +7,7 @@ Project guidance for coding agents. Human-facing documentation starts at [README
 ## Project map
 
 - `bridge/` — Node.js DSH host-composition plugin.
+- `website/` — static homepage and interactive desktop replica. See [website development, build and preview](doco/guides/development.md#static-desktop-demo).
 - `crates/e-agent/` — application composition and product executable `e`.
 - `crates/e-runtime/` — headless runtime contracts and worker infrastructure.
 - `crates/e-server/` — product executable `e-server`, application storage, and the four native backend modules.

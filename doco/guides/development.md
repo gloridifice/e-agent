@@ -88,6 +88,33 @@ On Windows x64 with PowerShell 7.2+ and Inno Setup 6.7.4, run `pwsh -File tools/
 
 Setup installs Desktop, `e` and the sibling server for the current user. PATH and a desktop shortcut are optional. Exit the programs before reinstalling. Extract the portable archive into a separate directory; see [portable storage](../specs/configuration-and-storage.md#portable-windows-storage).
 
+## Static desktop demo
+
+Use Node.js 22.12+ and npm from a repository checkout. The [homepage](../../website/src/main.tsx) and [interactive replica](../../website/replica/src/DesktopReplica.tsx) share one Vite project. You do not need Cargo, the GPUI submodule, a running agent or `e-server` to work on the site.
+
+From the repository root, install the locked dependencies and start the development server:
+
+```sh
+cd website
+npm ci
+npm run dev
+```
+
+Open the local URL Vite prints. Changes to the React components and CSS appear without a manual rebuild. Stop the server with Ctrl+C. Run `npm ci` again after switching to a different lockfile.
+
+To check the production build, stay in `website/` and run:
+
+```sh
+npm run build
+npm run preview
+```
+
+The build type-checks the site and writes static files to `website/dist/`. Preview serves the last build, not the source tree. Rebuild after edits. Deploy the **contents** of `dist/` together, including `assets/` and `licenses/`, over HTTP(S). Asset URLs are relative, so a subdirectory works. Opening `index.html` directly from disk is not supported. Commit [package.json](../../website/package.json) and its lockfile together, not `node_modules/` or `dist/`.
+
+Verify that the homepage opens on the search diff and that only the panes scroll. Switch sessions, open a tool preview and try the installation dialog. The gear menu switches the page language and theme without resetting drafts. Reloading resets the simulated workspace but preserves explicit display preferences when browser storage is available.
+
+The build reads [demo.json](../../crates/e-desktop/src/demo.json) and desktop assets directly from the checkout. Keep the shared fixture public-safe: the entire file ships to visitors. Historical titles and messages retain their original language. See [static demo boundaries](../architecture.md#static-desktop-demo).
+
 ## Pi workflows
 
 Sign in and out using the native agent CLI (for Pi, run `pi` and use its `/login` or `/logout`). `e` uses the native agent's credentials without managing them. Reopening an e conversation is not a native fork or clone. See [interactive availability](../specs/interaction-and-sessions.md#interactive-availability) for the controls not exposed by the service.

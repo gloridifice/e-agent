@@ -1,0 +1,146 @@
+.e-replica {
+  & .markdown :is(p, h1, h2, h3, h4, ul, ol, pre) {
+    margin: 0;
+  }
+  & .markdown > * + * {
+    margin-top: 9px !important;
+  }
+  & .markdown h2 {
+    font-size: 20px;
+    line-height: 1.4;
+  }
+  & .markdown :is(ul, ol) {
+    padding-left: 21px;
+  }
+  & .markdown li + li {
+    margin-top: 4px;
+  }
+  & .markdown li::marker {
+    color: var(--message_secondary);
+  }
+  & code,
+  & pre {
+    font-family: var(--mono);
+  }
+  & .markdown :not(pre) > code {
+    background: var(--surface);
+    color: var(--accent);
+    padding: 0 4px;
+    border-radius: var(--xs);
+    font-size: 13px;
+  }
+  & .block {
+    position: relative;
+    overflow: auto;
+  }
+  & .code {
+    padding: 8px 14px 12px;
+    background: var(--background);
+    border-radius: var(--md);
+  }
+  & .code pre {
+    line-height: 1.65;
+    font-size: 13px;
+    margin-top: 6px;
+    tab-size: 4;
+  }
+  & .code small {
+    display: block;
+    font-size: 12px;
+    color: var(--text_secondary);
+  }
+  & .hljs-keyword,
+  & .hljs-literal {
+    color: var(--link_hover);
+  }
+  & .hljs-title,
+  & .hljs-attr,
+  & .hljs-variable {
+    color: var(--link);
+  }
+  & .hljs-string,
+  & .hljs-type,
+  & .hljs-built_in {
+    color: var(--accent);
+  }
+  & .hljs-number {
+    color: var(--success);
+  }
+  & .hljs-comment {
+    color: var(--text_muted);
+  }
+  & .diagram {
+    display: block;
+    margin: 8px auto;
+    max-width: 100%;
+    width: 540px;
+    height: auto;
+  }
+  & .katex-display {
+    margin: 10px 0;
+  }
+  & .markdown table {
+    border-spacing: 0;
+    width: 100%;
+    font-size: 14px;
+  }
+  & .markdown td,
+  & .markdown th {
+    padding: 6px 10px;
+    height: 37px;
+  }
+  & .markdown th {
+    background: var(--surface);
+    border-radius: 0;
+  }
+  & .markdown th:first-child {
+    border-radius: var(--md) 0 0 var(--md);
+  }
+  & .markdown th:last-child {
+    border-radius: 0 var(--md) var(--md) 0;
+  }
+  & .markdown tr + tr td {
+    border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  }
+  & .markdown :is(td, th):last-child {
+    padding-right: 30px;
+  }
+  & .chart {
+    padding: 9px 12px 4px;
+    font-size: 12px;
+    line-height: 26px;
+  }
+  & .chart svg {
+    display: block;
+  }
+  & .chart text {
+    fill: var(--text_secondary);
+    font-size: 10px;
+  }
+  & .chart line {
+    opacity: 0.65;
+  }
+  & .chart circle[fill]:not([stroke]) {
+    opacity: 0;
+  }
+  & .chart circle[fill]:hover {
+    opacity: 1;
+  }
+  & .pie {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-evenly;
+    gap: 16px;
+  }
+  & .pie svg {
+    width: min(240px, 85%);
+  }
+  & .pie i {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    margin-right: 8px;
+  }
+}
