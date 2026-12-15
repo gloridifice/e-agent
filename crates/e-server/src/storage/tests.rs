@@ -513,18 +513,16 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     assert!(
         matches!(&page.entries[0].1, LocalRecord::Captured(Record { content: RecordContent::Assistant { text }, .. }) if text == "1")
     );
-    let through = store.delegated_watermark(child_id.clone()).await?.unwrap();
+    let inspection = Inspection::new(Some(state.clone()));
+    let reader = inspection.history(child_id.clone()).await?;
     child
         .append(RecordContent::Assistant {
             text: "after snapshot".into(),
         })
         .await?;
-    let first = store
-        .delegated_records(child_id.clone(), through, Watermark::default())
-        .await?;
-    let rest = store
-        .delegated_records(child_id.clone(), through, first.next_after.unwrap())
-        .await?;
+    let first = reader.page(Watermark::default()).await?;
+    let rest = reader.page(first.next_after.unwrap()).await?;
+    assert!(!state.join("locks").join(child_id.as_str()).exists());
     assert_eq!(rest.records.len(), 1);
     assert!(
         matches!(&rest.records[0].1.content, RecordContent::Assistant { text } if text == &PAGE_SIZE.to_string())
@@ -557,8 +555,19 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
          ALTER TABLE conversations DROP COLUMN manual_title;
          ALTER TABLE conversations DROP COLUMN shared_route; PRAGMA user_version = 11;",
     )?;
-    let tasks = Store::inspect_tasks(Some(state.clone()), parent_id.clone(), None).await?;
+    let tasks = inspection.tasks(parent_id.clone(), None).await?;
     assert_eq!(tasks[0].child_conversation.as_ref(), Some(&child_id));
+    assert_eq!(inspection.recent().await?.len(), PAGE_SIZE);
+    assert!(inspection
+        .list(None)
+        .await?
+        .iter()
+        .all(|row| row.id != child_id));
+    assert!(inspection
+        .picker_page(None)
+        .await?
+        .iter()
+        .all(|row| row.id != child_id));
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
         11
@@ -699,8 +708,16 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
         DROP INDEX delegated_conversation_by_task;
         ALTER TABLE conversations DROP COLUMN delegated_task; PRAGMA user_version = 11;",
     )?;
-    assert!(Store::inspect_tasks(Some(state.clone()), id.clone(), None)
+    let inspection = Inspection::new(Some(state.clone()));
+    assert!(inspection.tasks(id.clone(), None).await?.is_empty());
+    assert_eq!(inspection.recent().await?[0].id, id);
+    assert_eq!(inspection.list(None).await?[0].id, id);
+    assert!(inspection
+        .history(id.clone())
         .await?
+        .page(Watermark::default())
+        .await?
+        .records
         .is_empty());
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,

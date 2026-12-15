@@ -8,7 +8,9 @@ use rusqlite::{
 use serde::Serialize;
 
 use super::{
-    db::BLOCKING_TASK, label, workspace_path, BindingId, Conversation, ConversationId, Error,
+    access::blocking,
+    db::{has_delegated_column, BLOCKING_TASK},
+    label, workspace_path, BindingId, Conversation, ConversationId, Error, Inspection,
     LocalRecordPage, Record, RecordContent, RecordId, Result, RunId, Store, TaskId,
     MAX_SUMMARY_BYTES, PAGE_SIZE,
 };
@@ -131,15 +133,7 @@ pub struct TaskDetails {
 
 impl Store {
     pub async fn read_task_list(root: PathBuf, id: ConversationId) -> Result<Vec<AppTask>> {
-        tokio::task::spawn_blocking(move || {
-            let (db, version) = super::Database::open_read_only(Some(root))?;
-            match task_columns(&db, version)? {
-                Some(columns) => db.task_list(&id, &columns),
-                None => Ok(Vec::new()),
-            }
-        })
-        .await
-        .map_err(|_| Error::Closed)?
+        Inspection::new(Some(root)).task_list(id).await
     }
 
     pub async fn read_task_details(
@@ -147,8 +141,39 @@ impl Store {
         id: ConversationId,
         task: TaskId,
     ) -> Result<Option<TaskDetails>> {
-        tokio::task::spawn_blocking(move || {
-            let (db, version) = super::Database::open_read_only(Some(root))?;
+        Inspection::new(Some(root)).task_details(id, task).await
+    }
+
+    pub async fn inspect_tasks(
+        root: Option<PathBuf>,
+        id: ConversationId,
+        after: Option<TaskId>,
+    ) -> Result<Vec<AppTask>> {
+        Inspection::new(root).tasks(id, after).await
+    }
+}
+
+impl Inspection {
+    pub async fn task_list(&self, id: ConversationId) -> Result<Vec<AppTask>> {
+        let root = self.root.clone();
+        blocking(move || {
+            let (db, version) = super::Database::open_read_only(root)?;
+            match task_columns(&db, version)? {
+                Some(columns) => db.task_list(&id, &columns),
+                None => Ok(Vec::new()),
+            }
+        })
+        .await
+    }
+
+    pub async fn task_details(
+        &self,
+        id: ConversationId,
+        task: TaskId,
+    ) -> Result<Option<TaskDetails>> {
+        let root = self.root.clone();
+        blocking(move || {
+            let (db, version) = super::Database::open_read_only(root)?;
             let Some(columns) = task_columns(&db, version)? else {
                 return Ok(None);
             };
@@ -158,16 +183,12 @@ impl Store {
             }))
         })
         .await
-        .map_err(|_| Error::Closed)?
     }
 
     /// One ID-ordered page, without leasing, migrating or reconciling the store.
-    pub async fn inspect_tasks(
-        root: Option<PathBuf>,
-        id: ConversationId,
-        after: Option<TaskId>,
-    ) -> Result<Vec<AppTask>> {
-        tokio::task::spawn_blocking(move || {
+    pub async fn tasks(&self, id: ConversationId, after: Option<TaskId>) -> Result<Vec<AppTask>> {
+        let root = self.root.clone();
+        blocking(move || {
             let (db, version) = super::Database::open_inspection(root, &id)?;
             let Some(columns) = task_columns(&db, version)? else {
                 return Ok(Vec::new());
@@ -177,7 +198,7 @@ impl Store {
             ))?;
             let rows = query.query_map(params![id, after.as_ref().map_or("", TaskId::as_str), PAGE_SIZE as i64], task_row)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
-        }).await.map_err(|_| Error::Closed)?
+        }).await
     }
 }
 
@@ -425,9 +446,7 @@ impl Conversation {
 
 fn task_columns(db: &super::Database, version: i64) -> Result<Option<String>> {
     let workspace = if version >= 7 { "workspace" } else { "NULL" };
-    let child = if version >= 12
-        || (version == 11 && super::db::has_conversation_column(&db.sql, "delegated_task")?)
-    {
+    let child = if has_delegated_column(&db.sql, version)? {
         CHILD
     } else {
         "NULL"

@@ -15,7 +15,7 @@ mod transcript;
 mod transcript_images;
 
 use anyhow::{bail, Context};
-use e_agent::storage::{ArtifactId, ConversationId, Store, TaskId};
+use e_agent::storage::{ArtifactId, ConversationId, Inspection, TaskId};
 use e_runtime::BackendId;
 
 const HELP: &str = "e [--state-dir <path>] [--agent pi|dsh|codex|antigravity] [native options]\n\n\
@@ -75,7 +75,7 @@ async fn run() -> anyhow::Result<()> {
             if verb != "resume" {
                 bail!("{verb} requires an e conversation ID");
             }
-            for item in Store::open(state_dir).await?.recent().await? {
+            for item in Inspection::new(state_dir).recent().await? {
                 println!("{}", serde_json::to_string(&item)?);
             }
             return Ok(());
@@ -88,25 +88,26 @@ async fn run() -> anyhow::Result<()> {
     if args.peek().is_some_and(|arg| arg == "history") {
         args.next();
         let args: Vec<_> = args.collect();
+        let inspection = Inspection::new(state_dir.clone());
         return match args.as_slice() {
-            [command] if command == "list" => transcript::list(&Store::open(state_dir).await?, None).await,
-            [command, id] if command == "list" => transcript::list(&Store::open(state_dir).await?, Some(ConversationId::parse(id)?)).await,
-            [command, id] if command == "read" => transcript::read(&Store::open(state_dir).await?, ConversationId::parse(id)?).await,
+            [command] if command == "list" => transcript::list(&inspection, None).await,
+            [command, id] if command == "list" => transcript::list(&inspection, Some(ConversationId::parse(id)?)).await,
+            [command, id] if command == "read" => transcript::read(&inspection, ConversationId::parse(id)?).await,
             [command, id] if command == "index" || command == "guidance" => {
-                transcript::index(&Store::open(state_dir).await?, ConversationId::parse(id)?, command == "guidance").await
+                transcript::index(state_dir, ConversationId::parse(id)?, command == "guidance").await
             }
             [command, id] if command == "pending" => {
-                transcript::pending(state_dir, ConversationId::parse(id)?).await
+                transcript::pending(&inspection, ConversationId::parse(id)?).await
             }
             [command, id] if command == "pastes" => {
-                transcript::pastes(&Store::open(state_dir).await?, ConversationId::parse(id)?).await
+                transcript::pastes(&inspection, ConversationId::parse(id)?).await
             }
             [command, id, artifact] if command == "paste" => {
-                transcript::paste(&Store::open(state_dir).await?, ConversationId::parse(id)?, ArtifactId::parse(artifact)?).await
+                transcript::paste(&inspection, ConversationId::parse(id)?, ArtifactId::parse(artifact)?).await
             }
             [command, id] | [command, id, _] if command == "tasks" => {
                 let after = args.get(2).map(|id| TaskId::parse(id)).transpose()?;
-                for task in Store::inspect_tasks(state_dir, ConversationId::parse(id)?, after).await? {
+                for task in inspection.tasks(ConversationId::parse(id)?, after).await? {
                     println!("{}", serde_json::to_string(&task)?);
                 }
                 Ok(())

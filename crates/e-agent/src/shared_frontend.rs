@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{bail, Context};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use e_agent::storage::{resolve_state_root, ConversationId, Store, TaskId};
+use e_agent::storage::{resolve_state_root, ConversationId, Inspection, TaskId};
 use e_runtime::{
     agent::{InteractionEvent, ModelSelection, TimelineEvent},
     local_ipc::Endpoint,
@@ -331,9 +331,9 @@ async fn fresh_target(
         [flag, _] if flag == "--cwd" => None,
         _ => Some(BackendId::Pi),
     });
-    let store = e_agent::storage::Store::open(state_dir.clone()).await?;
+    let inspection = Inspection::new(state_dir);
     let config = config::load();
-    let preferred = crate::startup_model::choose(&store, &config, required).await?;
+    let preferred = crate::startup_model::choose(&inspection, &config, required).await?;
     let backend = preferred
         .as_ref()
         .map(|m| m.backend)
@@ -341,7 +341,7 @@ async fn fresh_target(
         .unwrap_or(fallback_backend);
     let route = if let Some(model) = preferred {
         let effort = if config.has_route_effort(backend, &model.provider, &model.model) {
-            store
+            inspection
                 .detached_model_catalogs()
                 .await?
                 .into_iter()
@@ -1242,22 +1242,19 @@ impl Client {
     }
 
     async fn task_command(&mut self, task: AppTaskAction, state_dir: &Path) -> anyhow::Result<()> {
+        let inspection = Inspection::new(Some(state_dir.to_owned()));
         let result = match task {
-            AppTaskAction::List => {
-                Store::read_task_list(state_dir.to_owned(), self.conversation.clone())
-                    .await
-                    .map(|tasks| task_view::list(&tasks))
-                    .map_err(Into::into)
-            }
+            AppTaskAction::List => inspection
+                .task_list(self.conversation.clone())
+                .await
+                .map(|tasks| task_view::list(&tasks))
+                .map_err(Into::into),
             AppTaskAction::Show(task) => {
                 async {
-                    let details = Store::read_task_details(
-                        state_dir.to_owned(),
-                        self.conversation.clone(),
-                        TaskId::parse(&task)?,
-                    )
-                    .await?
-                    .context("Application task not found in this conversation")?;
+                    let details = inspection
+                        .task_details(self.conversation.clone(), TaskId::parse(&task)?)
+                        .await?
+                        .context("Application task not found in this conversation")?;
                     task_view::show(state_dir, details).await
                 }
                 .await

@@ -25,7 +25,7 @@ use e_runtime::{
 };
 use e_server::{
     shared_session::Service,
-    storage::{self, BindingId, ConversationId, Record, RecordContent, RecordId},
+    storage::{self, BindingId, ConversationId, Record, RecordContent, RecordId, Store},
 };
 
 mod trace {
@@ -280,7 +280,7 @@ async fn offline_project_refusal_distinguishes_lease_from_empty_private_checkpoi
     std::fs::write(&checkpoint, "")?;
     let (commands, inbox) = bounded(1);
     let (out, events) = bounded(1);
-    let driver = tokio::spawn(run(root, Preferences::default(), inbox, out));
+    let driver = tokio::spawn(run(root.clone(), Preferences::default(), inbox, out));
     let refusal = async || -> Result<String> {
         commands.send(Command::DeleteProject(cwd.clone())).await?;
         let Event::ProjectDeleted(path, Err(message)) = next(&events).await else {
@@ -297,7 +297,16 @@ async fn offline_project_refusal_distinguishes_lease_from_empty_private_checkpoi
             .contains(tr("私有草稿", "private terminal draft"))
     );
     assert!(checkpoint.is_file());
-    store.acquire(id).await?;
+    drop(store.acquire(id.clone()).await?);
+    std::fs::remove_file(checkpoint)?;
+    commands.send(Command::DeleteProject(cwd.clone())).await?;
+    assert!(matches!(next(&events).await, Event::ProjectDeleted(path, Ok(())) if path == cwd));
+    assert!(matches!(
+        store.acquire(id).await,
+        Err(storage::Error::Missing(_))
+    ));
+    assert!(cwd.is_dir());
+    assert!(!root.join(".e-session-server.lock").exists());
     drop(commands);
     driver.await??;
     Ok(())
@@ -319,6 +328,7 @@ async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_w
     });
     let (commands, inbox) = bounded(8);
     let (out, events) = bounded(16);
+    let inspection = Inspection::new(Some(root.clone()));
     let driver = tokio::spawn(run(root, Preferences::default(), inbox, out));
     let route = Route {
         backend: BackendId::Codex,
@@ -359,7 +369,7 @@ async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_w
         }
         assert!(file.exists());
         assert!(
-            catalog::recent(&store)
+            catalog::recent(&inspection)
                 .await?
                 .iter()
                 .any(|r| r.id == info.id && r.temporary)
@@ -374,7 +384,7 @@ async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_w
         }
     }
     assert!(!info.cwd.exists());
-    assert!(catalog::recent(&store).await?.is_empty());
+    assert!(catalog::recent(&inspection).await?.is_empty());
     drop(commands);
     driver.await??;
     handler.await??;
@@ -428,10 +438,10 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         model_marks = [{ letter = "d", provider = "provider", model = "desktop" }, { letter = "s", provider = "provider", model = "stale" }]
     "#,
     )?;
-    Catalog::new(&store, Preferences::default())
+    Catalog::new(&Inspection::new(Some(root.clone())), Preferences::default())
         .await?
         .replace(
-            &store,
+            &CatalogRefresh::new(Some(root.clone())),
             BackendId::Codex,
             vec![ModelProvider {
                 id: "provider".into(),

@@ -1,4 +1,5 @@
 //! Application-owned history data. All SQLite and filesystem work runs on one bounded worker.
+mod access;
 mod db;
 mod environment;
 pub(crate) mod error;
@@ -10,6 +11,7 @@ mod temporary;
 #[cfg(test)]
 mod tests;
 
+pub use access::{CatalogRefresh, HistoryReader, Inspection, WorkspaceMaintenance};
 pub use error::{ConflictReason, Error, Result};
 pub use model::*;
 pub use tasks::{
@@ -133,39 +135,19 @@ impl Store {
         id: ConversationId,
         after: Option<OperationId>,
     ) -> Result<Vec<Delivery>> {
-        tokio::task::spawn_blocking(move || {
-            Database::open_inspection(root, &id)?
-                .0
-                .unsettled(&id, after)
-        })
-        .await
-        .map_err(|_| Error::Closed)?
+        Inspection::new(root).pending(id, after).await
+    }
+
+    fn inspection(&self) -> Inspection {
+        Inspection::new(Some(self.root.clone()))
     }
 
     pub async fn last_used_model(&self) -> Result<Option<UsedModel>> {
-        self.request(|db| db.last_used_model()).await
+        self.inspection().last_used_model().await
     }
 
     pub async fn detached_model_catalogs(&self) -> Result<Vec<(BackendId, Vec<ModelProvider>)>> {
-        self.request(|db| {
-            let mut stmt = db
-                .sql
-                .prepare("SELECT backend, catalog FROM detached_model_catalogs")?;
-            let mut rows = stmt.query([])?;
-            let mut catalogs = Vec::new();
-            while let Some(row) = rows.next()? {
-                let backend: String = row.get(0)?;
-                let catalog: Vec<u8> = row.get(1)?;
-                if let (Some(backend), Ok(providers)) = (
-                    BackendId::from_name(&backend),
-                    serde_json::from_slice(&catalog),
-                ) {
-                    catalogs.push((backend, providers));
-                }
-            }
-            Ok(catalogs)
-        })
-        .await
+        self.inspection().detached_model_catalogs().await
     }
 
     pub async fn save_detached_model_catalog(
@@ -186,7 +168,7 @@ impl Store {
     }
 
     pub async fn recent(&self) -> Result<Vec<ResumeSummary>> {
-        self.request(|db| db.recent()).await
+        self.inspection().recent().await
     }
 
     pub async fn recent_for_picker(
@@ -194,20 +176,9 @@ impl Store {
         workspace: &Path,
         project: Option<&GitProject>,
     ) -> Result<Vec<ResumePickerEntry>> {
-        let workspace = workspace_path(workspace)?;
-        let common_dir = project.map(|p| workspace_path(&p.common_dir)).transpose()?;
-        let page = self
-            .request(move |db| db.picker_page(Some(&workspace), common_dir.as_deref(), None))
-            .await?;
-        Ok(page
-            .into_iter()
-            .map(|row| ResumePickerEntry {
-                id: row.id,
-                title: row.title,
-                workspace: row.workspace,
-                activity_unix_ms: row.activity_unix_ms,
-            })
-            .collect())
+        self.inspection()
+            .recent_for_picker(workspace, project)
+            .await
     }
 
     /// Across all projects, ordered by descending activity and conversation ID.
@@ -215,22 +186,16 @@ impl Store {
         &self,
         before: Option<(i64, ConversationId)>,
     ) -> Result<Vec<ResumeSummary>> {
-        self.request(move |db| db.picker_page(None, None, before))
-            .await
+        self.inspection().picker_page(before).await
     }
 
     pub async fn list(&self, after: Option<ConversationId>) -> Result<Vec<ConversationInfo>> {
-        self.request(move |db| db.conversations(after)).await
+        self.inspection().list(after).await
     }
 
     /// Read workspace metadata without acquiring or reconciling a conversation lease.
     pub async fn conversation_info(&self, id: ConversationId) -> Result<Option<ConversationInfo>> {
-        self.request(move |db| match db.active(&id) {
-            Ok(info) => Ok(Some(info)),
-            Err(Error::Missing(_)) => Ok(None),
-            Err(error) => Err(error),
-        })
-        .await
+        self.inspection().conversation_info(id).await
     }
 
     pub async fn create(
@@ -389,6 +354,39 @@ impl Store {
         })
         .await
     }
+}
+
+fn list_pastes(db: &Database, id: &ConversationId) -> Result<Vec<(ArtifactId, i64)>> {
+    let mut query = db.sql.prepare(
+        "SELECT id, bytes FROM artifacts WHERE conversation = ? AND kind = ? ORDER BY id LIMIT ?",
+    )?;
+    let rows = query
+        .query_map(
+            params![
+                id,
+                ArtifactKind::Paste as i64,
+                artifacts::MAX_FILES as i64 + 1
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rows.len() > artifacts::MAX_FILES {
+        return Err(Error::Limit("conversation artifact count exceeded"));
+    }
+    Ok(rows)
+}
+
+fn verified_paste_path(
+    db: &Database,
+    id: &ConversationId,
+    artifact: &ArtifactId,
+) -> Result<String> {
+    let file = db.artifact(id, artifact)?;
+    if file.kind != ArtifactKind::Paste {
+        return Err(Error::Invalid("expected a paste artifact"));
+    }
+    artifacts::verify(&file)?;
+    artifacts::quoted_path(&file.path)
 }
 
 fn workspace_path(path: &Path) -> Result<String> {
@@ -887,20 +885,7 @@ impl Conversation {
 
     /// Metadata listing for recovery. Integrity is checked when a paste is opened.
     pub async fn pastes(&self) -> Result<Vec<(ArtifactId, i64)>> {
-        self.request(|db, id| {
-            let mut query = db.sql.prepare(
-                "SELECT id, bytes FROM artifacts WHERE conversation = ? AND kind = ? ORDER BY id LIMIT ?",
-            )?;
-            let rows = query
-                .query_map(params![id, ArtifactKind::Paste as i64, artifacts::MAX_FILES as i64 + 1], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            if rows.len() > artifacts::MAX_FILES {
-                return Err(Error::Limit("conversation artifact count exceeded"));
-            }
-            Ok(rows)
-        }).await
+        self.request(|db, id| list_pastes(db, id)).await
     }
 
     /// Validate ordered paste references before native dispatch. No body bytes are returned.
@@ -915,12 +900,8 @@ impl Conversation {
                 let token = match cache.entry(part) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        let file = db.artifact(id, entry.key())?;
-                        if file.kind != ArtifactKind::Paste {
-                            return Err(Error::Invalid("expected a paste artifact"));
-                        }
-                        artifacts::verify(&file)?;
-                        entry.insert(artifacts::quoted_path(&file.path)?)
+                        let token = verified_paste_path(db, id, entry.key())?;
+                        entry.insert(token)
                     }
                 };
                 paths.push(token.clone());

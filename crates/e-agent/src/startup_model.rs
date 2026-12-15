@@ -1,9 +1,9 @@
-use e_agent::storage::{Store, UsedModel};
+use e_agent::storage::{Inspection, UsedModel};
 use e_runtime::BackendId;
 use e_tui::Config;
 
 pub(crate) async fn choose(
-    store: &Store,
+    inspection: &Inspection,
     config: &Config,
     required_backend: Option<BackendId>,
 ) -> anyhow::Result<Option<UsedModel>> {
@@ -20,7 +20,7 @@ pub(crate) async fn choose(
             model: model.into(),
         }));
     }
-    Ok(store
+    Ok(inspection
         .last_used_model()
         .await?
         .filter(|route| accepts(route.backend)))

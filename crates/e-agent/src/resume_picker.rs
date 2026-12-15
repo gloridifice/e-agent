@@ -4,7 +4,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use e_agent::storage::{resolve_state_root, ConversationId, Store, PAGE_SIZE};
+use e_agent::storage::{resolve_state_root, ConversationId, Inspection, PAGE_SIZE};
 use e_runtime::{
     local_ipc::Endpoint,
     shared_session::{ClientMessage, PresenceSnapshot, MAX_PRESENCE_IDS},
@@ -132,11 +132,11 @@ async fn load(
     current: ConversationId,
     cwd: PathBuf,
 ) -> anyhow::Result<Vec<ApplicationResumeRow>> {
-    let store = Store::open(state_dir.map(Path::to_owned)).await?;
-    let (cwd, checkout) = match store.conversation_info(current.clone()).await? {
+    let inspection = Inspection::new(state_dir.map(Path::to_owned));
+    let (cwd, checkout) = match inspection.conversation_info(current.clone()).await? {
         Some(info) => (info.workspace, info.checkout),
         None => {
-            let checkout = if store.is_scratch_workspace(cwd.clone()).await? {
+            let checkout = if inspection.is_scratch_workspace(cwd.clone()).await? {
                 None
             } else {
                 e_server::worktrees::discover(&cwd).await?
@@ -144,7 +144,7 @@ async fn load(
             (cwd, checkout)
         }
     };
-    Ok(store
+    Ok(inspection
         .recent_for_picker(&cwd, checkout.as_ref().map(|checkout| &checkout.project))
         .await?
         .into_iter()

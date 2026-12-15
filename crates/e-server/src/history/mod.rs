@@ -195,6 +195,14 @@ pub async fn publish(
         .await
 }
 
+/// Publish and verify an application index without interactive recovery or native activity.
+pub async fn publish_offline(state_root: Option<PathBuf>, id: ConversationId) -> Result<Artifact> {
+    let conversation = storage::Inspection::new(state_root).publication(id).await?;
+    let revision = ArtifactId::random()?;
+    publish_application(&conversation, revision.clone()).await?;
+    conversation.verify_index(revision).await
+}
+
 /// Export a bounded prefix of the app's own captured records. This is not a
 /// native branch export and cannot confer coverage of a native source.
 pub async fn publish_application(

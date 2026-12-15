@@ -178,7 +178,18 @@ impl Database {
     }
 
     pub(super) fn open_read_only(path: Option<PathBuf>) -> Result<(Self, i64)> {
-        let root = super::environment::state_root(path, false)?;
+        Self::open_existing(path)?.ok_or(Error::Missing("history store not found"))
+    }
+
+    pub(super) fn open_existing(path: Option<PathBuf>) -> Result<Option<(Self, i64)>> {
+        let root = match super::environment::state_root(path, false) {
+            Ok(root) => root,
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !root::check_if_exists(&root.join("history.sqlite3"), false)? {
+            return Ok(None);
+        }
         let sql = Connection::open_with_flags(
             root.join("history.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -186,7 +197,7 @@ impl Database {
         sql.busy_timeout(Duration::from_millis(750))?;
         sql.pragma_update(None, "trusted_schema", false)?;
         let version = schema_version(&sql)?;
-        Ok((Self { sql, root }, version))
+        Ok((version != 0).then_some((Self { sql, root }, version)))
     }
 
     pub(super) fn open_inspection(
@@ -194,10 +205,15 @@ impl Database {
         id: &ConversationId,
     ) -> Result<(Self, i64)> {
         let (db, version) = Self::open_read_only(path)?;
+        db.require_inspectable(id, version)?;
+        Ok((db, version))
+    }
+
+    pub(super) fn require_inspectable(&self, id: &ConversationId, version: i64) -> Result<()> {
         if version >= 9 {
-            db.require_recoverable(id)?;
+            self.require_recoverable(id)?;
         } else {
-            db.sql
+            self.sql
                 .query_row(
                     "SELECT 1 FROM conversations WHERE id = ? AND deleted = 0",
                     [id],
@@ -206,7 +222,7 @@ impl Database {
                 .optional()?
                 .ok_or(Error::Missing("conversation not found or pending deletion"))?;
         }
-        Ok((db, version))
+        Ok(())
     }
 
     pub(super) fn acquire(&self, id: &ConversationId) -> Result<fs::File> {
@@ -228,11 +244,27 @@ impl Database {
     }
 
     pub(super) fn active(&self, id: &ConversationId) -> Result<ConversationInfo> {
-        self.sql.query_row(
-            "SELECT id, workspace, title, active_binding, project_root, git_common_dir, previous_workspace, worktree_root
-             FROM conversations WHERE id = ? AND deleted = 0",
-            [id], conversation,
-        ).optional()?.ok_or(Error::Missing("conversation not found or pending deletion"))
+        self.inspect_active(id, SCHEMA_VERSION)?
+            .ok_or(Error::Missing("conversation not found or pending deletion"))
+    }
+
+    pub(super) fn inspect_active(
+        &self,
+        id: &ConversationId,
+        version: i64,
+    ) -> Result<Option<ConversationInfo>> {
+        let fields = workspace_columns(version);
+        Ok(self
+            .sql
+            .query_row(
+                &format!(
+                    "SELECT id, workspace, title, active_binding, {fields}
+              FROM conversations WHERE id = ? AND deleted = 0"
+                ),
+                [id],
+                conversation,
+            )
+            .optional()?)
     }
 
     pub(super) fn is_recoverable(&self, id: &ConversationId) -> Result<bool> {
@@ -258,6 +290,10 @@ impl Database {
         )?)
     }
 
+    pub(super) fn inspect_delegated(&self, id: &ConversationId, version: i64) -> Result<bool> {
+        Ok(has_delegated_column(&self.sql, version)? && self.is_delegated(id)?)
+    }
+
     pub(super) fn workspace_is_referenced(&self, workspace: &str) -> Result<bool> {
         Ok(self.sql.query_row(
             "SELECT EXISTS (SELECT 1 FROM recoverable_conversations WHERE workspace = ? OR previous_workspace = ?)",
@@ -272,12 +308,16 @@ impl Database {
 
     pub(super) fn conversations(
         &self,
+        version: i64,
         after: Option<ConversationId>,
     ) -> Result<Vec<ConversationInfo>> {
-        let mut query = self.sql.prepare(
-            "SELECT id, workspace, title, active_binding, project_root, git_common_dir, previous_workspace, worktree_root
-            FROM recoverable_conversations WHERE delegated_task IS NULL AND id > ? ORDER BY id LIMIT ?",
-        )?;
+        let fields = workspace_columns(version);
+        let layout = ResumeLayout::new(&self.sql, version)?;
+        let mut query = self.sql.prepare(&format!(
+            "SELECT id, workspace, title, active_binding, {fields}
+            FROM {} c WHERE {} AND id > ? ORDER BY id LIMIT ?",
+            layout.table, layout.predicate,
+        ))?;
         let rows = query.query_map(
             params![
                 after.as_ref().map_or("", ConversationId::as_str),
@@ -311,13 +351,19 @@ impl Database {
         .transpose()
     }
 
-    pub(super) fn recent(&self) -> Result<Vec<ResumeSummary>> {
-        let mut query = self.sql.prepare(
-            "SELECT c.id, c.title, c.workspace, b.agent_instance, nullif(c.activity_ms, 0),
-                EXISTS(SELECT 1 FROM temporary_sessions WHERE conversation=c.id)
-             FROM recoverable_conversations c LEFT JOIN bindings b ON b.conversation = c.id AND b.id = c.active_binding
-             WHERE c.delegated_task IS NULL ORDER BY c.activity_ms DESC, c.id DESC LIMIT ?",
-        )?;
+    pub(super) fn recent(&self, version: i64) -> Result<Vec<ResumeSummary>> {
+        let ResumeLayout {
+            table,
+            predicate,
+            activity,
+            temporary,
+            ..
+        } = ResumeLayout::new(&self.sql, version)?;
+        let mut query = self.sql.prepare(&format!(
+            "SELECT c.id, c.title, c.workspace, b.agent_instance, nullif({activity}, 0), {temporary}
+             FROM {table} c LEFT JOIN bindings b ON b.conversation = c.id AND b.id = c.active_binding
+             WHERE {predicate} ORDER BY {activity} DESC, c.id DESC LIMIT ?",
+        ))?;
         let rows = query.query_map([PAGE_SIZE as i64], |row| {
             Ok(ResumeSummary {
                 id: row.get(0)?,
@@ -333,21 +379,28 @@ impl Database {
 
     pub(super) fn picker_page(
         &self,
+        version: i64,
         workspace: Option<&str>,
         common_dir: Option<&str>,
         before: Option<(i64, ConversationId)>,
     ) -> Result<Vec<ResumeSummary>> {
         // Allow for activation and other records ahead of the first prompt without scanning a long transcript.
         const TITLE_HEAD_RECORDS: i64 = 128;
-        let mut query = self.sql.prepare(
-            "SELECT c.id, c.title, c.workspace, nullif(c.activity_ms, 0), b.agent_instance,
-                EXISTS(SELECT 1 FROM temporary_sessions WHERE conversation=c.id)
-             FROM recoverable_conversations c LEFT JOIN bindings b ON b.conversation = c.id AND b.id = c.active_binding
-             WHERE c.delegated_task IS NULL
-               AND (?2 IS NULL OR c.git_common_dir = ?1 OR (c.git_common_dir IS NULL AND c.workspace = ?2))
-               AND (?3 IS NULL OR (c.activity_ms, c.id) < (?3, ?4))
-             ORDER BY c.activity_ms DESC, c.id DESC LIMIT ?5",
-        )?;
+        let ResumeLayout {
+            table,
+            predicate,
+            activity,
+            temporary,
+            common,
+        } = ResumeLayout::new(&self.sql, version)?;
+        let mut query = self.sql.prepare(&format!(
+            "SELECT c.id, c.title, c.workspace, nullif({activity}, 0), b.agent_instance, {temporary}
+             FROM {table} c LEFT JOIN bindings b ON b.conversation = c.id AND b.id = c.active_binding
+             WHERE {predicate}
+               AND (?2 IS NULL OR {common} = ?1 OR ({common} IS NULL AND c.workspace = ?2))
+               AND (?3 IS NULL OR ({activity}, c.id) < (?3, ?4))
+             ORDER BY {activity} DESC, c.id DESC LIMIT ?5",
+        ))?;
         let (activity, id) = before.unzip();
         let recent = query.query_map(
             params![common_dir, workspace, activity, id, PAGE_SIZE as i64],
@@ -1189,6 +1242,58 @@ pub(super) fn has_conversation_column(sql: &Connection, column: &str) -> Result<
         [column],
         |row| row.get(0),
     )?)
+}
+
+pub(super) fn has_delegated_column(sql: &Connection, version: i64) -> Result<bool> {
+    Ok(version >= 12 || (version == 11 && has_conversation_column(sql, "delegated_task")?))
+}
+
+fn workspace_columns(version: i64) -> &'static str {
+    if version >= 7 {
+        "project_root, git_common_dir, previous_workspace, worktree_root"
+    } else {
+        "NULL, NULL, NULL, NULL"
+    }
+}
+
+struct ResumeLayout {
+    table: &'static str,
+    predicate: &'static str,
+    activity: &'static str,
+    temporary: &'static str,
+    common: &'static str,
+}
+
+impl ResumeLayout {
+    fn new(sql: &Connection, version: i64) -> Result<Self> {
+        Ok(Self {
+            table: if version >= 9 {
+                "recoverable_conversations"
+            } else {
+                "conversations"
+            },
+            predicate: if has_delegated_column(sql, version)? {
+                "c.delegated_task IS NULL"
+            } else {
+                "c.deleted = 0"
+            },
+            activity: if version >= 2 {
+                "c.activity_ms"
+            } else {
+                "CAST(0 AS INTEGER)"
+            },
+            temporary: if version >= 16 {
+                "EXISTS(SELECT 1 FROM temporary_sessions WHERE conversation=c.id)"
+            } else {
+                "0"
+            },
+            common: if version >= 7 {
+                "c.git_common_dir"
+            } else {
+                "NULL"
+            },
+        })
+    }
 }
 
 fn schema_version(sql: &Connection) -> Result<i64> {

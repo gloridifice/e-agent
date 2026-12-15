@@ -26,7 +26,9 @@ use e_runtime::{
         cancellable_submission,
     },
 };
-use e_server::storage::{MAX_TEXT_BYTES, Store, resolve_state_root};
+use e_server::storage::{
+    CatalogRefresh, Inspection, MAX_TEXT_BYTES, WorkspaceMaintenance, resolve_state_root,
+};
 use tokio::task::JoinSet;
 #[cfg(test)]
 use tokio::time::timeout;
@@ -101,10 +103,12 @@ async fn run(
 ) -> Result<()> {
     let endpoint = Arc::new(Endpoint::new(&root)?);
     let snapshots: Arc<std::path::Path> = root.clone().into();
-    let store = Store::open(Some(root)).await?;
+    let inspection = Inspection::new(Some(root.clone()));
+    let refresh = CatalogRefresh::new(Some(root.clone()));
+    let maintenance = WorkspaceMaintenance::new(Some(root));
     let mut paste_limit = prefs.paste_limit();
     let default_mode = prefs.default_mode.clone();
-    let mut catalog = Catalog::new(&store, prefs).await?;
+    let mut catalog = Catalog::new(&inspection, prefs).await?;
     let (models, updates) = bounded::<Models>(16);
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
@@ -121,7 +125,7 @@ async fn run(
                 continue;
             }
             Ok((backend, providers)) = updates.recv() => {
-                if let Err(error) = catalog.replace(&store, backend, providers).await {
+                if let Err(error) = catalog.replace(&refresh, backend, providers).await {
                     out.send(Event::Error(None, format!(
                         "{}: {error:#}",
                         tr("保存模型列表失败", "Failed to save model catalog")
@@ -154,7 +158,7 @@ async fn run(
                 continue;
             }
             Command::Preference(route, edit) => {
-                match catalog.preference(&store, route, edit).await {
+                match catalog.preference(&inspection, route, edit).await {
                     Ok(()) => catalog.publish(&out).await?,
                     Err(error) => {
                         out.send(Event::Error(
@@ -175,7 +179,10 @@ async fn run(
                 } else {
                     None
                 };
-                match store.create_temporary(root, route.clone(), mode).await {
+                match maintenance
+                    .create_temporary(root, route.clone(), mode)
+                    .await
+                {
                     Ok((id, cwd)) => {
                         out.send(Event::TemporaryCreated(
                             Session {
@@ -206,17 +213,17 @@ async fn run(
                 if let Some((_, task)) = peers.remove(&key) {
                     task.abort();
                 }
-                let store = store.clone();
+                let maintenance = maintenance.clone();
                 let out = out.clone();
                 tokio::spawn(async move {
-                    let result = delete_temporary(&store, &id).await;
+                    let result = delete_temporary(&maintenance, &id).await;
                     let _ = out.send(Event::TemporaryDeleted(key, result)).await;
                 });
                 continue;
             }
             Command::DeleteProject(path) => {
                 use e_server::storage::{ConflictReason, Error};
-                let result = store
+                let result = maintenance
                     .delete_project(path.clone())
                     .await
                     .map_err(|e| match e {
@@ -240,7 +247,7 @@ async fn run(
             }
             Command::List => {
                 catalog.publish(&out).await?;
-                match catalog::recent(&store).await {
+                match catalog::recent(&inspection).await {
                     Ok(rows) => out.send(Event::Sessions(rows)).await?,
                     Err(error) => {
                         out.send(Event::Error(
@@ -366,12 +373,12 @@ async fn run(
     Ok(())
 }
 
-async fn delete_temporary(store: &Store, id: &str) -> Result<(), String> {
+async fn delete_temporary(maintenance: &WorkspaceMaintenance, id: &str) -> Result<(), String> {
     use e_server::storage::{ConflictReason, ConversationId, Error};
     let id = ConversationId::parse(id).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
-        match store.delete_temporary(id.clone()).await {
+        match maintenance.delete_temporary(id.clone()).await {
             Ok(()) => return Ok(()),
             Err(Error::Locked) if Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(100)).await

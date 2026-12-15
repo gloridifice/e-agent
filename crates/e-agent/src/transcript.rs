@@ -1,17 +1,23 @@
-use e_agent::storage::{self, ConversationId, Store};
+use std::path::PathBuf;
 
-pub(crate) async fn list(store: &Store, after: Option<ConversationId>) -> anyhow::Result<()> {
-    for info in store.list(after).await? {
+use e_agent::storage::{self, ConversationId, Inspection};
+
+pub(crate) async fn list(
+    inspection: &Inspection,
+    after: Option<ConversationId>,
+) -> anyhow::Result<()> {
+    for info in inspection.list(after).await? {
         println!("{}\t{}", info.id.as_str(), info.title);
     }
     Ok(())
 }
 
-pub(crate) async fn index(store: &Store, id: ConversationId, guidance: bool) -> anyhow::Result<()> {
-    let conversation = store.acquire(id).await?;
-    let revision = storage::ArtifactId::random()?;
-    e_agent::history::publish_application(&conversation, revision.clone()).await?;
-    let index = conversation.verify_index(revision).await?;
+pub(crate) async fn index(
+    root: Option<PathBuf>,
+    id: ConversationId,
+    guidance: bool,
+) -> anyhow::Result<()> {
+    let index = e_agent::history::publish_offline(root, id).await?;
     if guidance {
         let path = e_agent::artifacts::quoted_path(&index.path)?;
         println!(
@@ -26,33 +32,26 @@ pub(crate) async fn index(store: &Store, id: ConversationId, guidance: bool) -> 
     Ok(())
 }
 
-pub(crate) async fn pastes(store: &Store, id: ConversationId) -> anyhow::Result<()> {
-    let conversation = store.acquire(id).await?;
-    for (id, bytes) in conversation.pastes().await? {
+pub(crate) async fn pastes(inspection: &Inspection, id: ConversationId) -> anyhow::Result<()> {
+    for (id, bytes) in inspection.pastes(id).await? {
         println!("{}\t{bytes}", id.as_str());
     }
     Ok(())
 }
 
 pub(crate) async fn paste(
-    store: &Store,
+    inspection: &Inspection,
     id: ConversationId,
     artifact: storage::ArtifactId,
 ) -> anyhow::Result<()> {
-    let conversation = store.acquire(id).await?;
-    for path in conversation.paste_paths(vec![artifact]).await? {
-        println!("{path}");
-    }
+    println!("{}", inspection.paste(id, artifact).await?);
     Ok(())
 }
 
-pub(crate) async fn pending(
-    root: Option<std::path::PathBuf>,
-    id: ConversationId,
-) -> anyhow::Result<()> {
+pub(crate) async fn pending(inspection: &Inspection, id: ConversationId) -> anyhow::Result<()> {
     let mut after = None;
     loop {
-        let page = Store::inspect_pending(root.clone(), id.clone(), after).await?;
+        let page = inspection.pending(id.clone(), after).await?;
         for delivery in &page {
             println!(
                 "{}\t{}\t{:?}",
@@ -68,20 +67,12 @@ pub(crate) async fn pending(
     }
 }
 
-pub(crate) async fn read(store: &Store, id: ConversationId) -> anyhow::Result<()> {
+pub(crate) async fn read(inspection: &Inspection, id: ConversationId) -> anyhow::Result<()> {
     use std::io::Write;
-    let (through, lease) = if let Some(through) = store.delegated_watermark(id.clone()).await? {
-        (through, None)
-    } else {
-        let conversation = store.acquire(id.clone()).await?;
-        (conversation.watermark().await?, Some(conversation))
-    };
+    let reader = inspection.history(id).await?;
     let mut after = storage::Watermark::default();
     loop {
-        let page = match &lease {
-            Some(conversation) => conversation.records(through, after).await?,
-            None => store.delegated_records(id.clone(), through, after).await?,
-        };
+        let page = reader.page(after).await?;
         for (_, record) in page.records {
             writeln!(
                 std::io::stdout().lock(),

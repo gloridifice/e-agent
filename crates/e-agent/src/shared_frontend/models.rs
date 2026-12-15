@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use e_agent::storage::Store;
+use e_agent::storage::{CatalogRefresh, Inspection};
 use e_runtime::{BackendId, RuntimeErrorKind};
 use e_server::{composition::pi, delegation::NativeLaunch};
 use e_tui::model_picker::ModelDiscovery;
@@ -30,11 +30,11 @@ async fn discover(
     executable: Option<(BackendId, PathBuf)>,
     updates: &mpsc::Sender<(BackendId, ModelDiscovery)>,
 ) {
-    let store = Store::open(Some(root)).await.ok();
-    let mut catalogs = match &store {
-        Some(store) => store.detached_model_catalogs().await.unwrap_or_default(),
-        None => Vec::new(),
-    };
+    let mut catalogs = Inspection::new(Some(root.clone()))
+        .detached_model_catalogs()
+        .await
+        .unwrap_or_default();
+    let refresh = CatalogRefresh::new(Some(root));
     let mut probes = JoinSet::new();
     for backend in BACKENDS {
         let cached = catalogs
@@ -50,7 +50,7 @@ async fn discover(
                 return;
             }
         }
-        let store = store.clone();
+        let refresh = refresh.clone();
         let cwd = cwd.clone();
         let executable = executable
             .as_ref()
@@ -73,9 +73,7 @@ async fn discover(
             };
             let status = match result {
                 Ok(providers) => {
-                    if let Some(store) = &store {
-                        let _ = store.save_detached_model_catalog(backend, &providers).await;
-                    }
+                    let _ = refresh.save(backend, &providers).await;
                     ModelDiscovery::Available {
                         note: providers
                             .is_empty()

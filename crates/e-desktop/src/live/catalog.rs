@@ -15,7 +15,7 @@ use e_runtime::{
     agent::{ModelProvider, ModelSelection},
     shared_session::{AttachTarget, Route},
 };
-use e_server::storage::{Store, UsedModel};
+use e_server::storage::{CatalogRefresh, Inspection, UsedModel};
 
 pub(super) struct Catalog {
     prefs: Preferences,
@@ -24,21 +24,25 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
-    pub(super) async fn new(store: &Store, prefs: Preferences) -> Result<Self> {
+    pub(super) async fn new(inspection: &Inspection, prefs: Preferences) -> Result<Self> {
         Ok(Self {
             prefs,
-            last_used: store.last_used_model().await?,
-            directories: store.detached_model_catalogs().await?.into_iter().collect(),
+            last_used: inspection.last_used_model().await?,
+            directories: inspection
+                .detached_model_catalogs()
+                .await?
+                .into_iter()
+                .collect(),
         })
     }
 
     pub(super) async fn preference(
         &mut self,
-        store: &Store,
+        inspection: &Inspection,
         route: Route,
         edit: crate::port::ModelPreference,
     ) -> Result<()> {
-        let last_used = store.last_used_model().await?;
+        let last_used = inspection.last_used_model().await?;
         self.prefs = tokio::task::spawn_blocking(move || Preferences::save(&route, edit)).await??;
         self.last_used = last_used;
         Ok(())
@@ -46,14 +50,14 @@ impl Catalog {
 
     pub(super) async fn replace(
         &mut self,
-        store: &Store,
+        refresh: &CatalogRefresh,
         backend: BackendId,
         providers: Vec<ModelProvider>,
     ) -> Result<()> {
         if backend == BackendId::Dsh {
             return Ok(());
         }
-        let saved = store.save_detached_model_catalog(backend, &providers).await;
+        let saved = refresh.save(backend, &providers).await;
         self.directories.insert(backend, providers);
         saved?;
         Ok(())
@@ -183,11 +187,11 @@ impl Catalog {
     }
 }
 
-pub(super) async fn recent(store: &Store) -> Result<Vec<Session>> {
+pub(super) async fn recent(inspection: &Inspection) -> Result<Vec<Session>> {
     let mut before = None;
     let mut sessions = Vec::new();
     loop {
-        let rows = store.picker_page(before).await?;
+        let rows = inspection.picker_page(before).await?;
         let Some(last) = rows.last() else {
             break;
         };
