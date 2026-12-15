@@ -92,14 +92,15 @@ impl Desktop {
             }
             PageTarget::Preview(k, selected) if k == self.current => {
                 let chat = self.chats.get(&k)?;
-                (chat.selected == selected).then_some(Viewport::Plain(&chat.detail))
+                (chat.preview.selected == selected).then_some(Viewport::Plain(&chat.preview.detail))
             }
             PageTarget::Transcript(k) if k == self.current => {
                 let chat = self.chats.get(&k)?;
                 Some(
-                    chat.list
+                    chat.viewport
+                        .list
                         .as_ref()
-                        .map_or(Viewport::Plain(&chat.scroll), Viewport::Virtual),
+                        .map_or(Viewport::Plain(&chat.viewport.scroll), Viewport::Virtual),
                 )
             }
             _ => None,
@@ -110,10 +111,10 @@ impl Desktop {
         if let PageTarget::Transcript(k) = target
             && let Some(chat) = self.chats.get_mut(&k)
         {
-            chat.manual_scroll = true;
-            chat.scrolling_up = matches!(action, Action::MoveStart | Action::PageUp);
-            chat.flight = None;
-            chat.return_to_bottom = None;
+            chat.viewport.manual_scroll = true;
+            chat.viewport.scrolling_up = matches!(action, Action::MoveStart | Action::PageUp);
+            chat.motion.flight = None;
+            chat.motion.return_to_bottom = None;
         }
         let previous = self.paging.take();
         let Some(view) = self.page_viewport(target) else {
@@ -172,7 +173,7 @@ impl Desktop {
         if delta < 0.
             && let PageTarget::Transcript(k) = motion.target
         {
-            self.chats.get_mut(&k).unwrap().scrolling_up = true;
+            self.chats.get_mut(&k).unwrap().viewport.scrolling_up = true;
         }
         motion.remaining = remaining - delta;
         if motion.remaining != 0. {

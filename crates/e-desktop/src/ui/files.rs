@@ -19,8 +19,8 @@ impl Desktop {
         cx: &mut Cx,
     ) -> Option<(u64, Rc<()>)> {
         let c = self.chats.get_mut(&k)?;
-        if c.attachments.files.len() >= attachments::LIMIT {
-            c.error = Some(format!(
+        if c.composer.attachments.files.len() >= attachments::LIMIT {
+            c.session.error = Some(format!(
                 "{} {}",
                 tr("附件数量上限：", "Attachment limit:"),
                 attachments::LIMIT
@@ -28,12 +28,12 @@ impl Desktop {
             cx.notify();
             return None;
         }
-        c.attachments.next += 1;
-        let id = c.attachments.next;
+        c.composer.attachments.next += 1;
+        let id = c.composer.attachments.next;
         if !self.insert_reference(k, id, w, cx) {
             return None;
         }
-        let draft = &mut self.chats.get_mut(&k)?.attachments;
+        let draft = &mut self.chats.get_mut(&k)?.composer.attachments;
         let import = Rc::new(());
         draft.imports.insert(id, import.clone());
         draft.files.insert(id, None);
@@ -41,7 +41,7 @@ impl Desktop {
     }
 
     fn insert_reference(&mut self, k: Key, id: u64, w: &mut Window, cx: &mut Cx) -> bool {
-        let Some(editor) = self.chats.get(&k).and_then(|c| c.editor.clone()) else {
+        let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.clone()) else {
             return false;
         };
         let inserted = editor.update(cx, |field, cx| {
@@ -88,6 +88,7 @@ impl Desktop {
                 .is_some_and(|pending| Rc::ptr_eq(pending, &import))
         };
         for snapshot in c
+            .composer
             .input_history
             .snapshots()
             .filter(|s| matches(&s.attachments))
@@ -99,21 +100,21 @@ impl Desktop {
                 }
                 Err(error) => {
                     snapshot.remove_file(id);
-                    c.error = Some(error.clone());
+                    c.session.error = Some(error.clone());
                 }
             }
         }
-        if !matches(&c.attachments) {
+        if !matches(&c.composer.attachments) {
             cx.notify();
             return;
         }
-        c.attachments.imports.remove(&id);
+        c.composer.attachments.imports.remove(&id);
         match result {
             Ok(file) => {
-                c.attachments.files.insert(id, Some(file));
+                c.composer.attachments.files.insert(id, Some(file));
             }
             Err(error) => {
-                c.error = Some(error);
+                c.session.error = Some(error);
                 self.remove_attachment(k, id, w, cx);
             }
         }
@@ -124,12 +125,12 @@ impl Desktop {
         let Some(c) = self.chats.get_mut(&k) else {
             return;
         };
-        let Some(editor) = c.editor.clone() else {
+        let Some(editor) = c.composer.editor.clone() else {
             return;
         };
-        let mut snapshot = Snapshot::capture(editor.read(cx), &c.attachments);
+        let mut snapshot = Snapshot::capture(editor.read(cx), &c.composer.attachments);
         if snapshot.remove_file(id) {
-            c.input_history.navigation = Default::default();
+            c.composer.input_history.navigation = Default::default();
             snapshot.restore(c, w, cx);
             self.refresh_completion(k, &editor, w, cx);
         } else {
@@ -180,7 +181,7 @@ impl Snapshot {
 impl Desktop {
     pub(super) fn hover_file(&mut self, k: Key, id: u64, over: bool, cx: &mut Cx) {
         if let Some(c) = self.chats.get_mut(&k) {
-            let hover = &mut c.attachments.hover;
+            let hover = &mut c.composer.attachments.hover;
             if over || *hover == Some(id) {
                 *hover = over.then_some(id);
                 cx.notify();
@@ -247,7 +248,11 @@ pub(super) fn strip(
         .overflow_y_scroll();
     let slots = effects::slots(
         ("draft-files-motion", k),
-        c.attachments.files.iter().map(|(&id, f)| (id, f.clone())),
+        c.composer
+            .attachments
+            .files
+            .iter()
+            .map(|(&id, f)| (id, f.clone())),
         true,
         w,
         cx,
@@ -289,7 +294,7 @@ pub(super) fn strip(
                     .on_click(click(cx, move |s, w, cx| {
                         if s.chats
                             .get(&k)
-                            .is_some_and(|c| c.attachments.files.contains_key(&id))
+                            .is_some_and(|c| c.composer.attachments.files.contains_key(&id))
                         {
                             s.insert_reference(k, id, w, cx);
                         }

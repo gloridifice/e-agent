@@ -112,14 +112,16 @@ impl Desktop {
         let Some(chat) = self.chats.get(&key) else {
             return;
         };
-        if chat.editor.as_ref() != Some(editor) || !editor.read(cx).focus_handle(cx).is_focused(w) {
+        if chat.composer.editor.as_ref() != Some(editor)
+            || !editor.read(cx).focus_handle(cx).is_focused(w)
+        {
             return;
         }
         let Some(query) = query_at(editor.read(cx)).filter(|_| !composing(editor, w, cx)) else {
             self.dismiss_completion(key, cx);
             return;
         };
-        let cwd = chat.info.cwd.clone();
+        let cwd = chat.session.info.cwd.clone();
         let active = self.completion.active.as_ref();
         if active
             .is_some_and(|s| s.editor == editor.entity_id() && s.query == query && s.cwd == cwd)
@@ -144,7 +146,7 @@ impl Desktop {
             key,
             editor: editor.entity_id(),
             cwd,
-            directory: chat.directory.clone(),
+            directory: chat.session.directory.clone(),
             query,
             rows,
             selected: 0,
@@ -162,8 +164,8 @@ impl Desktop {
             return None;
         }
         let chat = self.chats.get(&session.key)?;
-        let editor = chat.editor.as_ref()?;
-        (chat.info.cwd == session.cwd
+        let editor = chat.composer.editor.as_ref()?;
+        (chat.session.info.cwd == session.cwd
             && editor.entity_id() == session.editor
             && editor.read(cx).focus_handle(cx).is_focused(w))
         .then(|| editor.clone())
@@ -245,7 +247,7 @@ impl Desktop {
     ) -> Option<OptionsPopup> {
         let editor = self.completion_editor(w, cx)?;
         let active = self.completion.active.as_ref()?;
-        let directory = &self.chats.get(&active.key)?.directory;
+        let directory = &self.chats.get(&active.key)?.session.directory;
         if active.query.kind != Kind::Path
             && active.directory.as_ref().map(Arc::as_ptr) != directory.as_ref().map(Arc::as_ptr)
         {

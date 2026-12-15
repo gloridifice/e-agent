@@ -60,7 +60,7 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 - [x] 3.3 Move selection, folds, scroll anchors and asynchronous Preview work to keys.
   - Dependencies: 3.2
   - Acceptance: [T1 and T2](specs/transcript-updates.md#acceptance-scenarios) pass through history prefetch, grouping boundaries, tail changes, clipping and delayed images. Old desktop layouts open; only durable targets persist. Preserve exact copy source and view-specific reveal behavior.
-- [ ] 3.4 Partition desktop chat state and verify independent views.
+- [x] 3.4 Partition desktop chat state and verify independent views.
   - Dependencies: 3.3
   - Acceptance: [T4](specs/transcript-updates.md#t4-independent-views) passes with tab retirement, background updates, picker focus and split panes. Each state owner controls its own mutations. Synchronize delivered projection, presentation and desktop state rules.
 
@@ -162,6 +162,10 @@ Verification: On Windows, the V1 scrollback fixture compared every delivery with
 ### 3.3 Selection and deferred work
 
 Verification: 46 scoped desktop tests, 133 terminal state, projection, presentation, Preview and model tests, 7 terminal integration tests and workspace formatting passed on Windows. The GPUI fixture selected the second identical read, expanded the run, requested history, merged a boundary read and prepended another page. After measurement the same member, open fold and 4 px offset survived at visual rows 1 and 3. Two stream deltas appeared once without moving the reader; Ctrl+End resumed following. The selected sequence took priority over an old index. Replacement with different durable IDs discarded manual state. The settings test read the old shape and serialized a null index. Back-to-back snapshots reused an image ID with valid and missing paths in both orders; only the current decode affected residency. At 4,096 messages, adding one released the oldest key, rejected its source stamp and restored the successor without a reset. The terminal fixture kept the same paragraph on screen through two prepends, simultaneous tail growth and replacement. Existing Preview race, copy, restored-reveal, gallery, paging and focus cases passed. This is native GPUI test-window evidence, not a hosted-provider or manual hardware run.
+
+### 3.4 Independent view owners
+
+Verification: 66 scoped Windows desktop driver, layout, content, settings and interaction tests passed. A GPUI scenario switches tabs with history outstanding, prepends to the background tab, returns to its model picker, replaces the snapshot, closes the sibling and delivers another batch to the retired key. The initiating composer regains focus and retains its draft, manual scroll, selected member and private route. A different sequence in the replacement fixture first caused default selection, as required; retaining the durable sequences preserved the target. A retired chat starts with fresh viewport, render, editor and motion owners. The terminal two-pane gap and reconnect fixture passed with the other 6 shared-runner cases. Workspace formatting and 12 architecture checks passed. The first terminal invocation without isolated Windows portable roots exited before service startup. With temporary portable markers beside the matched debug pair, all seven `node tools/accept.mjs --only tui --no-build` scenarios passed, including installed Pi and Codex against loopback inference. The markers were removed. No real account traffic was used.
 
 ### Integrated gates
 

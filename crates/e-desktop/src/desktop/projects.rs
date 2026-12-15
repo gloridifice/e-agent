@@ -49,11 +49,12 @@ impl Desktop {
             );
             return;
         }
-        let mut chats = self.chats.values().filter(|c| c.info.cwd == path);
+        let mut chats = self.chats.values().filter(|c| c.session.info.cwd == path);
         if chats.clone().any(|c| {
-            c.pending.is_some()
-                || !c.attachments.files.is_empty()
-                || c.editor
+            c.composer.pending.is_some()
+                || !c.composer.attachments.files.is_empty()
+                || c.composer
+                    .editor
                     .as_ref()
                     .is_some_and(|e| !e.read(cx).value().is_empty())
         }) {
@@ -64,7 +65,9 @@ impl Desktop {
                 )
                 .into(),
             );
-        } else if chats.any(|c| c.editor.is_some() || c.connected || c.decision.is_some()) {
+        } else if chats.any(|c| {
+            c.composer.editor.is_some() || c.session.connected || c.session.decision.is_some()
+        }) {
             self.error = Some(
                 tr(
                     "请先等待项目任务结束并关闭该项目的所有标签页",
@@ -93,11 +96,11 @@ impl Desktop {
         self.heights.remove(&path);
         self.collapsed.remove(&path);
         self.chats.retain(|_, chat| {
-            if chat.info.cwd != path {
+            if chat.session.info.cwd != path {
                 return true;
             }
-            self.aliases.remove(&chat.info.id);
-            self.statuses.remove(&chat.info.id);
+            self.aliases.remove(&chat.session.info.id);
+            self.statuses.remove(&chat.session.info.id);
             false
         });
         self.position = self

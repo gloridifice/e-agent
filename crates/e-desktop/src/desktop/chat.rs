@@ -1,0 +1,494 @@
+use super::*;
+
+pub struct Chat {
+    pub session: SessionState,
+    pub composer: Composer,
+    pub transcript: Transcript,
+    pub viewport: Viewport,
+    pub preview: PreviewPane,
+    pub gallery: crate::ui::Gallery,
+    pub motion: Motion,
+}
+
+pub struct SessionState {
+    pub info: Session,
+    pub status: Status,
+    pub settled: Option<Settlement>,
+    work_since: Instant,
+    work_elapsed: Duration,
+    pub context: Option<String>,
+    pub waiting: Vec<std::sync::Arc<crate::port::Queued>>,
+    pub directory: Option<std::sync::Arc<crate::port::Directory>>,
+    pub responding: bool,
+    pub connected: bool,
+    pub controller: bool,
+    pub error: Option<String>,
+    pub decision: Option<(u64, String)>,
+    pub children: Vec<crate::port::ChildRow>,
+}
+
+#[derive(Default)]
+pub struct Composer {
+    pub voice_preview: Option<String>,
+    pub selection: Option<Route>,
+    pub pending: Option<String>,
+    pub queue_edit: Option<QueueEdit>,
+    pub attachments: attachments::Draft,
+    pub input_history: crate::ui::InputHistory,
+    pub editor: Option<Entity<TextareaState>>,
+    pub composer_hint: SharedString,
+}
+
+#[derive(Default)]
+pub struct Transcript {
+    pub items: Vec<Item>,
+    pub index: Index,
+    pub rows: Vec<crate::content::Row>,
+    pub(super) markdown: OnceCell<crate::content::MarkdownWorkspace>,
+    pub(super) expanded: HashSet<usize>,
+    pub sent_files: attachments::History,
+    pub last_answer: Option<usize>,
+    pub timing_tools: bool,
+    pub older: bool,
+}
+
+pub struct Viewport {
+    pub list: Option<ListState>,
+    pub scroll: ScrollHandle,
+    pub scrolling_up: bool,
+    pub manual_scroll: bool,
+    pub transcript_scope: base::TextSelectionScopeId,
+}
+
+pub struct PreviewPane {
+    pub selected: Option<usize>,
+    pub manual_preview: bool,
+    pub show_empty: bool,
+    pub detail: ScrollHandle,
+    pub prefs: Preview,
+    pub auto_hidden: bool,
+    pub last_width: f32,
+    pub full: bool,
+    pub preview_scope: base::TextSelectionScopeId,
+}
+
+pub struct Motion {
+    pub old_title: Option<(String, Instant)>,
+    pub flight: Option<crate::content::SendFlight>,
+    pub return_to_bottom: Option<Transition<f32>>,
+    pub fold_motion: Option<(std::ops::Range<usize>, Instant)>,
+    pub previous_token: usize,
+    pub width: Option<Transition<f32>>,
+    pub history_pending: bool,
+}
+
+impl Chat {
+    pub(super) fn new(info: Session, status: Status, prefs: Preview) -> Self {
+        Self {
+            session: SessionState {
+                info,
+                status,
+                settled: None,
+                work_since: Instant::now(),
+                work_elapsed: Duration::ZERO,
+                context: None,
+                waiting: Vec::new(),
+                directory: None,
+                responding: false,
+                connected: false,
+                controller: false,
+                error: None,
+                decision: None,
+                children: Vec::new(),
+            },
+            composer: Composer::default(),
+            transcript: Transcript::default(),
+            viewport: Viewport {
+                list: None,
+                scroll: ScrollHandle::new(),
+                scrolling_up: false,
+                manual_scroll: false,
+                transcript_scope: base::TextSelectionScopeId::new(),
+            },
+            preview: PreviewPane {
+                selected: None,
+                manual_preview: false,
+                show_empty: false,
+                detail: ScrollHandle::new(),
+                prefs,
+                auto_hidden: true,
+                last_width: 0.,
+                full: false,
+                preview_scope: base::TextSelectionScopeId::new(),
+            },
+            gallery: Default::default(),
+            motion: Motion {
+                old_title: None,
+                flight: None,
+                return_to_bottom: None,
+                fold_motion: None,
+                previous_token: 0,
+                width: None,
+                history_pending: true,
+            },
+        }
+    }
+
+    pub(super) fn retired(self) -> Self {
+        let status = if self.session.status == Status::Blocked {
+            Status::Blocked
+        } else {
+            Status::Idle
+        };
+        let mut next = Self::new(self.session.info, status, self.preview.prefs);
+        next.session.settled = self.session.settled;
+        next.session.error = self.session.error;
+        next.composer.selection = self.composer.selection;
+        next
+    }
+
+    pub fn route(&self) -> &Route {
+        self.composer
+            .selection
+            .as_ref()
+            .unwrap_or(&self.session.info.route)
+    }
+
+    pub(crate) fn markdown(&self) -> &crate::content::MarkdownWorkspace {
+        self.transcript
+            .markdown
+            .get_or_init(|| crate::content::MarkdownWorkspace::new(&self.session.info.cwd))
+    }
+}
+
+impl SessionState {
+    pub(super) fn set_status(&mut self, status: Status) {
+        if self.status == status {
+            return;
+        }
+        if self.status.session_working() {
+            self.work_elapsed += self.work_since.elapsed();
+        }
+        match status {
+            Status::Working | Status::ChildrenOnly => self.work_since = Instant::now(),
+            Status::Idle | Status::Unread => self.work_elapsed = Duration::ZERO,
+            Status::Blocked => {}
+        }
+        self.status = status;
+    }
+
+    pub(super) fn observe_title(&mut self, items: &[Item]) {
+        if (self.info.title.is_empty()
+            || self.info.title == "新会话"
+            || self.info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE)
+            && let Some(Item::User(text)) = items.iter().find(|i| matches!(i, Item::User(_)))
+        {
+            self.info.title = text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(48)
+                .collect();
+        }
+    }
+
+    pub(super) fn disconnected(&mut self, error: String) {
+        self.children.clear();
+        self.waiting.clear();
+        self.error = Some(error);
+        self.decision = None;
+        self.controller = false;
+        self.connected = false;
+        self.responding = false;
+        self.directory = None;
+        self.set_status(Status::Blocked);
+    }
+
+    pub fn working_seconds(&self) -> Option<u64> {
+        self.status
+            .session_working()
+            .then(|| (self.work_elapsed + self.work_since.elapsed()).as_secs())
+    }
+}
+
+impl Composer {
+    pub(super) fn accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
+        if let Some(text) = self.pending.take()
+            && let Some(edit) = &self.editor
+            && self.attachments.message(&edit.read(cx).value()).as_ref() == Some(&text)
+        {
+            self.attachments = Default::default();
+            edit.update(cx, |e, cx| e.set_value("", w, cx));
+        }
+    }
+}
+
+impl Motion {
+    pub(super) fn received(&mut self, origin: TranscriptOrigin, structural: bool) {
+        self.history_pending |= origin == TranscriptOrigin::History;
+        if structural {
+            self.fold_motion = None;
+        }
+    }
+}
+
+impl Transcript {
+    pub(super) fn apply(&mut self, batch: crate::port::transcript::Batch) -> Applied {
+        let older = batch.older;
+        let result = self.index.apply(&mut self.items, batch);
+        if let Applied::Changed { last_answer, .. } = &result {
+            self.older = older;
+            self.last_answer = last_answer.map(|i| self.index.token(i));
+            self.timing_tools = self
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Tool { timing, .. } if timing.active()));
+        }
+        result
+    }
+
+    pub(super) fn disconnected(&mut self) {
+        self.timing_tools = false;
+        for item in &mut self.items {
+            if let Item::Tool { timing, .. } = item
+                && timing.active()
+            {
+                *timing = Default::default();
+            }
+        }
+    }
+
+    fn grouped_rows(&self) -> Vec<crate::content::Row> {
+        let expanded = self
+            .expanded
+            .iter()
+            .filter_map(|&t| self.index.resolve(t))
+            .collect();
+        crate::content::rows(&self.items, &expanded)
+    }
+}
+
+impl Viewport {
+    pub fn at_end(&self) -> bool {
+        if let Some(list) = &self.list {
+            return list.is_following_tail();
+        }
+        self.bottom_gap() <= 6.
+    }
+    pub fn bottom_gap(&self) -> f32 {
+        let gap = if let Some(list) = &self.list {
+            if list.is_following_tail() {
+                return 0.;
+            }
+            list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y
+        } else {
+            self.scroll.max_offset().y + self.scroll.offset().y.min(px(0.))
+        };
+        f32::from(gap).max(0.)
+    }
+}
+
+impl Chat {
+    pub fn toggle_fold(&mut self, token: usize) {
+        let Some(key) = self.transcript.index.resolve(token) else {
+            return;
+        };
+        let Some(index) = self
+            .transcript
+            .rows
+            .iter()
+            .position(|r| r.items.start == key && r.fold.is_some())
+        else {
+            return;
+        };
+        self.motion.fold_motion = Some((self.transcript.rows[index].items.clone(), Instant::now()));
+        if !self.transcript.expanded.remove(&token) {
+            self.transcript.expanded.insert(token);
+        }
+        let rows = self.transcript.grouped_rows();
+        if let Some(list) = &self.viewport.list {
+            let old = self.transcript.rows.len();
+            // A bottom-aligned list uses the end sentinel rather than its first visible row.
+            if rows.len() > old && list.logical_scroll_top().item_ix > index {
+                list.scroll_by(-list.viewport_bounds().size.height);
+            }
+            list.splice(
+                index + 1..index + 1 + old.saturating_sub(rows.len()),
+                rows.len().saturating_sub(old),
+            );
+            list.remeasure_items(index..index + 1);
+        }
+        self.transcript.rows = rows;
+        self.gallery.heights.clear();
+        self.gallery.dirty = true;
+        self.motion.return_to_bottom = None;
+        self.viewport.manual_scroll = true;
+    }
+    pub(super) fn anchor(&self) -> Option<(Anchor, Pixels)> {
+        let list = self.viewport.list.as_ref()?;
+        if list.is_following_tail() {
+            return None;
+        }
+        let top = list.logical_scroll_top();
+        let row = self.transcript.rows.get(top.item_ix)?;
+        Some((
+            self.transcript.index.anchor(row.items.start),
+            top.offset_in_item,
+        ))
+    }
+
+    pub(super) fn update_rows(
+        &mut self,
+        first: usize,
+        anchor: Option<(Anchor, Pixels)>,
+        history: bool,
+        viewport_height: Pixels,
+    ) {
+        let items = &self.transcript.items;
+        let rows = self.transcript.grouped_rows();
+        self.transcript.expanded = rows
+            .iter()
+            .filter(|row| row.fold.is_some() && row.items.is_empty())
+            .map(|row| self.transcript.index.token(row.items.start))
+            .collect();
+        let old = self.transcript.rows.len();
+        let count = rows.len();
+        if count == 0
+            || (!self.transcript.older
+                && items.len() <= 32
+                && self.viewport.list.is_none()
+                && !self.gallery.active())
+        {
+            self.viewport.list = None;
+        } else if let Some(list) = &self.viewport.list {
+            if count != old {
+                list.splice(count.min(old)..old, count.saturating_sub(old));
+            }
+            let unchanged = rows
+                .iter()
+                .zip(&self.transcript.rows)
+                .take_while(|(a, b)| a == b && a.items.end <= first)
+                .count();
+            // The next item determines spacing and whether an answer has a copy row.
+            list.remeasure_items(unchanged.saturating_sub(1)..count + 1);
+            if let Some((anchor, offset_in_item)) = anchor
+                && let Some(index) = anchor.restore(&self.transcript.index)
+                && let Some(item_ix) = rows.iter().position(|row| row.items.contains(&index))
+            {
+                list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item,
+                });
+            }
+        } else {
+            // Pixel paging needs one measured page above the viewport. Unmeasured rows
+            // have zero height, so a larger upward seek could skip the entire history.
+            let list = ListState::new(count + 1, ListAlignment::Bottom, viewport_height);
+            list.set_follow_mode(FollowMode::Tail);
+            if old != 0 && !self.viewport.at_end() {
+                list.scroll_to(ListOffset {
+                    item_ix: if history {
+                        count.saturating_sub(old)
+                    } else {
+                        0
+                    },
+                    offset_in_item: (-self.viewport.scroll.offset().y).max(px(0.)),
+                });
+            }
+            self.viewport.list = Some(list);
+        }
+        self.transcript.rows = rows;
+    }
+    pub fn selected_index(&self) -> Option<usize> {
+        self.preview
+            .selected
+            .and_then(|t| self.transcript.index.resolve(t))
+    }
+
+    pub fn select(&mut self, idx: usize, force: bool) {
+        self.preview.select(&self.transcript.index, idx, force);
+    }
+    pub fn toggle(&mut self) {
+        if self.preview.full {
+            self.preview.full = false;
+            return;
+        }
+        self.preview.prefs.hidden = !(self.preview.prefs.hidden
+            || self.preview.auto_hidden
+            || (!self.preview.show_empty && self.preview.selected.is_none()));
+        self.preview.show_empty = true;
+        if self.preview.selected.is_none()
+            && let Some(i) = self
+                .transcript
+                .items
+                .iter()
+                .rposition(crate::content::auto_preview)
+        {
+            self.select(i, false);
+        }
+        self.preview.auto_hidden = false;
+    }
+}
+
+impl PreviewPane {
+    fn select(&mut self, index: &Index, at: usize, force: bool) {
+        let Some(stamp) = index.stamp(at) else { return };
+        let token = index.token(at);
+        if self.selected != Some(token) {
+            self.manual_preview = false;
+            self.detail = ScrollHandle::new();
+        }
+        self.selected = Some(token);
+        self.prefs.selected_history = stamp.key.history_sequence();
+        if force {
+            self.prefs.hidden = false;
+            self.auto_hidden = false;
+        }
+    }
+
+    pub(super) fn reconcile(
+        &mut self,
+        transcript: &Transcript,
+        initial: bool,
+        origin: TranscriptOrigin,
+        inserted: &[std::ops::Range<usize>],
+    ) {
+        let index = &transcript.index;
+        let items = &transcript.items;
+        if initial {
+            let legacy = self.prefs.selected.take();
+            let restored = match self.prefs.selected_history {
+                Some(sequence) => (0..items.len()).find(|&i| {
+                    index.stamp(i).and_then(|s| s.key.history_sequence()) == Some(sequence)
+                }),
+                None => legacy,
+            };
+            if let Some(i) =
+                restored.filter(|&i| items.get(i).is_some_and(crate::content::previewable))
+            {
+                self.select(index, i, false);
+            }
+        }
+        let latest = items.iter().rposition(crate::content::auto_preview);
+        if origin == TranscriptOrigin::Live
+            && let Some(i) = latest
+            && inserted.iter().any(|range| range.contains(&i))
+        {
+            self.select(index, i, false);
+        }
+        if !self
+            .selected
+            .and_then(|t| index.resolve(t))
+            .is_some_and(|i| crate::content::previewable(&items[i]))
+        {
+            self.manual_preview = false;
+            self.selected = None;
+            self.prefs.selected_history = None;
+            self.detail = ScrollHandle::new();
+            if let Some(i) = latest {
+                self.select(index, i, false);
+            }
+        }
+    }
+}

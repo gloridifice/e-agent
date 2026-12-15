@@ -29,329 +29,8 @@ pub struct QueueEdit {
     pub error: Option<String>,
 }
 
-pub struct Chat {
-    pub info: Session,
-    pub old_title: Option<(String, Instant)>,
-    pub voice_preview: Option<String>,
-    pub status: Status,
-    pub settled: Option<Settlement>,
-    work_since: Instant,
-    work_elapsed: Duration,
-    pub selection: Option<Route>,
-    pub context: Option<String>,
-    pub pending: Option<String>,
-    pub waiting: Vec<std::sync::Arc<crate::port::Queued>>,
-    pub queue_edit: Option<QueueEdit>,
-    pub attachments: attachments::Draft,
-    pub input_history: crate::ui::InputHistory,
-    pub sent_files: attachments::History,
-    pub directory: Option<std::sync::Arc<crate::port::Directory>>,
-    pub last_answer: Option<usize>,
-    pub responding: bool,
-    pub timing_tools: bool,
-    pub flight: Option<crate::content::SendFlight>,
-    pub manual_scroll: bool,
-    pub return_to_bottom: Option<Transition<f32>>,
-    pub show_empty: bool,
-    pub editor: Option<Entity<TextareaState>>,
-    pub composer_hint: SharedString,
-    pub connected: bool,
-    pub controller: bool,
-    pub error: Option<String>,
-    pub decision: Option<(u64, String)>,
-    pub children: Vec<crate::port::ChildRow>,
-    pub items: Vec<Item>,
-    pub index: Index,
-    markdown: OnceCell<crate::content::MarkdownWorkspace>,
-    pub rows: Vec<crate::content::Row>,
-    pub gallery: crate::ui::Gallery,
-    expanded: HashSet<usize>,
-    pub fold_motion: Option<(std::ops::Range<usize>, Instant)>,
-    pub list: Option<ListState>,
-    pub selected: Option<usize>,
-    pub manual_preview: bool,
-    pub previous_token: usize,
-    pub older: bool,
-    pub scrolling_up: bool,
-    pub scroll: ScrollHandle,
-    pub detail: ScrollHandle,
-    pub prefs: Preview,
-    pub auto_hidden: bool,
-    pub last_width: f32,
-    pub full: bool,
-    pub width: Option<Transition<f32>>,
-    pub history_pending: bool,
-    pub transcript_scope: base::TextSelectionScopeId,
-    pub preview_scope: base::TextSelectionScopeId,
-}
-impl Chat {
-    fn new(info: Session, status: Status, prefs: Preview) -> Self {
-        Self {
-            info,
-            status,
-            settled: None,
-            old_title: None,
-            voice_preview: None,
-            work_since: Instant::now(),
-            work_elapsed: Duration::ZERO,
-            selection: None,
-            context: None,
-            pending: None,
-            waiting: vec![],
-            queue_edit: None,
-            attachments: Default::default(),
-            input_history: Default::default(),
-            sent_files: Default::default(),
-            directory: None,
-            last_answer: None,
-            responding: false,
-            timing_tools: false,
-            flight: None,
-            manual_scroll: false,
-            return_to_bottom: None,
-            show_empty: false,
-            editor: None,
-            composer_hint: SharedString::default(),
-            connected: false,
-            controller: false,
-            error: None,
-            decision: None,
-            children: Vec::new(),
-            items: vec![],
-            index: Index::default(),
-            markdown: OnceCell::new(),
-            rows: vec![],
-            gallery: Default::default(),
-            expanded: HashSet::new(),
-            fold_motion: None,
-            list: None,
-            selected: None,
-            manual_preview: false,
-            previous_token: 0,
-            older: false,
-            scrolling_up: false,
-            scroll: ScrollHandle::new(),
-            detail: ScrollHandle::new(),
-            prefs,
-            auto_hidden: true,
-            last_width: 0.,
-            full: false,
-            width: None,
-            history_pending: true,
-            transcript_scope: base::TextSelectionScopeId::new(),
-            preview_scope: base::TextSelectionScopeId::new(),
-        }
-    }
-    fn set_status(&mut self, status: Status) {
-        if self.status == status {
-            return;
-        }
-        if self.status.session_working() {
-            self.work_elapsed += self.work_since.elapsed();
-        }
-        match status {
-            Status::Working | Status::ChildrenOnly => self.work_since = Instant::now(),
-            Status::Idle | Status::Unread => self.work_elapsed = Duration::ZERO,
-            Status::Blocked => {}
-        }
-        self.status = status;
-    }
-    pub fn working_seconds(&self) -> Option<u64> {
-        self.status
-            .session_working()
-            .then(|| (self.work_elapsed + self.work_since.elapsed()).as_secs())
-    }
-    pub(crate) fn markdown(&self) -> &crate::content::MarkdownWorkspace {
-        self.markdown
-            .get_or_init(|| crate::content::MarkdownWorkspace::new(&self.info.cwd))
-    }
-    pub fn route(&self) -> &Route {
-        self.selection.as_ref().unwrap_or(&self.info.route)
-    }
-    fn grouped_rows(&self) -> Vec<crate::content::Row> {
-        let expanded = self
-            .expanded
-            .iter()
-            .filter_map(|&t| self.index.resolve(t))
-            .collect();
-        crate::content::rows(&self.items, &expanded)
-    }
-
-    pub fn toggle_fold(&mut self, token: usize) {
-        let Some(key) = self.index.resolve(token) else {
-            return;
-        };
-        let Some(index) = self
-            .rows
-            .iter()
-            .position(|r| r.items.start == key && r.fold.is_some())
-        else {
-            return;
-        };
-        self.fold_motion = Some((self.rows[index].items.clone(), Instant::now()));
-        if !self.expanded.remove(&token) {
-            self.expanded.insert(token);
-        }
-        let rows = self.grouped_rows();
-        if let Some(list) = &self.list {
-            let old = self.rows.len();
-            // A bottom-aligned list uses the end sentinel rather than its first visible row.
-            if rows.len() > old && list.logical_scroll_top().item_ix > index {
-                list.scroll_by(-list.viewport_bounds().size.height);
-            }
-            list.splice(
-                index + 1..index + 1 + old.saturating_sub(rows.len()),
-                rows.len().saturating_sub(old),
-            );
-            list.remeasure_items(index..index + 1);
-        }
-        self.rows = rows;
-        self.gallery.heights.clear();
-        self.gallery.dirty = true;
-        self.return_to_bottom = None;
-        self.manual_scroll = true;
-    }
-    fn anchor(&self) -> Option<(Anchor, Pixels)> {
-        let list = self.list.as_ref()?;
-        if list.is_following_tail() {
-            return None;
-        }
-        let top = list.logical_scroll_top();
-        let row = self.rows.get(top.item_ix)?;
-        Some((self.index.anchor(row.items.start), top.offset_in_item))
-    }
-
-    fn update_rows(
-        &mut self,
-        first: usize,
-        anchor: Option<(Anchor, Pixels)>,
-        history: bool,
-        viewport_height: Pixels,
-    ) {
-        if history {
-            self.fold_motion = None;
-        }
-        let items = &self.items;
-        let rows = self.grouped_rows();
-        self.expanded = rows
-            .iter()
-            .filter(|row| row.fold.is_some() && row.items.is_empty())
-            .map(|row| self.index.token(row.items.start))
-            .collect();
-        let old = self.rows.len();
-        let count = rows.len();
-        if count == 0
-            || (!self.older && items.len() <= 32 && self.list.is_none() && !self.gallery.active())
-        {
-            self.list = None;
-        } else if let Some(list) = &self.list {
-            if count != old {
-                list.splice(count.min(old)..old, count.saturating_sub(old));
-            }
-            let unchanged = rows
-                .iter()
-                .zip(&self.rows)
-                .take_while(|(a, b)| a == b && a.items.end <= first)
-                .count();
-            // The next item determines spacing and whether an answer has a copy row.
-            list.remeasure_items(unchanged.saturating_sub(1)..count + 1);
-            if let Some((anchor, offset_in_item)) = anchor
-                && let Some(index) = anchor.restore(&self.index)
-                && let Some(item_ix) = rows.iter().position(|row| row.items.contains(&index))
-            {
-                list.scroll_to(ListOffset {
-                    item_ix,
-                    offset_in_item,
-                });
-            }
-        } else {
-            // Pixel paging needs one measured page above the viewport. Unmeasured rows
-            // have zero height, so a larger upward seek could skip the entire history.
-            let list = ListState::new(count + 1, ListAlignment::Bottom, viewport_height);
-            list.set_follow_mode(FollowMode::Tail);
-            if old != 0 && !self.at_end() {
-                list.scroll_to(ListOffset {
-                    item_ix: if history {
-                        count.saturating_sub(old)
-                    } else {
-                        0
-                    },
-                    offset_in_item: (-self.scroll.offset().y).max(px(0.)),
-                });
-            }
-            self.list = Some(list);
-        }
-        self.rows = rows;
-    }
-    pub fn at_end(&self) -> bool {
-        if let Some(list) = &self.list {
-            return list.is_following_tail();
-        }
-        self.bottom_gap() <= 6.
-    }
-    pub fn bottom_gap(&self) -> f32 {
-        let gap = if let Some(list) = &self.list {
-            if list.is_following_tail() {
-                return 0.;
-            }
-            list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y
-        } else {
-            self.scroll.max_offset().y + self.scroll.offset().y.min(px(0.))
-        };
-        f32::from(gap).max(0.)
-    }
-    pub fn selected_index(&self) -> Option<usize> {
-        self.selected.and_then(|t| self.index.resolve(t))
-    }
-
-    fn restore_selection(&mut self) {
-        let legacy = self.prefs.selected.take();
-        let restored = match self.prefs.selected_history {
-            Some(sequence) => self.items.iter().enumerate().position(|(i, _)| {
-                self.index.stamp(i).and_then(|s| s.key.history_sequence()) == Some(sequence)
-            }),
-            None => legacy,
-        };
-        if let Some(index) =
-            restored.filter(|&i| self.items.get(i).is_some_and(crate::content::previewable))
-        {
-            self.select(index, false);
-        }
-    }
-
-    pub fn select(&mut self, idx: usize, force: bool) {
-        let Some(stamp) = self.index.stamp(idx) else {
-            return;
-        };
-        let token = self.index.token(idx);
-        if self.selected != Some(token) {
-            self.manual_preview = false;
-            self.detail = ScrollHandle::new();
-        }
-        self.selected = Some(token);
-        self.prefs.selected_history = stamp.key.history_sequence();
-        if force {
-            self.prefs.hidden = false;
-            self.auto_hidden = false;
-        }
-    }
-    pub fn toggle(&mut self) {
-        if self.full {
-            self.full = false;
-            return;
-        }
-        self.prefs.hidden = !(self.prefs.hidden
-            || self.auto_hidden
-            || (!self.show_empty && self.selected.is_none()));
-        self.show_empty = true;
-        if self.selected.is_none()
-            && let Some(i) = self.items.iter().rposition(crate::content::auto_preview)
-        {
-            self.select(i, false);
-        }
-        self.auto_hidden = false;
-    }
-}
+mod chat;
+pub use chat::Chat;
 
 pub struct Desktop {
     pub voice: crate::ui::Dictation,
@@ -687,7 +366,7 @@ impl Desktop {
         }
         next.apply(cx);
         for chat in self.chats.values() {
-            if let Some(list) = &chat.list {
+            if let Some(list) = &chat.viewport.list {
                 list.remeasure();
             }
         }
@@ -720,17 +399,17 @@ impl Desktop {
         let mut preview = HashMap::new();
         let mut settled = HashMap::new();
         for (&key, c) in &self.chats {
-            if c.info.id.is_empty() {
+            if c.session.info.id.is_empty() {
                 layout.close(key);
                 continue;
             }
-            if let Some(state) = c.settled {
-                settled.insert(c.info.id.clone(), state);
-            } else if c.editor.is_some() {
-                tabs.insert(key, c.info.id.clone());
+            if let Some(state) = c.session.settled {
+                settled.insert(c.session.info.id.clone(), state);
+            } else if c.composer.editor.is_some() {
+                tabs.insert(key, c.session.info.id.clone());
             }
-            if c.prefs != Preview::default() {
-                preview.insert(c.info.id.clone(), c.prefs);
+            if c.preview.prefs != Preview::default() {
+                preview.insert(c.session.info.id.clone(), c.preview.prefs);
             }
         }
         Saved {
@@ -760,7 +439,10 @@ impl Desktop {
         let Some(c) = self.chats.get(&key) else {
             return tr("项目", "Projects").into();
         };
-        let t = self.aliases.get(&c.info.id).unwrap_or(&c.info.title);
+        let t = self
+            .aliases
+            .get(&c.session.info.id)
+            .unwrap_or(&c.session.info.title);
         if t.trim().is_empty() || t == e_server::storage::DEFAULT_CONVERSATION_TITLE {
             tr("新会话", "New conversation").into()
         } else {
@@ -775,12 +457,13 @@ impl Desktop {
     pub fn matches(&self, key: Key, q: &str) -> bool {
         if q.trim().is_empty() {
             let chat = &self.chats[&key];
-            return chat.settled.is_none() && !self.hidden_projects.contains(&chat.info.cwd);
+            return chat.session.settled.is_none()
+                && !self.hidden_projects.contains(&chat.session.info.cwd);
         }
         let hay = format!(
             "{} {}",
             self.title(key),
-            self.chats[&key].info.cwd.display()
+            self.chats[&key].session.info.cwd.display()
         )
         .to_lowercase();
         q.split_whitespace()
@@ -824,7 +507,11 @@ impl Desktop {
             self.projects.insert(0, self.default_dir.clone());
         }
         let mut defaults = vec![];
-        let mut known: HashSet<_> = self.chats.values().map(|c| c.info.id.clone()).collect();
+        let mut known: HashSet<_> = self
+            .chats
+            .values()
+            .map(|c| c.session.info.id.clone())
+            .collect();
         for info in rows {
             if !known.insert(info.id.clone()) {
                 continue;
@@ -848,7 +535,7 @@ impl Desktop {
                 .and_then(|s| s.settled.get(&info.id))
                 .copied();
             self.insert(key, info, prefs);
-            self.chats.get_mut(&key).unwrap().settled = settlement;
+            self.chats.get_mut(&key).unwrap().session.settled = settlement;
             defaults.push(key);
         }
         if !first {
@@ -874,7 +561,7 @@ impl Desktop {
         let watches: Vec<_> = self
             .chats
             .iter()
-            .filter_map(|(&k, c)| (c.settled == Some(Settlement::Watching)).then_some(k))
+            .filter_map(|(&k, c)| (c.session.settled == Some(Settlement::Watching)).then_some(k))
             .collect();
         for k in watches {
             if self.can_open() {
@@ -931,7 +618,7 @@ impl Desktop {
     }
     pub fn new_from_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let chat = &self.chats[&k];
-        let cwd = chat.info.cwd.clone();
+        let cwd = chat.session.info.cwd.clone();
         let target = self.startup.as_ref().unwrap_or_else(|| chat.route());
         let route = self
             .models
@@ -954,12 +641,12 @@ impl Desktop {
         else {
             return false;
         };
-        if chat.info.temporary
-            || !matches!(chat.status, Status::Idle | Status::Unread)
-            || chat.decision.is_some()
-            || chat.pending.is_some()
-            || chat.queue_edit.is_some()
-            || !chat.connected
+        if chat.session.info.temporary
+            || !matches!(chat.session.status, Status::Idle | Status::Unread)
+            || chat.session.decision.is_some()
+            || chat.composer.pending.is_some()
+            || chat.composer.queue_edit.is_some()
+            || !chat.session.connected
         {
             return self.create_with_route(cwd, Some(dock), route, w, cx);
         }
@@ -969,7 +656,7 @@ impl Desktop {
         let next = self.fresh_chat(cwd, route);
         self.layout.replace_tab(k, next);
         self.spacing.remove(&k);
-        self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Hidden);
+        self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
         self.retire(k);
         self.activate(next, Some(dock), w, cx);
         true
@@ -989,7 +676,7 @@ impl Desktop {
             || self
                 .chats
                 .values()
-                .any(|c| c.info.temporary && cwd.starts_with(&c.info.cwd))
+                .any(|c| c.session.info.temporary && cwd.starts_with(&c.session.info.cwd))
         {
             self.collapsed.remove(std::path::Path::new(""));
             return self.dispatch(Command::CreateTemporary(
@@ -1057,7 +744,7 @@ impl Desktop {
         }
         self.chats
             .get(&self.current)
-            .map_or_else(|| self.default_dir.clone(), |c| c.info.cwd.clone())
+            .map_or_else(|| self.default_dir.clone(), |c| c.session.info.cwd.clone())
     }
     fn can_open(&mut self) -> bool {
         if !self.loaded {
@@ -1070,7 +757,11 @@ impl Desktop {
             );
             return false;
         }
-        if self.chats.values().filter(|c| c.editor.is_some()).count()
+        if self
+            .chats
+            .values()
+            .filter(|c| c.composer.editor.is_some())
+            .count()
             >= crate::port::MAX_OPEN_SESSIONS
         {
             self.error = Some(
@@ -1103,7 +794,7 @@ impl Desktop {
             if matches!(event, InputEvent::Change | InputEvent::Blur)
                 && let Some(chat) = this.chats.get_mut(&key)
             {
-                chat.input_history.navigation = Default::default();
+                chat.composer.input_history.navigation = Default::default();
             }
             match event {
                 InputEvent::Change => this.refresh_completion(key, editor, w, cx),
@@ -1119,16 +810,16 @@ impl Desktop {
         })
         .detach();
         let c = self.chats.get_mut(&key).unwrap();
-        c.editor = Some(edit);
-        c.composer_hint = self
+        c.composer.editor = Some(edit);
+        c.composer.composer_hint = self
             .shortcuts
-            .composer_hint(c.status == Status::Working)
+            .composer_hint(c.session.status == Status::Working)
             .into();
-        c.error = None;
+        c.session.error = None;
         self.connect(key);
     }
     fn connect(&mut self, key: Key) {
-        let s = &self.chats[&key].info;
+        let s = &self.chats[&key].session.info;
         let cmd = Command::Attach {
             key,
             cwd: s.cwd.clone(),
@@ -1137,11 +828,11 @@ impl Desktop {
         };
         if !self.dispatch(cmd) {
             let c = self.chats.get_mut(&key).unwrap();
-            if c.settled.is_some() {
-                c.editor = None;
-                c.settled = None;
+            if c.session.settled.is_some() {
+                c.composer.editor = None;
+                c.session.settled = None;
             }
-            c.error = Some(
+            c.session.error = Some(
                 tr(
                     "连接请求未发送，请重新打开会话",
                     "Connection request failed. Reopen this conversation.",
@@ -1169,9 +860,9 @@ impl Desktop {
             let Some(c) = self.chats.get(&key) else {
                 return;
             };
-            let attach = c.editor.is_none();
-            let restore = c.settled.is_some();
-            let cwd = c.info.cwd.clone();
+            let attach = c.composer.editor.is_none();
+            let restore = c.session.settled.is_some();
+            let cwd = c.session.info.cwd.clone();
             if self.project_busy(&cwd) || (attach && !self.can_open()) {
                 cx.notify();
                 return;
@@ -1204,7 +895,11 @@ impl Desktop {
         {
             self.tab_scroll.entry(d.id).or_default().scroll_to_item(i);
         }
-        if let Some(editor) = self.chats.get(&key).and_then(|c| c.editor.as_ref()) {
+        if let Some(editor) = self
+            .chats
+            .get(&key)
+            .and_then(|c| c.composer.editor.as_ref())
+        {
             cx.focus_view(editor, w);
         } else {
             w.focus(&self.focus, cx);
@@ -1221,11 +916,15 @@ impl Desktop {
     }
     fn reveal(&mut self, k: Key) {
         let c = self.chats.get_mut(&k).unwrap();
-        c.settled = None;
-        self.collapsed.remove(c.info.group());
+        c.session.settled = None;
+        self.collapsed.remove(c.session.info.group());
     }
     fn editing_queue(&mut self, k: Key) -> bool {
-        if self.chats.get(&k).is_some_and(|c| c.queue_edit.is_some()) {
+        if self
+            .chats
+            .get(&k)
+            .is_some_and(|c| c.composer.queue_edit.is_some())
+        {
             self.error = Some(
                 tr(
                     "请先保存或取消排队消息的修改",
@@ -1244,20 +943,22 @@ impl Desktop {
         let Some(c) = self.chats.get_mut(&k) else {
             return;
         };
-        if c.settled.is_some() || self.deleting_temporary.contains(&k) {
+        if c.session.settled.is_some() || self.deleting_temporary.contains(&k) {
             return;
         }
-        if c.info.temporary {
-            if c.status.session_working()
+        if c.session.info.temporary {
+            if c.session.status.session_working()
                 || self.voice.active() == Some(k)
-                || c.decision.is_some()
-                || c.pending.is_some()
-                || !c.waiting.is_empty()
-                || (c.editor.is_some() && c.error.is_none() && (!c.connected || !c.controller))
+                || c.session.decision.is_some()
+                || c.composer.pending.is_some()
+                || !c.session.waiting.is_empty()
+                || (c.composer.editor.is_some()
+                    && c.session.error.is_none()
+                    && (!c.session.connected || !c.session.controller))
                 || self
                     .terminals
                     .values()
-                    .any(|tab| tab.cwd.starts_with(&c.info.cwd))
+                    .any(|tab| tab.cwd.starts_with(&c.session.info.cwd))
             {
                 self.error = Some(
                     tr(
@@ -1267,30 +968,30 @@ impl Desktop {
                 );
                 return;
             }
-            let id = c.info.id.clone();
+            let id = c.session.info.id.clone();
             if self.dispatch(Command::DeleteTemporary(k, id)) {
                 self.deleting_temporary.insert(k);
-                self.chats.get_mut(&k).unwrap().connected = false;
+                self.chats.get_mut(&k).unwrap().session.connected = false;
             }
             return;
         }
-        if c.editor.is_none() {
-            if c.status.session_working() {
+        if c.composer.editor.is_none() {
+            if c.session.status.session_working() {
                 if self.can_open() {
-                    self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Watching);
+                    self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Watching);
                     self.attach(k, w, cx);
                 }
             } else {
-                c.settled = Some(Settlement::Hidden);
+                c.session.settled = Some(Settlement::Hidden);
             }
-        } else if c.status.session_working()
-            || c.pending.is_some()
-            || (!c.connected && c.error.is_none())
+        } else if c.session.status.session_working()
+            || c.composer.pending.is_some()
+            || (!c.session.connected && c.session.error.is_none())
         {
-            c.settled = Some(Settlement::Watching);
+            c.session.settled = Some(Settlement::Watching);
             self.remove_tab(k);
         } else if self.dispatch(Command::Detach(k)) {
-            self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Hidden);
+            self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
             self.remove_tab(k);
             self.retire(k);
         }
@@ -1336,7 +1037,7 @@ impl Desktop {
         }
         self.layout.close(k);
         if let Some(c) = self.chats.get_mut(&k) {
-            c.flight = None;
+            c.motion.flight = None;
         }
         self.spacing.remove(&k);
         if self.current == k {
@@ -1350,38 +1051,10 @@ impl Desktop {
         self.sync_current();
     }
     fn retire(&mut self, k: Key) {
-        if let Some(mut c) = self.chats.remove(&k) {
-            if !c.info.id.is_empty() {
+        if let Some(c) = self.chats.remove(&k) {
+            if !c.session.info.id.is_empty() {
                 let next = self.alloc();
-                c.editor = None;
-                c.queue_edit = None;
-                c.waiting.clear();
-                c.connected = false;
-                c.controller = false;
-                c.pending = None;
-                c.directory = None;
-                c.context = None;
-                c.last_answer = None;
-                c.responding = false;
-                c.timing_tools = false;
-                c.items.clear();
-                c.index = Index::default();
-                c.rows.clear();
-                c.gallery = Default::default();
-                c.expanded.clear();
-                c.list = None;
-                c.previous_token = 0;
-                c.selected = None;
-                c.manual_preview = false;
-                c.detail = ScrollHandle::new();
-                c.attachments = Default::default();
-                c.input_history = Default::default();
-                c.sent_files.clear();
-                c.decision = None;
-                if c.status != Status::Blocked {
-                    c.set_status(Status::Idle);
-                }
-                self.chats.insert(next, c);
+                self.chats.insert(next, c.retired());
                 for key in &mut self.history {
                     if *key == k {
                         *key = next;
@@ -1404,15 +1077,17 @@ impl Desktop {
             return;
         }
         let Some(c) = self.chats.get(&k) else { return };
-        let Some(editor) = c.editor.clone() else {
+        let Some(editor) = c.composer.editor.clone() else {
             return;
         };
         let body = editor.read(cx).value();
-        if (body.trim().is_empty() && c.attachments.files.is_empty()) || c.pending.is_some() {
+        if (body.trim().is_empty() && c.composer.attachments.files.is_empty())
+            || c.composer.pending.is_some()
+        {
             return;
         }
         let slash = body.trim_start().starts_with('/');
-        if slash && !c.attachments.files.is_empty() {
+        if slash && !c.composer.attachments.files.is_empty() {
             self.error = Some(
                 tr(
                     "请移除附件后再执行命令",
@@ -1422,7 +1097,7 @@ impl Desktop {
             );
             return;
         }
-        let Some(text) = c.attachments.message(&body) else {
+        let Some(text) = c.composer.attachments.message(&body) else {
             self.error = Some(
                 tr(
                     "请等待附件处理完成",
@@ -1436,12 +1111,12 @@ impl Desktop {
             return;
         }
         let c = self.chats.get_mut(&k).unwrap();
-        if !c.controller || !c.connected || c.decision.is_some() {
+        if !c.session.controller || !c.session.connected || c.session.decision.is_some() {
             return;
         }
         let command = if slash {
-            let Some(directory) = c.directory.clone() else {
-                c.error = Some(
+            let Some(directory) = c.session.directory.clone() else {
+                c.session.error = Some(
                     tr(
                         "命令不可用；原生命令和技能需要已激活的 Pi 会话",
                         "Native commands and skills require an active Pi conversation.",
@@ -1456,12 +1131,19 @@ impl Desktop {
         };
         if self.dispatch(command) {
             let c = self.chats.get_mut(&k).unwrap();
-            c.error = None;
-            c.flight = (!slash && !cx.reduce_motion() && c.at_end())
-                .then(|| crate::content::SendFlight::new(&text, &c.items));
-            attachments::remember(&c.attachments, &text, &mut self.receipts, &mut c.sent_files);
-            c.input_history.record(editor.read(cx), &c.attachments);
-            c.pending = Some(text);
+            c.session.error = None;
+            c.motion.flight = (!slash && !cx.reduce_motion() && c.viewport.at_end())
+                .then(|| crate::content::SendFlight::new(&text, &c.transcript.items));
+            attachments::remember(
+                &c.composer.attachments,
+                &text,
+                &mut self.receipts,
+                &mut c.transcript.sent_files,
+            );
+            c.composer
+                .input_history
+                .record(editor.read(cx), &c.composer.attachments);
+            c.composer.pending = Some(text);
         }
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
@@ -1475,11 +1157,11 @@ impl Desktop {
             Title(k, title) => {
                 let old = self.title(k);
                 if let Some(chat) = self.chats.get_mut(&k) {
-                    self.aliases.remove(&chat.info.id);
+                    self.aliases.remove(&chat.session.info.id);
                     if old != title && !self.reduced && !self.system_reduced {
-                        chat.old_title = Some((old, Instant::now()));
+                        chat.motion.old_title = Some((old, Instant::now()));
                     }
-                    chat.info.title = title;
+                    chat.session.info.title = title;
                 }
             }
             Refined(k, request, text) => self.refined(k, request, text, w, cx),
@@ -1499,14 +1181,14 @@ impl Desktop {
                 }
                 if let Err(message) = result {
                     self.error = Some(message);
-                    if self.chats[&key].editor.is_some() {
+                    if self.chats[&key].composer.editor.is_some() {
                         self.connect(key);
                     }
                 } else {
                     self.remove_tab(key);
                     let chat = self.chats.remove(&key).unwrap();
-                    self.aliases.remove(&chat.info.id);
-                    self.statuses.remove(&chat.info.id);
+                    self.aliases.remove(&chat.session.info.id);
+                    self.statuses.remove(&chat.session.info.id);
                     self.history.retain(|k| *k != key);
                     self.position = self.position.min(self.history.len().saturating_sub(1));
                 }
@@ -1529,19 +1211,19 @@ impl Desktop {
                     if info.title.trim().is_empty()
                         || info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE
                     {
-                        info.title.clone_from(&c.info.title);
+                        info.title.clone_from(&c.session.info.title);
                     }
-                    if !c.connected {
-                        c.flight = None;
+                    if !c.session.connected {
+                        c.motion.flight = None;
                     }
-                    info.temporary = c.info.temporary;
-                    if c.info.cwd != info.cwd {
-                        c.markdown.take();
+                    info.temporary = c.session.info.temporary;
+                    if c.session.info.cwd != info.cwd {
+                        c.transcript.markdown.take();
                     }
-                    c.info = info;
-                    c.connected = true;
-                    if !c.info.temporary && !self.projects.contains(&c.info.cwd) {
-                        self.projects.push(c.info.cwd.clone());
+                    c.session.info = info;
+                    c.session.connected = true;
+                    if !c.session.info.temporary && !self.projects.contains(&c.session.info.cwd) {
+                        self.projects.push(c.session.info.cwd.clone());
                     }
                 }
             }
@@ -1567,42 +1249,45 @@ impl Desktop {
                 let Some(c) = self.chats.get_mut(&k) else {
                     return;
                 };
-                let watching = c.settled == Some(Settlement::Watching);
+                let watching = c.session.settled == Some(Settlement::Watching);
                 let blocked = matches!(
                     other,
                     State(_, Status::Blocked) | Rejected(..) | Disconnected(..)
                 );
-                let finished =
-                    matches!(other, State(_, Status::Idle | Status::Unread)) && c.pending.is_none();
+                let finished = matches!(other, State(_, Status::Idle | Status::Unread))
+                    && c.composer.pending.is_none();
                 match other {
-                    Control(_, b) => c.controller = b,
-                    Children(_, rows) => c.children = rows,
-                    Directory(_, directory) => c.directory = directory,
-                    ContextUsage(_, usage) => c.context = usage,
-                    Responding(_, responding) => c.responding = responding,
+                    Control(_, b) => c.session.controller = b,
+                    Children(_, rows) => c.session.children = rows,
+                    Directory(_, directory) => c.session.directory = directory,
+                    ContextUsage(_, usage) => c.session.context = usage,
+                    Responding(_, responding) => c.session.responding = responding,
                     Route(_, route) => {
-                        if c.selection.as_ref() == Some(&route) {
-                            c.selection = None;
+                        if c.composer.selection.as_ref() == Some(&route) {
+                            c.composer.selection = None;
                         }
-                        c.info.route = route;
+                        c.session.info.route = route;
                     }
                     State(_, s) => {
-                        if (s == Status::Working) != (c.status == Status::Working) {
-                            c.composer_hint =
+                        if (s == Status::Working) != (c.session.status == Status::Working) {
+                            c.composer.composer_hint =
                                 self.shortcuts.composer_hint(s == Status::Working).into();
                         }
-                        c.set_status(if c.status.session_working() && s == Status::Idle {
-                            Status::Unread
-                        } else {
-                            s
-                        });
+                        c.session.set_status(
+                            if c.session.status.session_working() && s == Status::Idle {
+                                Status::Unread
+                            } else {
+                                s
+                            },
+                        );
                     }
                     Transcript(_, batch) => {
                         zone!("Session.ApplyTranscript");
-                        let (origin, older, reset) = (batch.origin, batch.older, batch.reset());
+                        let (origin, reset) = (batch.origin, batch.reset());
+                        let timing = c.transcript.timing_tools;
                         let anchor = c.anchor();
-                        let initial = c.index.view == 0;
-                        let (first, inserted) = match c.index.apply(&mut c.items, batch) {
+                        let initial = c.transcript.index.view == 0;
+                        let (first, inserted) = match c.transcript.apply(batch) {
                             Applied::Ignore => return,
                             Applied::Resync(view) => {
                                 let commands = self.commands.clone();
@@ -1613,9 +1298,12 @@ impl Desktop {
                                 return;
                             }
                             Applied::Suffix(index) => {
-                                if let Some(list) = &c.list {
-                                    let row = c.rows.partition_point(|row| row.items.end <= index);
-                                    if row < c.rows.len() {
+                                if let Some(list) = &c.viewport.list {
+                                    let row = c
+                                        .transcript
+                                        .rows
+                                        .partition_point(|row| row.items.end <= index);
+                                    if row < c.transcript.rows.len() {
                                         list.remeasure_items(row..row + 1);
                                         c.gallery.heights.remove(&row);
                                         c.gallery.dirty = true;
@@ -1624,66 +1312,24 @@ impl Desktop {
                                 return;
                             }
                             Applied::Changed {
-                                first,
-                                last_answer,
-                                inserted,
-                            } => {
-                                c.last_answer = last_answer.map(|i| c.index.token(i));
-                                (first, inserted)
-                            }
+                                first, inserted, ..
+                            } => (first, inserted),
                         };
-                        if initial {
-                            c.restore_selection();
-                        }
                         if reset {
                             #[cfg(feature = "tracy")]
                             crate::profile::switch::snapshot(k);
                         }
                         // A single UI update can drain both a snapshot and live changes.
-                        c.history_pending |= origin == TranscriptOrigin::History;
-                        if (c.info.title.is_empty()
-                            || c.info.title == "新会话"
-                            || c.info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE)
-                            && let Some(Item::User(text)) =
-                                c.items.iter().find(|i| matches!(i, Item::User(_)))
-                        {
-                            c.info.title = text
-                                .lines()
-                                .next()
-                                .unwrap_or_default()
-                                .chars()
-                                .take(48)
-                                .collect();
-                        }
-                        let timing_tools = c.items.iter().any(
-                            |item| matches!(item, Item::Tool { timing, .. } if timing.active()),
-                        );
-                        if timing_tools && !c.timing_tools {
+                        c.motion.received(origin, reset || !inserted.is_empty());
+                        c.session.observe_title(&c.transcript.items);
+                        if c.transcript.timing_tools && !timing {
                             self.elapsed_tick = None;
                         }
-                        c.timing_tools = timing_tools;
-                        let latest = c.items.iter().rposition(crate::content::auto_preview);
-                        if origin == TranscriptOrigin::Live
-                            && let Some(index) = latest
-                            && inserted.iter().any(|range| range.contains(&index))
-                        {
-                            c.select(index, false);
-                        }
-                        if !c
-                            .selected_index()
-                            .and_then(|i| c.items.get(i))
-                            .is_some_and(crate::content::previewable)
-                        {
-                            c.manual_preview = false;
-                            c.selected = None;
-                            c.prefs.selected_history = None;
-                            c.detail = ScrollHandle::new();
-                            if let Some(index) = latest {
-                                c.select(index, false);
-                            }
-                        }
+                        c.preview
+                            .reconcile(&c.transcript, initial, origin, &inserted);
                         if reset || first == 0 {
                             let visible: HashSet<_> = c
+                                .transcript
                                 .items
                                 .iter()
                                 .filter_map(|item| match item {
@@ -1693,19 +1339,19 @@ impl Desktop {
                                     _ => None,
                                 })
                                 .collect();
-                            c.sent_files.retain(|mapping, cards| {
+                            c.transcript.sent_files.retain(|mapping, cards| {
                                 visible.contains(mapping.as_str()) && (!reset || !cards.is_empty())
                             });
                         }
                         for i in inserted.into_iter().flatten() {
-                            let Item::User(text) = &c.items[i] else {
+                            let Item::User(text) = &c.transcript.items[i] else {
                                 continue;
                             };
-                            let source = c.index.source(i);
+                            let source = c.transcript.index.source(i);
                             let Some((_, mapping)) = attachments::split(text) else {
                                 continue;
                             };
-                            if c.sent_files.contains_key(mapping) {
+                            if c.transcript.sent_files.contains_key(mapping) {
                                 continue;
                             }
                             let Some(lines) = attachments::receipt(mapping, &self.receipts) else {
@@ -1713,7 +1359,7 @@ impl Desktop {
                             };
                             let lines = lines.to_vec();
                             let mapping = mapping.to_owned();
-                            c.sent_files.insert(mapping.clone(), vec![]);
+                            c.transcript.sent_files.insert(mapping.clone(), vec![]);
                             cx.spawn(async move |view, cx| {
                                 let (mapping, cards) = cx
                                     .background_spawn(async move {
@@ -1724,17 +1370,23 @@ impl Desktop {
                                     .await;
                                 let _ = view.update(cx, |s, cx| {
                                     if let Some(c) = s.chats.get_mut(&k)
-                                        && c.index.current(source).is_some()
+                                        && c.transcript.index.current(source).is_some()
                                     {
-                                        c.sent_files.insert(mapping, cards);
+                                        c.transcript.sent_files.insert(mapping, cards);
                                         cx.notify();
                                     }
                                 });
                             })
                             .detach();
                         }
-                        let evicted = c.gallery.sync(k, &c.items, &c.index, &c.info.cwd, w, cx);
-                        c.older = older;
+                        let evicted = c.gallery.sync(
+                            k,
+                            &c.transcript.items,
+                            &c.transcript.index,
+                            &c.session.info.cwd,
+                            w,
+                            cx,
+                        );
                         c.update_rows(
                             first,
                             anchor,
@@ -1743,18 +1395,18 @@ impl Desktop {
                         );
                         c.invalidate_images(&evicted);
                     }
-                    Decision(_, d) => c.decision = d,
-                    Queue(_, rows) => c.waiting = rows,
+                    Decision(_, d) => c.session.decision = d,
+                    Queue(_, rows) => c.session.waiting = rows,
                     Edited(_, result) => {
-                        if let Some(edit) = &mut c.queue_edit {
+                        if let Some(edit) = &mut c.composer.queue_edit {
                             edit.saving = false;
                             match result {
                                 Err(error) => edit.error = Some(error),
                                 Ok(saved) if edit.editor.read(cx).value().as_ref() == saved => {
-                                    c.queue_edit = None;
+                                    c.composer.queue_edit = None;
                                 }
                                 Ok(saved) => {
-                                    if let Some(row) = c.waiting.iter().find(|row| {
+                                    if let Some(row) = c.session.waiting.iter().find(|row| {
                                         row.entry.id == edit.target.entry.id
                                             && row.entry.text == saved
                                             && row.entry.editable()
@@ -1765,53 +1417,30 @@ impl Desktop {
                             }
                         }
                     }
-                    Accepted(_) => {
-                        if let Some(text) = c.pending.take()
-                            && let Some(edit) = &c.editor
-                            && c.attachments.message(&edit.read(cx).value()).as_ref() == Some(&text)
-                        {
-                            c.attachments = Default::default();
-                            edit.update(cx, |e, cx| e.set_value("", w, cx));
-                        }
-                    }
+                    Accepted(_) => c.composer.accepted(w, cx),
                     Rejected(_, text, err) => {
-                        c.flight = None;
-                        c.error = Some(err);
-                        if c.pending.as_ref() == Some(&text) {
-                            c.pending = None;
+                        c.motion.flight = None;
+                        c.session.error = Some(err);
+                        if c.composer.pending.as_ref() == Some(&text) {
+                            c.composer.pending = None;
                         }
                     }
                     Disconnected(_, err) => {
-                        c.children.clear();
-                        c.waiting.clear();
-                        if let Some(edit) = &mut c.queue_edit {
+                        c.session.disconnected(err);
+                        c.transcript.disconnected();
+                        if let Some(edit) = &mut c.composer.queue_edit {
                             edit.saving = false;
                         }
-                        c.flight = None;
-                        c.error = Some(err);
-                        c.pending = None;
-                        c.decision = None;
-                        c.controller = false;
-                        c.connected = false;
-                        c.responding = false;
-                        c.timing_tools = false;
-                        for item in &mut c.items {
-                            if let Item::Tool { timing, .. } = item
-                                && timing.active()
-                            {
-                                *timing = Default::default();
-                            }
-                        }
-                        c.directory = None;
-                        c.set_status(Status::Blocked);
+                        c.motion.flight = None;
+                        c.composer.pending = None;
                     }
-                    Error(_, msg) => c.error = Some(msg),
+                    Error(_, msg) => c.session.error = Some(msg),
                     _ => unreachable!(),
                 }
                 if watching && (blocked || finished) {
                     if blocked {
-                        c.set_status(Status::Blocked);
-                        if let Some(error) = &c.error {
+                        c.session.set_status(Status::Blocked);
+                        if let Some(error) = &c.session.error {
                             self.error = Some(error.clone());
                         }
                     }
@@ -1819,7 +1448,8 @@ impl Desktop {
                         if blocked {
                             self.reveal(k);
                         } else {
-                            self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Hidden);
+                            self.chats.get_mut(&k).unwrap().session.settled =
+                                Some(Settlement::Hidden);
                         }
                         self.retire(k);
                     } else {

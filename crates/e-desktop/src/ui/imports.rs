@@ -5,7 +5,11 @@ use std::{io::Cursor, path::PathBuf};
 
 impl Desktop {
     pub(crate) fn paste_attachment(&mut self, k: Key, w: &mut Window, cx: &mut Cx) {
-        let Some(editor) = self.chats.get(&k).and_then(|chat| chat.editor.clone()) else {
+        let Some(editor) = self
+            .chats
+            .get(&k)
+            .and_then(|chat| chat.composer.editor.clone())
+        else {
             return;
         };
         let field = editor.read(cx);
@@ -58,7 +62,7 @@ impl Desktop {
 
     fn paste_error(&mut self, k: Key, cx: &mut Cx) {
         if let Some(chat) = self.chats.get_mut(&k) {
-            chat.error = Some(
+            chat.session.error = Some(
                 tr(
                     "无法读取剪贴板，请重新粘贴",
                     "Cannot read clipboard. Try pasting again.",

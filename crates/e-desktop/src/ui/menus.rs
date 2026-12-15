@@ -328,7 +328,7 @@ impl Desktop {
             } else {
                 self.chats
                     .get(&k)
-                    .and_then(|c| c.editor.as_ref())
+                    .and_then(|c| c.composer.editor.as_ref())
                     .is_some_and(|e| e.read(cx).focus_handle(cx).is_focused(w))
             }
         });
@@ -428,7 +428,7 @@ impl Desktop {
             if self.picker.return_to_editor
                 && self.focus.is_focused(w)
                 && self.current == k
-                && let Some(editor) = self.chats.get(&k).and_then(|c| c.editor.as_ref())
+                && let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.as_ref())
             {
                 cx.focus_view(editor, w);
             }
@@ -484,7 +484,11 @@ impl Desktop {
                 self.dispatch(Command::List);
             }
             Op::Rename(k) => {
-                if self.chats.get(&k).is_some_and(|chat| !chat.connected) {
+                if self
+                    .chats
+                    .get(&k)
+                    .is_some_and(|chat| !chat.session.connected)
+                {
                     self.activate(k, None, w, cx);
                 }
                 self.popup(Menu::Rename(k), w, cx);
@@ -494,6 +498,7 @@ impl Desktop {
             }
             Op::Copy(k) => {
                 let text = self.chats[&k]
+                    .transcript
                     .items
                     .iter()
                     .map(crate::content::text)
@@ -551,11 +556,11 @@ impl Desktop {
                     return;
                 }
                 if r.backend == BackendId::Dsh
-                    || self.chats[&k].info.route.backend == BackendId::Dsh
+                    || self.chats[&k].session.info.route.backend == BackendId::Dsh
                 {
-                    self.create_with_route(self.chats[&k].info.cwd.clone(), None, r, w, cx);
+                    self.create_with_route(self.chats[&k].session.info.cwd.clone(), None, r, w, cx);
                 } else {
-                    self.chats.get_mut(&k).unwrap().selection = Some(r);
+                    self.chats.get_mut(&k).unwrap().composer.selection = Some(r);
                 }
             }
             Op::Effort(k, effort) => {
@@ -563,7 +568,7 @@ impl Desktop {
                 let mut route = c.route().clone();
                 if let Some(m) = &mut route.model {
                     m.reasoning_effort = effort;
-                    c.selection = Some(route);
+                    c.composer.selection = Some(route);
                 }
             }
             Op::Apply | Op::Text(..) => unreachable!(),
@@ -701,7 +706,7 @@ impl Desktop {
                     || self
                         .chats
                         .values()
-                        .filter_map(|c| c.editor.as_ref())
+                        .filter_map(|c| c.composer.editor.as_ref())
                         .any(|field| {
                             let field = field.read(cx);
                             field.focus_handle(cx) == *target && field.is_copyable()

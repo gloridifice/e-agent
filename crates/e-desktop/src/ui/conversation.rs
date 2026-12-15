@@ -70,46 +70,49 @@ impl Desktop {
         let owner = self.selection_owner.filter(|_| self.selecting_text);
         let c = self.chats.get_mut(&k).unwrap();
         zone!("Conversation.Render");
-        plot!("Desktop.TotalItems", c.items.len());
-        if c.last_width != rect.w {
+        plot!("Desktop.TotalItems", c.transcript.items.len());
+        if c.preview.last_width != rect.w {
             if rect.w >= 900. {
-                c.auto_hidden = false;
+                c.preview.auto_hidden = false;
             } else if rect.w <= 800. {
-                c.auto_hidden = true;
+                c.preview.auto_hidden = true;
             }
-            c.last_width = rect.w;
+            c.preview.last_width = rect.w;
         }
-        let collapsed = c.auto_hidden || c.prefs.hidden || (c.selected.is_none() && !c.show_empty);
-        let full = c.full || (!collapsed && rect.w < CHAT_MIN + PREVIEW_MIN);
+        let collapsed = c.preview.auto_hidden
+            || c.preview.prefs.hidden
+            || (c.preview.selected.is_none() && !c.preview.show_empty);
+        let full = c.preview.full || (!collapsed && rect.w < CHAT_MIN + PREVIEW_MIN);
         let target = if full {
             rect.w
         } else if collapsed {
             0.
         } else {
-            (rect.w * c.prefs.fraction).clamp(PREVIEW_MIN, rect.w - CHAT_MIN)
+            (rect.w * c.preview.prefs.fraction).clamp(PREVIEW_MIN, rect.w - CHAT_MIN)
         };
-        let animate_width = !c.history_pending && self.drag.is_none() && !cx.reduce_motion();
+        let animate_width = !c.motion.history_pending && self.drag.is_none() && !cx.reduce_motion();
         let width = c
+            .motion
             .width
             .get_or_insert_with(|| Transition::new(target))
             .sample(target, 190., animate_width, w)
             .min(rect.w);
         if full || cx.reduce_motion() || self.drag.is_some() {
-            c.flight = None;
+            c.motion.flight = None;
         }
         let mut body = div().flex().flex_1().min_h_0().relative().overflow_hidden();
         if rect.w - width > 1. {
             // GPUI consumes this request once, against the new layout's scroll range.
-            if c.at_end() {
-                if c.list.is_none() && !c.manual_scroll {
-                    c.scroll.scroll_to_bottom();
+            if c.viewport.at_end() {
+                if c.viewport.list.is_none() && !c.viewport.manual_scroll {
+                    c.viewport.scroll.scroll_to_bottom();
                 }
-                if c.status == Status::Unread && w.is_window_active() {
-                    c.status = Status::Idle;
+                if c.session.status == Status::Unread && w.is_window_active() {
+                    c.session.status = Status::Idle;
                     w.request_animation_frame();
                 }
             }
-            c.manual_scroll |= self.drag.is_some();
+            c.viewport.manual_scroll |= self.drag.is_some();
             let transcript = chat(k, c, rect.w - width, self.thumbnails, w, cx);
             let ty = typography::current(cx);
             let pane = div()
@@ -121,7 +124,7 @@ impl Desktop {
                 .child(ty.pane(ty.conversation, transcript));
             body = body.child(selection_pane(
                 pane.key_context("Transcript"),
-                c.transcript_scope,
+                c.viewport.transcript_scope,
                 owner,
                 cx,
             ));
@@ -131,7 +134,7 @@ impl Desktop {
                 .key_context("Preview")
                 .capture_any_mouse_down(cx.listener(move |s, _, w, cx| s.focus_preview(k, w, cx)));
             let ty = typography::current(cx);
-            let preview = selection_pane(preview, c.preview_scope, owner, cx);
+            let preview = selection_pane(preview, c.preview.preview_scope, owner, cx);
             body = body.child(ty.pane(ty.preview, preview));
         }
         if !full {
@@ -154,9 +157,9 @@ impl Desktop {
                             start: e.position.x,
                             start_width: width,
                             moved: false,
-                            original: c.prefs,
-                            auto: c.auto_hidden,
-                            show_empty: c.show_empty,
+                            original: c.preview.prefs,
+                            auto: c.preview.auto_hidden,
+                            show_empty: c.preview.show_empty,
                         });
                         cx.stop_propagation();
                         cx.notify();
@@ -164,14 +167,14 @@ impl Desktop {
                 );
             body = body.child(handle);
         }
-        if std::mem::take(&mut c.scrolling_up) && c.older {
-            let near_top = if let Some(list) = &c.list {
+        if std::mem::take(&mut c.viewport.scrolling_up) && c.transcript.older {
+            let near_top = if let Some(list) = &c.viewport.list {
                 let top = list.logical_scroll_top();
                 let height = list.viewport_bounds().size.height;
                 (top.item_ix <= 3 && top.offset_in_item <= height)
                     || list.max_offset_for_scrollbar().y <= px(0.)
             } else {
-                -c.scroll.offset().y <= c.scroll.bounds().size.height
+                -c.viewport.scroll.offset().y <= c.viewport.scroll.bounds().size.height
             };
             if near_top {
                 self.dispatch(Command::Older(k));
@@ -189,24 +192,24 @@ fn return_button(
     w: &mut Window,
     cx: &mut Cx,
 ) -> Option<impl IntoElement + use<>> {
-    let gap = c.bottom_gap();
-    let returning = c.return_to_bottom.is_some();
-    if let Some(motion) = &mut c.return_to_bottom {
+    let gap = c.viewport.bottom_gap();
+    let returning = c.motion.return_to_bottom.is_some();
+    if let Some(motion) = &mut c.motion.return_to_bottom {
         let remaining = motion.sample(0., 240., !cx.reduce_motion(), w).min(gap);
         if remaining <= 0. {
-            c.return_to_bottom = None;
+            c.motion.return_to_bottom = None;
             w.request_animation_frame();
-            if let Some(list) = &c.list {
+            if let Some(list) = &c.viewport.list {
                 list.set_follow_mode(FollowMode::Tail);
             } else {
-                c.scroll.scroll_to_bottom();
+                c.viewport.scroll.scroll_to_bottom();
             }
-        } else if let Some(list) = &c.list {
+        } else if let Some(list) = &c.viewport.list {
             list.scroll_by(px(gap - remaining));
         } else {
-            let mut offset = c.scroll.offset();
+            let mut offset = c.viewport.scroll.offset();
             offset.y -= px(gap - remaining);
-            c.scroll.set_offset(offset);
+            c.viewport.scroll.set_offset(offset);
         }
     }
     let visible = !returning && gap > 24.;
@@ -235,7 +238,7 @@ fn return_button(
                     .child(glyph(Glyph::ArrowDown, 18.))
                     .on_click(click(cx, move |s, _, cx| {
                         let c = s.chats.get_mut(&k).unwrap();
-                        c.return_to_bottom = Some(Transition::new(c.bottom_gap()));
+                        c.motion.return_to_bottom = Some(Transition::new(c.viewport.bottom_gap()));
                         cx.notify();
                     })),
             ),
@@ -251,18 +254,27 @@ fn chat(
     cx: &mut Cx,
 ) -> impl IntoElement + use<> {
     let button = return_button(k, c, w, cx);
-    let animate =
-        !std::mem::take(&mut c.manual_scroll) && !c.history_pending && !cx.reduce_motion();
+    let animate = !std::mem::take(&mut c.viewport.manual_scroll)
+        && !c.motion.history_pending
+        && !cx.reduce_motion();
     let reveal = content::Reveal::new(
         k,
-        c.selected,
-        std::mem::take(&mut c.history_pending),
-        std::mem::replace(&mut c.previous_token, c.index.next_token()),
-        &c.index,
+        c.preview.selected,
+        std::mem::take(&mut c.motion.history_pending),
+        std::mem::replace(
+            &mut c.motion.previous_token,
+            c.transcript.index.next_token(),
+        ),
+        &c.transcript.index,
         w,
         cx,
     );
-    let flight = content::SendFlight::frame(&mut c.flight, &c.items, c.pending.is_some(), w);
+    let flight = content::SendFlight::frame(
+        &mut c.motion.flight,
+        &c.transcript.items,
+        c.composer.pending.is_some(),
+        w,
+    );
     let frame = ChatFrame {
         k,
         width,
@@ -271,8 +283,14 @@ fn chat(
         reveal,
         flight,
         visible_heights: Default::default(),
-        top: c.list.as_ref().map(|list| list.viewport_bounds().top()),
-        responding: c.status == Status::Working && c.responding && c.at_end(),
+        top: c
+            .viewport
+            .list
+            .as_ref()
+            .map(|list| list.viewport_bounds().top()),
+        responding: c.session.status == Status::Working
+            && c.session.responding
+            && c.viewport.at_end(),
     };
     let container = column()
         .id(("chat", k))
@@ -286,16 +304,16 @@ fn chat(
         .items_center()
         .on_scroll(cx.listener(move |s, event: &ScrollEvent, _, cx| {
             let c = s.chats.get_mut(&k).unwrap();
-            c.scrolling_up = match event.delta {
+            c.viewport.scrolling_up = match event.delta {
                 gpui::ScrollDelta::Lines(p) => p.y > 0.,
                 gpui::ScrollDelta::Pixels(p) => p.y > px(0.),
             };
-            c.manual_scroll = true;
-            c.return_to_bottom = None;
-            c.flight = None;
+            c.viewport.manual_scroll = true;
+            c.motion.return_to_bottom = None;
+            c.motion.flight = None;
             cx.notify();
         }));
-    let viewport = if let Some(state) = c.list.clone() {
+    let viewport = if let Some(state) = c.viewport.list.clone() {
         let view = cx.weak_entity();
         let frame = std::rc::Rc::new(frame);
         let measure = frame.clone();
@@ -315,14 +333,18 @@ fn chat(
                             return div().into_any_element();
                         };
                         let capture_height = chat.gallery.active()
-                            && index < chat.rows.len()
+                            && index < chat.transcript.rows.len()
                             && !chat.gallery.heights.contains_key(&index);
                         w.with_element_namespace(("chat-row", k), |w| {
-                            let owner = chat
+                            let owner =
+                                chat.transcript.rows.get(index).map_or(usize::MAX, |r| {
+                                    chat.transcript.index.token(r.items.start)
+                                });
+                            let kind = if chat
+                                .transcript
                                 .rows
                                 .get(index)
-                                .map_or(usize::MAX, |r| chat.index.token(r.items.start));
-                            let kind = if chat.rows.get(index).is_some_and(|row| row.fold.is_some())
+                                .is_some_and(|row| row.fold.is_some())
                             {
                                 "fold"
                             } else {
@@ -369,7 +391,7 @@ fn chat(
     } else {
         container
             .overflow_y_scroll()
-            .track_scroll(&c.scroll)
+            .track_scroll(&c.viewport.scroll)
             .child(frame.render(c, None, w, cx))
     };
     column()
@@ -417,17 +439,17 @@ impl ChatFrame {
         c.gallery.heights.extend(self.visible_heights.take());
         let mut remaining = height * 3.;
         let mut expired = Vec::new();
-        let Some(list) = &c.list else { return };
-        let Some(first) = c.rows.iter().position(|row| {
-            c.items[row.items.clone()]
+        let Some(list) = &c.viewport.list else { return };
+        let Some(first) = c.transcript.rows.iter().position(|row| {
+            c.transcript.items[row.items.clone()]
                 .iter()
                 .any(|item| !item.read_images().is_empty())
         }) else {
             return;
         };
-        for index in (first..c.rows.len()).rev() {
-            let row = &c.rows[index];
-            let items = &c.items[row.items.clone()];
+        for index in (first..c.transcript.rows.len()).rev() {
+            let row = &c.transcript.rows[index];
+            let items = &c.transcript.items[row.items.clone()];
             if remaining < 0. || row.fold.is_none() {
                 c.gallery.expired(items, remaining, cx, &mut expired);
             }
@@ -480,7 +502,7 @@ impl ChatFrame {
             ..
         } = *self;
         let inset = chat_inset(width);
-        let footer = row_index.is_none_or(|i| i == c.rows.len());
+        let footer = row_index.is_none_or(|i| i == c.transcript.rows.len());
         let first = row_index.is_none_or(|i| i == 0);
         let mut stack = column()
             .w_full()
@@ -492,7 +514,7 @@ impl ChatFrame {
             .when(footer, |s| s.pb(px(16.)))
             .when(footer && !first, |s| s.pt(px(14.)))
             .gap(px(14.));
-        if c.items.is_empty() {
+        if c.transcript.items.is_empty() {
             stack = stack.child(
                 column()
                     .flex_1()
@@ -508,27 +530,32 @@ impl ChatFrame {
                             .text_color(rgb(colors.accent))
                             .child("e"),
                     )
-                    .child(div().text_size(type_size(16.)).child(if c.connected {
-                        tr(
-                            "想在这个项目中做些什么？",
-                            "What would you like to do in this project?",
-                        )
-                    } else if c.error.is_some() {
-                        tr("无法打开会话", "Could not open session")
-                    } else {
-                        tr("正在连接 e-server…", "Connecting to e-server…")
-                    }))
+                    .child(
+                        div()
+                            .text_size(type_size(16.))
+                            .child(if c.session.connected {
+                                tr(
+                                    "想在这个项目中做些什么？",
+                                    "What would you like to do in this project?",
+                                )
+                            } else if c.session.error.is_some() {
+                                tr("无法打开会话", "Could not open session")
+                            } else {
+                                tr("正在连接 e-server…", "Connecting to e-server…")
+                            }),
+                    )
                     .child(
                         div()
                             .max_w_full()
                             .text_size(type_size(12.))
                             .text_color(rgb(colors.text_secondary))
                             .truncate()
-                            .child(c.info.cwd.display().to_string()),
+                            .child(c.session.info.cwd.display().to_string()),
                     ),
             );
         } else if !footer || first {
-            let rows = row_index.map_or(c.rows.as_slice(), |i| &c.rows[i..=i]);
+            let rows =
+                row_index.map_or(c.transcript.rows.as_slice(), |i| &c.transcript.rows[i..=i]);
             let transcript =
                 content::transcript(reveal, c, rows, thumbnails, flight.as_ref(), w, cx);
             stack = stack.child(column().flex_shrink_0().child(transcript));
@@ -536,7 +563,7 @@ impl ChatFrame {
         if !footer {
             return stack;
         }
-        if working || c.status == Status::Blocked {
+        if working || c.session.status == Status::Blocked {
             let indicator = row()
                 .gap(px(8.))
                 .text_color(rgb(if working {
@@ -544,14 +571,14 @@ impl ChatFrame {
                 } else {
                     colors.error
                 }))
-                .child(status(("chat-status", k), c.status, false, w, cx))
+                .child(status(("chat-status", k), c.session.status, false, w, cx))
                 .child(if working {
                     tr("响应中...", "Responding...")
                 } else {
                     tr("需要处理", "Needs attention")
                 });
             if working {
-                let scroll = c.scroll.clone();
+                let scroll = c.viewport.scroll.clone();
                 let mut indicator = indicator.into_any_element();
                 stack = stack.child(
                     canvas(
@@ -584,10 +611,10 @@ impl ChatFrame {
                 stack = stack.child(indicator);
             }
         }
-        if !c.items.is_empty() && row_index.is_none() {
+        if !c.transcript.items.is_empty() && row_index.is_none() {
             stack = stack.child(div().flex_1());
         }
-        if let Some((nonce, msg)) = &c.decision {
+        if let Some((nonce, msg)) = &c.session.decision {
             let nonce = *nonce;
             let mut banner = column()
                 .p(px(12.))
@@ -597,7 +624,7 @@ impl ChatFrame {
                 .gap(px(8.))
                 .flex_shrink_0()
                 .child(msg.clone());
-            if c.controller {
+            if c.session.controller {
                 let mut actions = row().gap(px(6.));
                 for (allow, label) in [
                     (false, tr("拒绝", "Deny")),
@@ -613,7 +640,7 @@ impl ChatFrame {
             }
             stack = stack.child(banner);
         }
-        if let Some(msg) = &c.error {
+        if let Some(msg) = &c.session.error {
             stack = stack.child(
                 div()
                     .flex_shrink_0()
@@ -621,7 +648,7 @@ impl ChatFrame {
                     .child(msg.clone()),
             );
         }
-        if c.connected && !c.controller {
+        if c.session.connected && !c.session.controller {
             stack = stack.child(
                 row()
                     .gap(px(8.))
@@ -660,6 +687,7 @@ impl ChatFrame {
 
 fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     let live = c
+        .session
         .children
         .iter()
         .map(|child| (child.task.task.clone(), (child.task.clone(), child.waiting)));
@@ -752,32 +780,35 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                 )),
                         )
                         .child(div().flex_shrink_0().text_color(color).child(state))
-                        .when(active && c.connected && c.controller, |line| {
-                            let id = task.task.clone();
-                            line.child(
-                                tool(
-                                    w,
-                                    cx,
-                                    SharedString::from(format!("cancel-child-{k}-{id}")),
-                                    Glyph::Square,
-                                    format!(
-                                        "{}: {}",
-                                        if task.command_log.is_some() {
-                                            tr("停止命令", "Stop command")
-                                        } else {
-                                            tr("停止子代理", "Stop child agent")
+                        .when(
+                            active && c.session.connected && c.session.controller,
+                            |line| {
+                                let id = task.task.clone();
+                                line.child(
+                                    tool(
+                                        w,
+                                        cx,
+                                        SharedString::from(format!("cancel-child-{k}-{id}")),
+                                        Glyph::Square,
+                                        format!(
+                                            "{}: {}",
+                                            if task.command_log.is_some() {
+                                                tr("停止命令", "Stop command")
+                                            } else {
+                                                tr("停止子代理", "Stop child agent")
+                                            },
+                                            task.label
+                                        ),
+                                    )
+                                    .on_click(click(
+                                        cx,
+                                        move |s, _, _| {
+                                            s.dispatch(Command::CancelChild(k, id.clone()));
                                         },
-                                        task.label
-                                    ),
+                                    )),
                                 )
-                                .on_click(click(
-                                    cx,
-                                    move |s, _, _| {
-                                        s.dispatch(Command::CancelChild(k, id.clone()));
-                                    },
-                                )),
-                            )
-                        }),
+                            },
+                        ),
                 ),
         );
     }
@@ -805,6 +836,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     let hover: std::collections::BTreeMap<_, _> = c
+        .composer
         .attachments
         .files
         .keys()
@@ -813,7 +845,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
             let t = w.with_element_namespace(k, |w| {
                 effects::fade(
                     ("attachment-hover", id),
-                    c.attachments.hover == Some(id),
+                    c.composer.attachments.hover == Some(id),
                     130.,
                     w,
                     cx,
@@ -823,9 +855,12 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         })
         .collect();
     let files = files::strip(k, c, thumbnails, &hover, w, cx);
-    let editor = c.editor.as_ref().unwrap();
-    let busy = c.status == Status::Working && c.controller;
-    let sendable = c.connected && c.controller && c.decision.is_none() && c.pending.is_none();
+    let editor = c.composer.editor.as_ref().unwrap();
+    let busy = c.session.status == Status::Working && c.session.controller;
+    let sendable = c.session.connected
+        && c.session.controller
+        && c.session.decision.is_none()
+        && c.composer.pending.is_none();
     let route = c.route();
     let model = route
         .model
@@ -896,7 +931,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
             .child(glyph(g, 18.))
     };
     tools = tools
-        .when_some(c.context.clone(), |tools, label| {
+        .when_some(c.session.context.clone(), |tools, label| {
             tools.child(
                 div()
                     .flex_shrink_0()
@@ -921,7 +956,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                             })
                             .child(glyph(Glyph::FolderOpen, 16.))
                             .on_click(click(cx, move |s, _, cx| {
-                                open_workspace(&s.chats[&k].info.cwd, cx)
+                                open_workspace(&s.chats[&k].session.info.cwd, cx)
                             })),
                     )
                 }),
@@ -930,7 +965,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
             icon_button(w, cx, ("dictate", k))
                 .aria_label(tr("语音输入", "Voice input"))
                 .child(glyph(
-                    if c.voice_preview.is_some() {
+                    if c.composer.voice_preview.is_some() {
                         Glyph::Square
                     } else {
                         Glyph::Mic
@@ -972,7 +1007,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         .px(size.input_px())
         .py(px(TOOL_INSET))
         .gap(px(8.))
-        .when_some(c.voice_preview.clone(), |el, label| {
+        .when_some(c.composer.voice_preview.clone(), |el, label| {
             el.child(
                 row()
                     .gap(px(8.))
@@ -1000,7 +1035,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, _, w, cx| {
-                        if let Some(editor) = &s.chats[&k].editor {
+                        if let Some(editor) = &s.chats[&k].composer.editor {
                             cx.focus_view(editor, w);
                         }
                     }),
@@ -1008,7 +1043,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                 .relative()
                 .when(editor.read(cx).text().len() == 0, |field| {
                     field.child(
-                        input_hint(c.composer_hint.clone(), size, cx)
+                        input_hint(c.composer.composer_hint.clone(), size, cx)
                             .absolute()
                             .top(size.input_py())
                             .left(size.input_px())
@@ -1017,7 +1052,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                 })
                 .child(
                     Textarea::new(editor)
-                        .aria_label(c.composer_hint.clone())
+                        .aria_label(c.composer.composer_hint.clone())
                         .context_menu(menus::text_context(cx))
                         .on_token_hover(cx.listener(
                             move |s, event: &base::input::InlineTokenHoverEvent, _, cx| {
@@ -1062,7 +1097,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
     zone!("Preview.Render");
     let frame = content::preview_frame(k, c, w, cx);
     let displayed = frame.index;
-    let item = displayed.and_then(|idx| c.items.get(idx));
+    let item = displayed.and_then(|idx| c.transcript.items.get(idx));
     let path = frame.path.as_ref();
     let mut head = row()
         .mx(px(12.))
@@ -1110,7 +1145,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
             )
             .on_click(click(cx, move |s, _, cx| {
                 let c = &s.chats[&k];
-                if let Some(i) = displayed.and_then(|i| c.items.get(i)) {
+                if let Some(i) = displayed.and_then(|i| c.transcript.items.get(i)) {
                     content::copy(i, cx);
                 }
             })),
@@ -1130,9 +1165,9 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         )
         .on_click(click(cx, move |s, _, _| {
             let c = s.chats.get_mut(&k).unwrap();
-            c.full = !full;
-            if full && c.last_width < CHAT_MIN + PREVIEW_MIN {
-                c.prefs.hidden = true;
+            c.preview.full = !full;
+            if full && c.preview.last_width < CHAT_MIN + PREVIEW_MIN {
+                c.preview.prefs.hidden = true;
             }
         })),
     );
@@ -1148,7 +1183,7 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         return panel.child(
             div()
                 .id(("read-path", k))
-                .track_scroll(&c.detail)
+                .track_scroll(&c.preview.detail)
                 .flex_1()
                 .min_h_0()
                 .overflow_scroll()

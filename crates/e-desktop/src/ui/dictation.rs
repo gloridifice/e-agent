@@ -173,7 +173,7 @@ impl Desktop {
         if let Some(session) = self.voice.session.take()
             && let Some(chat) = self.chats.get_mut(&session.key)
         {
-            chat.voice_preview = None;
+            chat.composer.voice_preview = None;
         }
     }
     pub(crate) fn voice_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) -> bool {
@@ -201,7 +201,7 @@ impl Desktop {
             return false;
         }
         let k = self.current;
-        let Some(editor) = self.chats.get(&k).and_then(|c| c.editor.clone()) else {
+        let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.clone()) else {
             return false;
         };
         if !editor.read(cx).focus_handle(cx).is_focused(w)
@@ -232,7 +232,7 @@ impl Desktop {
     }
     pub(crate) fn voice_space_up(&mut self, w: &mut Window, cx: &mut Cx) {
         if let Some((k, _)) = self.voice.space.take()
-            && let Some(editor) = self.chats.get(&k).and_then(|c| c.editor.clone())
+            && let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.clone())
             && editor.read(cx).focus_handle(cx).is_focused(w)
         {
             editor.update(cx, |ed, cx| ed.replace(" ", w, cx));
@@ -254,7 +254,7 @@ impl Desktop {
         if let Some(k) = self.voice.active()
             && let Some(c) = self.chats.get_mut(&k)
         {
-            c.voice_preview = Some(label);
+            c.composer.voice_preview = Some(label);
         }
     }
     pub(crate) fn toggle_voice(&mut self, k: Key, held: bool, w: &mut Window, cx: &mut Cx) {
@@ -285,7 +285,7 @@ impl Desktop {
             cx.notify();
             return;
         }
-        let Some(editor) = self.chats.get(&k).and_then(|c| c.editor.clone()) else {
+        let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.clone()) else {
             return;
         };
         if editor.update(cx, |ed, cx| ed.marked_text_range(w, cx).is_some()) {
@@ -414,10 +414,10 @@ impl Desktop {
         let Some(c) = self.chats.get_mut(&k) else {
             return;
         };
-        c.voice_preview = None;
+        c.composer.voice_preview = None;
         cx.notify();
         let Some(raw) = session.raw else { return };
-        if c.editor.as_ref() != Some(&session.editor)
+        if c.composer.editor.as_ref() != Some(&session.editor)
             || !session.editor.read(cx).focus_handle(cx).is_focused(w)
         {
             return;

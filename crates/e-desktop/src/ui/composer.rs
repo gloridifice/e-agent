@@ -23,8 +23,8 @@ impl Snapshot {
     }
 
     pub(super) fn restore(self, chat: &mut Chat, w: &mut Window, cx: &mut Cx) {
-        chat.attachments = self.attachments;
-        if let Some(editor) = &chat.editor {
+        chat.composer.attachments = self.attachments;
+        if let Some(editor) = &chat.composer.editor {
             editor.update(cx, |field, cx| {
                 field.set_value(self.content, w, cx);
                 field.set_selected_range(self.selection, cx);
@@ -88,14 +88,16 @@ impl Desktop {
             return false;
         }
         let chat = self.chats.get_mut(&k).unwrap();
-        let editor = chat.editor.as_ref().unwrap();
+        let editor = chat.composer.editor.as_ref().unwrap();
         let field = editor.read(cx);
         if !field.selected_range().is_empty() || !field.is_editable() {
             return false;
         }
-        if !held && (!field.value().is_empty() || !chat.attachments.files.is_empty()) {
-            chat.input_history.record(field, &chat.attachments);
-            chat.attachments = Default::default();
+        if !held && (!field.value().is_empty() || !chat.composer.attachments.files.is_empty()) {
+            chat.composer
+                .input_history
+                .record(field, &chat.composer.attachments);
+            chat.composer.attachments = Default::default();
             editor.update(cx, |field, cx| field.set_value("", w, cx));
             self.dismiss_completion(k, cx);
         }
@@ -111,8 +113,8 @@ impl Desktop {
         cx: &mut Cx,
     ) -> bool {
         let chat = self.chats.get_mut(&k).unwrap();
-        let field = chat.editor.as_ref().unwrap().read(cx);
-        let history = &mut chat.input_history;
+        let field = chat.composer.editor.as_ref().unwrap().read(cx);
+        let history = &mut chat.composer.input_history;
         if !field.is_editable() || !field.selected_range().is_empty() || history.entries.is_empty()
         {
             history.navigation = Default::default();
@@ -133,10 +135,11 @@ impl Desktop {
                 return false;
             }
         }
-        if history
-            .navigation
-            .step(up, len == 0 && chat.attachments.files.is_empty(), held)
-            && let Some(snapshot) = history.step(up, field, &chat.attachments)
+        if history.navigation.step(
+            up,
+            len == 0 && chat.composer.attachments.files.is_empty(),
+            held,
+        ) && let Some(snapshot) = history.step(up, field, &chat.composer.attachments)
         {
             snapshot.restore(chat, w, cx);
             self.dismiss_completion(k, cx);

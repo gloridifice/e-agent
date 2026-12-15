@@ -312,17 +312,17 @@ pub fn transcript(
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     zone!("Content.Transcript");
-    let items = &chat.items;
-    let selected = chat.selected;
+    let items = &chat.transcript.items;
+    let selected = chat.preview.selected;
     let key = reveal.key;
     let view = cx.weak_entity();
     let preview: Preview = Rc::new(move |token, force, _, cx| {
         let _ = view.update(cx, |s, cx| {
             if let Some(chat) = s.chats.get_mut(&key)
-                && let Some(index) = chat.index.resolve(token)
+                && let Some(index) = chat.transcript.index.resolve(token)
             {
                 chat.select(index, force);
-                chat.manual_preview = true;
+                chat.preview.manual_preview = true;
                 cx.notify();
             }
         });
@@ -338,11 +338,11 @@ pub fn transcript(
     for row in rows {
         let range = &row.items;
         let i = range.start;
-        let token = chat.index.token(i);
-        let local = chat
-            .fold_motion
-            .as_ref()
-            .and_then(|(changed, at)| (changed.start == i || changed.contains(&i)).then_some(*at));
+        let token = chat.transcript.index.token(i);
+        let local =
+            chat.motion.fold_motion.as_ref().and_then(|(changed, at)| {
+                (changed.start == i || changed.contains(&i)).then_some(*at)
+            });
         let opacity = 0.60 + 0.40 * crate::ui::entrance(local, 150., window, cx);
         if let Some(count) = row.fold {
             let (marker, label) = if range.is_empty() {
@@ -381,7 +381,10 @@ pub fn transcript(
             Item::User(message) | Item::Skill { message, .. } => {
                 let files = if matches!(item, Item::User(_)) {
                     crate::attachments::split(message).and_then(|(body, mapping)| {
-                        chat.sent_files.get(mapping).map(|cards| (body, cards))
+                        chat.transcript
+                            .sent_files
+                            .get(mapping)
+                            .map(|cards| (body, cards))
                     })
                 } else {
                     None
@@ -514,7 +517,7 @@ pub fn transcript(
                             let prose = rich::prose(body.clone(), "tex", window, cx);
                             let (prose, icons) = links::icons::decorate(
                                 prose,
-                                &chat.info.cwd,
+                                &chat.session.info.cwd,
                                 false,
                                 "links",
                                 window,
@@ -572,7 +575,7 @@ pub fn transcript(
                         reveal,
                         i,
                         &items[range.clone()],
-                        &chat.index,
+                        &chat.transcript.index,
                         selected,
                         &preview,
                         window,
@@ -640,16 +643,16 @@ pub(crate) fn preview_frame(
     cx: &mut App,
 ) -> PreviewFrame {
     let index = chat.selected_index();
-    let source = index.map(|i| chat.index.source(i));
-    let item = index.and_then(|i| chat.items.get(i));
+    let source = index.map(|i| chat.transcript.index.source(i));
+    let item = index.and_then(|i| chat.transcript.items.get(i));
     let path = item
-        .filter(|_| !chat.manual_preview)
-        .and_then(|i| restored_read(i, &chat.info.cwd));
+        .filter(|_| !chat.preview.manual_preview)
+        .and_then(|i| restored_read(i, &chat.session.info.cwd));
     let mut next = PreviewFrame {
         index,
         source,
         path,
-        scroll: chat.detail.clone(),
+        scroll: chat.preview.detail.clone(),
         listing: None,
     };
     let mut pending = false;
@@ -677,7 +680,9 @@ pub(crate) fn preview_frame(
         window.with_element_state(id, |previous: Option<PreviewFrame>, _| {
             if pending
                 && let Some(mut old) = previous
-                && let Some(index) = old.source.and_then(|source| chat.index.current(source))
+                && let Some(index) = old
+                    .source
+                    .and_then(|source| chat.transcript.index.current(source))
             {
                 old.index = Some(index);
                 return (old.clone(), old);
@@ -720,7 +725,7 @@ pub(crate) fn detail(
         let prose = rich::prose(body, ("preview-tex", key), window, cx);
         let (prose, icons) = links::icons::decorate(
             prose,
-            &chat.info.cwd,
+            &chat.session.info.cwd,
             false,
             ("preview-links", key),
             window,

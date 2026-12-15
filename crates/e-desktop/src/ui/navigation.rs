@@ -19,10 +19,10 @@ impl Desktop {
         let mut groups = HashMap::<PathBuf, Vec<Key>>::new();
         for (&key, chat) in &self.chats {
             if self.matches(key, query) {
-                if let Some(group) = groups.get_mut(chat.info.group()) {
+                if let Some(group) = groups.get_mut(chat.session.info.group()) {
                     group.push(key);
                 } else {
-                    groups.insert(chat.info.group().to_owned(), vec![key]);
+                    groups.insert(chat.session.info.group().to_owned(), vec![key]);
                 }
             }
         }

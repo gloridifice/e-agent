@@ -126,7 +126,7 @@ fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
         k,
         _dir,
     } = open_desktop(cx);
-    let first = cx.update(|cx| view.read(cx).chats[&k].info.clone());
+    let first = cx.update(|cx| view.read(cx).chats[&k].session.info.clone());
     let rows = ["second", "collapsed", "last"].map(|id| Session {
         temporary: false,
         id: id.into(),
@@ -168,7 +168,7 @@ fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
     advance(cx, 1);
     let last = cx.update(|cx| {
         let s = view.read(cx);
-        assert_eq!(s.chats[&s.current].info.id, "last");
+        assert_eq!(s.chats[&s.current].session.info.id, "last");
         s.current
     });
     assert!(matches!(rx.try_recv(), Ok(Command::Attach { key, .. }) if key == last));
@@ -204,7 +204,7 @@ fn unconfigured_dictation_preserves_spaces_and_opens_voice_settings_without_send
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| {
             s.demo = false;
-            let editor = s.chats[&k].editor.clone().unwrap();
+            let editor = s.chats[&k].composer.editor.clone().unwrap();
             editor.update(cx, |e, cx| {
                 e.set_value("ab", w, cx);
                 e.set_selected_range(1..1, cx);
@@ -219,6 +219,7 @@ fn unconfigured_dictation_preserves_spaces_and_opens_voice_settings_without_send
         let s = view.read(cx);
         assert_eq!(
             s.chats[&k]
+                .composer
                 .editor
                 .as_ref()
                 .unwrap()
@@ -248,6 +249,7 @@ fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppCont
             view.update(cx, |s, cx| {
                 s.activate(k, None, w, cx);
                 s.chats[&k]
+                    .composer
                     .editor
                     .clone()
                     .unwrap()
@@ -294,7 +296,12 @@ fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppCont
             s.layout.dock(s.layout.focused()).unwrap().tabs,
             [fresh, other]
         );
-        let old = s.chats.iter().find(|(_, c)| c.info.id == "test").unwrap().0;
+        let old = s
+            .chats
+            .iter()
+            .find(|(_, c)| c.session.info.id == "test")
+            .unwrap()
+            .0;
         assert!(!s.matches(*old, ""));
         assert!(s.matches(*old, "Example"));
     });
@@ -310,7 +317,7 @@ fn temporary_new_preserves_source_and_minus_waits_for_deletion(cx: &mut TestAppC
         rx,
         k,
     } = open_desktop(cx);
-    let mut info = cx.update(|cx| view.read(cx).chats[&k].info.clone());
+    let mut info = cx.update(|cx| view.read(cx).chats[&k].session.info.clone());
     info.temporary = true;
     info.id = "temporary".into();
     info.cwd = info.cwd.join("isolated");
@@ -328,6 +335,7 @@ fn temporary_new_preserves_source_and_minus_waits_for_deletion(cx: &mut TestAppC
         view.update(cx, |s, cx| {
             assert!(!s.projects.contains(&info.cwd));
             s.chats[&key]
+                .composer
                 .editor
                 .clone()
                 .unwrap()
@@ -365,7 +373,7 @@ fn picker_returns_focus_only_to_the_initiating_composer(cx: &mut TestAppContext)
     } = open_desktop(cx);
     let (editor, route) = cx.update(|cx| {
         let chat = &view.read(cx).chats[&k];
-        (chat.editor.clone().unwrap(), chat.route().clone())
+        (chat.composer.editor.clone().unwrap(), chat.route().clone())
     });
     tx.try_send(Event::Efforts(vec![(route, vec!["high".into()])]))
         .unwrap();
@@ -416,7 +424,7 @@ fn picker_returns_focus_only_to_the_initiating_composer(cx: &mut TestAppContext)
         assert_eq!(focused(&mut window), expected.is_none());
     }
     press(handle, &mut window, "ctrl-e", false);
-    let outside = window.update(|_, cx| view.read(cx).chats[&k].scroll.bounds().center());
+    let outside = window.update(|_, cx| view.read(cx).chats[&k].viewport.scroll.bounds().center());
     window.simulate_mouse_move(outside, None, Default::default());
     window.simulate_click(outside, Default::default());
     assert!(focused(&mut window), "clicking transcript whitespace");
@@ -619,7 +627,7 @@ fn gallery_releases_layout_from_the_tail_even_when_scrolled_up(cx: &mut TestAppC
         cx.run_until_parked();
     };
     publish(cx, &items);
-    let list = cx.update(|cx| app.view.read(cx).chats[&k].list.clone().unwrap());
+    let list = cx.update(|cx| app.view.read(cx).chats[&k].viewport.list.clone().unwrap());
     let top = || {
         list.scroll_to(gpui::ListOffset {
             item_ix: 0,
@@ -681,7 +689,7 @@ fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppCo
     };
     history(50, true);
     cx.run_until_parked();
-    let list = cx.update(|cx| app.view.read(cx).chats[&k].list.clone().unwrap());
+    let list = cx.update(|cx| app.view.read(cx).chats[&k].viewport.list.clone().unwrap());
     assert!(app.rx.is_empty());
     press(app.handle, cx, "ctrl-home", false);
     assert!(matches!(app.rx.try_recv(), Ok(Command::Older(key)) if key == k));
@@ -711,8 +719,8 @@ fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut 
     items.push(Item::Answer("stream".into()));
     app.view.update(cx, |s, _| {
         let c = s.chats.get_mut(&k).unwrap();
-        c.prefs.selected = Some(0);
-        c.prefs.selected_history = Some(51);
+        c.preview.prefs.selected = Some(0);
+        c.preview.prefs.selected_history = Some(51);
     });
     app.tx
         .try_send(driver.send(k, 50, &items, true, TranscriptOrigin::History))
@@ -722,16 +730,20 @@ fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut 
         let c = s.chats.get_mut(&k).unwrap();
         assert_eq!(c.selected_index(), Some(1));
         c.select(1, true);
-        c.manual_preview = true;
+        c.preview.manual_preview = true;
         let fold = c
+            .transcript
             .rows
             .iter()
             .find(|r| r.fold.is_some())
             .unwrap()
             .items
             .start;
-        c.toggle_fold(c.index.token(fold));
-        (c.list.clone().unwrap(), c.index.source(1))
+        c.toggle_fold(c.transcript.index.token(fold));
+        (
+            c.viewport.list.clone().unwrap(),
+            c.transcript.index.source(1),
+        )
     });
     press(app.handle, cx, "ctrl-home", false);
     assert!(matches!(app.rx.try_recv(), Ok(Command::Older(key)) if key == k));
@@ -754,11 +766,15 @@ fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut 
         cx.run_until_parked();
         cx.update(|cx| {
             let chat = &app.view.read(cx).chats[&k];
-            assert_eq!(chat.index.current(owner), Some((51 - first) as usize));
-            assert_eq!(chat.selected_index(), chat.index.current(owner));
+            assert_eq!(
+                chat.transcript.index.current(owner),
+                Some((51 - first) as usize)
+            );
+            assert_eq!(chat.selected_index(), chat.transcript.index.current(owner));
             assert!(
-                chat.manual_preview
+                chat.preview.manual_preview
                     && chat
+                        .transcript
                         .rows
                         .iter()
                         .any(|r| r.fold.is_some() && r.items.is_empty())
@@ -782,10 +798,10 @@ fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut 
     assert!(list.is_following_tail());
     cx.update(|cx| {
         let chat = &app.view.read(cx).chats[&k];
-        assert_eq!(chat.prefs.selected_history, Some(51));
-        assert!(chat.manual_preview);
-        assert!(matches!(chat.items.last(), Some(Item::Answer(a)) if a.text == "stream one two"));
-        assert_eq!(chat.items.len(), items.len());
+        assert_eq!(chat.preview.prefs.selected_history, Some(51));
+        assert!(chat.preview.manual_preview);
+        assert!(matches!(chat.transcript.items.last(), Some(Item::Answer(a)) if a.text == "stream one two"));
+        assert_eq!(chat.transcript.items.len(), items.len());
     });
     app.tx
         .try_send(Driver::default().send(
@@ -799,10 +815,120 @@ fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut 
     cx.run_until_parked();
     cx.update(|cx| {
         let chat = &app.view.read(cx).chats[&k];
-        assert!(chat.index.current(owner).is_none());
-        assert!(!chat.manual_preview);
-        assert_eq!(chat.prefs.selected_history, Some(501));
+        assert!(chat.transcript.index.current(owner).is_none());
+        assert!(!chat.preview.manual_preview);
+        assert_eq!(chat.preview.prefs.selected_history, Some(501));
     });
+}
+
+#[gpui::test]
+fn background_snapshot_and_retirement_leave_the_active_picker_and_draft_local(
+    cx: &mut TestAppContext,
+) {
+    use gpui::Focusable;
+    let OpenDesktop {
+        handle,
+        view,
+        tx,
+        rx,
+        k,
+        _dir,
+    } = open_desktop(cx);
+    let mut driver = Driver::default();
+    let mut items = vec![Item::Thinking("same".into()), Item::Thinking("same".into())];
+    items.extend((0..60).map(|i| Item::User(format!("row {i}"))));
+    tx.try_send(driver.send(k, 10, &items, true, TranscriptOrigin::History))
+        .unwrap();
+    cx.run_until_parked();
+    press(handle, cx, "ctrl-home", false);
+    assert!(matches!(rx.try_recv(), Ok(Command::Older(key)) if key == k));
+    let (other, editor, mut info, private) = cx
+        .update_window(handle, |_, w, cx| {
+            view.update(cx, |s, cx| {
+                let chat = s.chats.get_mut(&k).unwrap();
+                let info = chat.session.info.clone();
+                let editor = chat.composer.editor.clone().unwrap();
+                editor.update(cx, |e, cx| e.set_value("private draft", w, cx));
+                let mut private = info.route.clone();
+                private.model.as_mut().unwrap().model = "next-only".into();
+                chat.composer.selection = Some(private.clone());
+                chat.select(0, true);
+                chat.preview.manual_preview = true;
+                s.create(info.cwd.clone(), None, w, cx);
+                (s.current, editor, info, private)
+            })
+        })
+        .unwrap();
+    assert_ne!(other, k);
+    assert!(matches!(rx.try_recv(), Ok(Command::Attach { key, .. }) if key == other));
+    info.id = "another".into();
+    tx.try_send(Event::Attached(other, info)).unwrap();
+    items.insert(0, Item::User("earlier".into()));
+    tx.try_send(driver.send(k, 9, &items, false, TranscriptOrigin::History))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| view.read(cx).current), other);
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            s.activate(k, None, w, cx);
+            editor.update(cx, |e, cx| e.focus(w, cx));
+        })
+    })
+    .unwrap();
+    press(handle, cx, "ctrl-l", false);
+    tx.try_send(snapshot(
+        other,
+        vec![Item::Thinking("background".into())],
+        true,
+        TranscriptOrigin::History,
+    ))
+    .unwrap();
+    tx.try_send(Driver::default().send(k, 9, &items, false, TranscriptOrigin::History))
+        .unwrap();
+    cx.run_until_parked();
+    view.update(cx, |s, _| {
+        assert_eq!(s.chats[&other].transcript.items.len(), 1);
+        s.close(other);
+    });
+    tx.try_send(snapshot(
+        other,
+        vec![Item::Notice("late".into())],
+        false,
+        TranscriptOrigin::Live,
+    ))
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let s = view.read(cx);
+        assert_eq!(s.current, k);
+        assert!(matches!(s.menu, Some((Menu::Models(key), _)) if key == k));
+        assert!(!s.chats.contains_key(&other));
+        let retired = s
+            .chats
+            .values()
+            .find(|c| c.session.info.id == "another")
+            .unwrap();
+        assert!(retired.transcript.items.is_empty() && retired.composer.editor.is_none());
+        let c = &s.chats[&k];
+        assert_eq!(c.route(), &private);
+        assert_eq!(c.selected_index(), Some(1));
+        assert!(c.preview.manual_preview);
+        assert_eq!(
+            c.viewport
+                .list
+                .as_ref()
+                .unwrap()
+                .logical_scroll_top()
+                .item_ix,
+            1
+        );
+        assert_eq!(editor.read(cx).value().as_ref(), "private draft");
+    });
+    press(handle, cx, "escape", false);
+    cx.update_window(handle, |_, w, cx| {
+        assert!(editor.read(cx).focus_handle(cx).is_focused(w))
+    })
+    .unwrap();
 }
 
 #[gpui::test]
@@ -825,9 +951,9 @@ fn paging_follows_conversation_focus(cx: &mut TestAppContext) {
     let (scroll, preview, editor) = cx.update(|cx| {
         let c = &app.view.read(cx).chats[&k];
         (
-            c.scroll.clone(),
-            c.detail.clone(),
-            c.editor.clone().unwrap(),
+            c.viewport.scroll.clone(),
+            c.preview.detail.clone(),
+            c.composer.editor.clone().unwrap(),
         )
     });
     let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
@@ -892,7 +1018,7 @@ fn paging_preview_and_projects(cx: &mut TestAppContext) {
     view.update(cx, |s, cx| {
         let chat = s.chats.get_mut(&k).unwrap();
         chat.select(0, true);
-        chat.full = true;
+        chat.preview.full = true;
         cx.notify();
     });
     cx.run_until_parked();
@@ -911,7 +1037,7 @@ fn paging_preview_and_projects(cx: &mut TestAppContext) {
             if projects {
                 s.project_scroll.clone()
             } else {
-                s.chats[&k].detail.clone()
+                s.chats[&k].preview.detail.clone()
             }
         });
         press(handle, cx, "pagedown", false);
@@ -959,7 +1085,7 @@ fn composer_history_preserves_tokens_and_pending_imports(cx: &mut TestAppContext
         k,
         ..
     } = open_desktop(cx);
-    let editor = cx.update(|cx| view.read(cx).chats[&k].editor.clone().unwrap());
+    let editor = cx.update(|cx| view.read(cx).chats[&k].composer.editor.clone().unwrap());
     cx.update_window(handle, |_, w, cx| {
         editor.update(cx, |field, cx| {
             field.focus(w, cx);
@@ -981,7 +1107,13 @@ fn composer_history_preserves_tokens_and_pending_imports(cx: &mut TestAppContext
     press(handle, cx, "ctrl-c", true);
     cx.update(|cx| {
         assert!(editor.read(cx).value().is_empty());
-        assert!(view.read(cx).chats[&k].attachments.files.is_empty());
+        assert!(
+            view.read(cx).chats[&k]
+                .composer
+                .attachments
+                .files
+                .is_empty()
+        );
     });
     let path = _dir.path().join("note.txt");
     std::fs::write(&path, "note").unwrap();
@@ -1003,7 +1135,7 @@ fn composer_history_preserves_tokens_and_pending_imports(cx: &mut TestAppContext
         assert_eq!(editor.read(cx).value().as_str(), "draft[#1]");
         assert_eq!(editor.read(cx).tokens().len(), 1);
         assert_eq!(
-            view.read(cx).chats[&k].attachments.files[&1]
+            view.read(cx).chats[&k].composer.attachments.files[&1]
                 .as_ref()
                 .unwrap()
                 .path,
@@ -1025,7 +1157,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         rx,
         k,
     } = open_desktop(cx);
-    let editor = cx.update(|cx| view.read(cx).chats[&k].editor.clone().unwrap());
+    let editor = cx.update(|cx| view.read(cx).chats[&k].composer.editor.clone().unwrap());
     cx.update_window(handle, |_, w, cx| {
         editor.update(cx, |e, cx| {
             e.set_value("draft", w, cx);
@@ -1154,13 +1286,13 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         cx.run_until_parked();
         press(handle, cx, "pageup", false);
         frame(cx, 50);
-        let midway = cx.update(|cx| view.read(cx).chats[&k].bottom_gap());
+        let midway = cx.update(|cx| view.read(cx).chats[&k].viewport.bottom_gap());
         frame(cx, 150);
-        let near = cx.update(|cx| view.read(cx).chats[&k].bottom_gap());
+        let near = cx.update(|cx| view.read(cx).chats[&k].viewport.bottom_gap());
         frame(cx, 500);
         cx.update(|cx| {
             let chat = &view.read(cx).chats[&k];
-            let distance = chat.bottom_gap();
+            let distance = chat.viewport.bottom_gap();
             assert!(
                 (0.48..0.58).contains(&(midway / distance)),
                 "{midway}/{distance}"
@@ -1169,35 +1301,44 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
                 (0.92..0.98).contains(&(near / distance)),
                 "{near}/{distance}"
             );
-            assert!(!chat.at_end(), "rows: {count}");
-            if let Some(list) = &chat.list {
-                assert_eq!(list.item_is_below_viewport(chat.rows.len()), Some(true));
+            assert!(!chat.viewport.at_end(), "rows: {count}");
+            if let Some(list) = &chat.viewport.list {
+                assert_eq!(
+                    list.item_is_below_viewport(chat.transcript.rows.len()),
+                    Some(true)
+                );
                 assert!(
                     list.logical_scroll_top().item_ix > 0,
                     "page up skipped unmeasured rows"
                 );
-                let distance = px(chat.bottom_gap());
+                let distance = px(chat.viewport.bottom_gap());
                 let height = list.viewport_bounds().size.height;
                 assert!(
                     distance > height * 0.75 && distance < height,
                     "{distance:?} / {height:?}"
                 );
             } else {
-                let input = chat.editor.as_ref().unwrap().read(cx).input_bounds();
+                let input = chat
+                    .composer
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .input_bounds();
                 assert!(
-                    input.top() >= chat.scroll.bounds().bottom(),
+                    input.top() >= chat.viewport.scroll.bounds().bottom(),
                     "composer pinned after PageUp"
                 );
             }
         });
         press(handle, cx, "pagedown", false);
         frame(cx, 700);
-        cx.update(|cx| assert!(view.read(cx).chats[&k].at_end(), "rows: {count}"));
+        cx.update(|cx| assert!(view.read(cx).chats[&k].viewport.at_end(), "rows: {count}"));
         press(handle, cx, "ctrl-home", false);
         let offset = |cx: &mut gpui::App| {
             let c = &view.read(cx).chats[&k];
-            c.list.as_ref().map_or_else(
-                || c.scroll.offset().y,
+            c.viewport.list.as_ref().map_or_else(
+                || c.viewport.scroll.offset().y,
                 |list| list.scroll_px_offset_for_scrollbar().y,
             )
         };
@@ -1220,12 +1361,18 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         frame(cx, 700);
         cx.update(|cx| {
             let chat = &view.read(cx).chats[&k];
-            assert!(chat.at_end());
-            let viewport = chat
-                .list
+            assert!(chat.viewport.at_end());
+            let viewport = chat.viewport.list.as_ref().map_or_else(
+                || chat.viewport.scroll.bounds(),
+                |list| list.viewport_bounds(),
+            );
+            let input = chat
+                .composer
+                .editor
                 .as_ref()
-                .map_or_else(|| chat.scroll.bounds(), |list| list.viewport_bounds());
-            let input = chat.editor.as_ref().unwrap().read(cx).input_bounds();
+                .unwrap()
+                .read(cx)
+                .input_bounds();
             assert!(
                 viewport.contains(&input.center()),
                 "composer missing at end: {count}, {input:?} / {viewport:?}"
@@ -1245,10 +1392,10 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     let mut window = gpui::VisualTestContext::from_window(handle, cx);
-    let bounds = window.update(|_, cx| view.read(cx).chats[&k].detail.bounds());
+    let bounds = window.update(|_, cx| view.read(cx).chats[&k].preview.detail.bounds());
     let start = bounds.origin + gpui::point(px(30.), px(30.));
     let blank = bounds.bottom_left() + gpui::point(px(30.), -px(20.));
-    let left = window.update(|_, cx| view.read(cx).chats[&k].scroll.bounds());
+    let left = window.update(|_, cx| view.read(cx).chats[&k].viewport.scroll.bounds());
     let reply = selectable_reply(&mut window, left);
     let mut copy_drag = |from, to| {
         window.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));

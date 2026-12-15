@@ -291,10 +291,10 @@ impl Desktop {
                         rect.x + rect.w - x
                     }
                     .min(rect.w - CHAT_MIN);
-                    c.prefs.hidden = width < PREVIEW_MIN;
-                    c.auto_hidden = false;
-                    c.show_empty = true;
-                    c.prefs.fraction = if c.prefs.hidden {
+                    c.preview.prefs.hidden = width < PREVIEW_MIN;
+                    c.preview.auto_hidden = false;
+                    c.preview.show_empty = true;
+                    c.preview.prefs.fraction = if c.preview.prefs.hidden {
                         original.fraction
                     } else {
                         width / rect.w
@@ -383,9 +383,9 @@ impl Desktop {
                 ..
             }) => {
                 if let Some(c) = self.chats.get_mut(&key) {
-                    c.prefs = original;
-                    c.auto_hidden = auto;
-                    c.show_empty = show_empty;
+                    c.preview.prefs = original;
+                    c.preview.auto_hidden = auto;
+                    c.preview.show_empty = show_empty;
                 }
             }
             _ => {}

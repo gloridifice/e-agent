@@ -11,7 +11,7 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         .gap(px(6.))
         .text_size(type_size(13.))
         .text_color(rgb(colors.text_secondary));
-    let shown = c.waiting.iter().map(|q| {
+    let shown = c.session.waiting.iter().map(|q| {
         let entry = &q.entry;
         (
             entry.id,
@@ -66,9 +66,10 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
             }
             line = line.child(div().min_w_0().flex_1().truncate().child(preview));
             if active
-                && c.controller
-                && c.queue_edit.is_none()
+                && c.session.controller
+                && c.composer.queue_edit.is_none()
                 && let Some(target) = c
+                    .session
                     .waiting
                     .iter()
                     .find(|q| q.entry.id == id && q.entry.editable())
@@ -89,9 +90,13 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                 let Some(chat) = s.chats.get_mut(&k) else {
                                     return;
                                 };
-                                if chat.queue_edit.is_some()
-                                    || !chat.controller
-                                    || !chat.waiting.iter().any(|item| item.same_revision(&target))
+                                if chat.composer.queue_edit.is_some()
+                                    || !chat.session.controller
+                                    || !chat
+                                        .session
+                                        .waiting
+                                        .iter()
+                                        .any(|item| item.same_revision(&target))
                                 {
                                     return;
                                 }
@@ -101,7 +106,7 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                         .default_value(target.entry.text.clone())
                                 });
                                 cx.focus_view(&editor, w);
-                                chat.queue_edit = Some(QueueEdit {
+                                chat.composer.queue_edit = Some(QueueEdit {
                                     target: target.clone(),
                                     editor,
                                     saving: false,
@@ -123,11 +128,12 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         }
         strip = strip.child(rows);
     }
-    let Some(edit) = &c.queue_edit else {
+    let Some(edit) = &c.composer.queue_edit else {
         return has_rows.then_some(strip);
     };
-    let current = c.controller
-        && c.waiting
+    let current = c.session.controller
+        && c.session
+            .waiting
             .iter()
             .any(|item| item.same_revision(&edit.target));
     let mut panel = column()
@@ -160,9 +166,9 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                 .child(tr("取消", "Cancel"))
                 .on_click(click(cx, move |s, _, _| {
                     if let Some(chat) = s.chats.get_mut(&k)
-                        && chat.queue_edit.as_ref().is_some_and(|e| !e.saving)
+                        && chat.composer.queue_edit.as_ref().is_some_and(|e| !e.saving)
                     {
-                        chat.queue_edit = None;
+                        chat.composer.queue_edit = None;
                     }
                 })),
         );
@@ -175,14 +181,21 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                         let Some(edit) = s
                             .chats
                             .get(&k)
-                            .and_then(|chat| chat.queue_edit.as_ref())
+                            .and_then(|chat| chat.composer.queue_edit.as_ref())
                             .filter(|e| !e.saving)
                         else {
                             return;
                         };
                         let text = edit.editor.read(cx).value().to_string();
                         if s.dispatch(Command::Edit(k, edit.target.clone(), text)) {
-                            let edit = s.chats.get_mut(&k).unwrap().queue_edit.as_mut().unwrap();
+                            let edit = s
+                                .chats
+                                .get_mut(&k)
+                                .unwrap()
+                                .composer
+                                .queue_edit
+                                .as_mut()
+                                .unwrap();
                             edit.saving = true;
                             edit.error = None;
                         }

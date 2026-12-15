@@ -210,13 +210,14 @@ fn elapsed_label(seconds: u64) -> String {
     }
 }
 fn drafted(c: &crate::desktop::Chat, cx: &App) -> bool {
-    c.status == Status::Idle
-        && c.error.is_none()
-        && c.decision.is_none()
-        && c.pending.is_none()
-        && c.waiting.is_empty()
-        && (!c.attachments.files.is_empty()
-            || c.editor
+    c.session.status == Status::Idle
+        && c.session.error.is_none()
+        && c.session.decision.is_none()
+        && c.composer.pending.is_none()
+        && c.session.waiting.is_empty()
+        && (!c.composer.attachments.files.is_empty()
+            || c.composer
+                .editor
                 .as_ref()
                 .is_some_and(|e| !e.read(cx).value().trim().is_empty()))
 }
@@ -264,7 +265,10 @@ impl Desktop {
         let title = self.title(key);
         if !self.reduced
             && !self.system_reduced
-            && let Some((old, at)) = self.chats.get(&key).and_then(|c| c.old_title.as_ref())
+            && let Some((old, at)) = self
+                .chats
+                .get(&key)
+                .and_then(|c| c.motion.old_title.as_ref())
         {
             let t = at.elapsed().as_secs_f32() / 0.24;
             if t < 1. {
@@ -641,15 +645,19 @@ impl Desktop {
                     let c = &self.chats[&key];
                     let a = effects::fade(("selected-row", key), self.current == key, 160., w, cx);
                     let (session, over) = interactive(("session", key), w, cx);
-                    let ink = if c.status == Status::Unread {
+                    let ink = if c.session.status == Status::Unread {
                         colors.text
                     } else {
                         colors.text_secondary
                     };
                     let bg = mix(colors.panel, colors.active, a)
                         .blend(rgb(colors.hover).opacity(NAV_HOVER * over * (1. - a)));
-                    let elapsed = c.working_seconds();
-                    let action_opacity = if c.settled.is_none() { over } else { 0. };
+                    let elapsed = c.session.working_seconds();
+                    let action_opacity = if c.session.settled.is_none() {
+                        over
+                    } else {
+                        0.
+                    };
                     let mut action = row()
                         .relative()
                         .flex_shrink_0()
@@ -741,7 +749,7 @@ impl Desktop {
                             })
                             .child(status(
                                 ("tree-status", key),
-                                c.status,
+                                c.session.status,
                                 drafted(c, cx),
                                 w,
                                 cx,
@@ -866,8 +874,14 @@ impl Desktop {
             } else {
                 let (close, t) = interactive(("close-tab", k), w, cx);
                 let mark = if let Some(chat) = self.chats.get(&k) {
-                    status(("tab-status", k), chat.status, drafted(chat, cx), w, cx)
-                        .into_any_element()
+                    status(
+                        ("tab-status", k),
+                        chat.session.status,
+                        drafted(chat, cx),
+                        w,
+                        cx,
+                    )
+                    .into_any_element()
                 } else {
                     glyph(Glyph::Terminal, 15.)
                         .text_color(rgb(colors.accent))
@@ -946,7 +960,7 @@ impl Desktop {
                     if terminal {
                         s.new_terminal(w, cx);
                     } else if let Some(chat) = s.chats.get(&key) {
-                        s.create(chat.info.cwd.clone(), Some(id), w, cx)
+                        s.create(chat.session.info.cwd.clone(), Some(id), w, cx)
                     }
                 })),
             );
@@ -1026,16 +1040,16 @@ impl Render for Desktop {
             .tick(self.drag.is_none() && !cx.reduce_motion(), w);
         let searching = !self.search.read(cx).value().trim().is_empty();
         let working = self.chats.values().any(|c| {
-            !c.children.is_empty()
-                || (c.status.session_working() && (c.settled.is_none() || searching))
+            !c.session.children.is_empty()
+                || (c.session.status.session_working()
+                    && (c.session.settled.is_none() || searching))
         });
         if working && self.elapsed_tick.is_none() {
             let interval = if self.layout.docks().iter().any(|dock| {
                 dock.folded.is_none()
-                    && self
-                        .chats
-                        .get(&dock.active)
-                        .is_some_and(|c| c.timing_tools && c.status == Status::Working)
+                    && self.chats.get(&dock.active).is_some_and(|c| {
+                        c.transcript.timing_tools && c.session.status == Status::Working
+                    })
             }) {
                 Duration::from_millis(100)
             } else {
@@ -1091,7 +1105,7 @@ impl Render for Desktop {
             .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
                 s.paging = None;
                 if let Some(chat) = s.chats.get_mut(&s.current) {
-                    chat.input_history.navigation = Default::default();
+                    chat.composer.input_history.navigation = Default::default();
                 }
                 if s.navigation.take().is_some() {
                     cx.notify();
@@ -1145,15 +1159,15 @@ impl Render for Desktop {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release));
         let geo = self.layout.geometry(area);
         for (&key, chat) in &mut self.chats {
-            if (chat.width.is_some() || chat.flight.is_some())
+            if (chat.motion.width.is_some() || chat.motion.flight.is_some())
                 && !geo.docks.iter().any(|(id, _)| {
                     self.layout
                         .dock(*id)
                         .is_some_and(|dock| dock.active == key && dock.folded.is_none())
                 })
             {
-                chat.flight = None;
-                chat.width = None;
+                chat.motion.flight = None;
+                chat.motion.width = None;
             }
         }
         self.tab_scroll

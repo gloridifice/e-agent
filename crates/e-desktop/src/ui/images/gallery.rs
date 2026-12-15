@@ -176,7 +176,7 @@ impl Gallery {
                     let Some(chat) = desktop.chats.get_mut(&k) else {
                         return;
                     };
-                    if chat.index.current(source).is_none()
+                    if chat.transcript.index.current(source).is_none()
                         || chat.gallery.seen.get(&id) != Some(&source)
                         || !matches!(chat.gallery.entries.get(&id), Some(Entry::Loading { .. }))
                     {
@@ -195,7 +195,13 @@ impl Gallery {
                     chat.gallery.entries.insert(id, Entry::Ready(entity));
                     let mut bytes = 0;
                     let mut removed = Vec::new();
-                    for r in chat.items.iter().rev().flat_map(Item::read_images) {
+                    for r in chat
+                        .transcript
+                        .items
+                        .iter()
+                        .rev()
+                        .flat_map(Item::read_images)
+                    {
                         if let Some(Entry::Ready(photo)) = chat.gallery.entries.get(&r.id) {
                             let p = photo.read(cx);
                             bytes += p.source.len() + p.image.as_bytes(0).map_or(0, <[u8]>::len);
@@ -350,13 +356,13 @@ impl Chat {
         if ids.is_empty() {
             return;
         }
-        for (index, row) in self.rows.iter().enumerate() {
-            if self.items[row.items.clone()]
+        for (index, row) in self.transcript.rows.iter().enumerate() {
+            if self.transcript.items[row.items.clone()]
                 .iter()
                 .flat_map(Item::read_images)
                 .any(|r| ids.contains(&r.id))
             {
-                if let Some(list) = &self.list {
+                if let Some(list) = &self.viewport.list {
                     list.remeasure_items(index..index + 1);
                 }
                 self.gallery.heights.remove(&index);

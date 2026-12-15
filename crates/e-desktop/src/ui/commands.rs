@@ -26,7 +26,11 @@ impl Desktop {
                 skill: false,
             })
             .collect();
-        if let Some(directory) = self.chats.get(&k).and_then(|chat| chat.directory.as_ref()) {
+        if let Some(directory) = self
+            .chats
+            .get(&k)
+            .and_then(|chat| chat.session.directory.as_ref())
+        {
             rows.extend(
                 directory
                     .suggestions()
@@ -51,13 +55,13 @@ impl Desktop {
         }
         let chat = self.chats.get_mut(&k).unwrap();
         if text.trim() != name {
-            chat.error = Some(format!(
+            chat.session.error = Some(format!(
                 "{name} {}",
                 tr("不接受参数", "does not accept arguments")
             ));
             return true;
         }
-        chat.error = None;
+        chat.session.error = None;
         match name {
             "/help" => self.popup(Menu::Help, w, cx),
             "/settings" => self.popup(Menu::Settings, w, cx),
@@ -74,11 +78,12 @@ impl Desktop {
             }
             "/copy" => {
                 let Some(Item::Answer(answer)) = chat
+                    .transcript
                     .last_answer
-                    .and_then(|t| chat.index.resolve(t))
-                    .and_then(|i| chat.items.get(i))
+                    .and_then(|t| chat.transcript.index.resolve(t))
+                    .and_then(|i| chat.transcript.items.get(i))
                 else {
-                    chat.error =
+                    chat.session.error =
                         Some(tr("没有已完成的回复可复制", "No completed reply to copy").into());
                     return true;
                 };
@@ -87,10 +92,12 @@ impl Desktop {
             _ => unreachable!(),
         }
         if let Some(chat) = self.chats.get_mut(&k)
-            && let Some(edit) = &chat.editor
+            && let Some(edit) = &chat.composer.editor
             && edit.read(cx).value().as_ref() == text
         {
-            chat.input_history.record(edit.read(cx), &chat.attachments);
+            chat.composer
+                .input_history
+                .record(edit.read(cx), &chat.composer.attachments);
             edit.update(cx, |e, cx| e.set_value("", w, cx));
         }
         true

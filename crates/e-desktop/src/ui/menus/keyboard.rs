@@ -30,10 +30,14 @@ fn chord(key: &Keystroke) -> Option<Chord> {
 
 impl Desktop {
     pub(crate) fn refresh_key_hints(&mut self) {
-        for chat in self.chats.values_mut().filter(|c| c.editor.is_some()) {
-            chat.composer_hint = self
+        for chat in self
+            .chats
+            .values_mut()
+            .filter(|c| c.composer.editor.is_some())
+        {
+            chat.composer.composer_hint = self
                 .shortcuts
-                .composer_hint(chat.status == Status::Working)
+                .composer_hint(chat.session.status == Status::Working)
                 .into();
         }
     }
@@ -93,7 +97,7 @@ impl Desktop {
         let navigation = self
             .chats
             .get_mut(&self.current)
-            .map(|chat| std::mem::take(&mut chat.input_history.navigation));
+            .map(|chat| std::mem::take(&mut chat.composer.input_history.navigation));
         if self.active_menu() == Some(Menu::Settings)
             && self.menu_index == 3
             && let Some(capture) = self.shortcuts.capture
@@ -122,7 +126,7 @@ impl Desktop {
         let editor = self
             .chats
             .get(&k)
-            .and_then(|chat| chat.editor.as_ref())
+            .and_then(|chat| chat.composer.editor.as_ref())
             .filter(|editor| editor.read(cx).focus_handle(cx).is_focused(w))
             .cloned();
         if let Some(editor) = &editor
@@ -152,8 +156,12 @@ impl Desktop {
             && key.modifiers.is_empty()
             && matches!(key.code, KeyCode::Up | KeyCode::Down)
         {
-            self.chats.get_mut(&k).unwrap().input_history.navigation =
-                navigation.unwrap_or_default();
+            self.chats
+                .get_mut(&k)
+                .unwrap()
+                .composer
+                .input_history
+                .navigation = navigation.unwrap_or_default();
             return self.history_key(k, key.code == KeyCode::Up, held, w, cx);
         }
         if self.shortcuts.active.resolve(Scope::Global, &key) == Some(NewTerminal) {
@@ -182,9 +190,9 @@ impl Desktop {
                 return true;
             }
             if let Some(chat) = self.chats.get_mut(&k)
-                && chat.full
+                && chat.preview.full
             {
-                chat.full = false;
+                chat.preview.full = false;
                 return true;
             }
             if let Some(id) = self.layout.maximized() {
@@ -193,7 +201,7 @@ impl Desktop {
             }
         }
         let chat = self.chats.get(&k);
-        let working = chat.is_some_and(|chat| chat.status == Status::Working);
+        let working = chat.is_some_and(|chat| chat.session.status == Status::Working);
         let scope = if working {
             Scope::MessageWorking
         } else {
@@ -235,7 +243,7 @@ impl Desktop {
             }
             _ => self.navigation = None,
         }
-        if chat.is_some_and(|c| c.decision.is_some() || c.status == Status::Blocked)
+        if chat.is_some_and(|c| c.session.decision.is_some() || c.session.status == Status::Blocked)
             && !matches!(action, PrintHelp | PageUp | PageDown | MoveStart | MoveEnd)
         {
             return false;
@@ -285,7 +293,10 @@ impl Desktop {
             }
             CancelOrInterrupt
                 if chat.is_some_and(|c| {
-                    working && c.connected && c.controller && c.pending.is_none()
+                    working
+                        && c.session.connected
+                        && c.session.controller
+                        && c.composer.pending.is_none()
                 }) =>
             {
                 self.dispatch(Command::Interrupt(k));
@@ -306,14 +317,14 @@ impl Desktop {
                 let target = if k == 0 {
                     PageTarget::Projects
                 } else if let Some(chat) = self.chats.get(&k) {
-                    if chat.full
-                        || (!chat.prefs.hidden
-                            && !chat.auto_hidden
-                            && (chat.selected.is_some() || chat.show_empty)
-                            && (chat.last_width < CHAT_MIN + PREVIEW_MIN
+                    if chat.preview.full
+                        || (!chat.preview.prefs.hidden
+                            && !chat.preview.auto_hidden
+                            && (chat.preview.selected.is_some() || chat.preview.show_empty)
+                            && (chat.preview.last_width < CHAT_MIN + PREVIEW_MIN
                                 || (editor.is_none() && self.preview_focus == Some(k))))
                     {
-                        PageTarget::Preview(k, chat.selected)
+                        PageTarget::Preview(k, chat.preview.selected)
                     } else {
                         PageTarget::Transcript(k)
                     }
