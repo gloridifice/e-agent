@@ -32,7 +32,7 @@ fn orchestration_sections(model_alias_tool: Option<&str>, follow_up: &str) -> Ve
 User instructions take precedence; follow these defaults otherwise.
 
 ## Delegation Policy
-- Do the work yourself by default. Unless the user asks to delegate or specifies when to delegate, delegate only when a group of tasks can proceed independently, produce independently verifiable results, and save time in parallel.
+- Do not use subagents unless the user explicitly requests delegation.
 - Assign work sharing the same context to one subagent; do not spawn separate subagents per file, command, or small fix.
 
 ## Entry Point & Capabilities

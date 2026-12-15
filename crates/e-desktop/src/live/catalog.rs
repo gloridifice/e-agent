@@ -36,17 +36,27 @@ impl Catalog {
         &mut self,
         store: &Store,
         route: Route,
-        letter: Option<char>,
+        edit: crate::port::ModelPreference,
     ) -> Result<()> {
         let last_used = store.last_used_model().await?;
-        self.prefs =
-            tokio::task::spawn_blocking(move || Preferences::save(&route, letter)).await??;
+        self.prefs = tokio::task::spawn_blocking(move || Preferences::save(&route, edit)).await??;
         self.last_used = last_used;
         Ok(())
     }
 
-    pub(super) fn replace(&mut self, backend: BackendId, providers: Vec<ModelProvider>) {
+    pub(super) async fn replace(
+        &mut self,
+        store: &Store,
+        backend: BackendId,
+        providers: Vec<ModelProvider>,
+    ) -> Result<()> {
+        if backend == BackendId::Dsh {
+            return Ok(());
+        }
+        let saved = store.save_detached_model_catalog(backend, &providers).await;
         self.directories.insert(backend, providers);
+        saved?;
+        Ok(())
     }
 
     pub(super) async fn publish(&self, out: &async_channel::Sender<Event>) -> Result<()> {

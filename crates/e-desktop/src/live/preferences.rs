@@ -16,7 +16,10 @@ use e_runtime::{
 use serde::Deserialize;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, value};
 
-use crate::{i18n::tr, port::Event};
+use crate::{
+    i18n::tr,
+    port::{Event, ModelPreference},
+};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -124,16 +127,16 @@ impl Preferences {
         Ok(Self::persist(path, doc)?.paste_limit())
     }
 
-    pub(super) fn save(route: &Route, letter: Option<char>) -> Result<Self> {
-        Self::save_at(&path()?, route, letter)
+    pub(super) fn save(route: &Route, edit: ModelPreference) -> Result<Self> {
+        Self::save_at(&path()?, route, edit)
     }
 
-    fn save_at(path: &Path, route: &Route, letter: Option<char>) -> Result<Self> {
+    fn save_at(path: &Path, route: &Route, edit: ModelPreference) -> Result<Self> {
         let source = read(path)?;
         let mut prefs: Self = toml::from_str(&source)?;
         let mut doc: DocumentMut = source.parse()?;
-        let changed = prefs.toggle(route, letter)?;
-        if letter.is_none() {
+        let changed = prefs.toggle(route, &edit)?;
+        if matches!(edit, ModelPreference::Startup) {
             if let Some(startup) = &prefs.startup_model {
                 let mut table = InlineTable::new();
                 table.insert("agent", startup.agent.as_str().into());
@@ -158,6 +161,18 @@ impl Preferences {
                         .context("runtime_models")?
                         .push(table.into_inline_table());
                 }
+            }
+            if matches!(edit, ModelPreference::Effort(_)) {
+                let mut defaults = Array::new();
+                for entry in Vec::from(scope.model_default_efforts.clone()) {
+                    let mut item = InlineTable::new();
+                    item.insert("provider", entry.provider.into());
+                    item.insert("model", entry.model.into());
+                    item.insert("effort", entry.effort.into());
+                    defaults.push(item);
+                }
+                scopes[index]["model_default_efforts"] = value(defaults);
+                continue;
             }
             let mut marks = Array::new();
             for mark in Vec::from(scope.model_marks.clone()) {
@@ -190,7 +205,7 @@ impl Preferences {
             .flatten()
     }
 
-    pub(super) fn effort(&self, backend: BackendId, provider: &str, model: &str) -> Option<&str> {
+    pub(crate) fn effort(&self, backend: BackendId, provider: &str, model: &str) -> Option<&str> {
         self.scope(backend)?
             .model_default_efforts
             .get(provider, model)
@@ -229,26 +244,21 @@ impl Preferences {
         Event::Preferences(startup, marks)
     }
 
-    pub(crate) fn toggle(&mut self, route: &Route, letter: Option<char>) -> Result<Vec<usize>> {
+    pub(crate) fn toggle(&mut self, route: &Route, edit: &ModelPreference) -> Result<Vec<usize>> {
         let model = route
             .model
             .as_ref()
             .filter(|m| route.backend != BackendId::Dsh && valid(&m.provider, &m.model))
             .context(tr("请选择具体模型", "Choose an exact model"))?;
         let target = exact(route.backend, &model.provider, &model.model);
-        let Some(letter) = letter else {
+        if matches!(edit, ModelPreference::Startup) {
             self.startup_model = (self.startup().as_ref() != Some(&target)).then(|| Startup {
                 agent: route.backend.name().into(),
                 provider: model.provider.clone(),
                 model: model.model.clone(),
             });
             return Ok(Vec::new());
-        };
-        ensure!(
-            letter.is_ascii_lowercase(),
-            "{}",
-            tr("请使用小写英文字母", "Use a lowercase ASCII letter")
-        );
+        }
         ensure!(
             unique_backend_scope(&self.runtime_models, route.backend, |s| &s.backend).is_ok(),
             "{}",
@@ -257,13 +267,37 @@ impl Preferences {
                 "Duplicate backend in model preferences"
             )
         );
-        let remove = self.marked(letter).as_ref() == Some(&target);
-        if self.scope(route.backend).is_none() {
-            self.runtime_models.push(Scope {
-                backend: route.backend.name().into(),
-                ..Default::default()
+        let index = self
+            .runtime_models
+            .iter()
+            .position(|s| s.backend == route.backend.name())
+            .unwrap_or_else(|| {
+                self.runtime_models.push(Scope {
+                    backend: route.backend.name().into(),
+                    ..Default::default()
+                });
+                self.runtime_models.len() - 1
             });
-        }
+        let letter = match edit {
+            ModelPreference::Effort(effort) => {
+                ensure!(!effort.trim().is_empty(), "Invalid effort");
+                let defaults = &mut self.runtime_models[index].model_default_efforts;
+                if defaults.get(&model.provider, &model.model) == Some(effort.as_str()) {
+                    defaults.remove(&model.provider, &model.model);
+                } else {
+                    defaults.set(&model.provider, &model.model, effort);
+                }
+                return Ok(vec![index]);
+            }
+            ModelPreference::Mark(letter) => *letter,
+            ModelPreference::Startup => unreachable!(),
+        };
+        ensure!(
+            letter.is_ascii_lowercase(),
+            "{}",
+            tr("请使用小写英文字母", "Use a lowercase ASCII letter")
+        );
+        let remove = self.marked(letter).as_ref() == Some(&target);
         let mut changed = Vec::new();
         for (index, scope) in self.runtime_models.iter_mut().enumerate() {
             let Some(backend) = BackendId::from_name(&scope.backend) else {
@@ -286,6 +320,7 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ModelPreference::{Effort, Mark, Startup};
 
     #[test]
     fn uncatalogued_startup_and_fallback_are_not_letter_choices() -> Result<()> {
@@ -293,13 +328,13 @@ mod tests {
         let path = tmp.path().join("config.toml");
         let pi = exact(BackendId::Pi, "p", "shared");
         let codex = exact(BackendId::Codex, "p", "shared");
-        let prefs = Preferences::save_at(&path, &pi, Some('p'))?;
+        let prefs = Preferences::save_at(&path, &pi, Mark('p'))?;
         let mut routes = vec![codex.clone()];
         assert!(
             matches!(prefs.project(&mut routes, Some(pi.clone())), Event::Preferences(None, marks) if marks.is_empty())
         );
         assert_eq!(routes[0], pi);
-        let prefs = Preferences::save_at(&path, &pi, None)?;
+        let prefs = Preferences::save_at(&path, &pi, Startup)?;
         let mut routes = vec![codex.clone()];
         assert!(
             matches!(prefs.project(&mut routes, Some(codex.clone())), Event::Preferences(Some(route), marks) if route == pi && marks.is_empty())
@@ -313,7 +348,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("config.toml");
         let route = exact(BackendId::Codex, "p", "shared");
-        Preferences::save_at(&path, &route, None)?;
+        Preferences::save_at(&path, &route, Startup)?;
         let extra = r#"
 # externally added
 language = 'en'
@@ -333,17 +368,17 @@ model_marks = {custom = 'untouched'}
 "#;
         fs::write(&path, read(&path)? + extra)?;
         assert_eq!(Preferences::save_limit_at(&path, 12345)?, 12345);
-        let prefs = Preferences::save_at(&path, &route, Some('a'))?;
+        let prefs = Preferences::save_at(&path, &route, Mark('a'))?;
         assert_eq!(prefs.paste_limit(), 12345);
         assert_eq!(prefs.marked('a'), Some(route.clone()));
         assert_eq!(prefs.startup(), Some(route.clone()));
-        let prefs = Preferences::save_at(&path, &route, Some('z'))?;
+        let prefs = Preferences::save_at(&path, &route, Mark('z'))?;
         assert_eq!(prefs.marked('a'), None);
         assert_eq!(prefs.marked('z'), Some(route.clone()));
-        let prefs = Preferences::save_at(&path, &route, Some('z'))?;
+        let prefs = Preferences::save_at(&path, &route, Mark('z'))?;
         assert_eq!(prefs.marked('z'), None);
         assert!(
-            Preferences::save_at(&path, &route, None)?
+            Preferences::save_at(&path, &route, Startup)?
                 .startup()
                 .is_none()
         );
@@ -355,24 +390,42 @@ model_marks = {custom = 'untouched'}
     }
 
     #[test]
+    fn effort_toggle_preserves_other_providers_and_startup() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("config.toml");
+        let first = exact(BackendId::Pi, "one", "shared");
+        let second = exact(BackendId::Pi, "two", "shared");
+        Preferences::save_at(&path, &first, Startup)?;
+        Preferences::save_at(&path, &first, Effort("high".into()))?;
+        Preferences::save_at(&path, &second, Effort("low".into()))?;
+        let prefs = Preferences::save_at(&path, &first, Effort("medium".into()))?;
+        assert_eq!(prefs.effort(BackendId::Pi, "one", "shared"), Some("medium"));
+        let prefs = Preferences::save_at(&path, &first, Effort("medium".into()))?;
+        assert_eq!(prefs.effort(BackendId::Pi, "one", "shared"), None);
+        assert_eq!(prefs.effort(BackendId::Pi, "two", "shared"), Some("low"));
+        assert_eq!(prefs.startup(), Some(first));
+        Ok(())
+    }
+
+    #[test]
     fn saves_inline_scopes_and_refuses_invalid_edits_without_overwriting() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("config.toml");
         fs::write(&path, "runtime_models = [{backend = 'pi'}]")?;
         let pi = exact(BackendId::Pi, "p", "m");
         let codex = exact(BackendId::Codex, "p", "m");
-        Preferences::save_at(&path, &pi, Some('x'))?;
-        let prefs = Preferences::save_at(&path, &codex, Some('x'))?;
+        Preferences::save_at(&path, &pi, Mark('x'))?;
+        let prefs = Preferences::save_at(&path, &codex, Mark('x'))?;
         assert_eq!(prefs.marked('x'), Some(codex));
         let saved = read(&path)?;
-        assert!(Preferences::save_at(&path, &exact(BackendId::Dsh, "p", "m"), None).is_err());
+        assert!(Preferences::save_at(&path, &exact(BackendId::Dsh, "p", "m"), Startup).is_err());
         assert_eq!(read(&path)?, saved);
         for invalid in [
             "runtime_models = [",
             "runtime_models = [{backend = 'pi'}, {backend = 'pi'}]",
         ] {
             fs::write(&path, invalid)?;
-            assert!(Preferences::save_at(&path, &pi, Some('a')).is_err());
+            assert!(Preferences::save_at(&path, &pi, Mark('a')).is_err());
             assert_eq!(read(&path)?, invalid);
         }
         Ok(())

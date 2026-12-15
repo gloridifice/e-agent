@@ -296,6 +296,8 @@ pub struct Desktop {
     pub shortcut_menu: Option<crate::ui::ShortcutMenu>,
     pub key_filter: Entity<InputState>,
     pub pressed: HashSet<String>,
+    pub(crate) navigation: Option<crate::ui::Navigation>,
+    pub(crate) paging: Option<crate::ui::Paging>,
     _keys: Subscription,
     pub preview_focus: Option<Key>,
     pub fonts: [Entity<crate::ui::FontPicker>; 4],
@@ -425,6 +427,7 @@ impl Desktop {
                 s.cancel();
                 s.cancel_voice();
                 s.pressed.clear();
+                s.navigation = None;
                 s.shortcuts.capture = None;
                 s.shortcut_menu = None;
                 s.menu = None;
@@ -504,6 +507,8 @@ impl Desktop {
             key_filter,
             shortcut_menu: None,
             pressed: Default::default(),
+            navigation: None,
+            paging: None,
             _keys: keys,
             preview_focus: None,
             selection_owner: None,
@@ -818,7 +823,19 @@ impl Desktop {
     pub fn new_from_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
         let chat = &self.chats[&k];
         let cwd = chat.info.cwd.clone();
-        let route = chat.route().clone();
+        let target = self.startup.as_ref().unwrap_or_else(|| chat.route());
+        let route = self
+            .models
+            .iter()
+            .find(|r| crate::port::same_model(r, target))
+            .filter(|r| {
+                self.startup.is_some()
+                    || r.model
+                        .as_ref()
+                        .is_some_and(|m| m.reasoning_effort.is_some())
+            })
+            .unwrap_or(target)
+            .clone();
         let Some(dock) = self
             .layout
             .docks()
@@ -967,6 +984,7 @@ impl Desktop {
     }
     pub fn activate(&mut self, key: Key, dock: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
         zone!("Session.Activate");
+        self.navigation = None;
         let destination = dock.or_else(|| {
             self.layout
                 .docks()

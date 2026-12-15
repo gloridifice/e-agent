@@ -427,13 +427,24 @@ pub(super) fn marker(
     rows
 }
 
-pub(super) fn status(id: impl Into<ElementId>, state: Status, w: &mut Window, cx: &App) -> Div {
+pub(super) fn status(
+    id: impl Into<ElementId>,
+    state: Status,
+    draft: bool,
+    w: &mut Window,
+    cx: &App,
+) -> Div {
+    let state = (state, draft && state == Status::Idle);
     let (old, t) = switch(id, state, 140., w, cx);
-    let layer = |state, alpha| {
-        super::status_icon(state, cx)
-            .absolute()
-            .inset_0()
-            .opacity(alpha)
+    let layer = |(state, draft): (Status, bool), alpha| {
+        if draft {
+            super::draft_icon(cx)
+        } else {
+            super::status_icon(state, cx)
+        }
+        .absolute()
+        .inset_0()
+        .opacity(alpha)
     };
     row()
         .relative()

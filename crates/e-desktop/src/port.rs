@@ -366,11 +366,17 @@ impl Queued {
     }
 }
 
+pub enum ModelPreference {
+    Startup,
+    Mark(char),
+    Effort(String),
+}
+
 pub enum Command {
     Rename(Key, Option<String>),
     Refine(Key, u64, String),
     List,
-    Preference(Route, Option<char>),
+    Preference(Route, ModelPreference),
     PasteLimit(usize),
     DeleteProject(PathBuf),
     Attach {

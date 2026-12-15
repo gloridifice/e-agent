@@ -357,30 +357,13 @@ impl Actor {
             } => {
                 let backend = bridge.targets.resolve(&agent)?;
                 let cwd = self.child_workspace(cwd, worktree).await?;
-                let route = if let Some(model) = model {
-                    let (provider, model) = model
-                        .split_once('/')
-                        .context("Use an exact provider/model-id")?;
-                    ensure!(
-                        valid_route_part(provider) && valid_route_part(model),
-                        "Use an exact provider/model-id"
-                    );
-                    ensure!(
-                        reasoning_effort.as_deref().is_none_or(valid_route_part),
-                        "Use an exact native reasoning effort"
-                    );
-                    Some(ModelSelection {
-                        provider: provider.into(),
-                        model: model.into(),
-                        reasoning_effort,
-                    })
-                } else {
-                    ensure!(
-                        reasoning_effort.is_none(),
-                        "Specify a model when setting reasoning effort"
-                    );
-                    None
-                };
+                let route = child_route(
+                    self.backend,
+                    self.live_model.as_ref().or(self.send_model.as_ref()),
+                    backend,
+                    model.as_deref(),
+                    reasoning_effort,
+                )?;
                 let id = bridge.task_id(
                     parent.run.as_ref().context("No active parent run")?,
                     caller,
@@ -731,6 +714,62 @@ impl Actor {
         }
         Ok(())
     }
+}
+
+fn child_route(
+    parent: BackendId,
+    current: Option<&ModelSelection>,
+    target: BackendId,
+    explicit: Option<&str>,
+    reasoning_effort: Option<String>,
+) -> anyhow::Result<Option<ModelSelection>> {
+    let (provider, model) = if let Some(id) = explicit {
+        id.split_once('/')
+            .context("Use an exact provider/model-id")?
+    } else if let Some(route) = current.filter(|_| target == parent && target != BackendId::Dsh) {
+        (route.provider.as_str(), route.model.as_str())
+    } else {
+        ensure!(
+            reasoning_effort.is_none(),
+            "Specify a model when setting reasoning effort"
+        );
+        return Ok(None);
+    };
+    ensure!(
+        valid_route_part(provider) && valid_route_part(model),
+        "Use an exact provider/model-id"
+    );
+    ensure!(
+        reasoning_effort.as_deref().is_none_or(valid_route_part),
+        "Use an exact native reasoning effort"
+    );
+    Ok(Some(ModelSelection {
+        provider: provider.into(),
+        model: model.into(),
+        reasoning_effort,
+    }))
+}
+
+#[test]
+fn managed_child_inherits_only_the_matching_parent_model() -> anyhow::Result<()> {
+    use BackendId::{Codex, Pi};
+    let parent = ModelSelection {
+        provider: "local".into(),
+        model: "family/model".into(),
+        reasoning_effort: Some("high".into()),
+    };
+    let resolve = |target, explicit| child_route(Pi, Some(&parent), target, explicit, None);
+    let inherited = resolve(Pi, None)?.unwrap();
+    assert_eq!(inherited.provider, "local");
+    assert_eq!(inherited.model, "family/model");
+    assert_eq!(inherited.reasoning_effort, None);
+    assert_eq!(
+        resolve(Pi, Some("other/override"))?.unwrap().model,
+        "override"
+    );
+    assert_eq!(resolve(Codex, None)?, None);
+    assert_eq!(child_route(Pi, None, Pi, None, None)?, None);
+    Ok(())
 }
 
 fn valid_route_part(id: &str) -> bool {

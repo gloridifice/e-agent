@@ -1,8 +1,12 @@
 use super::*;
+use crate::motion::SlidingHighlights;
+use crate::port::ModelPreference;
 
 #[derive(Default)]
 pub(crate) struct ModelPicker {
     groups: Vec<Vec<usize>>,
+    highlights: std::cell::RefCell<Option<SlidingHighlights<usize>>>,
+    keyboard_at: Option<Point<Pixels>>,
     provider: usize,
     model: usize,
     focused: Option<Route>,
@@ -10,7 +14,7 @@ pub(crate) struct ModelPicker {
     actions: Option<(Point<Pixels>, usize, Instant)>,
     capture: bool,
     providers_scroll: ScrollHandle,
-    models_scroll: ScrollHandle,
+    pub(super) models_scroll: ScrollHandle,
     provider_revision: usize,
     model_revision: usize,
     models_at: Option<Instant>,
@@ -25,6 +29,17 @@ fn step(i: usize, n: usize, up: bool) -> usize {
 }
 
 impl ModelPicker {
+    fn hovered(&self, w: &Window) -> Option<usize> {
+        if self.keyboard_at == Some(w.mouse_position()) {
+            return None;
+        }
+        self.highlights.borrow().as_ref()?.hovered()
+    }
+
+    pub(super) fn navigate(&mut self, w: &Window) {
+        self.keyboard_at = Some(w.mouse_position());
+    }
+
     pub(super) fn open(routes: &[Route], current: &Route) -> Self {
         let mut picker = Self {
             focused: Some(current.clone()),
@@ -117,7 +132,10 @@ impl Desktop {
 
     fn preference(&mut self, letter: Option<char>) {
         if let Some(r) = self.picker.focused.clone().filter(|r| r.model.is_some()) {
-            self.dispatch(Command::Preference(r, letter));
+            self.dispatch(Command::Preference(
+                r,
+                letter.map_or(ModelPreference::Startup, ModelPreference::Mark),
+            ));
         }
     }
 
@@ -182,6 +200,17 @@ impl Desktop {
                         self.preference(Some(letter));
                     }
                 }
+            } else if mods.shift && letter == 'd' {
+                let p = &self.picker;
+                if let Some(j) = p.hovered(w).or(p.in_models.then_some(p.model))
+                    && let Some(&idx) = p.groups[p.provider].get(j)
+                    && self.models[idx].model.is_some()
+                {
+                    self.dispatch(Command::Preference(
+                        self.models[idx].clone(),
+                        ModelPreference::Startup,
+                    ));
+                }
             } else if upper {
                 if self.picker.in_models {
                     self.preference(Some(letter));
@@ -197,6 +226,9 @@ impl Desktop {
             return;
         }
         let p = &mut self.picker;
+        if matches!(key, "up" | "down" | "left" | "right" | "enter") {
+            p.navigate(w);
+        }
         match key {
             "up" | "down" => {
                 if p.in_models {
@@ -216,9 +248,130 @@ impl Desktop {
             "left" => p.in_models = false,
             "enter" if p.in_models => self.execute(Op::Model(k, route), w, cx),
             "right" | "enter" => p.in_models = true,
-            "tab" if p.in_models && !mods.shift => self.preference(None),
             _ => {}
         }
+    }
+
+    pub(super) fn toggle_effort_default(&mut self, k: Key, w: &Window) {
+        let index = self.picker.hovered(w).unwrap_or(self.menu_index);
+        let Some(chat) = self.chats.get(&k) else {
+            return;
+        };
+        if let Some((route, levels)) = self
+            .efforts
+            .iter()
+            .find(|(r, _)| same_model(r, chat.route()))
+            && let Some(level) = index.checked_sub(1).and_then(|i| levels.get(i))
+        {
+            self.dispatch(Command::Preference(
+                route.clone(),
+                ModelPreference::Effort(level.clone()),
+            ));
+        }
+    }
+
+    pub(super) fn effort_popup(
+        &self,
+        k: Key,
+        anchor: Point<Pixels>,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> AnyElement {
+        let colors = crate::theme::colors(cx);
+        let rows = self.options(Menu::Effort(k), cx);
+        let default = self
+            .chats
+            .get(&k)
+            .and_then(|chat| {
+                self.efforts
+                    .iter()
+                    .find(|(r, _)| same_model(r, chat.route()))
+            })
+            .and_then(|(r, _)| r.model.as_ref()?.reasoning_effort.as_ref());
+        let scroll = &self.picker.models_scroll;
+        let highlight = SlidingHighlights::new(("effort-highlight", k), Some(self.menu_index), w);
+        let radius = px(crate::theme::radius(cx).sm.into());
+        let height = px(32.).max(w.rem_size() * 1.25 + px(6.));
+        let preferred = height * rows.len() as f32 + px(28.);
+        let mut list = column()
+            .id(("effort-list", k))
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(scroll);
+        for (i, (label, op)) in rows.into_iter().enumerate() {
+            let marked = matches!(&op, Op::Effort(_, Some(level)) if Some(level) == default);
+            list = list.child(
+                highlight
+                    .item(i, row().id(("effort-row", i)))
+                    .h(height)
+                    .flex_shrink_0()
+                    .rounded(radius)
+                    .px(px(9.))
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .w(px(15.))
+                            .flex_shrink_0()
+                            .when(op.checked(self), |b| {
+                                b.child(glyph(Glyph::Check, 14.).text_color(rgb(colors.accent)))
+                            }),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .when(marked, |b| {
+                        b.child(note(tr("默认", "Default"), colors.accent))
+                    })
+                    .on_click(click(cx, move |s, w, cx| s.execute(op.clone(), w, cx))),
+            );
+        }
+        let content = column()
+            .size_full()
+            .text_size(type_size(13.))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(highlight.paint(
+                        rgb(colors.hover).opacity(NAV_HOVER),
+                        rgb(colors.activity),
+                        radius,
+                        Some(scroll.clone()),
+                        true,
+                    ))
+                    .child(list),
+            )
+            .child(
+                div()
+                    .h(px(28.))
+                    .px(px(9.))
+                    .pt(px(5.))
+                    .text_size(type_size(12.))
+                    .text_color(rgb(colors.text_secondary))
+                    .child(tr("Shift+D 设置或取消默认", "Shift+D toggle default")),
+            );
+        self.picker.highlights.replace(Some(highlight));
+        OptionsPopup::new("effort-picker", vec![])
+            .opened_at(self.opened_menu)
+            .above(anchor, px(PICKER_HEIGHT))
+            .header(
+                content,
+                size(
+                    w.rem_size() * 14.,
+                    preferred
+                        .min(px(410.))
+                        .min(
+                            anchor
+                                .y
+                                .max(w.viewport_size().height - anchor.y - px(PICKER_HEIGHT))
+                                - px(24.),
+                        )
+                        .max(px(70.)),
+                ),
+            )
+            .on_dismiss(cx.listener(|s, _, w, cx| s.dismiss_menu(w, cx)))
+            .into_any_element()
     }
 
     pub(super) fn model_popup(
@@ -440,6 +593,7 @@ impl Desktop {
                             .child(models),
                     ),
             );
+        p.highlights.replace(Some(model_highlight));
         let content = column()
             .text_size(type_size(13.))
             .size_full()
@@ -459,8 +613,8 @@ impl Desktop {
                         )
                     } else {
                         tr(
-                            "A–Z 标记  ·  a–z 切换  ·  Tab 默认",
-                            "A–Z mark  ·  a–z switch  ·  Tab default",
+                            "A–C / E–Z 标记  ·  a–z 切换  ·  Shift+D 默认",
+                            "A–C / E–Z mark  ·  a–z switch  ·  Shift+D default",
                         )
                     }),
             );
@@ -493,7 +647,7 @@ impl Desktop {
                 } else {
                     tr("设置为默认", "Set as default")
                 })
-                .shortcut("Tab"),
+                .shortcut("Shift+D"),
                 PopupOption::new(if marked {
                     tr("修改标记", "Change mark")
                 } else {

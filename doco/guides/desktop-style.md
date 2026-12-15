@@ -69,7 +69,7 @@ Use the shared `SlidingHighlights` for Settings navigation and language, convers
 
 Give toggle thumbs, disclosure arrows, short labels and status colors a short transition. Match an attachment card and its inline reference with the same hover progress. Fade new accessory rows in; on removal, shrink only an inert visual, never a button or a pending action. Keep labels readable and controls clickable during entrance. Keep modal closing visuals out of hit testing as soon as the modal closes. Use the same reduced-motion rule for entrance, exit and image zoom.
 
-Do not animate dragging, manual scrolling, history replay, transient enqueue-before-dispatch updates or older streamed text. Update snapshot Preview directly when the latest result arrives. Keep the original text available using the header copy action; there is no source-mode footer. Stop requesting frames when a transition is settled.
+Do not animate dragging, wheel or touchpad scrolling, history replay, transient enqueue-before-dispatch updates or older streamed text. Update snapshot Preview directly when the latest result arrives. Keep the original text available using the header copy action; there is no source-mode footer. Stop requesting frames when a transition is settled.
 
 To review Settings, hover Appearance, choose Keyboard Shortcuts with the keyboard and leave the pointer still. Both cues should remain visible. Move across the selected row and reverse direction mid-slide. Leaving the list should clear only hover.
 

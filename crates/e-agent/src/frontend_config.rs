@@ -58,7 +58,7 @@ fn save_shared(path: &Path, config: &Config, preserve_mode: bool) -> Result<(), 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(error) => return Err(error.to_string()),
     };
-    let mut config = config.clone();
+    let mut config = config.unscoped();
     if preserve_mode {
         // Only the DSH frontend may update the DSH default mode.
         config.default_mode = persisted.default_mode;
@@ -74,6 +74,22 @@ fn save_shared(path: &Path, config: &Config, preserve_mode: bool) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_marks_survive_restart_and_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let pi = e_runtime::BackendId::Pi;
+        let reload = || Config::user_toml_or_default(&std::fs::read_to_string(&path).unwrap());
+        let mut config = Config::default().for_backend(pi.name());
+        config.toggle_route_mark('s', pi, "p", "m");
+        save_to(&path, &config).unwrap();
+        let mut restored = reload().for_backend(pi.name());
+        assert_eq!(restored.route_letter(pi, "p", "m"), Some('s'));
+        restored.toggle_route_mark('s', pi, "p", "m");
+        save_to(&path, &restored).unwrap();
+        assert_eq!(reload().route_letter(pi, "p", "m"), None);
+    }
 
     #[test]
     fn saving_shared_settings_preserves_dsh_mode() {

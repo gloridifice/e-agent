@@ -37,11 +37,17 @@ use effects::{hover, interactive, marker, mix, status};
 mod gestures;
 mod grab;
 mod menus;
+mod navigation;
+mod paging;
+pub(crate) use paging::Paging;
+use paging::PageTarget;
 use crate::i18n::tr;
 pub(crate) use effects::{TabMotion, entrance};
 pub use gestures::Drag;
 pub use menus::Menu;
 pub(crate) use menus::{FontPicker, ModelPicker, ShortcutMenu};
+pub(crate) use navigation::Navigation;
+use navigation::Track;
 
 const NAV_HOVER: f32 = 0.6;
 const CHAT_MIN: f32 = 360.;
@@ -180,6 +186,24 @@ fn elapsed_label(seconds: u64) -> String {
         60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
         _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
     }
+}
+fn drafted(c: &crate::desktop::Chat, cx: &App) -> bool {
+    c.status == Status::Idle
+        && c.error.is_none()
+        && c.decision.is_none()
+        && c.pending.is_none()
+        && c.waiting.is_empty()
+        && (!c.attachments.files.is_empty()
+            || c.editor
+                .as_ref()
+                .is_some_and(|e| !e.read(cx).value().trim().is_empty()))
+}
+fn draft_icon(cx: &App) -> Div {
+    row()
+        .size(px(14.))
+        .justify_center()
+        .flex_shrink_0()
+        .child(glyph(Glyph::Pencil, 12.).text_color(rgb(crate::theme::colors(cx).text_muted)))
 }
 pub(crate) fn status_icon(state: Status, cx: &App) -> Div {
     let colors = crate::theme::colors(cx);
@@ -382,15 +406,16 @@ impl Desktop {
             .track_scroll(&self.project_scroll)
             .px(px(12.))
             .pb(px(16.));
-        let mut grouped = std::collections::HashMap::<_, Vec<Key>>::new();
-        for (&key, chat) in &self.chats {
-            if self.matches(key, &q) {
-                grouped.entry(&chat.info.cwd).or_default().push(key);
-            }
-        }
+        let mut grouped = self.session_groups(&q);
+        let candidate = self
+            .navigation
+            .as_ref()
+            .filter(|p| p.track == Track::Sidebar)
+            .map(|p| p.key);
+        let followed = candidate.unwrap_or(self.current);
         let follow = w.with_global_id("active-session".into(), |id, w| {
             w.with_element_state(id, |previous: Option<Key>, _| {
-                (previous != Some(self.current), self.current)
+                (previous != Some(followed), followed)
             })
         });
         let mut visible = Vec::new();
@@ -627,7 +652,11 @@ impl Desktop {
                             .cursor_pointer()
                             .text_color(mix(ink, colors.text, a))
                             .bg(bg)
-                            .when(follow && self.current == key, |row| {
+                            .when(candidate == Some(key), |row| {
+                                row.bg(bg.blend(rgb(colors.accent).opacity(0.16)))
+                                    .text_color(rgb(colors.accent))
+                            })
+                            .when(follow && followed == key, |row| {
                                 let scroll = self.project_scroll.clone();
                                 row.relative().child(
                                     canvas(
@@ -648,7 +677,13 @@ impl Desktop {
                                     .inset_0(),
                                 )
                             })
-                            .child(status(("tree-status", key), c.status, w, cx))
+                            .child(status(
+                                ("tree-status", key),
+                                c.status,
+                                drafted(c, cx),
+                                w,
+                                cx,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -744,6 +779,15 @@ impl Desktop {
                 } else {
                     colors.text_secondary
                 }));
+            if self
+                .navigation
+                .as_ref()
+                .is_some_and(|p| p.track == Track::Tabs(id) && p.key == k)
+            {
+                tab = tab
+                    .bg(rgb(colors.accent).opacity(0.16))
+                    .text_color(rgb(colors.accent));
+            }
             if k == 0 {
                 tab = tab.px(px(10.)).child(
                     div()
@@ -756,7 +800,13 @@ impl Desktop {
             } else {
                 let (close, t) = interactive(("close-tab", k), w, cx);
                 tab = tab
-                    .child(status(("tab-status", k), self.chats[&k].status, w, cx))
+                    .child(status(
+                        ("tab-status", k),
+                        self.chats[&k].status,
+                        drafted(&self.chats[&k], cx),
+                        w,
+                        cx,
+                    ))
                     .child(
                         div()
                             .max_w(px(170.))
@@ -884,6 +934,7 @@ impl Render for Desktop {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         zone!("Desktop.Render");
+        self.tick_paging(w, cx);
         let size = w.viewport_size();
         let area = Rect {
             x: 8.,
@@ -933,7 +984,12 @@ impl Render for Desktop {
             s.drag_to(e.position, cx);
         });
         let on_release = cx.listener(|s, _: &MouseUpEvent, w, cx| s.finish_selection(w, cx));
-        let zoom = cx.listener(Self::zoom_wheel);
+        let wheel = cx.listener(|s, e: &ScrollEvent, w, cx| {
+            s.paging = None;
+            if e.modifiers.control {
+                s.zoom_wheel(e, w, cx);
+            }
+        });
         let mut root = div()
             .id("desktop")
             .track_focus(&self.focus)
@@ -949,6 +1005,12 @@ impl Render for Desktop {
             .font(typography::regular_font(cx))
             .text_size(type_size(13.))
             .child(self.titlebar(w, cx))
+            .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
+                s.paging = None;
+                if s.navigation.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .capture_key_up(cx.listener(|s, e: &KeyUpEvent, w, cx| {
                 if e.keystroke.key == "space" {
                     s.voice_space_up(w, cx);
@@ -974,8 +1036,8 @@ impl Render for Desktop {
                         #[cfg(feature = "tracy")]
                         crate::profile::switch::paint();
                         w.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
-                            if phase == DispatchPhase::Capture && e.modifiers.control {
-                                zoom(e, w, cx);
+                            if phase == DispatchPhase::Capture {
+                                wheel(e, w, cx);
                             }
                         });
                         w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {

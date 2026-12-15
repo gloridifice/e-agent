@@ -319,6 +319,10 @@ impl Desktop {
         } else {
             0
         };
+        if matches!(m, Menu::Effort(_)) {
+            self.picker = ModelPicker::default();
+            self.picker.models_scroll.scroll_to_item(self.menu_index);
+        }
         self.menu = Some((m, anchor));
         cx.notify();
         self.opened_menu = Instant::now();
@@ -533,6 +537,16 @@ impl Desktop {
             self.close_image(w, cx);
         } else if let Some(Menu::Models(k)) = self.active_menu() {
             self.model_key(k, e, w, cx);
+        } else if let Some(Menu::Effort(k)) = self.active_menu()
+            && m.shift
+            && !m.control
+            && !m.alt
+            && !m.platform
+            && key.eq_ignore_ascii_case("d")
+        {
+            if !e.is_held {
+                self.toggle_effort_default(k, w);
+            }
         } else if self.active_menu() == Some(Menu::Settings) && self.shortcut_menu.is_some() {
             self.shortcut_menu_key(e);
         } else if self.active_menu() == Some(Menu::Settings) {
@@ -596,6 +610,10 @@ impl Desktop {
                 "down" => self.menu_index = (self.menu_index + 1) % n,
                 "enter" if !e.is_held => self.execute(rows[self.menu_index].1.clone(), w, cx),
                 _ => return,
+            }
+            if matches!(menu, Menu::Effort(_)) && matches!(key, "up" | "down") {
+                self.picker.navigate(w);
+                self.picker.models_scroll.scroll_to_item(self.menu_index);
             }
         } else {
             return;
@@ -755,6 +773,7 @@ impl Desktop {
                     .into_any_element();
             }
             Menu::Models(k) => return self.model_popup(k, p, w, cx).into_any_element(),
+            Menu::Effort(k) => return self.effort_popup(k, p, w, cx),
             _ => {}
         }
         let (rows, actions): (Vec<_>, Vec<_>) = self
@@ -786,7 +805,6 @@ impl Desktop {
             list = list.highlighted(self.menu_index.min(count - 1));
         }
         list = match m {
-            Menu::Effort(_) => list.above(p, px(PICKER_HEIGHT)),
             Menu::ConfirmDelete(_) => list,
             Menu::Project(_) => list.at(p),
             _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),

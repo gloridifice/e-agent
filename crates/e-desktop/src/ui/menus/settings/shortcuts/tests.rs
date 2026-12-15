@@ -111,6 +111,83 @@ fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
 }
 
 #[gpui::test]
+fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
+    let advance = |cx: &mut TestAppContext, ms| {
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    let OpenDesktop {
+        handle,
+        view,
+        tx,
+        rx,
+        k,
+        _dir,
+    } = open_desktop(cx);
+    let first = cx.update(|cx| view.read(cx).chats[&k].info.clone());
+    let rows = ["second", "collapsed", "last"].map(|id| Session {
+        id: id.into(),
+        cwd: first.cwd.join(id),
+        title: id.into(),
+        route: first.route.clone(),
+    });
+    tx.try_send(Event::Sessions(rows.into())).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        view.update(cx, |s, _| {
+            s.collapsed.insert(first.cwd.join("collapsed"));
+            let side = s
+                .layout
+                .docks()
+                .into_iter()
+                .find(|d| d.active == 0)
+                .unwrap()
+                .id;
+            s.layout.toggle_fold(side);
+            assert!(s.layout.dock(side).unwrap().folded.is_some());
+        })
+    });
+    press(handle, cx, "alt-k", false);
+    cx.update(|cx| {
+        assert!(
+            view.read(cx)
+                .layout
+                .docks()
+                .iter()
+                .any(|d| d.active == 0 && d.folded.is_none())
+        )
+    });
+    advance(cx, 200);
+    press(handle, cx, "alt-k", false);
+    advance(cx, 249);
+    assert_eq!(cx.update(|cx| view.read(cx).current), k);
+    assert!(rx.is_empty());
+    advance(cx, 1);
+    let last = cx.update(|cx| {
+        let s = view.read(cx);
+        assert_eq!(s.chats[&s.current].info.id, "last");
+        s.current
+    });
+    assert!(matches!(rx.try_recv(), Ok(Command::Attach { key, .. }) if key == last));
+    press(handle, cx, "alt-j", false);
+    press(handle, cx, "escape", false);
+    advance(cx, 300);
+    assert_eq!(cx.update(|cx| view.read(cx).current), last);
+    press(handle, cx, "alt-j", false);
+    press(handle, cx, "alt-h", false);
+    advance(cx, 250);
+    assert_eq!(cx.update(|cx| view.read(cx).current), k);
+    press(handle, cx, "alt-l", false);
+    advance(cx, 250);
+    assert_eq!(cx.update(|cx| view.read(cx).current), last);
+    press(handle, cx, "alt-j", true);
+    advance(cx, 250);
+    assert_eq!(cx.update(|cx| view.read(cx).current), k);
+    assert!(rx.is_empty());
+}
+
+#[gpui::test]
 fn unconfigured_dictation_preserves_spaces_and_opens_voice_settings_without_sending(
     cx: &mut TestAppContext,
 ) {
@@ -186,6 +263,14 @@ fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppCont
     else {
         panic!("working tab detached")
     };
+    let mut startup = route.clone();
+    startup.model.as_mut().unwrap().provider = "other".into();
+    let mut preferred = startup.clone();
+    preferred.model.as_mut().unwrap().reasoning_effort = Some("high".into());
+    tx.try_send(Event::Models(vec![preferred.clone(), route]))
+        .unwrap();
+    tx.try_send(Event::Preferences(Some(startup), vec![]))
+        .unwrap();
     tx.try_send(Event::State(k, Status::Idle)).unwrap();
     cx.run_until_parked();
     run_new(cx);
@@ -199,7 +284,7 @@ fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppCont
     else {
         panic!("expected a fresh session")
     };
-    assert_eq!(selected, route);
+    assert_eq!(selected, preferred);
     cx.update(|cx| {
         let s = view.read(cx);
         assert_eq!(s.current, fresh);
@@ -211,6 +296,152 @@ fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppCont
         assert!(!s.matches(*old, ""));
         assert!(s.matches(*old, "Example"));
     });
+}
+
+#[gpui::test]
+fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
+    use crate::port::ModelPreference;
+    let OpenDesktop {
+        _dir,
+        handle,
+        view,
+        tx,
+        rx,
+        k,
+    } = open_desktop(cx);
+    let route = cx.update(|cx| view.read(cx).chats[&k].route().clone());
+    let mut other = route.clone();
+    other.model.as_mut().unwrap().model = "another".into();
+    tx.try_send(Event::Models(vec![route.clone(), other.clone()]))
+        .unwrap();
+    let hover = |cx: &mut TestAppContext, index| {
+        let mut window = gpui::VisualTestContext::from_window(handle, cx);
+        // Let the trigger replace the keyboard fallback anchor before measuring.
+        window.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Default::default());
+        let point = window.update(|_, cx| {
+            view.read(cx)
+                .picker
+                .models_scroll
+                .bounds_for_item(index)
+                .unwrap()
+                .center()
+        });
+        window.simulate_mouse_move(point, None, Default::default());
+    };
+    tx.try_send(Event::Efforts(vec![(
+        route.clone(),
+        vec!["low".into(), "high".into()],
+    )]))
+    .unwrap();
+    cx.run_until_parked();
+    press(handle, cx, "ctrl-l", false);
+    press(handle, cx, "tab", false);
+    assert!(rx.is_empty());
+    press(handle, cx, "shift-d", false);
+    assert!(
+        matches!(rx.try_recv(), Ok(Command::Preference(r, ModelPreference::Startup)) if r == route)
+    );
+    hover(cx, 0);
+    press(handle, cx, "shift-d", false);
+    assert!(
+        matches!(rx.try_recv(), Ok(Command::Preference(r, ModelPreference::Startup)) if r == other)
+    );
+    cx.update(|cx| assert!(matches!(view.read(cx).menu, Some((Menu::Models(_), _)))));
+    press(handle, cx, "escape", true);
+    press(handle, cx, "ctrl-e", false);
+    hover(cx, 1);
+    press(handle, cx, "shift-d", false);
+    assert!(
+        matches!(rx.try_recv(), Ok(Command::Preference(r, ModelPreference::Effort(e))) if r == route && e == "low")
+    );
+    press(handle, cx, "up", false);
+    press(handle, cx, "shift-d", false);
+    assert!(
+        matches!(rx.try_recv(), Ok(Command::Preference(r, ModelPreference::Effort(e))) if r == route && e == "high")
+    );
+    cx.update(|cx| {
+        let s = view.read(cx);
+        assert!(matches!(s.menu, Some((Menu::Effort(_), _))));
+        assert_eq!(s.chats[&k].route(), &route);
+    });
+}
+
+#[gpui::test]
+fn paging_preview_and_projects(cx: &mut TestAppContext) {
+    let OpenDesktop {
+        handle,
+        view,
+        tx,
+        k,
+        _dir,
+        rx: _rx,
+    } = open_desktop(cx);
+    tx.try_send(Event::Transcript(
+        k,
+        vec![Item::Thinking("Preview text.\n\n".repeat(55))],
+        false,
+        TranscriptOrigin::History,
+    ))
+    .unwrap();
+    cx.run_until_parked();
+    view.update(cx, |s, cx| {
+        let chat = s.chats.get_mut(&k).unwrap();
+        chat.select(0, true);
+        chat.full = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for projects in [false, true] {
+        if projects {
+            view.update(cx, |s, cx| {
+                s.current = 0;
+                s.projects
+                    .extend((0..50).map(|i| _dir.path().join(format!("project-{i}"))));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        let scroll = cx.update(|cx| {
+            let s = view.read(cx);
+            if projects {
+                s.project_scroll.clone()
+            } else {
+                s.chats[&k].detail.clone()
+            }
+        });
+        press(handle, cx, "pagedown", false);
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(50));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let fraction = f32::from(-scroll.offset().y) / f32::from(scroll.bounds().size.height);
+        assert!(
+            (0.43..0.52).contains(&fraction),
+            "projects={projects}: {fraction}"
+        );
+        cx.update_window(handle, |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: scroll.bounds().center(),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(24.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let interrupted = scroll.offset().y;
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(700));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, interrupted);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        press(handle, cx, "pageup", false);
+        assert_eq!(scroll.offset().y, px(0.));
+        cx.update(|cx| cx.set_reduce_motion(false));
+    }
 }
 
 #[gpui::test]
@@ -318,6 +549,12 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     press(handle, cx, "f2", false);
     cx.update(|cx| assert!(view.read(cx).menu.is_some_and(|(m, _)| m == Menu::Help)));
     press(handle, cx, "escape", false);
+    let frame = |cx: &mut TestAppContext, ms| {
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(ms));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
     for count in [24, 90] {
         let rows = (0..count)
             .map(|i| Item::User(format!("Row {i}\nwith some additional text")))
@@ -326,8 +563,22 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
             .unwrap();
         cx.run_until_parked();
         press(handle, cx, "pageup", false);
+        frame(cx, 50);
+        let midway = cx.update(|cx| view.read(cx).chats[&k].bottom_gap());
+        frame(cx, 150);
+        let near = cx.update(|cx| view.read(cx).chats[&k].bottom_gap());
+        frame(cx, 500);
         cx.update(|cx| {
             let chat = &view.read(cx).chats[&k];
+            let distance = chat.bottom_gap();
+            assert!(
+                (0.48..0.58).contains(&(midway / distance)),
+                "{midway}/{distance}"
+            );
+            assert!(
+                (0.92..0.98).contains(&(near / distance)),
+                "{near}/{distance}"
+            );
             assert!(!chat.at_end(), "rows: {count}");
             if let Some(list) = &chat.list {
                 assert_eq!(list.item_is_below_viewport(chat.rows.len()), Some(true));
@@ -349,6 +600,9 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
                 );
             }
         });
+        press(handle, cx, "pagedown", false);
+        frame(cx, 700);
+        cx.update(|cx| assert!(view.read(cx).chats[&k].at_end(), "rows: {count}"));
         press(handle, cx, "ctrl-home", false);
         let offset = |cx: &mut gpui::App| {
             let c = &view.read(cx).chats[&k];
@@ -359,8 +613,21 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         };
         assert_eq!(cx.update(offset), px(0.));
         press(handle, cx, "pagedown", false);
-        assert!(cx.update(offset) < px(0.), "rows: {count}");
+        frame(cx, 50);
+        let first = cx.update(offset);
+        assert!(first < px(0.), "rows: {count}");
+        press(handle, cx, "pagedown", false);
+        frame(cx, 50);
+        let second = cx.update(offset);
+        assert!(
+            second < first * 2.,
+            "repeat did not accumulate: {first:?}, {second:?}"
+        );
+        press(handle, cx, "pageup", false);
+        frame(cx, 16);
+        assert!(cx.update(offset) > second, "reverse from current position");
         press(handle, cx, "ctrl-end", false);
+        frame(cx, 700);
         cx.update(|cx| {
             let chat = &view.read(cx).chats[&k];
             assert!(chat.at_end());

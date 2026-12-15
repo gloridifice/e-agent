@@ -28,6 +28,8 @@ Save the file, run `/reload`, then reopen `/help` to check the resolved bindings
 
 ## Desktop shortcuts
 
+Use **Alt+J** (previous) and **Alt+K** (next) to browse visible conversations across projects. **Alt+H** and **Alt+L** move left and right within the current tab strip. Hold to repeat. Pause for 250 ms to open the highlighted conversation, or press **Esc** to cancel. The `[desktop.global]` actions are `previous_session`, `next_session`, `previous_tab` and `next_tab`.
+
 Open **Settings → Keyboard Shortcuts** from the gear. Find an action by label, scope, identifier or shortcut. Click a keycap to replace its binding. Hover the row and click **+** to add an alternative, or open **⋯** to remove one binding, disable the action or reset it. When the recording overlay appears, press the desired combination once. Esc is recordable; use **Cancel recording** to stop without assigning it. If another action owns that key in the same context, remove or disable the other binding first.
 
 **Disable** clears the action. **Reset** removes its desktop override, so it may restore a shared customization rather than a built-in default. **Save changes** applies the staged bindings and updates Help, menus and composer hints. **Discard** reverts the draft; **Reload** reads the file again, replacing the draft on success. If another editor changed the file, reload and reapply your edit. Ordinary settings saves never publish staged shortcuts.

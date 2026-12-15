@@ -196,8 +196,8 @@ impl Demo {
             }
             Command::List | Command::Preference(..) => {
                 let list = matches!(command, Command::List);
-                if let Command::Preference(route, letter) = command
-                    && let Err(error) = self.prefs.toggle(&route, letter)
+                if let Command::Preference(route, edit) = command
+                    && let Err(error) = self.prefs.toggle(&route, &edit)
                 {
                     return vec![Event::Error(None, error.to_string())];
                 }
@@ -239,6 +239,14 @@ impl Demo {
                     }
                     if !models.iter().any(|r| same_model(r, &route)) {
                         models.push(route);
+                    }
+                }
+                for route in &mut models {
+                    if let Some(model) = &mut route.model {
+                        model.reasoning_effort = self
+                            .prefs
+                            .effort(route.backend, &model.provider, &model.model)
+                            .map(str::to_owned);
                     }
                 }
                 let efforts = models

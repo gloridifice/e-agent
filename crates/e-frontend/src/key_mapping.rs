@@ -80,6 +80,10 @@ pub enum Action {
     NewConversation,
     CloseTab,
     ToggleSidebar,
+    PreviousSession,
+    NextSession,
+    PreviousTab,
+    NextTab,
     ToggleVoice,
     ZoomIn,
     ZoomOut,
@@ -336,6 +340,10 @@ impl Action {
             self,
             Self::PageUp
                 | Self::PageDown
+                | Self::PreviousSession
+                | Self::NextSession
+                | Self::PreviousTab
+                | Self::NextTab
                 | Self::ZoomIn
                 | Self::ZoomOut
                 | Self::MoveUp

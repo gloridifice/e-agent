@@ -115,7 +115,12 @@ async fn run(
                 continue;
             }
             Ok((backend, providers)) = updates.recv() => {
-                catalog.replace(backend, providers);
+                if let Err(error) = catalog.replace(&store, backend, providers).await {
+                    out.send(Event::Error(None, format!(
+                        "{}: {error:#}",
+                        tr("保存模型列表失败", "Failed to save model catalog")
+                    ))).await?;
+                }
                 catalog.publish(&out).await?;
                 continue;
             }
@@ -142,8 +147,8 @@ async fn run(
                 }
                 continue;
             }
-            Command::Preference(route, letter) => {
-                match catalog.preference(&store, route, letter).await {
+            Command::Preference(route, edit) => {
+                match catalog.preference(&store, route, edit).await {
                     Ok(()) => catalog.publish(&out).await?,
                     Err(error) => {
                         out.send(Event::Error(

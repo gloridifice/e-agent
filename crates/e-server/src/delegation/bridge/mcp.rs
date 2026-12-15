@@ -151,7 +151,7 @@ fn tools(targets: Targets) -> [Value; 4] {
             "label": {"type": "string", "minLength": 1, "maxLength": 20, "description": "Choose a short task name for the status strip (letters or digits only)."},
             "worktree": {"type": "string", "description": "Existing worktree of the parent's Git project, by exact directory name or absolute path. Omit to inherit the parent's execution directory. Does not create a worktree."},
             "cwd": {"type": "string", "description": "Compatibility option: path to an existing worktree root of the parent's Git project, absolute or relative to the parent cwd. Do not combine with worktree."},
-            "model": {"type": "string", "description": "Exact provider/model-id for the target agent. Defaults to the target's native selection."},
+            "model": {"type": "string", "description": "Exact provider/model-id for the target agent. If omitted, inherits the current parent model for the same agent when available; otherwise uses the target's native selection."},
             "reasoning_effort": {"type": "string", "description": "Native reasoning effort for the specified model, where supported."}
     });
     [

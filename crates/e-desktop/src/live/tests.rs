@@ -37,9 +37,13 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
     assert!(matches!(next(&events).await, Event::PasteLimit(4096)));
     commands.send(Command::PasteLimit(0)).await?;
     assert!(matches!(next(&events).await, Event::PasteLimit(0)));
+    use crate::port::ModelPreference::{Mark, Startup};
     for letter in [None, Some('c')] {
         commands
-            .send(Command::Preference(target.clone(), letter))
+            .send(Command::Preference(
+                target.clone(),
+                letter.map_or(Startup, Mark),
+            ))
             .await?;
         let Event::Models(routes) = next(&events).await else {
             panic!("missing updated choices")
@@ -114,10 +118,12 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         model_marks = [{ letter = "d", provider = "provider", model = "desktop" }, { letter = "s", provider = "provider", model = "stale" }]
     "#,
     )?;
-    store
-        .save_detached_model_catalog(
+    Catalog::new(&store, Preferences::default())
+        .await?
+        .replace(
+            &store,
             BackendId::Codex,
-            &[ModelProvider {
+            vec![ModelProvider {
                 id: "provider".into(),
                 name: "Provider".into(),
                 models: vec![e_runtime::agent::ModelDescriptor {

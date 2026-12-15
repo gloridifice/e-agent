@@ -1,5 +1,4 @@
 use super::{Item, auto_preview, foldable_file};
-use crate::port::ToolTiming;
 use std::{collections::HashSet, ops::Range};
 
 const EDGE: usize = 3;
@@ -21,11 +20,10 @@ pub fn rows(items: &[Item], expanded: &HashSet<usize>) -> Vec<Row> {
         if matches!(item, Item::Thinking(s) if s.trim().is_empty()) {
             continue;
         }
-        if matches!(item, Item::Tool { label, timing: ToolTiming::Unknown, .. } if foldable_file(label))
-        {
+        if matches!(item, Item::Tool { label, .. } if foldable_file(label)) {
             // Bound the work per virtualized row even for a long series of reads.
             while i - first < 32
-                && matches!(items.get(i), Some(Item::Tool { label, timing: ToolTiming::Unknown, .. }) if foldable_file(label))
+                && matches!(items.get(i), Some(Item::Tool { label, .. }) if foldable_file(label))
             {
                 i += 1;
             }
@@ -61,16 +59,20 @@ pub fn rows(items: &[Item], expanded: &HashSet<usize>) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::ToolTiming;
 
     #[test]
     fn only_closed_runs_fold_and_expanding_recovers_original_preview_indices() {
         let mut items = vec![Item::Thinking("step".into()); 5];
-        for label in ["Read a", "Edit b"] {
+        for (label, timing) in [
+            ("Read a", ToolTiming::Finished(std::time::Duration::ZERO)),
+            ("Edit b", ToolTiming::Running(std::time::Instant::now())),
+        ] {
             items.push(Item::Tool {
                 label: label.into(),
                 detail: Default::default(),
                 snapshot: None,
-                timing: ToolTiming::Unknown,
+                timing,
             });
         }
         let closed = HashSet::new();

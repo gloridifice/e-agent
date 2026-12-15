@@ -229,6 +229,13 @@ fn activity_row(
         .font(mono_font(cx))
         .text_size(mono(cx, 13.))
         .line_height(mono(cx, ACTIVITY_HEIGHT));
+    let active = items
+        .iter()
+        .any(|item| matches!(item, Item::Tool { timing, .. } if timing.active()));
+    let duration = match items {
+        [Item::Tool { label, timing, .. }] if !foldable_file(label) => timing.elapsed(),
+        _ => None,
+    };
     for (offset, item) in items.iter().enumerate() {
         let index = first + offset;
         let excerpt;
@@ -243,10 +250,6 @@ fn activity_row(
             _ => continue,
         };
         let thinking = matches!(item, Item::Thinking(_));
-        let timing = match item {
-            Item::Tool { timing, .. } => *timing,
-            _ => Default::default(),
-        };
         let operand = if items.len() > 1 {
             arg.rsplit(['/', '\\']).next().unwrap_or(arg)
         } else {
@@ -268,7 +271,7 @@ fn activity_row(
                 .activity
                 .item(index, target(index, preview))
                 .when(thinking, |item| item.w_full())
-                .when(timing.elapsed().is_some(), |item| item.flex_1())
+                .when(duration.is_some(), |item| item.flex_1())
                 .flex()
                 .items_center()
                 .min_w_0()
@@ -279,7 +282,7 @@ fn activity_row(
                 .text_color(ink(colors.activity, colors.message))
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                 .when(offset == 0, |this| {
-                    if timing.active() {
+                    if active {
                         return this.child(
                             crate::ui::status_icon(crate::port::Status::Working, cx).mr(px(4.)),
                         );
@@ -313,15 +316,15 @@ fn activity_row(
                     this.child(div().flex_none().child(";"))
                 }),
         );
-        if let Some(duration) = timing.elapsed() {
-            row = row.flex_nowrap().w_full().child(
-                div()
-                    .flex_none()
-                    .ml(px(8.))
-                    .text_color(rgb(colors.activity_detail))
-                    .child(format!("{:.1}s", duration.as_secs_f64())),
-            );
-        }
+    }
+    if let Some(duration) = duration {
+        row = row.flex_nowrap().w_full().child(
+            div()
+                .flex_none()
+                .ml(px(8.))
+                .text_color(rgb(colors.activity_detail))
+                .child(format!("{:.1}s", duration.as_secs_f64())),
+        );
     }
     row
 }

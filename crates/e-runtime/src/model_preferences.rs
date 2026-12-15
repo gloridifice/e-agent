@@ -153,6 +153,11 @@ impl ModelDefaultEfforts {
             .map(|entry| entry.effort.as_str())
     }
 
+    pub fn remove(&mut self, provider: &str, model: &str) {
+        self.0
+            .retain(|entry| entry.provider != provider || entry.model != model);
+    }
+
     pub fn set(&mut self, provider: &str, model: &str, effort: &str) {
         if let Some(entry) = self
             .0

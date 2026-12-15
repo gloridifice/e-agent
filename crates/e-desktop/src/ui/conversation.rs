@@ -419,7 +419,7 @@ impl ChatFrame {
                 } else {
                     colors.error
                 }))
-                .child(status(("chat-status", k), c.status, w, cx))
+                .child(status(("chat-status", k), c.status, false, w, cx))
                 .child(if working {
                     tr("响应中...", "Responding...")
                 } else {
