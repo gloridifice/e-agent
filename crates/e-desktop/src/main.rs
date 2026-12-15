@@ -48,6 +48,10 @@ const DESKTOP_ICONS: &[(&str, &[u8])] = &[
         "agents/antigravity.svg",
         include_bytes!("../assets/agents/antigravity.svg"),
     ),
+    (
+        "agents/cursor.svg",
+        include_bytes!("../assets/agents/cursor.svg"),
+    ),
 ];
 
 struct DesktopAssets;

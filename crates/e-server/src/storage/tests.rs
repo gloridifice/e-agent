@@ -790,6 +790,68 @@ async fn empty_catalog_replaces_only_its_own_backend_after_reopen() -> Result<()
 }
 
 #[tokio::test]
+async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    drop(Store::open(Some(state.clone())).await?);
+    let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    let legacy: &[u8] = br#"[{"id":"native","name":"Native","models":[]}]"#;
+    sql.execute_batch(
+        "DROP TABLE detached_model_catalogs;
+         CREATE TABLE detached_model_catalogs (
+             backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity')),
+             catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
+         ) STRICT;
+         PRAGMA user_version=17;",
+    )?;
+    sql.execute(
+        "INSERT INTO detached_model_catalogs VALUES ('pi', ?)",
+        [legacy],
+    )?;
+    assert_eq!(
+        Inspection::new(Some(state.clone()))
+            .detached_model_catalogs()
+            .await?[0]
+            .0,
+        BackendId::Pi
+    );
+    assert_eq!(
+        sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+        17
+    );
+    drop(Store::open(Some(state.clone())).await?);
+    assert_eq!(
+        sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+        18
+    );
+    let preserved: Vec<u8> = sql.query_row(
+        "SELECT catalog FROM detached_model_catalogs WHERE backend='pi'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(preserved, legacy);
+    sql.execute_batch(
+        "INSERT INTO detached_model_catalogs VALUES ('cursor', x'5b5d'), ('claude', x'5b5d');",
+    )?;
+    for invalid in [
+        "INSERT INTO detached_model_catalogs VALUES ('unknown', x'5b5d')",
+        "INSERT INTO detached_model_catalogs VALUES ('cursor', x'5b5d')",
+        "INSERT INTO detached_model_catalogs VALUES ('dsh', zeroblob(2097153))",
+        "INSERT INTO detached_model_catalogs VALUES ('dsh', 'not a blob')",
+    ] {
+        assert!(sql.execute(invalid, []).is_err());
+    }
+    let inspected = Inspection::new(Some(state))
+        .detached_model_catalogs()
+        .await?;
+    assert_eq!(inspected.len(), 2);
+    assert!(inspected
+        .iter()
+        .any(|(backend, _)| *backend == BackendId::Cursor));
+    Ok(())
+}
+
+#[tokio::test]
 async fn resume_picker_scopes_workspace_before_recent_limit() -> Result<()> {
     let dir = tempfile::tempdir()?;
     #[cfg(unix)]

@@ -73,6 +73,11 @@ pub enum AttachTarget {
         conversation: String,
         cursor: Option<Cursor>,
     },
+    NewCursor {
+        cwd: Option<PathBuf>,
+        executable: Option<PathBuf>,
+        route: Option<ModelSelection>,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]

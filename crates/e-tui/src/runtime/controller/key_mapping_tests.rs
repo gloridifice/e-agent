@@ -568,6 +568,77 @@ fn working_composer_chooses_a_private_route_without_losing_its_draft() {
 }
 
 #[test]
+fn cursor_picker_preserves_default_and_symbolic_cached_route() {
+    use crate::agent::{ModelDescriptor, ModelProvider, ModelSelection};
+    use crate::model_picker::{ModelDiscovery, ModelRouteIntent, ModelRouteTarget};
+    use e_runtime::BackendId;
+
+    let mut h = Harness::new("");
+    let mut config = h.config.clone();
+    config.toggle_route_mark('c', BackendId::Cursor, "cursor", "variant-with-effort");
+    h.reload(config);
+    let selected = ModelSelection {
+        provider: "cursor".into(),
+        model: "variant-with-effort".into(),
+        reasoning_effort: None,
+    };
+    {
+        let mut state = h.state.lock().unwrap();
+        state.application_conversation = true;
+        state.frontend = crate::FrontendKind::Cursor;
+        state.set_pending_model_route(Some(ModelRouteIntent {
+            backend: BackendId::Cursor,
+            target: ModelRouteTarget::Exact(selected.clone()),
+        }));
+        state.publish_model_discovery(
+            BackendId::Cursor,
+            ModelDiscovery::Cached {
+                providers: vec![ModelProvider {
+                    id: "cursor".into(),
+                    name: "Cursor".into(),
+                    models: vec![ModelDescriptor {
+                        id: selected.model.clone(),
+                        name: "Native exact variant".into(),
+                        description: None,
+                        context_window: None,
+                        reasoning: None,
+                    }],
+                }],
+                refresh_error: None,
+            },
+        );
+    }
+    h.interaction.input.restore_text("keep this draft".into());
+    h.press(KeyCode::Char('l'), KeyModifiers::CONTROL);
+    h.press(KeyCode::Up, KeyModifiers::NONE);
+    assert!(h.press(KeyCode::Enter, KeyModifiers::NONE).is_empty());
+    {
+        let mut state = h.state.lock().unwrap();
+        let default = state
+            .take_model_route_intent()
+            .expect("selectable Cursor native default");
+        assert_eq!(
+            (default.backend, &default.target),
+            (BackendId::Cursor, &ModelRouteTarget::BackendDefault)
+        );
+        state.set_pending_model_route(Some(default));
+    }
+    h.press(KeyCode::Char('l'), KeyModifiers::CONTROL);
+    assert!(h.press(KeyCode::Char('c'), KeyModifiers::NONE).is_empty());
+    let exact = h
+        .state
+        .lock()
+        .unwrap()
+        .take_model_route_intent()
+        .expect("selectable Cursor model mark");
+    assert_eq!(
+        (exact.backend, exact.target),
+        (BackendId::Cursor, ModelRouteTarget::Exact(selected))
+    );
+    assert_eq!(h.interaction.input.buf, "keep this draft");
+}
+
+#[test]
 fn quick_links_key_mapping_copies_without_editing_and_respects_contexts() {
     for mapping in [
         "",

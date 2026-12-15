@@ -463,6 +463,24 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
             }],
         )
         .await?;
+    store
+        .save_detached_model_catalog(
+            BackendId::Cursor,
+            &[ModelProvider {
+                id: "cursor".into(),
+                name: "Cursor".into(),
+                models: vec![e_runtime::agent::ModelDescriptor {
+                    id: "native-variant".into(),
+                    name: "Native variant".into(),
+                    context_window: None,
+                    description: None,
+                    reasoning: None,
+                }],
+            }],
+        )
+        .await?;
+    let cursor_catalog =
+        Catalog::new(&Inspection::new(Some(root.clone())), Preferences::default()).await?;
     let service = Service::new(store);
     let mut listener = Endpoint::new(&root)?.listen()?;
     let server = service.clone();
@@ -485,6 +503,20 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     let Event::Models(routes) = next(&events).await else {
         panic!("missing routes")
     };
+    assert!(
+        routes
+            .iter()
+            .any(|r| r.backend == BackendId::Cursor && r.model.is_none())
+    );
+    let cursor = routes
+        .iter()
+        .find(|r| r.backend == BackendId::Cursor && r.model.is_some())
+        .expect("desktop Cursor route from detached catalog");
+    assert!(
+        matches!(cursor_catalog.target(tmp.path().to_owned(), cursor.clone(), None)?,
+        AttachTarget::NewCursor { cwd: Some(cwd), route: Some(model), .. }
+        if cwd == tmp.path() && model.provider == "cursor" && model.model == "native-variant")
+    );
     assert_eq!(routes[0].backend, BackendId::Codex);
     let startup = routes[0].model.as_ref().unwrap();
     assert_eq!(startup.model, "desktop");

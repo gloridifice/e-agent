@@ -1091,7 +1091,7 @@ fn server_production_modules_are_acyclic_and_isolated() {
             assert!(
                 belongs_to(target, &prefix)
                     || target == "backends"
-                    || (matches!(provider, "antigravity" | "dsh")
+                    || (matches!(provider, "antigravity" | "cursor" | "dsh")
                         && belongs_to(target, "native_acp")),
                 "backend module {module} must not depend on {target}"
             );

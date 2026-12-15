@@ -1,5 +1,6 @@
 pub mod antigravity;
 pub mod codex;
+pub(crate) mod cursor;
 pub mod dsh;
 pub mod pi;
 

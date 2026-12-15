@@ -57,6 +57,12 @@ impl Catalog {
         if backend == BackendId::Dsh {
             return Ok(());
         }
+        if backend == BackendId::Cursor {
+            if !providers.is_empty() {
+                self.directories.insert(backend, providers);
+            }
+            return Ok(());
+        }
         let saved = refresh.save(backend, &providers).await;
         self.directories.insert(backend, providers);
         saved?;
@@ -72,13 +78,19 @@ impl Catalog {
                 BackendId::Codex,
                 BackendId::Antigravity,
                 BackendId::Dsh,
+                BackendId::Cursor,
             ]
             .map(|backend| Route {
                 backend,
                 model: None,
             }),
         );
-        for backend in [BackendId::Pi, BackendId::Codex, BackendId::Antigravity] {
+        for backend in [
+            BackendId::Pi,
+            BackendId::Codex,
+            BackendId::Antigravity,
+            BackendId::Cursor,
+        ] {
             for provider in self.directories.get(&backend).into_iter().flatten() {
                 for model in &provider.models {
                     if !seen.insert((backend, &provider.id, &model.id)) {
@@ -142,6 +154,7 @@ impl Catalog {
             BackendId::Pi => "EAGENT_PI_EXECUTABLE",
             BackendId::Codex => "EAGENT_CODEX_EXECUTABLE",
             BackendId::Antigravity => "EAGENT_ANTIGRAVITY_EXECUTABLE",
+            BackendId::Cursor => "EAGENT_CURSOR_EXECUTABLE",
             BackendId::Dsh => {
                 ensure!(
                     route.model.is_none(),
@@ -178,6 +191,11 @@ impl Catalog {
                 route: route.model,
             },
             BackendId::Antigravity => AttachTarget::NewAntigravity {
+                cwd,
+                executable,
+                route: route.model,
+            },
+            BackendId::Cursor => AttachTarget::NewCursor {
                 cwd,
                 executable,
                 route: route.model,

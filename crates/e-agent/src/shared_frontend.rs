@@ -376,7 +376,7 @@ async fn fresh_target(
                 continue;
             }
             (_, "--cwd") => &mut cwd,
-            (BackendId::Codex | BackendId::Antigravity, "--executable")
+            (BackendId::Codex | BackendId::Antigravity | BackendId::Cursor, "--executable")
             | (BackendId::Pi, "--pi") => &mut executable,
             _ => bail!("unsupported shared {} option `{arg}`", backend.name()),
         };
@@ -406,6 +406,7 @@ async fn fresh_target(
         BackendId::Pi => "EAGENT_PI_EXECUTABLE",
         BackendId::Codex => "EAGENT_CODEX_EXECUTABLE",
         BackendId::Antigravity => "EAGENT_ANTIGRAVITY_EXECUTABLE",
+        BackendId::Cursor => "EAGENT_CURSOR_EXECUTABLE",
         _ => bail!("Unsupported shared-session backend"),
     };
     let executable = executable
@@ -424,6 +425,11 @@ async fn fresh_target(
     let target = match backend {
         BackendId::Pi => AttachTarget::NewPi {
             project_approval,
+            cwd,
+            executable,
+            route,
+        },
+        BackendId::Cursor => AttachTarget::NewCursor {
             cwd,
             executable,
             route,
@@ -526,6 +532,9 @@ async fn run(
         }
         AttachTarget::NewCodex { executable, .. } => {
             executable.clone().map(|path| (BackendId::Codex, path))
+        }
+        AttachTarget::NewCursor { executable, .. } => {
+            executable.clone().map(|path| (BackendId::Cursor, path))
         }
         AttachTarget::NewAntigravity { executable, .. } => executable
             .clone()
@@ -679,6 +688,7 @@ fn frontend(backend: BackendId) -> FrontendKind {
         BackendId::Codex => FrontendKind::Codex,
         BackendId::Pi => FrontendKind::Pi,
         BackendId::Antigravity => FrontendKind::Antigravity,
+        BackendId::Cursor => FrontendKind::Cursor,
         BackendId::Dsh => FrontendKind::Dsh,
     }
 }
@@ -1593,6 +1603,17 @@ impl Client {
             AgentEvent::Interaction(
                 InteractionEvent::SetEditorText { .. } | InteractionEvent::AsapQueue { .. },
             ) => return Vec::new(),
+            AgentEvent::Catalog(e_runtime::agent::CatalogEvent::Models { providers, .. })
+                if self.backend == BackendId::Cursor && !providers.is_empty() =>
+            {
+                self.state.lock().unwrap().publish_model_discovery(
+                    self.backend,
+                    e_tui::model_picker::ModelDiscovery::Cached {
+                        providers: providers.clone(),
+                        refresh_error: None,
+                    },
+                );
+            }
             AgentEvent::Interaction(InteractionEvent::Question { .. }) => {
                 self.question = Some(event.clone())
             }
