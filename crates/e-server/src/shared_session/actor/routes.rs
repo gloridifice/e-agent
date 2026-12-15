@@ -80,8 +80,10 @@ impl Actor {
 
     pub(super) async fn fail_candidate(&mut self, reason: &str) {
         if self.bindings.switching() {
-            self.bindings.end_preparation(true).await;
-            self.fail_submission(reason, false);
+            match self.bindings.end_preparation(true).await {
+                Ok(()) => self.fail_submission(reason, false),
+                Err(error) => self.fail_submission(&format!("{reason}; {error}"), false),
+            }
         }
     }
 
@@ -114,12 +116,9 @@ impl Actor {
         );
         let (source, _) = self.bindings.reservation().expect("validated reservation");
         self.facts().check(Operation::Handoff(source))?;
-        let prepared = self
+        match self
             .bindings
-            .take_preparation()
-            .expect("qualified candidate");
-        match prepared
-            .commit(self.lease.as_ref().expect("source lease"))
+            .commit_preparation(self.lease.as_ref().expect("source lease"))
             .await
         {
             Err(error) => self.fail_submission(&error.to_string(), false),

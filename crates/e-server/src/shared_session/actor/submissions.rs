@@ -269,8 +269,12 @@ impl Actor {
     }
 
     pub(super) async fn cancel_submission(&mut self, id: u64) -> anyhow::Result<()> {
-        match self.scheduler.cancellation(id)? {
+        let cleanup = match self.scheduler.cancellation(id)? {
             Cancellation::Withdraw(operation) => {
+                ensure!(
+                    !self.bindings.cleanup_unconfirmed(),
+                    "Native process cleanup could not be verified"
+                );
                 self.bindings
                     .worker()
                     .context("No active worker")?
@@ -295,10 +299,10 @@ impl Actor {
                     self.operations.route().is_none(),
                     "Wait for native model confirmation before cancelling"
                 );
-                self.bindings.cancel_preparation().await;
+                self.bindings.cancel_preparation().await
             }
-            Cancellation::Waiting => (),
-        }
+            Cancellation::Waiting => Ok(()),
+        };
         self.scheduler.remove(id);
         if let Some((client, id)) = self.scheduler.take_reply() {
             self.reply(
@@ -307,7 +311,9 @@ impl Actor {
                 Some("Prompt cancelled before dispatch".to_owned()),
             );
         }
-        self.publish_queue()
+        self.publish_queue()?;
+        cleanup?;
+        Ok(())
     }
 
     pub(super) fn fail_handoff(&mut self, error: &str, uncertain: bool) {

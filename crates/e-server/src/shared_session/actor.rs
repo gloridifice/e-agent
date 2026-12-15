@@ -178,6 +178,7 @@ pub(super) async fn run(
         } else if !actor.temporary
             && actor.subscriptions.is_empty()
             && actor.bindings.worker().is_none()
+            && !actor.bindings.cleanup_unconfirmed()
             && actor.scheduler.is_empty()
             && !actor.tasks.holds_shutdown()
         {
@@ -1233,6 +1234,10 @@ impl Actor {
     }
 
     async fn dispatch(&mut self, mut request: AgentRequest) -> anyhow::Result<OperationId> {
+        ensure!(
+            !self.bindings.cleanup_unconfirmed(),
+            "Native process cleanup could not be verified"
+        );
         let log = self
             .log
             .as_mut()
@@ -1287,6 +1292,11 @@ impl Actor {
             return Ok(());
         }
         match &event.kind {
+            RuntimeEventKind::Error(error)
+                if error.kind == RuntimeErrorKind::CleanupUnconfirmed =>
+            {
+                return Err(error.clone().into())
+            }
             RuntimeEventKind::Agent(AgentEvent::GeneratedText { id, text }) => {
                 self.finish_text(*id, text.clone()).await;
                 return Ok(());
@@ -1300,9 +1310,9 @@ impl Actor {
         }
         if self.bindings.starting() {
             if let Some(capabilities) = self.bindings.observe(event)? {
-                let prepared = self.bindings.take_preparation().expect("qualified startup");
-                let ready = prepared
-                    .commit(self.lease.as_ref().expect("startup lease"))
+                let ready = self
+                    .bindings
+                    .commit_preparation(self.lease.as_ref().expect("startup lease"))
                     .await?;
                 self.install_binding(ready, capabilities).await?;
             }
@@ -1767,7 +1777,9 @@ impl Actor {
         self.tasks.bridge = None;
         self.evidence = Evidence::default();
         self.scheduler.clear_echo();
-        self.bindings.stop().await;
+        if let Err(error) = self.bindings.stop().await {
+            let _ = self.broadcast(Update::Failure(error.to_string()));
+        }
         self.tasks.aliases = None;
     }
 

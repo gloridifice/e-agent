@@ -22,6 +22,7 @@ pub(super) enum Hold {
     Compaction,
     Decision,
     Unconfirmed,
+    Cleanup,
     Collaboration,
     ChildDecision,
     Delivery,
@@ -46,6 +47,9 @@ impl fmt::Display for Hold {
             Self::Record => "Wait for Record restoration",
             Self::Mcp => "Wait for native MCP settlement",
             Self::Compaction => "Wait for compaction to finish",
+            Self::Cleanup => {
+                "Native process cleanup could not be verified; this conversation remains held"
+            }
             Self::Collaboration => "Cannot verify that native collaboration is settled",
             Self::ChildDecision => "The source binding still owns a pending child decision",
             Self::Delivery => "Wait for the in-flight child result receipt",
@@ -180,6 +184,7 @@ pub(super) struct Facts {
     idle: bool,
     confirmed: bool,
     worker_fence: bool,
+    cleanup_unconfirmed: bool,
     collaboration: bool,
     child_decision: bool,
     delivery: bool,
@@ -217,6 +222,7 @@ impl Actor {
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::switch_ready),
             worker_fence: self.backend != BackendId::Pi || self.bindings.idle_confirmed(),
+            cleanup_unconfirmed: self.bindings.cleanup_unconfirmed(),
             collaboration: self.native_children_unverified,
             child_decision: !self.tasks.decisions.is_empty(),
             delivery: self.tasks.delivering(),
@@ -291,6 +297,9 @@ impl Facts {
 
     pub(super) fn check(&self, operation: Operation) -> Eligible {
         use Operation::*;
+        if self.cleanup_unconfirmed {
+            return Err(Hold::Cleanup);
+        }
         match operation {
             Enqueue if self.shell => Err(Hold::Shell),
             Enqueue => Ok(()),

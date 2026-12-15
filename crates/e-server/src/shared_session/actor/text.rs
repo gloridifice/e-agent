@@ -98,6 +98,7 @@ impl Actor {
         if !supported
             || self.live_model.is_none()
             || self.bindings.starting()
+            || self.bindings.cleanup_unconfirmed()
             || text.trim().is_empty()
         {
             return None;

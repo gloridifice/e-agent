@@ -468,7 +468,7 @@ async fn execute(
                 let Some(event) = event else { return Ok(Outcome::uncertain("Worker closed without confirming child settlement")); };
                 if event.binding != child.binding() { continue; }
                 match event.kind {
-                    RuntimeEventKind::Error(error) if matches!(error.kind, RuntimeErrorKind::Transport | RuntimeErrorKind::Uncertain | RuntimeErrorKind::Cancelled) => return Ok(Outcome::uncertain(error.message)),
+                    RuntimeEventKind::Error(error) if matches!(error.kind, RuntimeErrorKind::Transport | RuntimeErrorKind::Uncertain | RuntimeErrorKind::Cancelled | RuntimeErrorKind::CleanupUnconfirmed) => return Ok(Outcome::uncertain(error.message)),
                     RuntimeEventKind::Error(error) if event.operation == Some(PROMPT) && (error.kind == RuntimeErrorKind::Rejected || !dispatched) => return Ok(Outcome::failed(error.message)),
                     RuntimeEventKind::Retrying(active) if event.operation == Some(PROMPT) && *phase == State::Running => activity.set_retry(active),
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptDispatched { request_id, .. }))

@@ -79,7 +79,7 @@ impl Wire {
         match time::timeout(Duration::from_secs(5), self.process.shutdown()).await {
             Ok(Ok(())) => Ok(()),
             _ => Err(RuntimeError::new(
-                Uncertain,
+                CleanupUnconfirmed,
                 "Could not confirm Codex process cleanup",
             )),
         }

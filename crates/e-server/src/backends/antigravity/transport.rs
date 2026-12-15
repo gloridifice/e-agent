@@ -104,7 +104,7 @@ fn launch_error(err: ProcessError, subcommand: &str) -> RuntimeError {
 
 pub(super) fn cleanup_error(_: io::Error) -> RuntimeError {
     error(
-        RuntimeErrorKind::Uncertain,
+        RuntimeErrorKind::CleanupUnconfirmed,
         "Could not confirm agy process cleanup",
     )
 }

@@ -198,7 +198,12 @@ fn start_runtime(
                         }).await
                     } => result,
                 };
-                runtime.process.shutdown().await;
+                if !runtime.process.shutdown_confirmed().await {
+                    return Err(RuntimeError::new(
+                        RuntimeErrorKind::CleanupUnconfirmed,
+                        "Could not confirm Pi process cleanup",
+                    ));
+                }
                 result
             }
             Err(error) => Err(error),

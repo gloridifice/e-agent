@@ -2,7 +2,7 @@ use e_runtime::{
     agent::{InteractionEvent, TimelineEvent, TimelineFact, TimelineRecord},
     spawn_runtime, AgentEvent, AgentRequest, ApprovalCeiling, Capabilities, LaunchPolicy,
     LaunchRequest, OperationId, ReadableRoots, RuntimeCommand, RuntimeEndpoint, RuntimeError,
-    RuntimeErrorKind::{Rejected, Transport, Uncertain, Unsupported},
+    RuntimeErrorKind::{CleanupUnconfirmed, Rejected, Transport, Uncertain, Unsupported},
     RuntimeEventKind, RuntimeEventSender, RuntimeHandle, SandboxMode,
 };
 use serde_json::Value;
@@ -56,7 +56,7 @@ pub(crate) fn open(
         let cleaned = process.shutdown_confirmed().await;
         if !cleaned {
             return Err(RuntimeError::new(
-                Uncertain,
+                CleanupUnconfirmed,
                 "Could not confirm Pi child process cleanup",
             ));
         }

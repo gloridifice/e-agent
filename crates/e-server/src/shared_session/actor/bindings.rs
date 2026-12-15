@@ -1,7 +1,7 @@
 use super::*;
 use e_runtime::{
     session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
-    Capabilities,
+    Capabilities, RuntimeError,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -9,6 +9,20 @@ enum Intent {
     Normal,
     AwaitingSend,
     Fresh,
+}
+
+#[cfg(test)]
+mod tests;
+
+fn cleanup_unconfirmed(error: &RuntimeError) -> bool {
+    error.kind == RuntimeErrorKind::CleanupUnconfirmed
+}
+
+fn require_cleanup(result: Result<(), RuntimeError>) -> Result<(), RuntimeError> {
+    match result {
+        Err(error) if cleanup_unconfirmed(&error) => Err(error),
+        _ => Ok(()),
+    }
 }
 
 pub(super) struct Bindings {
@@ -211,7 +225,7 @@ impl Preparation {
         Ok(None)
     }
 
-    pub(super) async fn commit(mut self, lease: &Conversation) -> anyhow::Result<Ready> {
+    async fn commit(mut self, lease: &Conversation) -> anyhow::Result<Ready> {
         let attached = self.attached.expect("qualified attachment");
         let route = Route {
             backend: self.route.backend,
@@ -243,7 +257,7 @@ impl Preparation {
         let (log, notice, bridge, aliases) = match result {
             Ok(committed) => committed,
             Err(error) => {
-                let _ = self.worker.shutdown().await;
+                require_cleanup(self.worker.shutdown().await)?;
                 return Err(error);
             }
         };
@@ -393,7 +407,7 @@ impl Bindings {
         }
     }
 
-    pub(super) fn take_preparation(&mut self) -> Option<Preparation> {
+    fn take_preparation(&mut self) -> Option<Preparation> {
         match &mut self.state {
             State::Active { candidate, .. } => candidate.take().map(|candidate| candidate.pending),
             State::Starting(_, _) => {
@@ -409,17 +423,43 @@ impl Bindings {
         }
     }
 
-    pub(super) async fn cancel_preparation(&mut self) {
-        self.end_preparation(false).await;
+    pub(super) async fn commit_preparation(
+        &mut self,
+        lease: &Conversation,
+    ) -> anyhow::Result<Ready> {
+        let pending = self
+            .take_preparation()
+            .context("No qualified native preparation")?;
+        let result = pending.commit(lease).await;
+        if result.as_ref().is_err_and(|error| {
+            error
+                .downcast_ref::<RuntimeError>()
+                .is_some_and(cleanup_unconfirmed)
+        }) {
+            self.cleanup_unconfirmed = true;
+        }
+        result
     }
 
-    pub(super) async fn end_preparation(&mut self, failed: bool) {
+    pub(super) async fn cancel_preparation(&mut self) -> Result<(), RuntimeError> {
+        self.end_preparation(false).await
+    }
+
+    pub(super) async fn end_preparation(&mut self, failed: bool) -> Result<(), RuntimeError> {
         if let Some(mut pending) = self.take_preparation() {
             if failed {
                 pending.timing.fail();
             }
-            let _ = pending.worker.shutdown().await;
+            let result = pending.worker.shutdown().await;
+            self.observe_cleanup(result)?;
         }
+        Ok(())
+    }
+
+    fn observe_cleanup(&mut self, result: Result<(), RuntimeError>) -> Result<(), RuntimeError> {
+        let cleaned = require_cleanup(result);
+        self.cleanup_unconfirmed |= cleaned.is_err();
+        cleaned
     }
 
     pub(super) async fn receive_source(&mut self) -> Option<RuntimeEvent> {
@@ -462,12 +502,10 @@ impl Bindings {
         } = previous
         {
             debug_assert!(candidate.is_none());
-            if let Err(error) = worker.shutdown().await {
-                self.cleanup_unconfirmed = true;
-                return Err(error).context(
-                    "Retired source cleanup could not be verified; destination input was not sent",
-                );
-            }
+            let result = worker.shutdown().await;
+            self.observe_cleanup(result).context(
+                "Retired source cleanup could not be verified; destination input was not sent",
+            )?;
         }
         Ok(())
     }
@@ -476,19 +514,21 @@ impl Bindings {
         let State::Active { worker, .. } = &mut self.state else {
             anyhow::bail!("No active worker")
         };
-        if let Err(error) = worker.shutdown().await {
-            self.cleanup_unconfirmed = true;
-            return Err(error.into());
-        }
+        let result = worker.shutdown().await;
+        self.observe_cleanup(result)?;
         Ok(())
     }
 
-    pub(super) async fn stop(&mut self) {
-        self.cancel_preparation().await;
-        if let State::Active { worker, .. } = &mut self.state {
-            let _ = worker.shutdown().await;
+    pub(super) async fn stop(&mut self) -> Result<(), RuntimeError> {
+        let pending = self.cancel_preparation().await;
+        let active = if let State::Active { worker, .. } = &mut self.state {
+            let result = worker.shutdown().await;
             self.state = State::Detached(Intent::Normal);
-        }
+            self.observe_cleanup(result)
+        } else {
+            Ok(())
+        };
+        pending.and(active)
     }
 
     pub(super) async fn next(&mut self, accept_source: bool) -> Event {

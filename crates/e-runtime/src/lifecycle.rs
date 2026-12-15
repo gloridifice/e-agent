@@ -192,6 +192,8 @@ pub enum RuntimeErrorKind {
     Transport,
     Cancelled,
     Uncertain,
+    /// A worker could not verify teardown of its owned process resources.
+    CleanupUnconfirmed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,7 +316,7 @@ impl RuntimeHandle {
             self.task = None;
             result.map_err(|err| {
                 RuntimeError::new(
-                    RuntimeErrorKind::Uncertain,
+                    RuntimeErrorKind::CleanupUnconfirmed,
                     format!("Runtime cleanup task failed: {err}"),
                 )
             })?

@@ -77,7 +77,6 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
   - Acceptance: [V3](specs/verification.md#v3-comparable-workloads) and [V4](specs/verification.md#v4-package-decision) include equal-work before/after measurements, deterministic counters, build provenance and separate client/storage decisions. Explain regressions or missing measurements. Do not introduce a new package in this change.
 - [ ] 4.4 Run final integration checks and review current-document impact.
   - Dependencies: 4.3
-  - Blocked: S3 cleanup failure is not covered by the successful retirement tests. At `c08e408`, failed preparation commit, cancellation and ordinary retirement discard `RuntimeHandle::shutdown` errors in [bindings.rs](../../../../../crates/e-server/src/shared_session/actor/bindings.rs). The Codex worker can report unconfirmed process cleanup as well as an ordinary run error after successful cleanup. Distinguish those outcomes without matching text, preserve the hold when retirement cannot be verified, and verify both outcomes before clearing this blocker. A failed run alone must not disable normal fresh-binding recovery.
   - Acceptance: All five target specifications have evidence against the integrated revision; verify [the design gates](implement.md#6-verification-and-documentation-impact) and commands below. Recheck the production graph, client parity, ABI, offline compatibility, privacy and workload results. Synchronize only delivered facts, identify deferrals and leave any unverified required task open.
 
 ## Verification
@@ -191,6 +190,8 @@ Dependency analysis: `cargo tree --locked -e normal` still has 485 unique names/
 ### 4.4 Replacement review
 
 Verification: Independent TUI probes and two owning regression tests reproduced the retained tool snapshot and empty Reading Preview against the pre-fix code. Both passed after clearing retired annotations and restoring Reading only through a durable owner and its section. The test inserts an older durable answer that shifts layout IDs, then replaces the selected answer with identical text under a different sequence; only the real owner keeps Preview. The manual-scroll replacement case and all seven `shared_frontend::` cases passed. Broad integration checks follow below.
+
+Verification: The actor cleanup regression uses real runtime handles with the same diagnostic text for an uncertain run and unconfirmed process teardown. Reinstating the old discarded shutdown result reproduced false idle eligibility. With cleanup recorded by the binding owner, the ordinary error still permits a fresh send; unconfirmed cleanup blocks enqueue, dispatch and automatic shutdown. Candidate startup cancellation, failed commit and source retirement share the typed cleanup guard. The test exercises the actual actor policy without trying to induce an OS process API failure.
 
 ### Integrated gates
 
