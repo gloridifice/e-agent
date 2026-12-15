@@ -2,10 +2,22 @@ use crate::{i18n::tr, live::Preferences, port::*};
 use e_runtime::{
     BackendId,
     agent::{CommandDescriptor, ModelSelection, Skill},
-    shared_session::{Action, Route},
+    shared_session::{Action, ChildTaskStatus, Route},
 };
 use serde::Deserialize;
 use std::{collections::HashMap, time::Duration};
+
+pub fn tool_timing<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolTiming, D::Error> {
+    #[derive(Deserialize)]
+    enum Timing {
+        Running,
+        Finished(u64),
+    }
+    Ok(match Timing::deserialize(input)? {
+        Timing::Running => ToolTiming::Running(std::time::Instant::now()),
+        Timing::Finished(ms) => ToolTiming::Finished(Duration::from_millis(ms)),
+    })
+}
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -16,6 +28,32 @@ struct Fixture {
     #[serde(default)]
     status: Status,
     context: Option<String>,
+    #[serde(default)]
+    children: Vec<ChildTaskStatus>,
+}
+
+impl Fixture {
+    fn activity(&self) -> Status {
+        if self.status == Status::Idle && !self.children.is_empty() {
+            Status::ChildrenOnly
+        } else {
+            self.status
+        }
+    }
+
+    fn child_rows(&self, key: Key) -> Event {
+        Event::Children(
+            key,
+            self.children
+                .iter()
+                .cloned()
+                .map(|task| ChildRow {
+                    task,
+                    waiting: false,
+                })
+                .collect(),
+        )
+    }
 }
 
 struct Demo {
@@ -27,10 +65,21 @@ struct Demo {
 
 pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, Status>)> {
     let mut rows: Vec<Fixture> = serde_json::from_str(source)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as u64;
     for row in &mut rows {
+        for task in &mut row.children {
+            if task.started_unix_ms == 0 {
+                task.started_unix_ms = now;
+            }
+        }
         row.items.iter_mut().for_each(Item::mark_restored);
     }
-    let status: HashMap<_, _> = rows.iter().map(|r| (r.info.id.clone(), r.status)).collect();
+    let status: HashMap<_, _> = rows
+        .iter()
+        .map(|r| (r.info.id.clone(), r.activity()))
+        .collect();
     anyhow::ensure!(
         status.len() == rows.len() && !status.contains_key(""),
         tr(
@@ -113,6 +162,7 @@ impl Demo {
                     row.info.cwd == path
                         && (self.active.values().any(|&index| index == i)
                             || self.pending.contains_key(&i)
+                            || !row.children.is_empty()
                             || matches!(row.status, Status::Working | Status::Blocked))
                 }) {
                     return vec![Event::ProjectDeleted(
@@ -243,6 +293,7 @@ impl Demo {
                         items: vec![],
                         status: Status::Idle,
                         context: None,
+                        children: vec![],
                     });
                     self.rows.len() - 1
                 };
@@ -260,8 +311,11 @@ impl Demo {
                         ),
                     ),
                     Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::History),
-                    Event::State(key, r.status),
+                    Event::State(key, r.activity()),
                 ]);
+                if !r.children.is_empty() {
+                    batch.push(r.child_rows(key));
+                }
                 if r.status == Status::Blocked {
                     batch.push(Event::Decision(
                         key,
@@ -338,6 +392,7 @@ impl Demo {
                     self.pending.insert(i, 0);
                     batch.extend([
                         Event::Accepted(key),
+                        Event::Responding(key, true),
                         Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::Live),
                         Event::State(key, r.status),
                     ]);
@@ -347,13 +402,53 @@ impl Demo {
                 key,
                 Err(tr("消息不在队列中", "Message no longer queued").into()),
             )),
+            Command::CancelChild(key, id) => {
+                let Some(&i) = self.active.get(&key) else {
+                    return batch;
+                };
+                let r = &mut self.rows[i];
+                let Some(index) = r.children.iter().position(|t| t.task == id) else {
+                    return batch;
+                };
+                let task = r.children.remove(index);
+                let position = r.items.len() - usize::from(self.pending.contains_key(&i));
+                r.items.insert(
+                    position,
+                    Item::ChildResult {
+                        label: task.label,
+                        succeeded: false,
+                        summary: tr("已停止", "Stopped").into(),
+                    },
+                );
+                batch.extend([
+                    r.child_rows(key),
+                    Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::Live),
+                    Event::State(key, r.activity()),
+                ]);
+            }
             Command::Interrupt(key) | Command::Decide(key, _, _) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
                 };
                 self.pending.remove(&i);
                 self.rows[i].status = Status::Idle;
-                batch.extend([Event::State(key, Status::Idle), Event::Decision(key, None)]);
+                for item in &mut self.rows[i].items {
+                    if let Item::Tool { timing, .. } = item
+                        && let ToolTiming::Running(start) = *timing
+                    {
+                        *timing = ToolTiming::Finished(start.elapsed());
+                    }
+                }
+                batch.extend([
+                    Event::Transcript(
+                        key,
+                        self.rows[i].items.clone(),
+                        false,
+                        TranscriptOrigin::Live,
+                    ),
+                    Event::State(key, self.rows[i].activity()),
+                    Event::Decision(key, None),
+                ]);
             }
             Command::Older(_) | Command::TakeControl(_) => {}
         }
@@ -381,6 +476,9 @@ impl Demo {
                 r.status = Status::Idle;
             }
             for (&key, _) in self.active.iter().filter(|(_, idx)| **idx == *i) {
+                if *step == 1 {
+                    batch.push(Event::Responding(key, false));
+                }
                 batch.push(Event::Transcript(
                     key,
                     r.items.clone(),
@@ -389,7 +487,7 @@ impl Demo {
                 ));
                 if done {
                     batch.push(Event::LastAnswer(key, r.items.len().checked_sub(1)));
-                    batch.push(Event::State(key, Status::Idle));
+                    batch.push(Event::State(key, r.activity()));
                 }
             }
             !done

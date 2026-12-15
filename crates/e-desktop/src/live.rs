@@ -265,6 +265,7 @@ async fn run(
             | Command::Older(key)
             | Command::Edit(key, ..)
             | Command::Interrupt(key)
+            | Command::CancelChild(key, _)
             | Command::Decide(key, ..)
             | Command::Native(key, ..)
             | Command::Send(key, ..) => key,
@@ -584,6 +585,7 @@ impl Client {
             .transcript
             .source(snapshots.clone(), client.session.id.clone());
         client.transcript.history(entries, before)?;
+        client.transcript.restoring = true;
         for _ in 0..count {
             match receive(reader).await? {
                 ServerMessage::SnapshotEvent { event } => client.agent_event(event).await?,
@@ -680,6 +682,9 @@ impl Client {
         }
         let items = self.transcript.items(&self.decisions);
         self.out
+            .send(Event::Responding(self.key, self.transcript.responding()))
+            .await?;
+        self.out
             .send(Event::LastAnswer(
                 self.key,
                 self.transcript.last_answer_index(),
@@ -727,12 +732,10 @@ impl Client {
             || matches!(self.agent, AgentStatus::Waiting | AgentStatus::Error)
         {
             Status::Blocked
-        } else if self.agent != AgentStatus::Idle
-            || self.barrier
-            || !self.tasks.is_empty()
-            || self.transcript.busy()
-        {
+        } else if self.agent != AgentStatus::Idle || self.barrier || self.transcript.busy() {
             Status::Working
+        } else if !self.tasks.is_empty() {
+            Status::ChildrenOnly
         } else {
             Status::Idle
         };
@@ -830,6 +833,12 @@ impl Client {
                     expected: target.entry.text.clone(),
                     text: replacement,
                 })
+            }
+            Command::CancelChild(_, task) => {
+                if !self.tasks.iter().any(|row| row.task == task) {
+                    return Ok(());
+                }
+                Some(Action::CancelChild { task })
             }
             Command::Interrupt(_) => Some(
                 cancellable_submission(&self.transcript.queue)
@@ -1072,7 +1081,7 @@ impl Client {
                 self.decisions.session = Some(session.id);
             }
             AgentEvent::Session(SessionEvent::Status(status)) => {
-                if status == AgentStatus::Idle {
+                if matches!(status, AgentStatus::Idle | AgentStatus::Error) {
                     self.transcript.idle();
                 }
                 self.agent = status;

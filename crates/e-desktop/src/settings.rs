@@ -11,7 +11,6 @@ pub struct Preview {
     pub fraction: f32,
     pub hidden: bool,
     pub selected: Option<usize>,
-    pub source: bool,
 }
 impl Default for Preview {
     fn default() -> Self {
@@ -19,7 +18,6 @@ impl Default for Preview {
             fraction: 0.4,
             hidden: false,
             selected: None,
-            source: false,
         }
     }
 }
@@ -112,5 +110,22 @@ impl Saved {
         fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         fs::rename(tmp, path)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Preview;
+
+    #[test]
+    fn legacy_preview_source_flag_is_ignored_without_losing_layout() {
+        let old = r#"{"fraction":0.6,"hidden":true,"selected":7,"source":true}"#;
+        let restored: Preview = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            serde_json::json!({
+                "fraction": 0.6_f32, "hidden": true, "selected": 7,
+            })
+        );
     }
 }

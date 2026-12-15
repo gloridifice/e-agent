@@ -3,6 +3,12 @@
 > Status: Current
 > Authority: Operational diagnosis entry points. Architecture and exact behavior remain governed by the linked current documents, source, and tests.
 
+## Windows desktop panic reports
+
+Desktop records Rust panics before unwinding, including caught panics. Look in `logs/desktop-panic-*.log` under the active state root: normally `%LOCALAPPDATA%\e-agent`, `%LOCALAPPDATA%\e-agent-dev\state` for Cargo builds, or `data\state` for isolated portable storage. An explicit `--state-dir` takes precedence. Reports are local; review panic text and paths for sensitive information before sharing. Match the timestamp and PID with Windows Application events. Native exceptions, abrupt termination and inaccessible storage can leave no report.
+
+The report includes the panic location, thread, full captured stack and executable identity without requiring `RUST_BACKTRACE`. For unresolved Windows frames, use the matching executable and PDB archived by the local packager under `target/windows-pack/symbols/<image_sha256>/`. For return addresses inside the executable, subtract `image_base` and one byte, then pass the hexadecimal offset to `llvm-symbolizer --relative-address --obj=<path-to-e-desktop.exe>`. Never use a different build's PDB just because the version matches.
+
 ## The frontend reconnects but input remains unsettled
 
 Run `e history pending <conversation-id>` from another terminal. If the session uses `--state-dir`, pass the same absolute path before `history`. The command reads the delivery ledger without taking control. `Uncertain` means native admission could not be confirmed; `Accepted` without settlement means the input was admitted but its completion is unknown. Reconnecting restores the recorded state, not proof that an interrupted native process finished. Do not repeat the prompt or remove the lock file to clear the warning.

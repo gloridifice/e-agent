@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 pub const MAX_OPEN_SESSIONS: usize = 64;
@@ -174,6 +175,12 @@ pub enum Item {
         detail: ToolDetail,
         #[serde(skip)]
         snapshot: Option<Arc<Snapshot>>,
+        #[serde(
+            default,
+            skip_serializing,
+            deserialize_with = "crate::demo::tool_timing"
+        )]
+        timing: ToolTiming,
     },
     Notice(String),
     TurnOutcome(String),
@@ -182,6 +189,29 @@ pub enum Item {
         succeeded: bool,
         summary: String,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolTiming {
+    #[default]
+    Unknown,
+    Preparing,
+    Running(Instant),
+    Finished(Duration),
+}
+
+impl ToolTiming {
+    pub fn active(self) -> bool {
+        matches!(self, Self::Preparing | Self::Running(_))
+    }
+
+    pub fn elapsed(self) -> Option<Duration> {
+        match self {
+            Self::Running(start) => Some(start.elapsed()),
+            Self::Finished(duration) => Some(duration),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -284,8 +314,15 @@ pub enum Status {
     #[default]
     Idle,
     Working,
+    ChildrenOnly,
     Blocked,
     Unread,
+}
+
+impl Status {
+    pub fn session_working(self) -> bool {
+        matches!(self, Self::Working | Self::ChildrenOnly)
+    }
 }
 
 pub struct Queued {
@@ -346,6 +383,7 @@ pub enum Command {
     Native(Key, String, Arc<Directory>, PromptDelivery),
     Edit(Key, Arc<Queued>, String),
     Interrupt(Key),
+    CancelChild(Key, String),
     TakeControl(Key),
     Decide(Key, u64, bool),
     Older(Key),
@@ -378,6 +416,7 @@ pub enum Event {
     Directory(Key, Option<Arc<Directory>>),
     ContextUsage(Key, Option<String>),
     LastAnswer(Key, Option<usize>),
+    Responding(Key, bool),
     Route(Key, Route),
     State(Key, Status),
     Transcript(Key, Vec<Item>, bool, TranscriptOrigin),

@@ -10,6 +10,155 @@ fn frame<S: 'static, R>(
     w.with_global_id(id.into(), |key, w| w.with_element_state(key, draw))
 }
 
+pub(crate) fn entrance(at: Option<Instant>, ms: f32, w: &Window, cx: &App) -> f32 {
+    let t = at.filter(|_| !cx.reduce_motion()).map_or(1., |time| {
+        (time.elapsed().as_secs_f32() * 1000. / ms).min(1.)
+    });
+    if t < 1. {
+        w.request_animation_frame();
+    }
+    1. - (1. - t).powi(3)
+}
+
+pub(super) fn changed<T: PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    target: T,
+    ms: f32,
+    w: &mut Window,
+    cx: &App,
+) -> f32 {
+    frame(id, w, |state: Option<(T, Option<Instant>)>, w| {
+        let at = state.and_then(|(old, started)| {
+            if old == target {
+                started
+            } else {
+                Some(Instant::now())
+            }
+        });
+        let t = entrance(at, ms, w, cx);
+        (t, (target, (t < 1.).then_some(at).flatten()))
+    })
+}
+
+pub(super) fn scalar(
+    id: impl Into<ElementId>,
+    target: f32,
+    ms: f32,
+    w: &mut Window,
+    cx: &App,
+) -> f32 {
+    frame(id, w, |state, w| {
+        let mut value = state.unwrap_or_else(|| Transition::new(target));
+        (value.sample(target, ms, !cx.reduce_motion(), w), value)
+    })
+}
+
+pub(super) fn presence<T: Clone + 'static>(
+    id: impl Into<ElementId>,
+    live: Option<T>,
+    ms: f32,
+    w: &mut Window,
+    cx: &App,
+) -> Option<(T, f32, bool)> {
+    frame(id, w, |state: Option<(Option<T>, Transition<f32>)>, w| {
+        let active = live.is_some();
+        let (old, mut motion) = state.unwrap_or_else(|| (None, Transition::new(0.)));
+        let opacity = motion.sample(f32::from(active), ms, !cx.reduce_motion(), w);
+        let item = if opacity > 0. || active {
+            live.or(old)
+        } else {
+            None
+        };
+        (
+            item.clone().map(|item| (item, opacity, active)),
+            (item, motion),
+        )
+    })
+}
+
+struct Slot<V> {
+    data: V,
+    opacity: Transition<f32>,
+    extent: Transition<f32>,
+}
+
+pub(super) struct SlotFrame<K, V> {
+    pub key: K,
+    pub data: V,
+    pub opacity: f32,
+    pub extent: f32,
+    pub active: bool,
+}
+
+pub(super) fn slots<K: Clone + Eq + std::hash::Hash + 'static, V: Clone + 'static>(
+    id: impl Into<ElementId>,
+    live: impl IntoIterator<Item = (K, V)>,
+    animate: bool,
+    w: &mut Window,
+    cx: &App,
+) -> Vec<SlotFrame<K, V>> {
+    use std::collections::HashMap;
+
+    frame(id, w, |previous: Option<Vec<(K, Slot<V>)>>, w| {
+        let animate = animate && !cx.reduce_motion();
+        let settled = previous.is_none() || !animate;
+        let mut previous: HashMap<_, _> = previous
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (key, slot))| (key, (index, slot)))
+            .collect();
+        let mut next = Vec::new();
+        for (key, data) in live {
+            let (mut opacity, mut extent) = previous
+                .remove(&key)
+                .map(|(_, slot)| (slot.opacity, slot.extent))
+                .unwrap_or_else(|| {
+                    (
+                        Transition::new(if settled { 1. } else { 0.38 }),
+                        Transition::new(1.),
+                    )
+                });
+            let visual = SlotFrame {
+                key: key.clone(),
+                data: data.clone(),
+                active: true,
+                opacity: opacity.sample(1., 150., animate, w).max(0.38),
+                extent: extent.sample(1., 150., false, w),
+            };
+            next.push((
+                visual,
+                (
+                    key,
+                    Slot {
+                        data,
+                        opacity,
+                        extent,
+                    },
+                ),
+            ));
+        }
+        if animate {
+            let mut exiting: Vec<_> = previous.into_iter().collect();
+            exiting.sort_unstable_by_key(|(_, (index, _))| *index);
+            for (key, (index, mut slot)) in exiting {
+                let extent = slot.extent.sample(0., 150., true, w);
+                if extent > 0. {
+                    let visual = SlotFrame {
+                        key: key.clone(),
+                        data: slot.data.clone(),
+                        active: false,
+                        extent,
+                        opacity: slot.opacity.sample(0., 150., true, w),
+                    };
+                    next.insert(index.min(next.len()), (visual, (key, slot)));
+                }
+            }
+        }
+        next.into_iter().unzip()
+    })
+}
+
 pub(super) fn mix(from: u32, to: u32, t: f32) -> Rgba {
     rgb(from).blend(rgb(to).opacity(t))
 }
@@ -21,11 +170,7 @@ pub(super) fn fade(
     w: &mut Window,
     cx: &App,
 ) -> f32 {
-    let target = f32::from(selected);
-    frame(id, w, |state, w| {
-        let mut value = state.unwrap_or_else(|| Transition::new(target));
-        (value.sample(target, ms, !cx.reduce_motion(), w), value)
-    })
+    scalar(id, f32::from(selected), ms, w, cx)
 }
 
 pub(super) fn hover(

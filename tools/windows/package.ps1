@@ -55,11 +55,20 @@ try {
         }
         Copy-Item -LiteralPath $crt -Destination $stage
         Copy-Item LICENSE-MIT, LICENSE-APACHE, crates/e-tui/assets/licenses/*.txt "$stage/licenses"
+        Copy-Item crates/e-desktop/assets/fonts/Inter-OFL.txt "$stage/licenses/"
         Copy-Item crates/e-desktop/assets/fonts/OFL.txt "$stage/licenses/JetBrainsMono-OFL.txt"
         Copy-Item crates/e-desktop/assets/agents/LICENSE-LobeHub "$stage/licenses/LobeHub-MIT.txt"
         if ($Mode -ne 'local') {
             python tools/windows/release.py prepare $stage $out $version $Mode
             if ($LASTEXITCODE) { throw 'Component preparation failed' }
+        }
+        # Only archive the local PDB if the packaged client was built here, not reused.
+        $image = (Get-FileHash "$stage/e-desktop.exe").Hash.ToLowerInvariant()
+        $pdb = Join-Path $meta.target_directory 'release/e_desktop.pdb'
+        if ((Test-Path $pdb) -and $image -eq (Get-FileHash "$($meta.target_directory)/release/e-desktop.exe").Hash) {
+            $symbols = Join-Path $meta.target_directory "windows-pack/symbols/$image"
+            New-Item -ItemType Directory -Force $symbols | Out-Null
+            Copy-Item "$stage/e-desktop.exe", $pdb -Destination $symbols
         }
         & $compilerPath /Qp "/DProductVersion=$version" "/DPayload=$stage" "/O$out" "$PSScriptRoot/desktop.iss"
         if ($LASTEXITCODE) { throw 'Inno Setup compilation failed' }

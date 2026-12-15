@@ -1,4 +1,5 @@
 use super::{Item, auto_preview, foldable_file};
+use crate::port::ToolTiming;
 use std::{collections::HashSet, ops::Range};
 
 const EDGE: usize = 3;
@@ -20,10 +21,11 @@ pub fn rows(items: &[Item], expanded: &HashSet<usize>) -> Vec<Row> {
         if matches!(item, Item::Thinking(s) if s.trim().is_empty()) {
             continue;
         }
-        if matches!(item, Item::Tool { label, .. } if foldable_file(label)) {
+        if matches!(item, Item::Tool { label, timing: ToolTiming::Unknown, .. } if foldable_file(label))
+        {
             // Bound the work per virtualized row even for a long series of reads.
             while i - first < 32
-                && matches!(items.get(i), Some(Item::Tool { label, .. }) if foldable_file(label))
+                && matches!(items.get(i), Some(Item::Tool { label, timing: ToolTiming::Unknown, .. }) if foldable_file(label))
             {
                 i += 1;
             }
@@ -68,6 +70,7 @@ mod tests {
                 label: label.into(),
                 detail: Default::default(),
                 snapshot: None,
+                timing: ToolTiming::Unknown,
             });
         }
         let closed = HashSet::new();

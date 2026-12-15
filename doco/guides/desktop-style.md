@@ -21,13 +21,15 @@ Let spacing separate surfaces. Give the composer, search field and menus a raise
 | Bark / Umber | `#6F5D63` / `#4D424B` | Quiet controls, tool details and structural marks |
 | Peach | `#FFBC96` | Selection markers, primary actions and direct manipulation |
 
+Use `activity_detail` (Bark in Ferra) for placeholder text in empty text inputs by default, including search fields and the composer. Keep entered text in the normal foreground. Icons and shortcut labels beside a field retain their own colors.
+
 Reserve status colors for meaning. Pair each with a distinct shape: a yellow ring for work in progress, a red alert for blocked work, a green check for an unseen result and a muted dot for idle or viewed sessions. Keep blocking instructions readable in the conversation even if the project tree is hidden.
 
 ## Alignment and density
 
 Use a common inset for related controls. Leave more space between projects than between sessions in one project. Center the branch guide under the disclosure chevron. Anchor the selection marker to the session row instead: the guide shows ancestry, while the marker shows the current location.
 
-Use the interface font for labels and prose. Use the configured monospace font for code, terminal output, key names and the entire tool or thinking row. Keep consecutive thinking rows, tool calls and fold controls in one compact activity group. Add extra space only above and below the group, even for a single row. At rest use `activity_detail` (Bark) for the verb and `activity` (Umber) for operands and separators. Increase contrast on hover and selection. Keep each semicolon flush against the preceding call inside its symmetrically padded target. Slide and resize a shared hover fill between targets, including across wrapped rows, independently of the persistent Preview selection. Fade it in on entry and out in place on exit. Tool Preview uses the monospace base size with 1.25 line spacing. Apply [desktop zoom](../specs/configuration-and-storage.md#desktop-theme) to text and line metrics together. Keep project names at regular weight and use a quiet rounded fill for atomic composer labels.
+Use the interface font for labels and prose. Use the configured monospace font for code, terminal output, key names and the entire tool or thinking row. Keep consecutive thinking rows, tool calls and fold controls in one compact activity group. Add extra space only above and below the group, even for a single row. Show elapsed time in `activity_detail` (Bark) at the same size as the tool label. At rest use `activity_detail` for the verb and `activity` (Umber) for operands and separators. Increase contrast on hover and selection. Keep each semicolon flush against the preceding call inside its symmetrically padded target. Slide and resize a shared hover fill between targets, including across wrapped rows, independently of the persistent Preview selection. Fade it in on entry and out in place on exit. Tool Preview uses the monospace base size with 1.25 line spacing. Apply [desktop zoom](../specs/configuration-and-storage.md#desktop-theme) to text and line metrics together. Keep project names at regular weight and use a quiet rounded fill for atomic composer labels.
 
 Use the shared `OptionsPopup` for menus, pickers and completion. Align icons, left-aligned names and right-aligned monospace shortcuts across the entire list. Omit a column when no item uses it. Reserve icons for prominent actions, checked choices and destructive items. Mark destructive choices in red. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
 
@@ -57,11 +59,17 @@ Animate the part that changed. Fade in a batch of new text together, leaving ear
 
 ### Independent hover and selection
 
-Use [SlidingHighlights](../../crates/e-desktop/src/motion/highlights.rs) for Settings navigation, conversation tabs and tool activity. Give each group a stable identity and each item a stable key. Paint one pair of backgrounds behind the group. Measure the actual targets; never move labels, icons or hit areas to animate a highlight.
+Use the shared `SlidingHighlights` for Settings navigation and language, conversation tabs, tool activity and the two model columns. `OptionsPopup` uses it for menu, context-menu and completion rows. Give each group a stable identity and each item a stable key. Paint one pair of backgrounds behind the group and clip it to the scrolling viewport. Measure the actual targets; never move labels, icons or hit areas to animate a highlight.
 
 - **Hover** follows the pointer without changing the active item. Fade in on entry, slide between items and fade out in place on exit. Keep tracking underneath the opaque selection so crossing it never darkens it or restarts hover.
-- **Selection** follows the active item, whether changed by click or keyboard. In Settings, use the activity fill with accent text for the active page. Use 60% of normal hover strength in Settings and tabs. For tools, use 60% of the selection opacity for hover and ease text halfway toward its selected colors over 150 ms, retaining the contrast between verb and operand.
+- **Selection** follows the active item. In pickers, the second track follows keyboard focus rather than the committed value. The model check, startup default and letter mark remain independent. Browsing another provider starts the model list at its own position with fresh highlights. In Settings, use the activity fill with accent text for the active page. Use 60% of normal hover strength in Settings and tabs. For tools, use 60% of the selection opacity for hover and ease text halfway toward its selected colors over 150 ms, retaining the contrast between verb and operand.
 - **Motion** redirects from the current position immediately. Move the whole fill together over 150 ms between Settings rows or wrapped tool rows. For horizontal tab and tool transitions, start the leading edge first and delay the trailing edge by 50 ms. Both edges ease out over 200 ms. With reduced motion, show the same final states immediately.
+
+### Local transitions
+
+Give toggle thumbs, disclosure arrows, short labels and status colors a short transition. Match an attachment card and its inline reference with the same hover progress. Fade new accessory rows in; on removal, shrink only an inert visual, never a button or a pending action. Keep labels readable and controls clickable during entrance. Keep modal closing visuals out of hit testing as soon as the modal closes. Use the same reduced-motion rule for entrance, exit and image zoom.
+
+Do not animate dragging, manual scrolling, history replay, transient enqueue-before-dispatch updates or older streamed text. Update snapshot Preview directly when the latest result arrives. Keep the original text available using the header copy action; there is no source-mode footer. Stop requesting frames when a transition is settled.
 
 To review Settings, hover Appearance, choose Keyboard Shortcuts with the keyboard and leave the pointer still. Both cues should remain visible. Move across the selected row and reverse direction mid-slide. Leaving the list should clear only hover.
 

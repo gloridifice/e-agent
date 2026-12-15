@@ -24,10 +24,13 @@ fn toggle(
     id: &'static str,
     label: &'static str,
     enabled: bool,
-    _w: &mut Window,
+    w: &mut Window,
     cx: &App,
 ) -> Stateful<Div> {
     let c = theme::colors(cx);
+    let t = w.with_element_namespace("settings-toggle", |w| {
+        effects::fade(id, enabled, 150., w, cx)
+    });
     row()
         .id(id)
         .aria_label(label)
@@ -37,13 +40,12 @@ fn toggle(
         .h(px(20.))
         .px(px(3.))
         .rounded_full()
-        .bg(rgb(if enabled { c.accent } else { c.border }))
-        .when(enabled, |r| r.justify_end())
-        .child(div().size(px(14.)).rounded_full().bg(rgb(if enabled {
-            c.panel
-        } else {
-            c.text_secondary
-        })))
+        .bg(mix(c.border, c.accent, t))
+        .child(div().ml(px(14. * t)).size(px(14.)).rounded_full().bg(mix(
+            c.text_secondary,
+            c.panel,
+            t,
+        )))
 }
 
 fn dialog_stroke(cx: &App) -> Div {
@@ -54,7 +56,69 @@ fn dialog_stroke(cx: &App) -> Div {
         .inset_stroke(cx)
 }
 
+fn dialog(width: Pixels, height: Pixels, t: f32, cx: &App) -> Div {
+    row()
+        .relative()
+        .top(px(7. * (1. - t)))
+        .w(width)
+        .h(height)
+        .rounded(px(theme::radius(cx).xl.into()))
+        .shadow_lg()
+        .overflow_hidden()
+        .bg(rgb(theme::colors(cx).surface))
+}
+
 impl Desktop {
+    fn settings_size(&self, w: &Window) -> (Pixels, Pixels, Pixels, bool) {
+        let view = w.viewport_size();
+        let width = px(900.).min(view.width - px(24.)).max(px(0.));
+        let height = px(700.).min(view.height - px(24.)).max(px(0.));
+        let compact = width < px(760.) || w.rem_size() > px(21.);
+        let rail = if compact {
+            px(58.)
+        } else if self.language == Language::English {
+            px(72.) + w.rem_size() * 9.
+        } else {
+            px(200.)
+        };
+        (width, height, rail, compact)
+    }
+
+    pub(in crate::ui) fn settings_exit(&self, page: usize, t: f32, w: &Window, cx: &App) -> Div {
+        let (width, height, rail, compact) = self.settings_size(w);
+        let colors = theme::colors(cx);
+        let title = [
+            tr("常规", "General"),
+            tr("外观", "Appearance"),
+            tr("输入", "Input"),
+            tr("键盘快捷键", "Keyboard Shortcuts"),
+        ][page.min(3)];
+        row()
+            .absolute()
+            .inset_0()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(rgb(0x000000).opacity(0.5 * t)),
+            )
+            .child(
+                dialog(width, height, t, cx)
+                    .items_start()
+                    .opacity(t)
+                    .child(div().h_full().w(rail).flex_none().bg(rgb(colors.panel)))
+                    .child(
+                        div()
+                            .px(px(if compact { 14. } else { 24. }))
+                            .py(px(16.))
+                            .text_size(type_size(18.))
+                            .child(title),
+                    )
+                    .child(dialog_stroke(cx)),
+            )
+    }
+
     pub(super) fn apply_paste_limit(&mut self, cx: &mut Cx) {
         let text = self.paste_limit.read(cx).value();
         match text.trim().parse::<usize>() {
@@ -87,6 +151,9 @@ impl Desktop {
         for preset in theme::Preset::ALL {
             let c = theme::palette(preset, cx);
             let selected = preset == theme::selected(cx);
+            let t = w.with_element_namespace("theme-selected", |w| {
+                effects::fade(preset.label(), selected, 150., w, cx)
+            });
             let sample = row()
                 .w_full()
                 .h(px(55.))
@@ -137,15 +204,9 @@ impl Desktop {
                     .p(px(5.))
                     .rounded(px(radius.md.into()))
                     .border_1()
-                    .border_color(rgb(if selected {
-                        colors.accent
-                    } else {
-                        colors.border
-                    }))
-                    .when(selected, |b| {
-                        b.text_color(rgb(colors.accent))
-                            .bg(rgb(colors.accent).opacity(0.06))
-                    })
+                    .border_color(mix(colors.border, colors.accent, t))
+                    .text_color(mix(colors.text, colors.accent, t))
+                    .bg(rgb(colors.accent).opacity(0.06 * t))
                     .child(sample)
                     .child(
                         row()
@@ -153,7 +214,12 @@ impl Desktop {
                             .justify_between()
                             .px(px(4.))
                             .child(div().min_w_0().truncate().child(preset.label()))
-                            .when(selected, |r| r.child(glyph(Glyph::Check, 14.))),
+                            .child(
+                                div()
+                                    .size(px(14.))
+                                    .opacity(t)
+                                    .child(glyph(Glyph::Check, 14.)),
+                            ),
                     )
                     .on_click(click(cx, move |s, _, cx| s.change_theme(preset, cx))),
             );
@@ -230,18 +296,32 @@ impl Desktop {
                 "Local e-server, model settings shared with the terminal",
             )
         };
-        let mut languages = row().flex_wrap().gap(px(6.));
+        let highlight = crate::motion::SlidingHighlights::new(
+            "settings-languages",
+            Some(usize::from(self.language == Language::English)),
+            w,
+        );
+        let mut languages = row()
+            .relative()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(highlight.layer(
+                rgb(c.hover).opacity(NAV_HOVER),
+                rgb(c.activity),
+                px(theme::radius(cx).sm.into()),
+            ));
         for (lang, label) in [
             (Language::Chinese, "简体中文"),
             (Language::English, "English"),
         ] {
             languages = languages.child(
-                button(w, cx, label)
+                highlight
+                    .item(usize::from(lang == Language::English), row().id(label))
                     .min_h(px(32.))
+                    .px(px(8.))
+                    .cursor_pointer()
                     .gap(px(8.))
-                    .when(lang == self.language, |b| {
-                        b.bg(rgb(c.activity)).text_color(rgb(c.accent))
-                    })
+                    .when(lang == self.language, |b| b.text_color(rgb(c.accent)))
                     .child(
                         div()
                             .size(px(14.))
@@ -294,7 +374,7 @@ impl Desktop {
                 .child(toggle("settings-thumbnails",label,self.thumbnails,w,cx).on_click(click(cx, |s,_,_| s.thumbnails = !s.thumbnails))))
     }
 
-    pub(super) fn settings_modal(&self, w: &mut Window, cx: &Cx) -> Div {
+    pub(super) fn settings_modal(&self, progress: f32, w: &mut Window, cx: &Cx) -> Div {
         let colors = theme::colors(cx);
         let radius = theme::radius(cx);
         let page = if self.text_menu.is_some() {
@@ -309,16 +389,7 @@ impl Desktop {
             (Glyph::Keyboard, tr("键盘快捷键", "Keyboard Shortcuts")),
             (Glyph::Mic, tr("语音输入", "Voice Input")),
         ];
-        let view = w.viewport_size();
-        let width = px(900.).min(view.width - px(24.));
-        let compact = width < px(760.) || w.rem_size() > px(21.);
-        let rail = if compact {
-            px(58.)
-        } else if self.language == Language::English {
-            px(72.) + w.rem_size() * 9.
-        } else {
-            px(200.)
-        };
+        let (width, height, rail, compact) = self.settings_size(w);
         let inset = px(if compact { 14. } else { 24. });
         let content_width = width - rail - inset * 2.;
         let highlights = crate::motion::SlidingHighlights::new("settings-nav", Some(page), w);
@@ -383,7 +454,9 @@ impl Desktop {
                     })),
             );
         }
+        let page_fade = effects::changed("settings-page-change", page, 150., w, cx);
         let mut body = column()
+            .opacity(0.65 + 0.35 * page_fade)
             .flex_1()
             .h_full()
             .px(inset)
@@ -432,7 +505,7 @@ impl Desktop {
                 div()
                     .absolute()
                     .inset_0()
-                    .bg(rgba(0x00000080))
+                    .bg(rgb(0x000000).opacity(0.5 * progress))
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -443,13 +516,8 @@ impl Desktop {
                     ),
             )
             .child(
-                row()
-                    .w(width)
-                    .h(px(700.).min(view.height - px(24.)))
-                    .rounded(px(radius.xl.into()))
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .bg(rgb(colors.surface))
+                dialog(width, height, progress, cx)
+                    .opacity(0.65 + 0.35 * progress)
                     .occlude()
                     .child(nav)
                     .child(body)

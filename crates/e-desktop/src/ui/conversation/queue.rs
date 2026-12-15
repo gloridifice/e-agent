@@ -3,7 +3,7 @@ use crate::desktop::QueueEdit;
 use e_runtime::prompt_queue::PromptDelivery;
 use yummy_gpui::kit::component::input::TextareaState;
 
-pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Div {
+pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     let mut strip = column()
@@ -11,14 +11,37 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Div {
         .gap(px(6.))
         .text_size(type_size(13.))
         .text_color(rgb(colors.text_secondary));
-    if !c.waiting.is_empty() {
+    let shown = c.waiting.iter().map(|q| {
+        let entry = &q.entry;
+        (
+            entry.id,
+            (
+                entry.delivery,
+                entry.agent_transition.then_some(entry.route.backend),
+                q.preview.clone(),
+            ),
+        )
+    });
+    let slots = effects::slots(("waiting-motion", k), shown, true, w, cx);
+    let has_rows = !slots.is_empty();
+    if has_rows {
         let mut rows = column()
             .id(("waiting", k))
             .max_h(type_size(128.))
             .overflow_y_scroll();
-        for target in &c.waiting {
-            let entry = &target.entry;
-            let (line, hover) = interactive(("queued", entry.id), w, cx);
+        for effects::SlotFrame {
+            key: id,
+            data: (delivery, transition, preview),
+            opacity,
+            extent,
+            active,
+        } in slots
+        {
+            let (line, hover) = if active {
+                w.with_element_namespace(k, |w| interactive(("queued", id), w, cx))
+            } else {
+                (row().id(("queued-exit", id)), 0.)
+            };
             let mut line = line
                 .w_full()
                 .flex_shrink_0()
@@ -33,68 +56,75 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Div {
                         .flex_shrink_0()
                         .text_size(type_size(16.))
                         .text_color(rgb(colors.accent))
-                        .child(match entry.delivery {
+                        .child(match delivery {
                             PromptDelivery::Asap => "⌁",
                             PromptDelivery::AfterTurn => "○",
                         }),
                 );
-            if entry.agent_transition {
-                line = line.child(
-                    div()
-                        .flex_shrink_0()
-                        .child(format!("↱ {}", entry.route.backend.name())),
-                );
+            if let Some(agent) = transition {
+                line = line.child(div().flex_shrink_0().child(format!("↱ {}", agent.name())));
             }
-            line = line.child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .child(target.preview.clone()),
-            );
-            if c.controller && entry.editable() && c.queue_edit.is_none() {
+            line = line.child(div().min_w_0().flex_1().truncate().child(preview));
+            if active
+                && c.controller
+                && c.queue_edit.is_none()
+                && let Some(target) = c
+                    .waiting
+                    .iter()
+                    .find(|q| q.entry.id == id && q.entry.editable())
+            {
                 let target = target.clone();
-                line = line.child(
-                    div().flex_shrink_0().opacity(hover).child(
-                        tool(
-                            w,
-                            cx,
-                            ("edit-queued", entry.id),
-                            Glyph::Pencil,
-                            tr("编辑排队消息", "Edit queued message"),
+                line = line.child(div().flex_shrink_0().w(px(26.)).opacity(hover).when(
+                    hover > 0.,
+                    |r| {
+                        r.child(
+                            tool(
+                                w,
+                                cx,
+                                SharedString::from(format!("edit-queued-{k}-{id}")),
+                                Glyph::Pencil,
+                                tr("编辑排队消息", "Edit queued message"),
+                            )
+                            .on_click(click(cx, move |s, w, cx| {
+                                let Some(chat) = s.chats.get_mut(&k) else {
+                                    return;
+                                };
+                                if chat.queue_edit.is_some()
+                                    || !chat.controller
+                                    || !chat.waiting.iter().any(|item| item.same_revision(&target))
+                                {
+                                    return;
+                                }
+                                let editor = cx.new(|cx| {
+                                    TextareaState::new(w, cx)
+                                        .auto_grow(1, 5)
+                                        .default_value(target.entry.text.clone())
+                                });
+                                cx.focus_view(&editor, w);
+                                chat.queue_edit = Some(QueueEdit {
+                                    target: target.clone(),
+                                    editor,
+                                    saving: false,
+                                    error: None,
+                                });
+                            })),
                         )
-                        .on_click(click(cx, move |s, w, cx| {
-                            let Some(chat) = s.chats.get_mut(&k) else {
-                                return;
-                            };
-                            if chat.queue_edit.is_some()
-                                || !chat.controller
-                                || !chat.waiting.iter().any(|item| item.same_revision(&target))
-                            {
-                                return;
-                            }
-                            let editor = cx.new(|cx| {
-                                TextareaState::new(w, cx)
-                                    .auto_grow(1, 5)
-                                    .default_value(target.entry.text.clone())
-                            });
-                            cx.focus_view(&editor, w);
-                            chat.queue_edit = Some(QueueEdit {
-                                target: target.clone(),
-                                editor,
-                                saving: false,
-                                error: None,
-                            });
-                        })),
-                    ),
-                );
+                    },
+                ));
             }
-            rows = rows.child(line);
+            rows = rows.child(
+                div()
+                    .flex_none()
+                    .overflow_hidden()
+                    .opacity(opacity)
+                    .h(type_size(32.) * extent)
+                    .child(line),
+            );
         }
         strip = strip.child(rows);
     }
     let Some(edit) = &c.queue_edit else {
-        return strip;
+        return has_rows.then_some(strip);
     };
     let current = c.controller
         && c.waiting
@@ -160,5 +190,5 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Div {
             );
         }
     }
-    strip.child(panel.child(actions))
+    Some(strip.child(panel.child(actions)))
 }

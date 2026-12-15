@@ -162,6 +162,7 @@ pub(super) fn thumbnail(path: &Path) -> AnyElement {
     Thumbnail(path.into()).into_any_element()
 }
 
+#[derive(Clone)]
 pub(crate) struct Viewer {
     name: String,
     picture: Entity<Picture>,
@@ -195,9 +196,10 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn image_overlay(&self, w: &mut Window, cx: &Cx) -> Div {
+    pub(super) fn image_overlay(&self, w: &mut Window, cx: &Cx) -> Option<Div> {
         let colors = crate::theme::colors(cx);
-        let viewer = self.viewer.as_ref().unwrap();
+        let (viewer, t, active) =
+            effects::presence("viewer-motion", self.viewer.clone(), 150., w, cx)?;
         let picture = viewer.picture.read(cx);
         let mut bar = row()
             .h(px(BAR_HEIGHT))
@@ -221,6 +223,9 @@ impl Desktop {
                 .min((viewport.height - px(BAR_HEIGHT)).max(px(1.)) / size.height)
                 .min(1.);
             let zoom = viewer.zoom.unwrap_or(fit);
+            let scale = w.with_element_namespace(format!("image-zoom:{viewport:?}"), |w| {
+                effects::scalar(("scale", viewer.picture.entity_id()), zoom, 150., w, cx)
+            });
             let set_zoom = |level| {
                 click(cx, move |s, _, _| {
                     if let Some(viewer) = &mut s.viewer {
@@ -228,71 +233,80 @@ impl Desktop {
                     }
                 })
             };
-            bar = bar
-                .child(
-                    button(w, cx, "image-out")
-                        .aria_label(tr("缩小", "Zoom out"))
-                        .child(glyph(Glyph::Minus, 15.))
-                        .on_click(set_zoom(Some((zoom / 1.25).max(fit.min(0.05))))),
-                )
-                .child(
-                    row()
-                        .justify_center()
-                        .w(px(52.))
-                        .text_color(rgb(colors.text_secondary))
-                        .child(format!("{:.0}%", zoom * 100.)),
-                )
-                .child(
-                    button(w, cx, "image-in")
-                        .aria_label(tr("放大", "Zoom in"))
-                        .child(glyph(Glyph::Plus, 15.))
-                        .on_click(set_zoom(Some((zoom * 1.25).min(8.)))),
-                )
-                .child(
-                    button(w, cx, "image-fit")
-                        .child(tr("适应窗口", "Fit"))
-                        .on_click(set_zoom(None)),
-                )
-                .child(
-                    button(w, cx, "image-actual")
-                        .child(tr("实际大小", "Actual size"))
-                        .on_click(set_zoom(Some(1.))),
-                );
+            if active {
+                bar = bar
+                    .child(
+                        button(w, cx, "image-out")
+                            .aria_label(tr("缩小", "Zoom out"))
+                            .child(glyph(Glyph::Minus, 15.))
+                            .on_click(set_zoom(Some((zoom / 1.25).max(fit.min(0.05))))),
+                    )
+                    .child(
+                        row()
+                            .justify_center()
+                            .w(px(52.))
+                            .text_color(rgb(colors.text_secondary))
+                            .child(format!("{:.0}%", zoom * 100.)),
+                    )
+                    .child(
+                        button(w, cx, "image-in")
+                            .aria_label(tr("放大", "Zoom in"))
+                            .child(glyph(Glyph::Plus, 15.))
+                            .on_click(set_zoom(Some((zoom * 1.25).min(8.)))),
+                    )
+                    .child(
+                        button(w, cx, "image-fit")
+                            .child(tr("适应窗口", "Fit"))
+                            .on_click(set_zoom(None)),
+                    )
+                    .child(
+                        button(w, cx, "image-actual")
+                            .child(tr("实际大小", "Actual size"))
+                            .on_click(set_zoom(Some(1.))),
+                    );
+            }
             div()
                 .id("image-viewport")
                 .min_h_0()
                 .flex_1()
-                .overflow_scroll()
+                .when(active, |v| v.overflow_scroll())
+                .when(!active, |v| v.overflow_hidden())
                 .child(
                     row()
                         .flex_shrink_0()
                         .min_w_full()
                         .min_h_full()
-                        .w(size.width * zoom)
-                        .h(size.height * zoom)
+                        .w(size.width * scale)
+                        .h(size.height * scale)
                         .justify_center()
                         .child(
                             img(image.clone())
                                 .flex_shrink_0()
-                                .w(size.width * zoom)
-                                .h(size.height * zoom),
+                                .w(size.width * scale)
+                                .h(size.height * scale),
                         ),
                 )
                 .into_any_element()
         } else {
             picture.placeholder(cx).flex_1().into_any_element()
         };
-        bar = bar.child(
-            button(w, cx, "image-close")
-                .child(tr("关闭", "Close"))
-                .on_click(click(cx, Self::close_image)),
-        );
-        column()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(rgb(colors.background))
-            .child(bar)
-            .child(body)
+        if active {
+            bar = bar.child(
+                button(w, cx, "image-close")
+                    .child(tr("关闭", "Close"))
+                    .on_click(click(cx, Self::close_image)),
+            );
+        }
+        Some(
+            div().absolute().inset_0().child(
+                column()
+                    .size_full()
+                    .opacity(if active { 0.45 + 0.55 * t } else { t })
+                    .when(active, |el| el.occlude())
+                    .bg(rgb(colors.background))
+                    .child(bar)
+                    .child(body),
+            ),
+        )
     }
 }

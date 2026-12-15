@@ -1,7 +1,10 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[macro_use]
 mod profile;
 mod attachments;
 mod content;
+mod crash;
 mod demo;
 mod desktop;
 mod i18n;
@@ -102,6 +105,7 @@ fn main() -> anyhow::Result<()> {
     }
     e_server::storage::initialize_environment()?;
     let demo = source.is_some();
+    crash::install(state.clone());
     let path = Saved::path(demo, state.as_deref())?;
     let (commands, events, statuses) = if let Some(source) = source {
         demo::start(&source)?
@@ -124,7 +128,7 @@ fn main() -> anyhow::Result<()> {
         kit::init(cx);
         component::set_locale("zh-CN");
         if let Err(error) = typography::register_fonts(cx) {
-            eprintln!("Could not register JetBrains Mono: {error:#}");
+            eprintln!("Could not register bundled fonts: {error:#}");
         }
         let mut fonts = cx.text_system().all_font_names();
         let defaults = typography::Typography::default();

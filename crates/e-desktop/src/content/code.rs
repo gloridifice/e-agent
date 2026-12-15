@@ -129,21 +129,14 @@ struct Line {
 }
 
 impl Line {
-    fn render(
-        &self,
-        index: usize,
-        source: bool,
-        colors: crate::theme::Colors,
-        light: bool,
-        cx: &App,
-    ) -> Div {
+    fn render(&self, index: usize, colors: crate::theme::Colors, light: bool, cx: &App) -> Div {
         let highlights = styled(&self.spans, light && !self.terminal).map(|(range, mut style)| {
             if self.terminal && style.color.is_some() {
                 style.color = Some(rgb(colors.activity_detail).into());
             }
             (range, style)
         });
-        let diff = self.diff && !source;
+        let diff = self.diff;
         let numbered = self.number.is_some() || self.diff;
         let (opacity, fg) = match self.sign {
             "+" => (0.095, colors.diff_added),
@@ -466,15 +459,9 @@ impl Listing {
         }
         self.lines.extend(lines);
     }
-
-    fn visible(&self, source: bool) -> impl Iterator<Item = &Line> {
-        self.lines.iter().filter(move |line| {
-            !source || !line.diff || (line.sign != "−" && line.number.is_some())
-        })
-    }
 }
 
-pub(super) fn tool(listing: &Listing, source: bool, cx: &App) -> AnyElement {
+pub(super) fn tool(listing: &Listing, cx: &App) -> AnyElement {
     let colors = crate::theme::colors(cx);
     let light = crate::theme::is_light(cx);
     v_flex()
@@ -488,9 +475,10 @@ pub(super) fn tool(listing: &Listing, source: bool, cx: &App) -> AnyElement {
         .text_color(rgb(colors.message))
         .children(
             listing
-                .visible(source)
+                .lines
+                .iter()
                 .enumerate()
-                .map(|(index, line)| line.render(index, source, colors, light, cx)),
+                .map(|(index, line)| line.render(index, colors, light, cx)),
         )
         .when(listing.clipped, |s| {
             s.child(
@@ -545,7 +533,7 @@ mod tests {
         ]);
         let listing = Listing::new("bash", &detail);
         assert_eq!(detail.raw, format!("{command}\n{output}"));
-        let rows: Vec<_> = listing.visible(false).collect();
+        let rows = &listing.lines;
         assert_eq!(
             rows.iter()
                 .map(|line| line.body.as_str())
@@ -598,7 +586,7 @@ mod tests {
             },
         ]);
         let listing = Listing::new("read", &detail);
-        let rows: Vec<_> = listing.visible(false).collect();
+        let rows = &listing.lines;
         assert_eq!(
             rows.iter()
                 .map(|line| line.number.as_deref())
@@ -618,7 +606,7 @@ mod tests {
         let mut detail = ToolDetail::default();
         detail.push(Section::Json, raw);
         let listing = Listing::new("tool", &detail);
-        let row = listing.visible(false).next().unwrap();
+        let row = &listing.lines[0];
         assert_eq!(row.body.as_str(), raw);
         let tone = |token: &str| {
             row.spans
@@ -635,36 +623,25 @@ mod tests {
     }
 
     #[test]
-    fn patch_source_keeps_context_and_new_side_coordinates_across_hunks() {
+    fn patch_keeps_markers_and_new_side_coordinates_across_hunks() {
         let listing = Listing::new(
             "编辑 foo.rs",
             &ToolDetail::from("--- a/foo.rs\n+++ b/foo.rs\n@@ -3,2 +3 @@\n-旧\n 保留\n@@ -10 +9,2 @@\n 原文\n+新增".to_owned()),
         );
-        let source: Vec<_> = listing
-            .visible(true)
-            .map(|line| (line.number.as_deref(), line.body.as_str()))
+        let rows: Vec<_> = listing
+            .lines
+            .iter()
+            .filter(|line| matches!(line.body.as_str(), "旧" | "保留" | "原文" | "新增"))
+            .map(|line| (line.sign, line.number.as_deref(), line.body.as_str()))
             .collect();
         assert_eq!(
-            source,
+            rows,
             [
-                (Some("3"), "保留"),
-                (Some("9"), "原文"),
-                (Some("10"), "新增")
+                ("−", Some("3"), "旧"),
+                ("", Some("3"), "保留"),
+                ("", Some("9"), "原文"),
+                ("+", Some("10"), "新增")
             ]
         );
-        assert!(listing.visible(false).any(|line| line.body == "旧"));
-    }
-
-    #[test]
-    fn patch_without_hunk_coordinates_still_has_a_source_view() {
-        let listing = Listing::new(
-            "edit",
-            &ToolDetail::from("--- a\n+++ a\n-old\n+one\n--- b\n+++ b\n+two\n".to_owned()),
-        );
-        let source: Vec<_> = listing
-            .visible(true)
-            .map(|line| line.body.as_str())
-            .collect();
-        assert_eq!(source, ["one", "two"]);
     }
 }

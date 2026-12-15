@@ -5,7 +5,10 @@ mod tests;
 
 use super::*;
 use crate::motion::Transition;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use target::{Target, resolve};
 
 #[derive(Default)]
@@ -48,7 +51,13 @@ fn track_gestures(window: &mut Window) {
     });
 }
 
-pub(super) fn click(url: &SharedString, event: &ClickEvent, cwd: &Path, cx: &mut App) {
+pub(super) fn click(
+    url: &SharedString,
+    event: &ClickEvent,
+    cwd: &Path,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let ClickEvent::Mouse(click) = event else {
         return;
     };
@@ -68,8 +77,23 @@ pub(super) fn click(url: &SharedString, event: &ClickEvent, cwd: &Path, cx: &mut
     if !second && !click.up.modifiers.control {
         gesture.first = Some((url.clone(), cwd.to_owned()));
         cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+        let reset = window.spawn(cx, async |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = cx.update(|window, cx| {
+                cx.default_global::<Hover>().copy_reset = None;
+                window.refresh();
+            });
+        });
+        let hover = cx.default_global::<Hover>();
+        hover.show(url.clone(), click.up.position);
+        hover.copy_reset = Some(reset);
+        window.refresh();
         return;
     }
+    cx.default_global::<Hover>().copy_reset = None;
+    window.refresh();
     let url = url.clone();
     let cwd = cwd.to_owned();
     cx.spawn(async move |cx| {
@@ -108,8 +132,26 @@ struct Hover {
     url: SharedString,
     position: Point<Pixels>,
     fade: Option<Transition<f32>>,
+    copy_reset: Option<Task<()>>,
+    copy_fade: Option<Transition<f32>>,
 }
 impl Global for Hover {}
+
+impl Hover {
+    fn show(&mut self, url: SharedString, cursor: Point<Pixels>) -> bool {
+        let position = cursor + point(px(10.), px(18.));
+        let entering = !self.visible || self.url != url;
+        if entering {
+            self.copy_reset = None;
+            self.copy_fade = None;
+        }
+        let changed = entering || self.position != position;
+        self.visible = true;
+        self.url = url;
+        self.position = position;
+        changed
+    }
+}
 
 pub(crate) fn overlay(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = crate::theme::colors(cx);
@@ -126,15 +168,12 @@ pub(crate) fn overlay(window: &mut Window, cx: &mut App) -> impl IntoElement {
             |_, _, w, cx| {
                 track_gestures(w);
                 let state = cx.default_global::<Hover>();
-                let hit = state.hit.take();
-                let mut changed = hit.is_some() != state.visible;
-                state.visible = hit.is_some();
-                if let Some(url) = hit {
-                    let pos = w.mouse_position() + point(px(10.), px(18.));
-                    changed |= state.url != url || state.position != pos;
-                    state.url = url;
-                    state.position = pos;
-                }
+                let changed = if let Some(url) = state.hit.take() {
+                    state.show(url, w.mouse_position())
+                } else {
+                    state.copy_reset = None;
+                    std::mem::take(&mut state.visible)
+                };
                 if changed {
                     w.on_next_frame(|w, _| w.refresh());
                 }
@@ -143,12 +182,18 @@ pub(crate) fn overlay(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .size_0(),
     );
     if alpha > 0. {
+        let copied = state
+            .copy_fade
+            .get_or_insert_with(|| Transition::new(0.))
+            .sample(f32::from(state.copy_reset.is_some()), 120., motion, window);
         layer = layer.child(
             anchored()
                 .position(state.position)
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     div()
+                        .relative()
+                        .min_w(super::type_size(80.))
                         .max_w((window.viewport_size().width - px(16.)).clamp(px(1.), px(580.)))
                         .rounded(px(radius.md.into()))
                         .bg(rgb(colors.surface))
@@ -159,7 +204,23 @@ pub(crate) fn overlay(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .py(px(6.))
                         .shadow_md()
                         .opacity(alpha)
-                        .child(state.url.clone()),
+                        .child(div().opacity(1. - copied).child(state.url.clone()))
+                        .when(copied > 0., |tip| {
+                            tip.child(
+                                h_flex()
+                                    .absolute()
+                                    .inset_0()
+                                    .justify_center()
+                                    .gap(px(4.))
+                                    .text_color(rgb(colors.success))
+                                    .opacity(copied)
+                                    .child(
+                                        Icon::new(IconName::Check)
+                                            .with_size(window.rem_size() * 0.875),
+                                    )
+                                    .child(tr("已复制", "Copied")),
+                            )
+                        }),
                 ),
         );
     }

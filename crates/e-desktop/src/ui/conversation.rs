@@ -1,12 +1,68 @@
 use super::*;
 use crate::i18n::tr;
 use crate::{content, desktop::Chat};
-use yummy_gpui::kit::component::{Size as InputSize, StyleSized};
+use yummy_gpui::kit::base::{ElementExt, TextSelection, TextSelectionScopeId};
+
+fn selection_pane(
+    view: Div,
+    pane: TextSelectionScopeId,
+    owner: Option<TextSelectionScopeId>,
+    cx: &Cx,
+) -> impl IntoElement + use<> {
+    // The component root restores the default scope every frame. Keep the
+    // origin there and exclude the other panes until the gesture is sealed.
+    let scope = if owner.is_some_and(|id| id != pane) {
+        pane
+    } else {
+        TextSelectionScopeId::default()
+    };
+    let begin = cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+        if e.modifiers.shift && s.selection_owner != Some(pane) {
+            TextSelection::clear(w, cx);
+        }
+        if !TextSelection::is_selectable_at(e.position, w, cx) {
+            yummy_gpui::kit::base::GlobalState::suppress_text_selection(cx);
+            return;
+        }
+        s.selection_owner = Some(pane);
+        s.selecting_text = true;
+        cx.notify();
+    });
+    // Preview's scroll body occludes the parent hitbox, so use the painted pane bounds.
+    view.relative()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, w, _| {
+                    w.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
+                        if phase.capture()
+                            && e.button == MouseButton::Left
+                            && bounds.contains(&e.position)
+                        {
+                            begin(e, w, cx);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .text_selection_scope(scope)
+}
 
 mod queue;
 
 impl Desktop {
+    pub(super) fn finish_selection(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.selecting_text {
+            TextSelection::end(w, cx);
+            self.selecting_text = false;
+            cx.notify();
+        }
+    }
+
     pub(super) fn conversation(&mut self, k: Key, rect: Rect, w: &mut Window, cx: &mut Cx) -> Div {
+        let owner = self.selection_owner.filter(|_| self.selecting_text);
         let c = self.chats.get_mut(&k).unwrap();
         zone!("Conversation.Render");
         plot!("Desktop.TotalItems", c.items.len());
@@ -52,15 +108,14 @@ impl Desktop {
             c.manual_scroll |= self.drag.is_some();
             let transcript = chat(k, c, rect.w - width, self.thumbnails, w, cx);
             let ty = typography::current(cx);
-            body = body.child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(ty.pane(ty.conversation, transcript)),
-            );
+            let pane = div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(ty.pane(ty.conversation, transcript));
+            body = body.child(selection_pane(pane, c.transcript_scope, owner, cx));
         }
         if width > 1. {
             let preview = detail(k, c, width, full, w, cx).capture_any_mouse_down(cx.listener(
@@ -70,6 +125,7 @@ impl Desktop {
                 },
             ));
             let ty = typography::current(cx);
+            let preview = selection_pane(preview, c.preview_scope, owner, cx);
             body = body.child(ty.pane(ty.preview, preview));
         }
         if !full {
@@ -195,6 +251,7 @@ fn chat(
         reveal,
         flight,
         top: c.list.as_ref().map(|list| list.viewport_bounds().top()),
+        responding: c.status == Status::Working && c.responding && c.at_end(),
     };
     let container = column()
         .id(("chat", k))
@@ -241,25 +298,9 @@ fn chat(
             .track_scroll(&c.scroll)
             .child(frame.render(c, None, w, cx))
     };
-    let inset = chat_inset(width);
-    let mut bottom = column()
-        .id(("bottom", k))
-        .w_full()
-        .max_w(px(920.))
-        .max_h(relative(0.65))
-        .overflow_y_scroll()
-        .flex_shrink_0()
-        .px(px(inset))
-        .pt(px(6.))
-        .pb(px(16.))
-        .gap(px(6.))
-        .text_size(type_size(13.))
-        .children(child_rows(c, cx));
-    if !c.waiting.is_empty() || c.queue_edit.is_some() {
-        bottom = bottom.child(queue::strip(k, c, w, cx));
-    }
     column()
         .id(("conversation", k))
+        .relative()
         .size_full()
         .min_h_0()
         .items_center()
@@ -269,23 +310,8 @@ fn chat(
                 s.import_paths(k, paths.paths().to_vec(), w, cx);
             }
         }))
-        .child(
-            column()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(viewport)
-                .children(button),
-        )
-        .child(bottom.child(composer(
-            k,
-            c,
-            width.min(920.) - 2. * inset,
-            thumbnails,
-            w,
-            cx,
-        )))
+        .child(viewport)
+        .children(button)
 }
 
 fn chat_inset(width: f32) -> f32 {
@@ -293,6 +319,7 @@ fn chat_inset(width: f32) -> f32 {
 }
 
 struct ChatFrame {
+    responding: bool,
     k: Key,
     width: f32,
     thumbnails: bool,
@@ -314,6 +341,7 @@ impl ChatFrame {
             ref reveal,
             ref flight,
             top: list_top,
+            responding: working,
         } = *self;
         let inset = chat_inset(width);
         let footer = row_index.is_none_or(|i| i == c.rows.len());
@@ -325,7 +353,7 @@ impl ChatFrame {
             .flex_shrink_0()
             .px(px(inset))
             .when(first, |s| s.pt(px(9.)))
-            .when(footer, |s| s.pb(px(24.)))
+            .when(footer, |s| s.pb(px(16.)))
             .when(footer && !first, |s| s.pt(px(14.)))
             .gap(px(14.));
         if first && c.older {
@@ -383,8 +411,7 @@ impl ChatFrame {
         if !footer {
             return stack;
         }
-        if matches!(c.status, Status::Working | Status::Blocked) {
-            let working = c.status == Status::Working;
+        if working || c.status == Status::Blocked {
             let indicator = row()
                 .gap(px(8.))
                 .text_color(rgb(if working {
@@ -394,7 +421,7 @@ impl ChatFrame {
                 }))
                 .child(status(("chat-status", k), c.status, w, cx))
                 .child(if working {
-                    tr("工作中", "Working")
+                    tr("响应中...", "Responding...")
                 } else {
                     tr("需要处理", "Needs attention")
                 });
@@ -487,12 +514,32 @@ impl ChatFrame {
                     ),
             );
         }
-        stack
+        stack.child(
+            column()
+                .w_full()
+                .flex_shrink_0()
+                .gap(px(6.))
+                .children(child_rows(k, c, w, cx))
+                .children(queue::strip(k, c, w, cx))
+                .child(composer(
+                    k,
+                    c,
+                    width.min(920.) - 2. * inset,
+                    thumbnails,
+                    w,
+                    cx,
+                )),
+        )
     }
 }
 
-fn child_rows(c: &Chat, cx: &Cx) -> Option<Div> {
-    if c.children.is_empty() {
+fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
+    let live = c
+        .children
+        .iter()
+        .map(|child| (child.task.task.clone(), (child.task.clone(), child.waiting)));
+    let slots = effects::slots(("children-motion", k), live, true, w, cx);
+    if slots.is_empty() {
         return None;
     }
     let colors = crate::theme::colors(cx);
@@ -505,15 +552,27 @@ fn child_rows(c: &Chat, cx: &Cx) -> Option<Div> {
         .flex_shrink_0()
         .px(px(8.))
         .text_size(type_size(12.));
-    for child in &c.children {
-        let task = &child.task;
-        let (state, color) = if child.waiting {
-            (tr("等待输入", "Waiting for input"), colors.error)
+    for effects::SlotFrame {
+        key: id,
+        data: (task, waiting),
+        opacity,
+        extent,
+        active,
+    } in slots
+    {
+        let state = if waiting {
+            tr("等待输入", "Waiting for input")
         } else if task.retrying {
-            (tr("重试中", "Retrying"), colors.warning)
+            tr("重试中", "Retrying")
         } else {
-            (tr("运行中", "Running"), colors.text_secondary)
+            tr("运行中", "Running")
         };
+        let color = w.with_element_namespace(k, |w| {
+            let blocked = effects::fade(format!("child-blocked:{id}"), waiting, 150., w, cx);
+            let retry = effects::fade(format!("child-retry:{id}"), task.retrying, 150., w, cx);
+            mix(colors.text_secondary, colors.warning, retry)
+                .blend(rgb(colors.error).opacity(blocked))
+        });
         let model = task
             .model
             .as_deref()
@@ -521,37 +580,66 @@ fn child_rows(c: &Chat, cx: &Cx) -> Option<Div> {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{} · {}", task.backend.name(), tr("默认", "Default")));
         rows = rows.child(
-            row()
-                .w_full()
-                .gap(px(8.))
-                .h(type_size(22.))
-                .text_color(rgb(colors.text_secondary))
-                .child(status_icon(
-                    if child.waiting {
-                        Status::Blocked
-                    } else {
-                        Status::Working
-                    },
-                    cx,
-                ))
+            div()
+                .flex_none()
+                .overflow_hidden()
+                .opacity(opacity)
+                .h(type_size(22.) * extent)
                 .child(
-                    div()
-                        .max_w(relative(0.35))
-                        .truncate()
-                        .text_color(rgb(colors.text))
-                        .child(task.label.clone()),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(model))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font(mono_font(cx))
-                        .text_size(mono(cx, 11.))
-                        .child(elapsed_label(
-                            now.saturating_sub(task.started_unix_ms) / 1000,
-                        )),
-                )
-                .child(div().flex_shrink_0().text_color(rgb(color)).child(state)),
+                    row()
+                        .w_full()
+                        .gap(px(8.))
+                        .h(type_size(22.))
+                        .text_color(rgb(colors.text_secondary))
+                        .child(status_icon(
+                            if waiting {
+                                Status::Blocked
+                            } else {
+                                Status::Working
+                            },
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .max_w(relative(0.35))
+                                .truncate()
+                                .text_color(rgb(colors.text))
+                                .child(task.label.clone()),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(model))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font(mono_font(cx))
+                                .text_size(mono(cx, 11.))
+                                .child(elapsed_label(
+                                    now.saturating_sub(task.started_unix_ms) / 1000,
+                                )),
+                        )
+                        .child(div().flex_shrink_0().text_color(color).child(state))
+                        .when(active && c.connected && c.controller, |line| {
+                            let id = task.task.clone();
+                            line.child(
+                                tool(
+                                    w,
+                                    cx,
+                                    SharedString::from(format!("cancel-child-{k}-{id}")),
+                                    Glyph::Square,
+                                    format!(
+                                        "{}: {}",
+                                        tr("停止子代理", "Stop child agent"),
+                                        task.label
+                                    ),
+                                )
+                                .on_click(click(
+                                    cx,
+                                    move |s, _, _| {
+                                        s.dispatch(Command::CancelChild(k, id.clone()));
+                                    },
+                                )),
+                            )
+                        }),
+                ),
         );
     }
     Some(rows)
@@ -560,7 +648,25 @@ fn child_rows(c: &Chat, cx: &Cx) -> Option<Div> {
 fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: &Cx) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
-    let hovered = c.attachments.hover;
+    let hover: std::collections::BTreeMap<_, _> = c
+        .attachments
+        .files
+        .keys()
+        .copied()
+        .map(|id| {
+            let t = w.with_element_namespace(k, |w| {
+                effects::fade(
+                    ("attachment-hover", id),
+                    c.attachments.hover == Some(id),
+                    130.,
+                    w,
+                    cx,
+                )
+            });
+            (id, t)
+        })
+        .collect();
+    let files = files::strip(k, c, thumbnails, &hover, w, cx);
     let editor = c.editor.as_ref().unwrap();
     let busy = c.status == Status::Working && c.controller;
     let sendable = c.connected && c.controller && c.decision.is_none() && c.pending.is_none();
@@ -569,6 +675,13 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         .model
         .as_ref()
         .map_or_else(|| route.backend.name().to_owned(), |m| m.model.clone());
+    let model_alpha = effects::changed(
+        ("composer-model", k),
+        (route.backend, model.clone()),
+        150.,
+        w,
+        cx,
+    );
     let mut tools = row()
         .w_full()
         .gap(px(3.))
@@ -590,22 +703,28 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                 .child(
                     agent_mark(route.backend)
                         .text_color(rgb(colors.text_secondary))
-                        .size(px(15.)),
+                        .size(px(15.))
+                        .opacity(0.55 + 0.45 * model_alpha),
                 )
-                .child(div().truncate().child(model))
+                .child(
+                    div()
+                        .truncate()
+                        .opacity(0.55 + 0.45 * model_alpha)
+                        .child(model),
+                )
                 .child(glyph(Glyph::ChevronDown, 11.)),
         );
     if let Some(model) = &route.model
         && width > 320.
     {
+        let effort = model
+            .reasoning_effort
+            .clone()
+            .unwrap_or_else(|| tr("默认", "Default").into());
+        let t = effects::changed(("composer-effort", k), effort.clone(), 150., w, cx);
         tools = tools.child(
             menus::picker_button(w, cx, ("effort", k), Menu::Effort(k))
-                .child(
-                    model
-                        .reasoning_effort
-                        .clone()
-                        .unwrap_or_else(|| tr("默认", "Default").into()),
-                )
+                .child(div().opacity(0.55 + 0.45 * t).child(effort))
                 .child(glyph(Glyph::ChevronDown, 11.)),
         );
     }
@@ -690,9 +809,7 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                     ),
             )
         })
-        .when(!c.attachments.files.is_empty(), |el| {
-            el.child(files::strip(k, c, thumbnails, cx))
-        })
+        .children(files)
         .capture_action(cx.listener(move |s, _: &base::input::Paste, w, cx| {
             cx.stop_propagation();
             w.prevent_default();
@@ -717,16 +834,11 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                 .when(editor.read(cx).text().len() == 0, |field| {
                     let size = InputSize::default();
                     field.child(
-                        div()
+                        input_hint(c.composer_hint.clone(), size, cx)
                             .absolute()
                             .top(size.input_py())
-                            .left(size.input_px() + px(5.))
-                            .right(size.input_px() + px(5.))
-                            .input_text_size(size)
-                            .line_height(rems(1.25))
-                            .text_color(rgb(colors.activity_detail))
-                            .truncate()
-                            .child(c.composer_hint.clone()),
+                            .left(size.input_px() + editor_inset)
+                            .right(size.input_px() + editor_inset),
                     )
                 })
                 .child(
@@ -747,11 +859,14 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                                 .max_w(token.available_width())
                                 .px(px(5.))
                                 .rounded(px(radius.sm.into()))
-                                .bg(rgb(
-                                    if token.is_selected() || (id.is_some() && id == hovered) {
-                                        colors.active
+                                .bg(mix(
+                                    colors.activity,
+                                    colors.active,
+                                    if token.is_selected() {
+                                        1.
                                     } else {
-                                        colors.activity
+                                        id.and_then(|id| hover.get(&id).copied())
+                                            .unwrap_or_default()
                                     },
                                 ))
                                 .text_color(rgb(if id.is_some() {
@@ -872,34 +987,16 @@ fn detail(k: Key, c: &Chat, width: f32, full: bool, w: &mut Window, cx: &mut Cx)
         );
     }
     if let Some(i) = item {
-        panel = panel
-            .child(
-                div()
-                    .id(("detail", k))
-                    .flex_1()
-                    .min_h_0()
-                    .occlude()
-                    .overflow_scroll()
-                    .track_scroll(&frame.scroll)
-                    .child(content::detail(k, i, &c.info.cwd, &frame, w, cx)),
-            )
-            .child(
-                row().px(px(12.)).py(px(7.)).flex_shrink_0().child(
-                    button(w, cx, ("source", k))
-                        .text_color(rgb(colors.accent))
-                        .child(if frame.source {
-                            tr("查看预览", "Show preview")
-                        } else {
-                            tr("查看源码", "Show source")
-                        })
-                        .on_click(click(cx, move |s, _, _| {
-                            let c = s.chats.get_mut(&k).unwrap();
-                            if c.prefs.selected == displayed {
-                                c.prefs.source = !c.prefs.source;
-                            }
-                        })),
-                ),
-            );
+        panel = panel.child(
+            div()
+                .id(("detail", k))
+                .flex_1()
+                .min_h_0()
+                .occlude()
+                .overflow_scroll()
+                .track_scroll(&frame.scroll)
+                .child(content::detail(k, i, &c.info.cwd, &frame, w, cx)),
+        );
     } else {
         panel = panel.child(
             row()

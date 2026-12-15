@@ -10,6 +10,27 @@
     ]
   },
   {
+    "id": "demo-tools",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "多工具调用预览",
+    "route": {"backend":"codex","model":null},
+    "items": [
+      {"User":"帮我查一下工具调用列表是怎么折叠的。"},
+      {"Tool":{"label":"bash rg -n 'fn rows|fn activity_row' crates/e-desktop/src","detail":"content/rows.rs:13:pub fn rows\ncontent.rs:212:fn activity_row"}},
+      {"Tool":{"label":"read src/content.rs","detail":"fn activity_row(…) -> Div"}},
+      {"Tool":{"label":"read src/content/rows.rs","detail":"const EDGE: usize = 3;"}},
+      {"Thinking":"连续读取文件会合并，先确认折叠计数用的是行数还是调用次数。"},
+      {"Tool":{"label":"bash rg -n 'foldable_file|auto_preview' crates/e-desktop/src/content/rows.rs","detail":"24: if matches!(item, Item::Tool { .. })\n33: if auto_preview(item) {"}},
+      {"Tool":{"label":"read src/desktop.rs","detail":"pub fn toggle_fold(&mut self, index: usize)"}},
+      {"Tool":{"label":"read src/port.rs","detail":"pub enum ToolTiming { Unknown, Running, Finished(u64) }"}},
+      {"Tool":{"label":"bash rg 'EDGE|hidden' crates/e-desktop/src/content/rows.rs","detail":"const EDGE: usize = 3;\nlet hidden = run - EDGE * 2;"}},
+      {"Thinking":"再检查展开后能否选中原来的预览。"},
+      {"Tool":{"label":"read src/content/rows.rs","detail":"assert_eq!(folded[3].fold, Some(4));\nassert_eq!(folded[3].items, 3..8);"}},
+      {"Tool":{"label":"bash cargo test -p e-desktop only_closed_runs_fold","detail":"running 1 test\ntest content::rows::tests::only_closed_runs_fold_and_expanding_recovers_original_preview_indices ... ok"}},
+      {"Answer":"连续的工具调用和思考超过 **6 行**时，回答出现后会保留前后各 3 行。连续读取多个文件可以合并成一行，每个文件仍能单独点击预览。"}
+    ]
+  },
+  {
     "id": "demo-code-math",
     "cwd": "D:/MyProjects/Rust/e-agent-tui",
     "title": "代码与公式",
@@ -50,7 +71,16 @@
     {"Tool":{"label":"运行 cargo test session::","detail":"running 8 tests\ntest session::search ... ok\ntest session::project_path ... ok\n\ntest result: ok. 8 passed; 0 failed"}},
     {"Answer":"已更新搜索逻辑，支持跨项目查找会话。\n\n- 同时匹配会话标题和项目路径，忽略大小写。\n- 以空格分隔多个关键词，所有词都匹配才会显示结果。\n\n例如，输入 `e-agent 预览` 就能找到该项目下标题含「预览」的会话。\n\n✓ 8 项测试全部通过"}
   ]},
-  {"id":"render","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"重构消息渲染管线","route":{"backend":"codex","model":null},"status":"Working","items":[{"User":"消息流式输出时，能不能只更新变化的行？"},{"Tool":{"label":"读取 render.rs","detail":"pub fn refresh(cache: &mut Cache) {\n    cache.reflow_from(cache.last_stable);\n}"}},{"Answer":"可以保留已经排版的前缀，从最后一个未完成的段落开始重排。窗口宽度变化时再清空缓存。"}]},
+  {"id":"render","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"重构消息渲染管线","route":{"backend":"codex","model":null},"status":"Working","items":[{"User":"消息流式输出时，能不能只更新变化的行？"},{"Tool":{"label":"读取 render.rs","timing":{"Finished":310},"detail":"pub fn refresh(cache: &mut Cache) {\n    cache.reflow_from(cache.last_stable);\n}"}},{"Answer":"可以保留已经排版的前缀，从最后一个未完成的段落开始重排。窗口宽度变化时再清空缓存。"},{"Tool":{"label":"运行 cargo check -p e-desktop","timing":"Running","detail":"Checking e-desktop"}},{"Tool":{"label":"运行 cargo test -p e-tui streaming","timing":"Running","detail":"running streaming tests"}}]},
+  {
+    "id":"demo-children","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"子代理并行检查",
+    "route":{"backend":"pi","model":null},
+    "items":[{"User":"请分别检查布局和键盘导航。"},{"Answer":"两个检查任务已启动。你可以继续发消息，也可以单独停止其中一个任务。"}],
+    "children":[
+      {"task":"layout","label":"Layout","backend":"pi","model":null,"started_unix_ms":0,"retrying":false},
+      {"task":"keyboard","label":"Keyboard","backend":"codex","model":null,"started_unix_ms":0,"retrying":false}
+    ]
+  },
   {"id":"scroll","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"修复预览栏滚动问题","route":{"backend":"pi","model":null},"status":"Blocked","items":[{"User":"滚轮事件应该发给哪个面板？"},{"Answer":"发给指针下方的面板，而不是持有键盘焦点的面板。"}]},
   {"id":"docs","cwd":"D:/MyProjects/Rust/doco","title":"支持多文档库索引","route":{"backend":"pi","model":null},"status":"Unread","items":[{"Answer":"索引已更新，当前项目排在最前。"}]},
   {"id":"link","cwd":"D:/MyProjects/Rust/doco","title":"检查链接完整性","route":{"backend":"pi","model":null},"items":[{"Answer":"所有文档链接均有效。"}]},

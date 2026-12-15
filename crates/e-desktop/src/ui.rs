@@ -11,9 +11,9 @@ use yummy_gpui::{
     kit::{
         assets::IconName as Glyph,
         component::{
-            Icon, Sizable,
+            Icon, Sizable, Size as InputSize, StyleSized,
             button::{ButtonCustomVariant, ButtonVariants},
-            input::{Input, Textarea},
+            input::{Input, InputState, Textarea},
         },
         prelude::FluentBuilder,
         *,
@@ -38,7 +38,7 @@ mod gestures;
 mod grab;
 mod menus;
 use crate::i18n::tr;
-pub(crate) use effects::TabMotion;
+pub(crate) use effects::{TabMotion, entrance};
 pub use gestures::Drag;
 pub use menus::Menu;
 pub(crate) use menus::{FontPicker, ModelPicker, ShortcutMenu};
@@ -69,6 +69,42 @@ fn row() -> Div {
 fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
+fn input_hint(label: impl Into<SharedString>, size: InputSize, cx: &App) -> Div {
+    div()
+        .input_text_size(size)
+        .line_height(rems(1.25))
+        .text_color(rgb(crate::theme::colors(cx).activity_detail))
+        .truncate()
+        .child(label.into())
+}
+
+fn text_input(
+    state: &Entity<InputState>,
+    label: &'static str,
+    size: InputSize,
+    cx: &App,
+    configure: impl FnOnce(Input) -> Input,
+) -> Div {
+    // Native placeholders share the muted color with unrelated labels and chart axes.
+    div()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .input_h(size)
+        .child(configure(
+            Input::new(state).with_size(size).aria_label(label),
+        ))
+        .when(state.read(cx).text().len() == 0, |field| {
+            field.child(
+                row()
+                    .absolute()
+                    .inset_0()
+                    .px(size.input_px())
+                    .child(input_hint(label, size, cx)),
+            )
+        })
+}
+
 fn place(r: Rect) -> Div {
     div()
         .absolute()
@@ -145,7 +181,7 @@ fn elapsed_label(seconds: u64) -> String {
         _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
     }
 }
-fn status_icon(state: Status, cx: &App) -> Div {
+pub(crate) fn status_icon(state: Status, cx: &App) -> Div {
     let colors = crate::theme::colors(cx);
     row()
         .size(px(14.))
@@ -157,7 +193,7 @@ fn status_icon(state: Status, cx: &App) -> Div {
                 .rounded_full()
                 .bg(rgb(colors.text_muted))
                 .into_any_element(),
-            Status::Working => svg()
+            Status::Working | Status::ChildrenOnly => svg()
                 .path(Glyph::LoaderCircle.path())
                 .size(px(13.))
                 .with_timed_transformation(
@@ -231,6 +267,8 @@ impl Desktop {
                         .justify_center()
                         .aria_label(tr("设置", "Settings"))
                         .child(glyph(Glyph::Settings, 15.)),
+                    0,
+                    w,
                     cx,
                 ),
             );
@@ -243,8 +281,8 @@ impl Desktop {
         .into_iter()
         .enumerate()
         {
-            bar =
-                bar.child(self.title_button(menu, button(w, cx, ("main-menu", i)).child(text), cx));
+            let trigger = button(w, cx, ("main-menu", i)).child(text);
+            bar = bar.child(self.title_button(menu, trigger, i + 1, w, cx));
         }
         if self.demo {
             bar = bar.child(
@@ -281,14 +319,17 @@ impl Desktop {
             .gap(px(6.))
             .text_color(rgb(colors.text_secondary))
             .child(glyph(Glyph::Search, 14.))
-            .child(
-                div().min_w_0().flex_1().child(
-                    Input::new(&self.search)
+            .child(div().min_w_0().flex_1().child(text_input(
+                &self.search,
+                tr("搜索会话", "Search conversations"),
+                InputSize::Small,
+                cx,
+                |input| {
+                    input
                         .context_menu(menus::text_context(cx))
                         .appearance(false)
-                        .small(),
-                ),
-            )
+                },
+            )))
             .when(!q.is_empty(), |el| {
                 el.child(
                     tool(
@@ -353,15 +394,26 @@ impl Desktop {
             })
         });
         let mut visible = Vec::new();
-        for (i, path) in self.projects.iter().enumerate() {
-            let keys = grouped.remove(path).unwrap_or_default();
-            if (keys.is_empty() && !q.is_empty())
-                || (q.trim().is_empty() && self.hidden_projects.contains(path))
-            {
-                continue;
-            }
-            visible.push(path);
-            let expanded = !self.collapsed.contains(path) || !q.is_empty();
+        let projects = self
+            .projects
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| {
+                (q.is_empty() || grouped.contains_key(*path))
+                    && (!q.trim().is_empty() || !self.hidden_projects.contains(*path))
+            })
+            .map(|(i, path)| (path.clone(), i));
+        let projects = effects::slots("project-motion", projects, q.is_empty(), w, cx);
+        for effects::SlotFrame {
+            key: path,
+            data: i,
+            opacity: project_alpha,
+            extent,
+            active,
+        } in projects
+        {
+            let keys = grouped.remove(&path).unwrap_or_default();
+            let expanded = !self.collapsed.contains(&path) || !q.is_empty();
             let p = path.clone();
             let dir = path.clone();
             let name = path
@@ -369,7 +421,29 @@ impl Desktop {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .to_string();
-            let (header, over) = interactive(("project-row", i), w, cx);
+            if !active {
+                list = list.child(
+                    div()
+                        .flex_none()
+                        .overflow_hidden()
+                        .opacity(project_alpha)
+                        .h(px(41. * extent))
+                        .child(
+                            row()
+                                .h(px(33.))
+                                .gap(px(8.))
+                                .pl(px(24.))
+                                .child(glyph(Glyph::Folder, 15.))
+                                .child(div().truncate().child(name)),
+                        ),
+                );
+                continue;
+            }
+            let scope: std::sync::Arc<std::path::Path> = path.as_path().into();
+            let (header, over) = interactive(scope.clone(), w, cx);
+            let angle = w.with_element_namespace(scope.clone(), |w| {
+                effects::fade("project-chevron", expanded, 150., w, cx)
+            });
             let header = header
                 .on_mouse_down(
                     MouseButton::Right,
@@ -393,14 +467,10 @@ impl Desktop {
                         .cursor_pointer()
                         .gap(px(8.))
                         .text_color(rgb(colors.text_secondary))
-                        .child(glyph(
-                            if expanded {
-                                Glyph::ChevronDown
-                            } else {
-                                Glyph::ChevronRight
-                            },
-                            CHEVRON,
-                        ))
+                        .child(
+                            glyph(Glyph::ChevronRight, CHEVRON)
+                                .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
+                        )
                         .child(glyph(Glyph::Folder, 15.))
                         .child(
                             div()
@@ -410,7 +480,7 @@ impl Desktop {
                                 .text_color(rgb(colors.text))
                                 .child(name),
                         )
-                        .child(self.branches.label(path, over, cx))
+                        .child(self.branches.label(&path, over, cx))
                         .on_click(click(cx, move |s, _, _| {
                             if !s.collapsed.remove(&p) {
                                 s.collapsed.insert(p.clone());
@@ -440,20 +510,54 @@ impl Desktop {
                         }),
                 );
             let row_height = effects::row_height(w);
-            let target = if expanded {
-                keys.len() as f32 * row_height
-            } else {
-                0.
-            };
-            let height = self
+            let sessions = w.with_element_namespace(scope.clone(), |w| {
+                effects::slots(
+                    "session-motion",
+                    keys.iter().map(|&key| (key, self.title(key))),
+                    q.is_empty(),
+                    w,
+                    cx,
+                )
+            });
+            let target = f32::from(expanded);
+            let reveal = self
                 .heights
                 .entry(path.clone())
                 .or_insert_with(|| Transition::new(target))
-                .sample(target, 180., !cx.reduce_motion() && q.is_empty(), w);
-            let mut rows = column().relative().flex_1().h_full();
+                .sample(target, 150., !cx.reduce_motion() && q.is_empty(), w);
+            let height = sessions
+                .iter()
+                .map(|slot| slot.extent * row_height)
+                .sum::<f32>()
+                * reveal;
+            let mut rows = column().relative().flex_1().h_full().opacity(reveal);
             if height > 0. {
                 let selected = keys.iter().position(|k| *k == self.current);
-                for key in keys {
+                for effects::SlotFrame {
+                    key,
+                    data: title,
+                    opacity,
+                    extent,
+                    active,
+                } in sessions
+                {
+                    if !active || !expanded {
+                        rows = rows.child(
+                            div()
+                                .flex_none()
+                                .opacity(opacity)
+                                .overflow_hidden()
+                                .h(px(row_height * extent))
+                                .child(
+                                    row()
+                                        .h(px(row_height - 1.))
+                                        .pl(px(33.))
+                                        .text_color(rgb(colors.text_secondary))
+                                        .child(div().truncate().child(title)),
+                                ),
+                        );
+                        continue;
+                    }
                     let c = &self.chats[&key];
                     let a = effects::fade(("selected-row", key), self.current == key, 160., w, cx);
                     let (session, over) = interactive(("session", key), w, cx);
@@ -514,6 +618,7 @@ impl Desktop {
                         session
                             .h(px(row_height - 1.))
                             .mb(px(1.))
+                            .opacity(opacity)
                             .pl(px(10.))
                             .pr(PROJECT_INSET)
                             .gap(px(9.))
@@ -555,7 +660,9 @@ impl Desktop {
                             .on_click(click(cx, move |s, w, cx| s.activate(key, None, w, cx))),
                     );
                 }
-                rows = marker(rows, i, selected, w, cx);
+                rows = w.with_element_namespace(scope, |w| {
+                    marker(rows, 0, selected.filter(|_| expanded), w, cx)
+                });
             }
             let guide = row()
                 .w(px(CHEVRON))
@@ -570,15 +677,18 @@ impl Desktop {
                 .gap(px(6.))
                 .child(guide)
                 .child(rows);
+            visible.push(path);
             list = list.child(
                 column()
                     .flex_shrink_0()
-                    .mb(px(if expanded { 12. } else { 8. }))
+                    .opacity(project_alpha)
+                    .mb(px(8. + 4. * reveal))
                     .child(header)
                     .child(branch),
             );
         }
-        self.branches.watch(&visible, w, cx);
+        self.branches
+            .watch(&visible.iter().collect::<Vec<_>>(), w, cx);
         column()
             .flex_1()
             .child(input)
@@ -788,18 +898,41 @@ impl Render for Desktop {
         let searching = !self.search.read(cx).value().trim().is_empty();
         let working = self.chats.values().any(|c| {
             !c.children.is_empty()
-                || (c.status == Status::Working && (c.settled.is_none() || searching))
+                || (c.status.session_working() && (c.settled.is_none() || searching))
         });
         if working && self.elapsed_tick.is_none() {
-            self.elapsed_tick = Some(cx.spawn(async |view, cx| {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+            let interval = if self.layout.docks().iter().any(|dock| {
+                dock.folded.is_none()
+                    && self
+                        .chats
+                        .get(&dock.active)
+                        .is_some_and(|c| c.timing_tools && c.status == Status::Working)
+            }) {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(1)
+            };
+            self.elapsed_tick = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(interval).await;
                 let _ = view.update(cx, |s, cx| {
                     s.elapsed_tick = None;
                     cx.notify();
                 });
             }));
         }
-        let on_move = cx.listener(|s, e: &MouseMoveEvent, _, cx| s.drag_to(e.position, cx));
+        let painted_owner = self.selection_owner.filter(|_| self.selecting_text);
+        let on_move = cx.listener(move |s, e: &MouseMoveEvent, w, cx| {
+            if s.selecting_text {
+                if e.pressed_button != Some(MouseButton::Left) {
+                    s.finish_selection(w, cx);
+                } else if painted_owner != s.selection_owner {
+                    // Do not resolve a drag against the previous frame's mixed panes.
+                    cx.stop_propagation();
+                }
+            }
+            s.drag_to(e.position, cx);
+        });
+        let on_release = cx.listener(|s, _: &MouseUpEvent, w, cx| s.finish_selection(w, cx));
         let zoom = cx.listener(Self::zoom_wheel);
         let mut root = div()
             .id("desktop")
@@ -843,6 +976,11 @@ impl Render for Desktop {
                         w.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
                             if phase == DispatchPhase::Capture && e.modifiers.control {
                                 zoom(e, w, cx);
+                            }
+                        });
+                        w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+                            if phase.capture() && e.button == MouseButton::Left {
+                                on_release(e, w, cx);
                             }
                         });
                         w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
@@ -924,11 +1062,14 @@ impl Render for Desktop {
             root = root.child(self.corner_handle(id, rect, w, cx));
         }
         root = self.paint_drag(root, w, !cx.reduce_motion(), cx);
-        if let Some(msg) = self.error.clone() {
+        if let Some((msg, t, active)) =
+            effects::presence("desktop-error", self.error.clone(), 150., w, cx)
+        {
             root = root.child(
                 row()
                     .absolute()
-                    .top(px(42.))
+                    .top(px(42. - 5. * (1. - t)))
+                    .opacity(if active { 0.6 + 0.4 * t } else { t })
                     .left(px(28.))
                     .right(px(28.))
                     .p(px(12.))
@@ -937,23 +1078,41 @@ impl Render for Desktop {
                     .bg(mix(colors.panel, colors.error, 0.18))
                     .inset_stroke(cx)
                     .child(div().flex_1().child(msg))
-                    .child(
+                    .child(div().w(px(52.)).children(active.then(|| {
                         button(w, cx, "dismiss")
                             .child(tr("关闭", "Close"))
-                            .on_click(click(cx, |s, _, _| s.error = None)),
-                    ),
+                            .on_click(click(cx, |s, _, _| s.error = None))
+                    }))),
             );
         }
+        let settings = matches!(self.menu, Some((Menu::Settings, _)));
+        let page = if self.text_menu.is_some() {
+            2
+        } else {
+            self.menu_index
+        };
+        let mut progress = 0.;
+        if let Some((page, t, active)) =
+            effects::presence("settings-modal", settings.then_some(page), 150., w, cx)
+        {
+            progress = t;
+            if !active {
+                root = root.child(self.settings_exit(page, t, w, cx));
+            }
+        }
         if let Some((menu, point)) = self.menu {
-            root = root.child(self.overlay(menu, point, w, cx));
+            root = root.child(self.overlay(menu, point, progress, w, cx));
         } else if let Some(popup) = self.completion_overlay(w, cx) {
             root = root.child(popup);
         }
         if let Some((_, point)) = &self.text_menu {
-            root = root.child(self.overlay(Menu::Text, *point, w, cx));
+            root = root.child(self.overlay(Menu::Text, *point, 1., w, cx));
         }
-        if self.viewer.is_some() {
-            return root.child(self.image_overlay(w, cx));
+        if let Some(overlay) = self.image_overlay(w, cx) {
+            root = root.child(overlay);
+            if self.viewer.is_some() {
+                return root;
+            }
         }
         root.child(crate::content::links::overlay(w, cx))
             .child(grab::cursor(

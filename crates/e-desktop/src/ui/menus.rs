@@ -184,6 +184,8 @@ impl Desktop {
         &self,
         menu: Menu,
         trigger: Stateful<Div>,
+        id: usize,
+        w: &mut Window,
         cx: &Cx,
     ) -> Stateful<Div> {
         let colors = crate::theme::colors(cx);
@@ -198,9 +200,14 @@ impl Desktop {
                 cx.notify();
             }
         });
+        let t = effects::fade(("title-active", id), active == Some(menu), 140., w, cx);
         trigger
-            .when(active == Some(menu), |b| {
-                b.bg(rgb(colors.active)).text_color(rgb(colors.text))
+            .when(t > 0., |b| {
+                b.bg(rgb(colors.active).opacity(t)).text_color(mix(
+                    colors.text_secondary,
+                    colors.text,
+                    t,
+                ))
             })
             .on_click(click(cx, move |s, w, cx| {
                 s.popup_at(menu, anchor.get(), w, cx)
@@ -731,10 +738,21 @@ impl Desktop {
         }
         rows
     }
-    pub(super) fn overlay(&self, m: Menu, p: Point<Pixels>, w: &mut Window, cx: &Cx) -> AnyElement {
+    pub(super) fn overlay(
+        &self,
+        m: Menu,
+        p: Point<Pixels>,
+        settings_progress: f32,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> AnyElement {
         let colors = crate::theme::colors(cx);
         match m {
-            Menu::Settings => return self.settings_modal(w, cx).into_any_element(),
+            Menu::Settings => {
+                return self
+                    .settings_modal(settings_progress, w, cx)
+                    .into_any_element();
+            }
             Menu::Models(k) => return self.model_popup(k, p, w, cx).into_any_element(),
             _ => {}
         }
@@ -795,7 +813,13 @@ impl Desktop {
         }
         if matches!(m, Menu::Rename(_)) {
             list = list.header(
-                Input::new(&self.rename).context_menu(text_context(cx)),
+                text_input(
+                    &self.rename,
+                    tr("会话名称", "Conversation name"),
+                    InputSize::default(),
+                    cx,
+                    |input| input.context_menu(text_context(cx)),
+                ),
                 size(px(250.), px(40.)),
             );
         }

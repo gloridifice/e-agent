@@ -7,10 +7,13 @@ pub(crate) struct ModelPicker {
     model: usize,
     focused: Option<Route>,
     in_models: bool,
-    actions: Option<(Point<Pixels>, usize)>,
+    actions: Option<(Point<Pixels>, usize, Instant)>,
     capture: bool,
     providers_scroll: ScrollHandle,
     models_scroll: ScrollHandle,
+    provider_revision: usize,
+    model_revision: usize,
+    models_at: Option<Instant>,
 }
 
 fn provider(r: &Route) -> Option<&str> {
@@ -33,6 +36,8 @@ impl ModelPicker {
     }
 
     pub(crate) fn refresh(&mut self, routes: &[Route]) {
+        self.provider_revision = self.provider_revision.wrapping_add(1);
+        self.model_revision = self.model_revision.wrapping_add(1);
         self.groups.clear();
         for backend in [
             BackendId::Pi,
@@ -85,6 +90,11 @@ impl ModelPicker {
     }
 
     fn focus(&mut self, routes: &[Route], i: usize, j: usize) {
+        if self.provider != i {
+            self.model_revision = self.model_revision.wrapping_add(1);
+            self.models_at = Some(Instant::now());
+            self.models_scroll = ScrollHandle::new();
+        }
         self.provider = i;
         self.model = j;
         self.focused = self
@@ -146,7 +156,7 @@ impl Desktop {
             return;
         };
         let mark = self.mark_for(&route);
-        if let Some((_, i)) = &mut self.picker.actions {
+        if let Some((_, i, _)) = &mut self.picker.actions {
             match key {
                 "up" | "down" => *i = step(*i, 2 + usize::from(mark.is_some()), key == "up"),
                 "enter" => {
@@ -222,9 +232,15 @@ impl Desktop {
         let radius = crate::theme::radius(cx);
         let p = &self.picker;
         let current = self.chats.get(&k).map(|c| c.route());
+        let providers_highlight = crate::motion::SlidingHighlights::new(
+            ("providers-highlight", p.provider_revision),
+            (!p.in_models && !p.groups.is_empty()).then_some(p.provider),
+            w,
+        );
         let mut providers = column()
-            .id("providers")
-            .flex_1()
+            .id(("providers", p.provider_revision))
+            .size_full()
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&p.providers_scroll);
         if p.groups.is_empty() {
@@ -263,21 +279,13 @@ impl Desktop {
             let label = provider(route).unwrap_or(tr("默认", "Default")).to_owned();
             providers = providers.child(
                 block.child(
-                    row()
-                        .id(("provider", i))
+                    providers_highlight
+                        .item(i, row().id(("provider", i)))
                         .min_h(px(30.))
                         .rounded(px(radius.sm.into()))
                         .px(px(9.))
                         .cursor_pointer()
-                        .when(i == p.provider, |b| {
-                            b.bg(rgb(if p.in_models {
-                                colors.panel
-                            } else {
-                                colors.activity
-                            }))
-                            .text_color(rgb(colors.accent))
-                        })
-                        .hover(|b| b.bg(rgb(colors.hover)))
+                        .when(i == p.provider, |b| b.text_color(rgb(colors.accent)))
                         .child(div().truncate().child(label))
                         .on_click(click(cx, move |s, _, _| {
                             if !s.picker.capture && i < s.picker.groups.len() {
@@ -288,9 +296,15 @@ impl Desktop {
                 ),
             );
         }
+        let model_highlight = crate::motion::SlidingHighlights::new(
+            ("models-highlight", p.model_revision),
+            (p.in_models && !p.groups.is_empty()).then_some(p.model),
+            w,
+        );
         let mut models = column()
-            .id("models")
-            .flex_1()
+            .id(("models", p.model_revision))
+            .size_full()
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&p.models_scroll);
         for (j, &idx) in p.groups.get(p.provider).into_iter().flatten().enumerate() {
@@ -305,16 +319,14 @@ impl Desktop {
             );
             let route = r.clone();
             let capture = p.capture && j == p.model;
-            let mut line = row()
-                .id(("model-row", j))
+            let mut line = model_highlight
+                .item(j, row().id(("model-row", j)))
                 .flex_shrink_0()
                 .min_h(px(32.))
                 .gap(px(6.))
                 .px(px(5.))
                 .rounded(px(radius.sm.into()))
                 .cursor_pointer()
-                .when(p.in_models && j == p.model, |b| b.bg(rgb(colors.activity)))
-                .hover(|b| b.bg(rgb(colors.hover)))
                 .child(div().w(px(15.)).flex_shrink_0().when(checked, |b| {
                     b.child(glyph(Glyph::Check, 14.).text_color(rgb(colors.accent)))
                 }))
@@ -346,15 +358,14 @@ impl Desktop {
                     );
                 }
                 let target = r.clone();
+                let (more, over) = interactive(("model-more", idx), w, cx);
                 line = line.child(
-                    row()
-                        .id(("model-more", j))
-                        .size(px(24.))
+                    more.size(px(24.))
                         .justify_center()
                         .rounded(px(radius.sm.into()))
-                        .text_color(rgb(colors.text_secondary))
+                        .text_color(mix(colors.text_secondary, colors.text, over))
+                        .bg(rgb(colors.panel).opacity(over))
                         .aria_label(tr("模型选项", "Model options"))
-                        .hover(|b| b.bg(rgb(colors.panel)).text_color(rgb(colors.text)))
                         .child(glyph(Glyph::Ellipsis, 16.))
                         .on_click(click(cx, move |s, w, _| {
                             let p = &mut s.picker;
@@ -366,7 +377,7 @@ impl Desktop {
                             {
                                 p.focus(&s.models, p.provider, j);
                                 p.in_models = true;
-                                p.actions = Some((w.mouse_position(), 0));
+                                p.actions = Some((w.mouse_position(), 0, Instant::now()));
                             }
                         })),
                 );
@@ -381,6 +392,7 @@ impl Desktop {
                 .text_color(rgb(colors.text_secondary))
                 .child(label)
         };
+        let opacity = effects::entrance(p.models_at, 150., w, cx);
         let columns = row()
             .items_start()
             .min_h_0()
@@ -391,7 +403,20 @@ impl Desktop {
                     .h_full()
                     .w(relative(0.31))
                     .child(header(tr("供应商", "Providers")))
-                    .child(providers),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(providers_highlight.paint(
+                                rgb(colors.hover).opacity(NAV_HOVER),
+                                rgb(colors.activity),
+                                px(radius.sm.into()),
+                                Some(p.providers_scroll.clone()),
+                                true,
+                            ))
+                            .child(providers),
+                    ),
             )
             .child(div().h_full().w(px(1.)).bg(rgb(colors.hover)))
             .child(
@@ -399,7 +424,21 @@ impl Desktop {
                     .h_full()
                     .flex_1()
                     .child(header(tr("模型", "Models")))
-                    .child(models),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .opacity(0.55 + 0.45 * opacity)
+                            .child(model_highlight.paint(
+                                rgb(colors.hover).opacity(NAV_HOVER),
+                                rgb(colors.activity),
+                                px(radius.sm.into()),
+                                Some(p.models_scroll.clone()),
+                                true,
+                            ))
+                            .child(models),
+                    ),
             );
         let content = column()
             .text_size(type_size(13.))
@@ -443,7 +482,7 @@ impl Desktop {
                 }
             }));
         let mut root = div().absolute().inset_0().child(list);
-        if let Some((pos, i)) = p.actions
+        if let Some((pos, i, opened)) = p.actions
             && let Some(r) = &p.focused
         {
             let default = self.startup.as_ref().is_some_and(|s| same_model(s, r));
@@ -466,6 +505,7 @@ impl Desktop {
             }
             root = root.child(
                 OptionsPopup::new("model-actions", rows)
+                    .opened_at(opened)
                     .at(pos)
                     .highlighted(i)
                     .on_select(cx.listener(|s, i, _, cx| {

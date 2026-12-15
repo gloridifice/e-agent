@@ -16,11 +16,16 @@ pub struct Typography {
     pub code_block: u16,
 }
 
-const DEFAULT_FAMILY: &str = "JetBrains Mono";
+const DEFAULT_REGULAR: &str = "Inter";
+const DEFAULT_MONO: &str = "JetBrains Mono";
 
 pub fn register_fonts(cx: &App) -> anyhow::Result<()> {
     use std::borrow::Cow;
     cx.text_system().add_fonts(vec![
+        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
     ])
@@ -29,8 +34,8 @@ pub fn register_fonts(cx: &App) -> anyhow::Result<()> {
 impl Default for Typography {
     fn default() -> Self {
         Self {
-            regular: DEFAULT_FAMILY.into(),
-            mono: DEFAULT_FAMILY.into(),
+            regular: DEFAULT_REGULAR.into(),
+            mono: DEFAULT_MONO.into(),
             regular_fallback: None,
             mono_fallback: None,
             regular_px: 15,

@@ -150,7 +150,7 @@ fn markdown(view: base::TextView, cwd: &std::path::Path, cx: &App) -> base::Text
                 )))
             }))
         })
-        .on_link_click(move |url, event, _, cx| links::click(url, event, &cwd, cx))
+        .on_link_click(move |url, event, w, cx| links::click(url, event, &cwd, w, cx))
         .w_full()
         .text_size(type_size(15.))
         .line_height(type_size(27.))
@@ -200,6 +200,17 @@ fn file_tool(label: &str) -> bool {
 }
 
 const ACTIVITY_GROUP_MARGIN: f32 = 8.;
+const ACTIVITY_PADDING: f32 = 5.;
+const ACTIVITY_HEIGHT: f32 = 20.;
+
+fn activity_marker(symbol: &'static str, cx: &App) -> Div {
+    div()
+        .w(mono(cx, 14.))
+        .mr(px(4.))
+        .flex_none()
+        .text_center()
+        .child(symbol)
+}
 
 fn activity_row(
     reveal: &Reveal,
@@ -217,20 +228,31 @@ fn activity_row(
         .flex_wrap()
         .font(mono_font(cx))
         .text_size(mono(cx, 13.))
-        .line_height(relative(1.65));
+        .line_height(mono(cx, ACTIVITY_HEIGHT));
     for (offset, item) in items.iter().enumerate() {
+        let index = first + offset;
+        let excerpt;
         let (verb, arg) = match item {
-            Item::Thinking(_) => (tr("思考", "Thinking"), ""),
+            Item::Thinking(body) => {
+                excerpt = window.with_element_namespace(("thinking", reveal.key), |window| {
+                    rich::thinking_excerpt(body, index, window)
+                });
+                (tr("思考", "Thinking"), excerpt.as_ref())
+            }
             Item::Tool { label, .. } => tool_parts(label),
             _ => continue,
         };
-        let index = first + offset;
+        let thinking = matches!(item, Item::Thinking(_));
+        let timing = match item {
+            Item::Tool { timing, .. } => *timing,
+            _ => Default::default(),
+        };
         let operand = if items.len() > 1 {
             arg.rsplit(['/', '\\']).next().unwrap_or(arg)
         } else {
             arg
         };
-        let tooltip = if arg.is_empty() {
+        let tooltip = if thinking || arg.is_empty() {
             verb.to_owned()
         } else {
             format!("{verb} {arg}")
@@ -245,24 +267,24 @@ fn activity_row(
             reveal
                 .activity
                 .item(index, target(index, preview))
+                .when(thinking, |item| item.w_full())
+                .when(timing.elapsed().is_some(), |item| item.flex_1())
                 .flex()
                 .items_center()
                 .min_w_0()
                 .max_w_full()
-                .min_h(mono(cx, 23.))
+                .min_h(mono(cx, ACTIVITY_HEIGHT))
                 .rounded(px(radius.sm.into()))
-                .px(px(5.))
+                .px(px(ACTIVITY_PADDING))
                 .text_color(ink(colors.activity, colors.message))
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                 .when(offset == 0, |this| {
-                    this.child(
-                        div()
-                            .w(mono(cx, 14.))
-                            .mr(px(4.))
-                            .flex_none()
-                            .text_center()
-                            .child("•"),
-                    )
+                    if timing.active() {
+                        return this.child(
+                            crate::ui::status_icon(crate::port::Status::Working, cx).mr(px(4.)),
+                        );
+                    }
+                    this.child(activity_marker("•", cx))
                 })
                 .child(
                     div()
@@ -273,17 +295,33 @@ fn activity_row(
                         .child(reveal.label(("verb", index), verb.to_owned(), window, cx)),
                 )
                 .when(!operand.is_empty(), |this| {
-                    this.child(div().ml(px(4.)).min_w_0().truncate().child(reveal.label(
-                        ("operand", index),
-                        operand.to_owned(),
-                        window,
-                        cx,
-                    )))
+                    this.child(
+                        div()
+                            .ml(px(4.))
+                            .min_w_0()
+                            .when(thinking, |d| d.flex_1())
+                            .truncate()
+                            .child(reveal.label(
+                                ("operand", index),
+                                operand.to_owned(),
+                                window,
+                                cx,
+                            )),
+                    )
                 })
                 .when(offset + 1 < items.len(), |this| {
                     this.child(div().flex_none().child(";"))
                 }),
         );
+        if let Some(duration) = timing.elapsed() {
+            row = row.flex_nowrap().w_full().child(
+                div()
+                    .flex_none()
+                    .ml(px(8.))
+                    .text_color(rgb(colors.activity_detail))
+                    .child(format!("{:.1}s", duration.as_secs_f64())),
+            );
+        }
     }
     row
 }
@@ -324,18 +362,31 @@ pub fn transcript(
     for row in rows {
         let range = &row.items;
         let i = range.start;
+        let local = chat
+            .fold_motion
+            .as_ref()
+            .and_then(|(changed, at)| (changed.start == i || changed.contains(&i)).then_some(*at));
+        let opacity = 0.60 + 0.40 * crate::ui::entrance(local, 150., window, cx);
         if let Some(count) = row.fold {
-            let label = if range.is_empty() {
-                tr("⌃ 收起", "⌃ Collapse").to_owned()
+            let (marker, label) = if range.is_empty() {
+                ("⌃", tr("收起", "Collapse").to_owned())
             } else {
-                format!("… {} {count} {}", tr("展开", "Show"), tr("行", "more"))
+                (
+                    "…",
+                    format!("{} {count} {}", tr("展开", "Show"), tr("行", "more")),
+                )
             };
             stack = stack.child(
                 div()
                     .id(("fold", i))
+                    .flex()
+                    .items_center()
+                    .pl(px(ACTIVITY_PADDING))
+                    .child(activity_marker(marker, cx))
+                    .opacity(opacity)
                     .cursor_pointer()
                     .text_size(type_size(13.))
-                    .line_height(type_size(23.))
+                    .line_height(type_size(ACTIVITY_HEIGHT))
                     .text_color(rgb(colors.activity_detail))
                     .hover(|s| s.text_color(rgb(colors.message)))
                     .child(label)
@@ -360,44 +411,48 @@ pub fn transcript(
                 };
                 let message = files.map_or(message.as_str(), |(body, _)| body);
                 let body = shared_body(format!("message:{key}:{i}"), message, window, cx);
-                let bubble = div()
-                    .id(("bubble", i))
-                    .max_w(relative(0.88))
-                    .min_w_0()
-                    .px(px(18.))
-                    .py(px(13.))
-                    .rounded(px(radius.xxl.into()))
-                    .rounded_br(px(radius.md.into()))
-                    .bg(rgb(colors.message_user))
-                    .inset_stroke(cx)
-                    .text_color(rgb(colors.message_user_text))
-                    .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
-                        el.relative()
-                            .top(px(32. * (1. - frame.progress)))
-                            .opacity(frame.progress)
-                    })
-                    .when_some(
-                        match item {
-                            Item::Skill { name, .. } => Some(name),
-                            _ => None,
-                        },
-                        |el, name| {
-                            el.child(
-                                target(i, &preview)
-                                    .text_size(type_size(13.))
-                                    .text_color(rgb(colors.message_secondary))
-                                    .child(format!("[skill] {name}")),
-                            )
-                        },
-                    )
-                    .when_some(files, |el, (_, cards)| {
-                        el.child(crate::ui::sent_cards(cards, thumbnails, cx))
-                    })
-                    .when(!message.is_empty(), |el| {
-                        el.child(div().cursor_text().child(
-                            base::SelectableText::new("message", body).document_order(i as u64),
-                        ))
-                    });
+                let bubble =
+                    div()
+                        .id(("bubble", i))
+                        .max_w(relative(0.88))
+                        .min_w_0()
+                        .px(px(18.))
+                        .py(px(13.))
+                        .rounded(px(radius.xxl.into()))
+                        .rounded_br(px(radius.md.into()))
+                        .bg(rgb(colors.message_user))
+                        .inset_stroke(cx)
+                        .text_color(rgb(colors.message_user_text))
+                        .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
+                            el.relative()
+                                .top(px(32. * (1. - frame.progress)))
+                                .opacity(frame.progress)
+                        })
+                        .when_some(
+                            match item {
+                                Item::Skill { name, .. } => Some(name),
+                                _ => None,
+                            },
+                            |el, name| {
+                                el.child(
+                                    target(i, &preview)
+                                        .text_size(type_size(13.))
+                                        .text_color(rgb(colors.message_secondary))
+                                        .child(format!("[skill] {name}")),
+                                )
+                            },
+                        )
+                        .when_some(files, |el, (_, cards)| {
+                            el.child(window.with_element_namespace(
+                                format!("sent-files:{key}:{i}"),
+                                |window| crate::ui::sent_cards(cards, thumbnails, window, cx),
+                            ))
+                        })
+                        .when(!message.is_empty(), |el| {
+                            el.child(div().cursor_text().child(
+                                base::SelectableText::new("message", body).document_order(i as u64),
+                            ))
+                        });
                 stack = stack.child(
                     h_flex()
                         .justify_end()
@@ -509,6 +564,7 @@ pub fn transcript(
                         window,
                         cx,
                     )
+                    .opacity(opacity)
                     .mt(px(margin(before, 6.)))
                     .mb(px(margin(after, 8.))),
                 );
@@ -555,7 +611,6 @@ pub fn restored_read(item: &Item, cwd: &std::path::Path) -> Option<String> {
 pub(crate) struct PreviewFrame {
     pub index: Option<usize>,
     pub path: Option<String>,
-    pub source: bool,
     pub scroll: ScrollHandle,
     listing: Option<Rc<code::Listing>>,
 }
@@ -574,7 +629,6 @@ pub(crate) fn preview_frame(
     let mut next = PreviewFrame {
         index,
         path,
-        source: chat.prefs.source,
         scroll: chat.detail.clone(),
         listing: None,
     };
@@ -584,6 +638,7 @@ pub(crate) fn preview_frame(
             label,
             detail,
             snapshot,
+            ..
         }) = item
     {
         let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
@@ -619,15 +674,14 @@ pub(crate) fn detail(
     cx: &mut App,
 ) -> AnyElement {
     let colors = crate::theme::colors(cx);
-    let source = frame.source;
     if let Some(listing) = &frame.listing {
-        return code::tool(listing, source, cx);
+        return code::tool(listing, cx);
     }
     if matches!(item, Item::Tool { .. }) {
         return div().into_any_element();
     }
     let body = match item {
-        Item::Skill { name, message, .. } if !source => format!("[skill] {name}\n{message}").into(),
+        Item::Skill { name, message, .. } => format!("[skill] {name}\n{message}").into(),
         _ => shared_body(("preview-body", key), text(item), window, cx),
     };
     let container = div()
@@ -640,13 +694,7 @@ pub(crate) fn detail(
         .text_size(type_size(15.))
         .text_color(rgb(colors.message))
         .line_height(type_size(27.));
-    if source {
-        container
-            .font(mono_font(cx))
-            .text_size(mono(cx, 13.))
-            .line_height(mono(cx, 24.))
-            .child(base::SelectableText::new("source", body))
-    } else if matches!(item, Item::Thinking(_)) {
+    if matches!(item, Item::Thinking(_)) {
         let prose = rich::prose(body, ("preview-tex", key), window, cx);
         let prose = links::icons::decorate(prose, cwd, false, ("preview-links", key), window, cx);
         container.child(markdown(

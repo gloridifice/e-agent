@@ -38,6 +38,58 @@ pub(super) fn prose(
     cached.read(cx).1.clone()
 }
 
+pub(super) fn thinking_excerpt(body: &str, index: usize, window: &mut Window) -> SharedString {
+    // Bound parsing and stop invalidating the cache once the opening is stable.
+    let prefix = &body[..body.floor_char_boundary(4096.min(body.len()))];
+    let clipped = prefix.len() < body.len();
+    let key = if clipped {
+        "thinking-prefix"
+    } else {
+        "thinking-excerpt"
+    };
+    window.with_global_id((key, index).into(), |id, window| {
+        window.with_element_state(id, |state: Option<(String, SharedString)>, _| {
+            let cached = state
+                .filter(|(source, _)| source == prefix)
+                .unwrap_or_else(|| {
+                    let mut text = plain_line(prefix);
+                    if clipped && !text.is_empty() {
+                        text.push('…');
+                    }
+                    (prefix.to_owned(), text.into())
+                });
+            (cached.1.clone(), cached)
+        })
+    })
+}
+
+fn plain_line(source: &str) -> String {
+    let mut text = String::new();
+    if let Ok(doc) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) {
+        let mut pending = vec![&doc];
+        while let Some(node) = pending.pop() {
+            match node {
+                Node::Text(s) => text.push_str(&s.value),
+                Node::InlineCode(s) => text.push_str(&s.value),
+                Node::Code(s) => {
+                    text.push(' ');
+                    text.push_str(&s.value);
+                }
+                Node::Image(s) => text.push_str(&s.alt),
+                Node::ImageReference(s) => text.push_str(&s.alt),
+                Node::Paragraph(_) | Node::Heading(_) | Node::Break(_) | Node::TableCell(_) => {
+                    text.push(' ')
+                }
+                _ => {}
+            }
+            if let Some(children) = node.children() {
+                pending.extend(children.iter().rev());
+            }
+        }
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub(super) fn delimiters(body: &str) -> String {
     zone!("Content.MarkdownDelimiters");
     let mut result = String::new();
@@ -287,6 +339,14 @@ impl MarkdownPlugin for InlineMath {
 #[cfg(test)]
 mod tests {
     use super::delimiters;
+
+    #[test]
+    fn thinking_line_keeps_link_labels_and_inline_spacing_across_blocks() {
+        assert_eq!(
+            super::plain_line("## **检查** `a_b`\n\n先看[文件](https://example.org)，\n再验证。"),
+            "检查 a_b 先看文件， 再验证。"
+        );
+    }
 
     #[test]
     fn tex_escapes_in_prose_do_not_rewrite_code_or_links() {

@@ -44,6 +44,8 @@ pub struct Chat {
     pub sent_files: attachments::History,
     pub directory: Option<std::sync::Arc<crate::port::Directory>>,
     pub last_answer: Option<usize>,
+    pub responding: bool,
+    pub timing_tools: bool,
     pub flight: Option<crate::content::SendFlight>,
     pub manual_scroll: bool,
     pub return_to_bottom: Option<Transition<f32>>,
@@ -58,6 +60,7 @@ pub struct Chat {
     pub items: Vec<Item>,
     pub rows: Vec<crate::content::Row>,
     expanded: HashSet<usize>,
+    pub fold_motion: Option<(std::ops::Range<usize>, Instant)>,
     pub list: Option<ListState>,
     pub manual_preview: Option<usize>,
     pub previous_len: usize,
@@ -70,6 +73,8 @@ pub struct Chat {
     pub full: bool,
     pub width: Option<Transition<f32>>,
     pub history_pending: bool,
+    pub transcript_scope: base::TextSelectionScopeId,
+    pub preview_scope: base::TextSelectionScopeId,
 }
 impl Chat {
     fn new(info: Session, status: Status, prefs: Preview) -> Self {
@@ -90,6 +95,8 @@ impl Chat {
             sent_files: Default::default(),
             directory: None,
             last_answer: None,
+            responding: false,
+            timing_tools: false,
             flight: None,
             manual_scroll: false,
             return_to_bottom: None,
@@ -104,6 +111,7 @@ impl Chat {
             items: vec![],
             rows: vec![],
             expanded: HashSet::new(),
+            fold_motion: None,
             list: None,
             manual_preview: None,
             previous_len: 0,
@@ -116,24 +124,27 @@ impl Chat {
             full: false,
             width: None,
             history_pending: true,
+            transcript_scope: base::TextSelectionScopeId::new(),
+            preview_scope: base::TextSelectionScopeId::new(),
         }
     }
     fn set_status(&mut self, status: Status) {
         if self.status == status {
             return;
         }
-        if self.status == Status::Working {
+        if self.status.session_working() {
             self.work_elapsed += self.work_since.elapsed();
         }
         match status {
-            Status::Working => self.work_since = Instant::now(),
+            Status::Working | Status::ChildrenOnly => self.work_since = Instant::now(),
             Status::Idle | Status::Unread => self.work_elapsed = Duration::ZERO,
             Status::Blocked => {}
         }
         self.status = status;
     }
     pub fn working_seconds(&self) -> Option<u64> {
-        (self.status == Status::Working)
+        self.status
+            .session_working()
             .then(|| (self.work_elapsed + self.work_since.elapsed()).as_secs())
     }
     pub fn route(&self) -> &Route {
@@ -147,6 +158,7 @@ impl Chat {
         else {
             return;
         };
+        self.fold_motion = Some((self.rows[index].items.clone(), Instant::now()));
         if !self.expanded.remove(&key) {
             self.expanded.insert(key);
         }
@@ -168,6 +180,9 @@ impl Chat {
         self.manual_scroll = true;
     }
     fn update_rows(&mut self, items: &[Item], history: bool, viewport_height: Pixels) {
+        if history {
+            self.fold_motion = None;
+        }
         if history && !self.expanded.is_empty() {
             let delta = items.len().saturating_sub(self.items.len());
             self.expanded = self
@@ -241,7 +256,6 @@ impl Chat {
         if self.prefs.selected != Some(idx) {
             self.manual_preview = None;
             self.detail = ScrollHandle::new();
-            self.prefs.source = false;
         }
         self.prefs.selected = Some(idx);
         if force {
@@ -267,6 +281,8 @@ impl Chat {
 
 pub struct Desktop {
     pub voice: crate::ui::Dictation,
+    pub selection_owner: Option<base::TextSelectionScopeId>,
+    pub selecting_text: bool,
     pub demo: bool,
     pub commands: Commands,
     pub models: Vec<Route>,
@@ -369,10 +385,7 @@ impl Desktop {
             crate::settings::config_dir().map(|dir| dir.join("key_mapping.toml"))
         };
         let shortcuts = crate::shortcuts::Shortcuts::new(key_path);
-        let key_filter = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr("搜索操作或快捷键", "Find an action or shortcut"))
-        });
+        let key_filter = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&key_filter, |_, _, ev, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify()
@@ -385,11 +398,8 @@ impl Desktop {
         let system_reduced = cx.reduce_motion();
         let reduced = initial.as_ref().is_some_and(|s| s.reduced);
         cx.set_reduce_motion(system_reduced || reduced);
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr("搜索会话", "Search conversations"))
-        });
-        let rename = cx
-            .new(|cx| InputState::new(window, cx).placeholder(tr("会话名称", "Conversation name")));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let rename = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&search, window, |this, _, ev, w, cx| match ev {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { .. } => {
@@ -402,10 +412,10 @@ impl Desktop {
             _ => {}
         })
         .detach();
-        cx.subscribe_in(&rename, window, |this, _, ev, w, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.apply_name(w, cx);
-            }
+        cx.subscribe_in(&rename, window, |this, _, ev, w, cx| match ev {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => this.apply_name(w, cx),
+            _ => {}
         })
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
@@ -496,6 +506,8 @@ impl Desktop {
             pressed: Default::default(),
             _keys: keys,
             preview_focus: None,
+            selection_owner: None,
+            selecting_text: false,
             shortcuts,
             fonts: Self::font_pickers(fonts, window, cx),
             zoom_delta: 0.,
@@ -567,15 +579,6 @@ impl Desktop {
         if self.demo {
             w.set_window_title(tr("e Desktop · 模拟数据", "e Desktop · Demo"));
         }
-        self.search.update(cx, |e, cx| {
-            e.set_placeholder(tr("搜索会话", "Search conversations"), w, cx)
-        });
-        self.rename.update(cx, |e, cx| {
-            e.set_placeholder(tr("会话名称", "Conversation name"), w, cx)
-        });
-        self.key_filter.update(cx, |field, cx| {
-            field.set_placeholder(tr("搜索操作或快捷键", "Find an action or shortcut"), w, cx)
-        });
         self.refresh_key_hints();
         cx.notify();
     }
@@ -1054,7 +1057,7 @@ impl Desktop {
             return;
         }
         if c.editor.is_none() {
-            if c.status == Status::Working {
+            if c.status.session_working() {
                 if self.can_open() {
                     self.chats.get_mut(&k).unwrap().settled = Some(Settlement::Watching);
                     self.attach(k, w, cx);
@@ -1062,7 +1065,7 @@ impl Desktop {
             } else {
                 c.settled = Some(Settlement::Hidden);
             }
-        } else if c.status == Status::Working
+        } else if c.status.session_working()
             || c.pending.is_some()
             || (!c.connected && c.error.is_none())
         {
@@ -1124,6 +1127,8 @@ impl Desktop {
                 c.directory = None;
                 c.context = None;
                 c.last_answer = None;
+                c.responding = false;
+                c.timing_tools = false;
                 c.items.clear();
                 c.rows.clear();
                 c.expanded.clear();
@@ -1275,6 +1280,7 @@ impl Desktop {
                     | Directory(k, _)
                     | ContextUsage(k, _)
                     | LastAnswer(k, _)
+                    | Responding(k, _)
                     | State(k, _)
                     | Transcript(k, ..)
                     | StreamAppend(k, ..)
@@ -1305,6 +1311,7 @@ impl Desktop {
                     Directory(_, directory) => c.directory = directory,
                     ContextUsage(_, usage) => c.context = usage,
                     LastAnswer(_, index) => c.last_answer = index,
+                    Responding(_, responding) => c.responding = responding,
                     Route(_, route) => {
                         if c.selection.as_ref() == Some(&route) {
                             c.selection = None;
@@ -1316,7 +1323,7 @@ impl Desktop {
                             c.composer_hint =
                                 self.shortcuts.composer_hint(s == Status::Working).into();
                         }
-                        c.set_status(if c.status == Status::Working && s == Status::Idle {
+                        c.set_status(if c.status.session_working() && s == Status::Idle {
                             Status::Unread
                         } else {
                             s
@@ -1355,6 +1362,13 @@ impl Desktop {
                                 .take(48)
                                 .collect();
                         }
+                        let timing_tools = items.iter().any(
+                            |item| matches!(item, Item::Tool { timing, .. } if timing.active()),
+                        );
+                        if timing_tools && !c.timing_tools {
+                            self.elapsed_tick = None;
+                        }
+                        c.timing_tools = timing_tools;
                         let latest = items.iter().rposition(crate::content::auto_preview);
                         if origin == TranscriptOrigin::Live {
                             // Do not steal a manual selection on every streamed token.
@@ -1386,7 +1400,6 @@ impl Desktop {
                         {
                             c.manual_preview = None;
                             c.prefs.selected = latest;
-                            c.prefs.source = false;
                         }
                         for item in &items {
                             let Item::User(text) = item else { continue };
@@ -1477,6 +1490,15 @@ impl Desktop {
                         c.decision = None;
                         c.controller = false;
                         c.connected = false;
+                        c.responding = false;
+                        c.timing_tools = false;
+                        for item in &mut c.items {
+                            if let Item::Tool { timing, .. } = item
+                                && timing.active()
+                            {
+                                *timing = Default::default();
+                            }
+                        }
                         c.directory = None;
                         c.set_status(Status::Blocked);
                     }

@@ -672,8 +672,59 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         Event::Control(1, true)
     ) {}
     commands.send(Command::Interrupt(1)).await?;
+    let Some(ClientMessage::Act {
+        id,
+        generation: 10,
+        binding: Some(current),
+        action: Action::Interrupt,
+    }) = timeout(Duration::from_secs(5), resumed.recv()).await??
+    else {
+        panic!("expected a main-session interrupt");
+    };
+    assert_eq!(current, binding);
+    resumed
+        .send(&ServerMessage::Reply { id, error: None })
+        .await?;
+    for (sequence, task) in [(5, "first"), (6, "second")] {
+        resumed
+            .send(&ServerMessage::Update {
+                sequence,
+                update: Update::ChildTask(ChildTaskStatus {
+                    task: task.into(),
+                    label: "same label".into(),
+                    backend: BackendId::Pi,
+                    model: None,
+                    started_unix_ms: 0,
+                    retrying: false,
+                }),
+            })
+            .await?;
+    }
+    for (sequence, agent, expected) in [
+        (7, AgentStatus::Running, Status::Working),
+        (8, AgentStatus::Idle, Status::ChildrenOnly),
+    ] {
+        resumed
+            .send(&ServerMessage::Update {
+                sequence,
+                update: Update::Agent(AgentEvent::Session(SessionEvent::Status(agent))),
+            })
+            .await?;
+        loop {
+            if let Event::State(1, status) = next(&events).await
+                && status == expected
+            {
+                break;
+            }
+        }
+    }
+    commands
+        .send(Command::CancelChild(1, "second".into()))
+        .await?;
     assert!(
-        matches!(timeout(Duration::from_secs(5),resumed.recv()).await??,Some(ClientMessage::Act{generation:10,binding:Some(b),action:Action::Interrupt,..}) if b==binding)
+        matches!(timeout(Duration::from_secs(5), resumed.recv()).await??,
+        Some(ClientMessage::Act { generation: 10, binding: Some(b), action: Action::CancelChild { task }, .. })
+        if b == binding && task == "second")
     );
     resumed
         .send(&ServerMessage::Error {

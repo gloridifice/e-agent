@@ -138,6 +138,7 @@ impl Desktop {
         {
             let unit = if id < 2 { " px" } else { "%" };
             let value = *setting.value(&mut t);
+            let t_value = effects::changed(("font-setting-value", id), value, 130., w, cx);
             let mut field = row()
                 .gap(px(8.))
                 .justify_between()
@@ -151,15 +152,25 @@ impl Desktop {
                 );
             if id < 2 {
                 let picker = &self.fonts[id];
+                let family = if id == 0 {
+                    t.regular.clone()
+                } else {
+                    t.mono.clone()
+                };
+                let amount = effects::changed(("font-family", id), family, 140., w, cx);
                 field = field.child(
-                    div().flex_1().min_w(px(100.)).child(
-                        Select::new(picker)
-                            .accessibility_label(label)
-                            .menu_width(px(320.))
-                            .menu_max_h(px(280.))
-                            .search_placeholder(tr("搜索字体", "Search fonts"))
-                            .highlight_matches(true),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w(px(100.))
+                        .opacity(0.65 + 0.35 * amount)
+                        .child(
+                            Select::new(picker)
+                                .accessibility_label(label)
+                                .menu_width(px(320.))
+                                .menu_max_h(px(280.))
+                                .search_placeholder(tr("搜索字体", "Search fonts"))
+                                .highlight_matches(true),
+                        ),
                 );
             }
             let adjust = |delta, w: &mut Window| {
@@ -191,6 +202,7 @@ impl Desktop {
                         div()
                             .text_size(type_size(13.))
                             .text_center()
+                            .opacity(0.65 + 0.35 * t_value)
                             .child(format!("{value}{unit}")),
                     )
                     .child(adjust(1, w)),
@@ -209,6 +221,12 @@ impl Desktop {
                 } else {
                     tr("等宽备用字体", "Mono fallback")
                 };
+                let family = if id == 0 {
+                    t.regular_fallback.clone()
+                } else {
+                    t.mono_fallback.clone()
+                };
+                let amount = effects::changed(("font-fallback", id), family, 140., w, cx);
                 fields = fields.child(
                     row()
                         .gap(px(8.))
@@ -222,15 +240,19 @@ impl Desktop {
                                 .child(fallback),
                         )
                         .child(
-                            div().flex_1().min_w_0().child(
-                                Select::new(&self.fonts[id + 2])
-                                    .accessibility_label(fallback)
-                                    .cleanable(true)
-                                    .placeholder(tr("系统默认", "System default"))
-                                    .menu_max_h(px(260.))
-                                    .search_placeholder(tr("搜索字体", "Search fonts"))
-                                    .highlight_matches(true),
-                            ),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .opacity(0.65 + 0.35 * amount)
+                                .child(
+                                    Select::new(&self.fonts[id + 2])
+                                        .accessibility_label(fallback)
+                                        .cleanable(true)
+                                        .placeholder(tr("系统默认", "System default"))
+                                        .menu_max_h(px(260.))
+                                        .search_placeholder(tr("搜索字体", "Search fonts"))
+                                        .highlight_matches(true),
+                                ),
                         ),
                 );
             }

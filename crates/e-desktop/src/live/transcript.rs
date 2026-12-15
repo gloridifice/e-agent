@@ -7,14 +7,17 @@ use std::{
 
 use anyhow::{Result, ensure};
 use e_runtime::{
-    agent::{ActivityState, TimelineFact, TimelineRecord, ToolActivity, ToolReference},
+    agent::{
+        ActivityState, TimelineFact, TimelineRecord, ToolActivity, ToolReference,
+        timeline::{LifecycleOutcome, ToolExecutionMetrics},
+    },
     shared_session::{HistoryEntry, HistoryFact, Submission, SubmissionPhase, SubmissionProgress},
     tool_snapshot::ToolSnapshot,
 };
 
 use super::Decisions;
 use crate::i18n::tr;
-use crate::port::{Item, Queued, Section, Snapshot, ToolDetail, TranscriptOrigin};
+use crate::port::{Item, Queued, Section, Snapshot, ToolDetail, ToolTiming, TranscriptOrigin};
 
 mod tool;
 
@@ -42,6 +45,8 @@ pub(super) struct Transcript {
     rows: VecDeque<(Id, Item)>,
     clipped: bool,
     turn: bool,
+    awaiting_model: bool,
+    pub restoring: bool,
     compacting: Option<String>,
     extensions: BTreeMap<String, String>,
     /// Trusted state root and this transcript's own conversation id.
@@ -105,6 +110,7 @@ impl Transcript {
                 HistoryFact::Tool { tool, summary } => Item::Tool {
                     label: tool,
                     detail: summary.into(),
+                    timing: ToolTiming::Unknown,
                     snapshot: None,
                 },
                 HistoryFact::ToolSnapshot {
@@ -115,6 +121,7 @@ impl Transcript {
                     label: tool,
                     detail: summary.into(),
                     snapshot: self.snapshot(snapshot),
+                    timing: ToolTiming::Unknown,
                 },
                 HistoryFact::Notice(text) => Item::Notice(text),
             };
@@ -126,6 +133,7 @@ impl Transcript {
     }
 
     pub fn finish_restore(&mut self) {
+        self.restoring = false;
         for (_, item) in &mut self.rows {
             item.mark_restored();
         }
@@ -225,12 +233,36 @@ impl Transcript {
             })
     }
 
+    pub fn responding(&self) -> bool {
+        self.turn
+            && self.awaiting_model
+            && !self.compacting()
+            && !self.rows.iter().rev().any(|(id, item)| {
+                matches!(id, Id::Retry(_))
+                    || matches!(item, Item::Tool { timing, .. } if timing.active())
+            })
+    }
+
     pub fn idle(&mut self) {
+        let mut changed = self.awaiting_model;
         self.turn = false;
-        for (key, _) in &mut self.rows {
+        self.awaiting_model = false;
+        for (key, item) in &mut self.rows {
+            if let Item::Tool { timing, .. } = item
+                && timing.active()
+            {
+                *timing = ToolTiming::Unknown;
+                changed = true;
+            }
+            if matches!(key, Id::Retry(_)) {
+                *key = Id::Fixed;
+            }
             if matches!(key, Id::Stream(..)) {
                 *key = Id::Incomplete;
             }
+        }
+        if changed {
+            self.dirty();
         }
     }
 
@@ -239,7 +271,7 @@ impl Transcript {
         self.extensions.clear();
         self.compacting = None;
         for (key, _) in &mut self.rows {
-            if matches!(key, Id::Activity(_) | Id::Retry(_)) {
+            if matches!(key, Id::Activity(_)) {
                 *key = Id::Fixed;
             }
         }
@@ -349,11 +381,29 @@ impl Transcript {
 
     fn put(&mut self, id: Id, mut item: Item, done: bool) {
         if let Some((key, old)) = self.rows.iter_mut().rev().find(|(key, _)| *key == id) {
-            if let (Item::Tool { snapshot: kept, .. }, Item::Tool { snapshot: new, .. }) =
-                (&mut *old, &mut item)
-                && new.is_none()
+            if let (
+                Item::Tool {
+                    snapshot: kept,
+                    timing: previous,
+                    ..
+                },
+                Item::Tool {
+                    snapshot: new,
+                    timing,
+                    ..
+                },
+            ) = (&mut *old, &mut item)
             {
-                *new = kept.take();
+                if new.is_none() {
+                    *new = kept.take();
+                }
+                if let ToolTiming::Running(start) = *previous {
+                    if timing.active() {
+                        *timing = *previous;
+                    } else if !self.restoring {
+                        *timing = ToolTiming::Finished(start.elapsed());
+                    }
+                }
             }
             *old = item;
             if done {
@@ -396,6 +446,10 @@ impl Transcript {
     }
 
     fn call(&mut self, tool: ToolActivity) {
+        let timing = match tool.state {
+            ActivityState::Running | ActivityState::Waiting => ToolTiming::Running(Instant::now()),
+            _ => ToolTiming::Unknown,
+        };
         let detail = tool::call(&tool);
         let mut label = tool.label;
         if let Some(operand) = tool
@@ -423,17 +477,26 @@ impl Transcript {
             Item::Tool {
                 label,
                 detail,
+                timing,
                 snapshot: None,
             },
             false,
         );
     }
 
-    fn finish(&mut self, id: String, state: ActivityState, output: ToolDetail, truncated: bool) {
+    fn finish(
+        &mut self,
+        id: String,
+        state: ActivityState,
+        output: ToolDetail,
+        truncated: bool,
+        metrics: Option<ToolExecutionMetrics>,
+    ) {
         let key = Id::Activity(id);
         let mut missing = Item::Tool {
             label: tr("工具", "Tool").into(),
             detail: ToolDetail::default(),
+            timing: ToolTiming::Unknown,
             snapshot: None,
         };
         let row = self.rows.iter_mut().rev().find(|(k, _)| k == &key);
@@ -447,7 +510,21 @@ impl Transcript {
             }
             None => &mut missing,
         };
-        if let Item::Tool { label, detail, .. } = item {
+        if let Item::Tool {
+            label,
+            detail,
+            timing,
+            ..
+        } = item
+        {
+            if !matches!(state, ActivityState::Running | ActivityState::Waiting) {
+                let duration = match metrics {
+                    Some(m) => m.duration_ms.map(Duration::from_millis),
+                    None if self.restoring => None,
+                    None => timing.elapsed(),
+                };
+                *timing = duration.map_or(ToolTiming::Unknown, ToolTiming::Finished);
+            }
             detail.restored = false;
             match state {
                 ActivityState::Failure => label.push_str(tr(" · 失败", " · Failed")),
@@ -543,6 +620,39 @@ impl Transcript {
 
     fn fact(&mut self, fact: TimelineFact) {
         use TimelineFact::*;
+        match &fact {
+            TurnStart | CommandStarted { .. } | SubagentStarted { .. } => {
+                self.awaiting_model = true
+            }
+            ToolCall(tool)
+                if matches!(tool.state, ActivityState::Running | ActivityState::Waiting) =>
+            {
+                self.awaiting_model = true
+            }
+            ToolPreparation { state, .. } => {
+                self.awaiting_model =
+                    matches!(state, ActivityState::Running | ActivityState::Waiting)
+            }
+            AssistantChunk {
+                text, reasoning, ..
+            } if !text.is_empty() || !reasoning.is_empty() => self.awaiting_model = false,
+            AssistantMessage { text, .. } if !text.is_empty() || self.responding() => {
+                self.awaiting_model = false
+            }
+            RunFinished
+            | RetryScheduled { .. }
+            | RetryStarted { .. }
+            | RetryProgress { .. }
+            | ToolResult {
+                state: ActivityState::Cancelled,
+                ..
+            }
+            | ResponseMetrics {
+                outcome: Some(LifecycleOutcome::Failure | LifecycleOutcome::Cancelled),
+                ..
+            } => self.awaiting_model = false,
+            _ => {}
+        }
         match fact {
             ToolSnapshot { fact, snapshot } => {
                 let id = match &*fact {
@@ -626,11 +736,16 @@ impl Transcript {
                 id,
                 name,
                 received_chars,
-                ..
+                state,
             } => self.put(
                 Id::Activity(id),
                 Item::Tool {
                     snapshot: None,
+                    timing: if matches!(state, ActivityState::Waiting | ActivityState::Running) {
+                        ToolTiming::Preparing
+                    } else {
+                        ToolTiming::Unknown
+                    },
                     label: name,
                     detail: format!(
                         "{} · {received_chars} {}",
@@ -649,6 +764,7 @@ impl Transcript {
                 output_truncated,
                 mutation_diff,
                 mutation_hunks,
+                execution_metrics,
                 ..
             } => {
                 let output = if mutation_diff.is_some() || !mutation_hunks.is_empty() {
@@ -656,7 +772,13 @@ impl Transcript {
                 } else {
                     output.into()
                 };
-                self.finish(activity_id, state, output, output_truncated);
+                self.finish(
+                    activity_id,
+                    state,
+                    output,
+                    output_truncated,
+                    execution_metrics,
+                );
             }
             SubagentFinished {
                 id,
@@ -677,6 +799,7 @@ impl Transcript {
                     },
                     output.into(),
                     output_truncated,
+                    None,
                 );
             }
             CommandStarted { id, name, args } => self.put(
@@ -685,6 +808,7 @@ impl Transcript {
                     snapshot: None,
                     label: name,
                     detail: args.unwrap_or_default().into(),
+                    timing: ToolTiming::Running(Instant::now()),
                 },
                 false,
             ),
@@ -697,6 +821,7 @@ impl Transcript {
                 },
                 text.unwrap_or_default().into(),
                 false,
+                None,
             ),
             RetryScheduled {
                 id, retry, reason, ..
@@ -793,6 +918,51 @@ mod tests {
     use e_runtime::{agent::ToolCapability, tool_data::MutationHunk};
 
     use super::*;
+
+    #[test]
+    fn parallel_commands_replace_response_wait_until_the_last_result() {
+        let mut t = Transcript::default();
+        let decisions = Decisions::default();
+        t.fact(TimelineFact::TurnStart);
+        assert!(t.responding());
+        for id in ["a", "b"] {
+            t.fact(TimelineFact::CommandStarted {
+                id: id.into(),
+                name: "check".into(),
+                args: None,
+            });
+        }
+        let finish = |id: &str| TimelineFact::CommandFinished {
+            id: id.into(),
+            success: true,
+            text: None,
+        };
+        t.fact(finish("b"));
+        assert!(!t.responding());
+        assert!(matches!(
+            t.items(&decisions).as_slice(),
+            [
+                Item::Tool {
+                    timing: ToolTiming::Running(_),
+                    ..
+                },
+                Item::Tool {
+                    timing: ToolTiming::Finished(_),
+                    ..
+                }
+            ]
+        ));
+        t.fact(finish("a"));
+        assert!(t.responding());
+        t.fact(TimelineFact::AssistantChunk {
+            text: "done".into(),
+            reasoning: String::new(),
+            turn: None,
+            step: None,
+            usage: None,
+        });
+        assert!(!t.responding());
+    }
 
     #[test]
     fn streamed_suffixes_do_not_replace_history_or_hide_other_pending_changes() {

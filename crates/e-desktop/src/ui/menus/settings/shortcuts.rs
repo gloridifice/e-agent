@@ -11,6 +11,7 @@ pub(crate) struct ShortcutMenu {
     field: Field,
     anchor: Point<Pixels>,
     index: usize,
+    opened: Instant,
 }
 
 impl Desktop {
@@ -111,6 +112,7 @@ impl Desktop {
         }
         Some(
             OptionsPopup::new("shortcut-options", options)
+                .opened_at(menu.opened)
                 .at(menu.anchor)
                 .highlighted(menu.index)
                 .on_select(cx.listener(|s, i: &usize, _, cx| {
@@ -173,29 +175,33 @@ impl Desktop {
             );
         }
         let controls = row()
+            .w(px(52.))
             .flex_none()
             .opacity(over)
-            .child(
-                tool(w, cx, "add", Glyph::Plus, tr("添加快捷键", "Add shortcut"))
-                    .on_click(click(cx, move |s, w, cx| s.record_key(field, None, w, cx))),
-            )
-            .child(
-                tool(
-                    w,
-                    cx,
-                    "more",
-                    Glyph::Ellipsis,
-                    tr("更多操作", "More actions"),
+            .when(over > 0., |r| {
+                r.child(
+                    tool(w, cx, "add", Glyph::Plus, tr("添加快捷键", "Add shortcut"))
+                        .on_click(click(cx, move |s, w, cx| s.record_key(field, None, w, cx))),
                 )
-                .on_click(click(cx, move |s, w, cx| {
-                    w.focus(&s.focus, cx);
-                    s.shortcut_menu = Some(ShortcutMenu {
-                        field,
-                        anchor: w.mouse_position(),
-                        index: 0,
-                    });
-                })),
-            );
+                .child(
+                    tool(
+                        w,
+                        cx,
+                        "more",
+                        Glyph::Ellipsis,
+                        tr("更多操作", "More actions"),
+                    )
+                    .on_click(click(cx, move |s, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.shortcut_menu = Some(ShortcutMenu {
+                            field,
+                            anchor: w.mouse_position(),
+                            index: 0,
+                            opened: Instant::now(),
+                        });
+                    })),
+                )
+            });
         r.w_full()
             .flex_none()
             .min_h(px(36.))
@@ -231,17 +237,27 @@ impl Desktop {
             )
     }
 
-    fn capture_overlay(&self, capture: Capture, w: &mut Window, cx: &Cx) -> Div {
+    fn capture_overlay(
+        &self,
+        capture: Capture,
+        t: f32,
+        active: bool,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> Div {
         let c = theme::colors(cx);
         row()
             .absolute()
             .inset_0()
-            .occlude()
-            .bg(rgba(0x00000066))
+            .when(active, |r| r.occlude())
+            .bg(rgb(0x000000).opacity(0.4 * t))
             .justify_center()
             .px(px(12.))
             .child(
                 column()
+                    .relative()
+                    .top(px(6. * (1. - t)))
+                    .opacity(if active { 0.6 + 0.4 * t } else { t })
                     .max_w_full()
                     .px(px(22.))
                     .py(px(16.))
@@ -262,12 +278,12 @@ impl Desktop {
                         "请按下组合键。Esc 也会被录入。",
                         "Press a shortcut. Esc is recorded too.",
                     )))
-                    .child(
+                    .child(div().h(px(28.)).children(active.then(|| {
                         button(w, cx, "cancel-capture")
                             .bg(rgb(c.surface))
                             .child(tr("取消录入", "Cancel recording"))
-                            .on_click(click(cx, |s, _, _| s.shortcuts.capture = None)),
-                    ),
+                            .on_click(click(cx, |s, _, _| s.shortcuts.capture = None))
+                    }))),
             )
     }
 
@@ -328,7 +344,13 @@ impl Desktop {
                 row()
                     .flex_none()
                     .gap(px(8.))
-                    .child(div().min_w_0().flex_1().child(Input::new(&self.key_filter)))
+                    .child(div().min_w_0().flex_1().child(text_input(
+                        &self.key_filter,
+                        tr("搜索操作或快捷键", "Find an action or shortcut"),
+                        InputSize::default(),
+                        cx,
+                        |input| input,
+                    )))
                     .child(
                         tool(
                             w,
@@ -397,8 +419,10 @@ impl Desktop {
                         }),
                 ),
         );
-        if let Some(capture) = self.shortcuts.capture {
-            body = body.child(self.capture_overlay(capture, w, cx));
+        if let Some((capture, t, active)) =
+            effects::presence("shortcut-recorder", self.shortcuts.capture, 150., w, cx)
+        {
+            body = body.child(self.capture_overlay(capture, t, active, w, cx));
         } else if self.shortcuts.busy {
             body = body.child(div().absolute().inset_0().occlude());
         }

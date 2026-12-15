@@ -330,6 +330,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
             let chat = &view.read(cx).chats[&k];
             assert!(!chat.at_end(), "rows: {count}");
             if let Some(list) = &chat.list {
+                assert_eq!(list.item_is_below_viewport(chat.rows.len()), Some(true));
                 assert!(
                     list.logical_scroll_top().item_ix > 0,
                     "page up skipped unmeasured rows"
@@ -339,6 +340,12 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
                 assert!(
                     distance > height * 0.75 && distance < height,
                     "{distance:?} / {height:?}"
+                );
+            } else {
+                let input = chat.editor.as_ref().unwrap().read(cx).input_bounds();
+                assert!(
+                    input.top() >= chat.scroll.bounds().bottom(),
+                    "composer pinned after PageUp"
                 );
             }
         });
@@ -354,6 +361,70 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         press(handle, cx, "pagedown", false);
         assert!(cx.update(offset) < px(0.), "rows: {count}");
         press(handle, cx, "ctrl-end", false);
-        cx.update(|cx| assert!(view.read(cx).chats[&k].at_end()));
+        cx.update(|cx| {
+            let chat = &view.read(cx).chats[&k];
+            assert!(chat.at_end());
+            let viewport = chat
+                .list
+                .as_ref()
+                .map_or_else(|| chat.scroll.bounds(), |list| list.viewport_bounds());
+            let input = chat.editor.as_ref().unwrap().read(cx).input_bounds();
+            assert!(
+                viewport.contains(&input.center()),
+                "composer missing at end: {count}, {input:?} / {viewport:?}"
+            );
+        });
     }
+
+    tx.try_send(Event::Transcript(
+        k,
+        vec![
+            Item::Thinking("Preview heading\n\nOnly preview text. ".repeat(4)),
+            Item::Answer("Transcript only.\n\n".repeat(12)),
+        ],
+        false,
+        TranscriptOrigin::History,
+    ))
+    .unwrap();
+    cx.run_until_parked();
+    let mut window = gpui::VisualTestContext::from_window(handle, cx);
+    let bounds = window.update(|_, cx| view.read(cx).chats[&k].detail.bounds());
+    let start = bounds.origin + gpui::point(px(30.), px(30.));
+    let blank = bounds.bottom_left() + gpui::point(px(30.), -px(20.));
+    let left = window.update(|_, cx| view.read(cx).chats[&k].scroll.bounds());
+    let reply = (50..340)
+        .step_by(12)
+        .find_map(|y| {
+            let p = left.origin + gpui::point(px(75.), px(y as f32));
+            window.simulate_mouse_move(p, None, Default::default());
+            window
+                .update(|w, cx| kit::base::TextSelection::is_selectable_at(p, w, cx))
+                .then_some(p)
+        })
+        .expect("selectable answer");
+    let mut copy_drag = |from, to| {
+        window.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        window.simulate_mouse_move(from, None, Default::default());
+        window.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        window.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
+        window.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        window.simulate_mouse_move(from, None, Default::default());
+        window.simulate_keystrokes("ctrl-c");
+        window
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    };
+    for end in [blank, reply + gpui::point(px(0.), px(150.))] {
+        let copied = copy_drag(start, end);
+        assert!(
+            copied.contains("preview text") && !copied.contains("Transcript"),
+            "{copied:?}"
+        );
+    }
+    let copied = copy_drag(reply, blank);
+    assert!(
+        copied.contains("Transcript") && !copied.contains("preview text"),
+        "{copied:?}, {left:?}"
+    );
 }

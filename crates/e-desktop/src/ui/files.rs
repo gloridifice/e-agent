@@ -187,7 +187,14 @@ fn badge(id: u64, cx: &Cx) -> Div {
         .child(format!("#{id}"))
 }
 
-pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoElement {
+pub(super) fn strip(
+    k: Key,
+    c: &Chat,
+    thumbnails: bool,
+    hover: &std::collections::BTreeMap<u64, f32>,
+    w: &mut Window,
+    cx: &Cx,
+) -> Option<Stateful<Div>> {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     let mut list = row()
@@ -197,36 +204,59 @@ pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoEle
         .flex_wrap()
         .gap(px(7.))
         .overflow_y_scroll();
-    for (&id, file) in &c.attachments.files {
+    let slots = effects::slots(
+        ("draft-files-motion", k),
+        c.attachments.files.iter().map(|(&id, f)| (id, f.clone())),
+        true,
+        w,
+        cx,
+    );
+    if slots.is_empty() {
+        return None;
+    }
+    for effects::SlotFrame {
+        key: id,
+        data: file,
+        opacity,
+        extent,
+        active,
+    } in slots
+    {
+        let over = hover.get(&id).copied().unwrap_or_default();
+        let width = if thumbnails && file.as_ref().is_some_and(|file| file.image) {
+            98.
+        } else {
+            156.
+        };
         let mut card = column()
             .id(("attachment", id))
             .relative()
             .h(px(66.))
-            .w(px(156.))
+            .w(px(width))
             .flex_shrink_0()
             .overflow_hidden()
             .rounded(px(radius.md.into()))
             .border_1()
-            .border_color(if c.attachments.hover == Some(id) {
-                rgb(colors.accent)
-            } else {
-                rgb(colors.activity)
-            })
+            .border_color(mix(colors.activity, colors.accent, over))
             .bg(rgb(colors.panel))
             .text_size(type_size(12.))
-            .cursor_pointer()
-            .on_hover(cx.listener(move |s, over: &bool, _, cx| s.hover_file(k, id, *over, cx)))
-            .on_click(click(cx, move |s, w, cx| {
-                if s.chats
-                    .get(&k)
-                    .is_some_and(|c| c.attachments.files.contains_key(&id))
-                {
-                    s.insert_reference(k, id, w, cx);
-                }
-            }));
-        if let Some(file) = file {
+            .when(active, |card| {
+                card.cursor_pointer()
+                    .on_hover(
+                        cx.listener(move |s, over: &bool, _, cx| s.hover_file(k, id, *over, cx)),
+                    )
+                    .on_click(click(cx, move |s, w, cx| {
+                        if s.chats
+                            .get(&k)
+                            .is_some_and(|c| c.attachments.files.contains_key(&id))
+                        {
+                            s.insert_reference(k, id, w, cx);
+                        }
+                    }))
+            });
+        if let Some(file) = &file {
             if file.image && thumbnails {
-                card = card.w(px(98.)).child(images::thumbnail(&file.path));
+                card = card.child(images::thumbnail(&file.path));
             } else {
                 card = card.child(
                     column()
@@ -241,14 +271,15 @@ pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoEle
                         ),
                 );
             }
-            if file.image {
+            if file.image && active {
                 let path = file.path.clone();
+                let (view, over) =
+                    w.with_element_namespace(k, |w| interactive(("view-image", id), w, cx));
                 card = card.child(
-                    row()
-                        .absolute()
+                    view.absolute()
                         .bottom(px(3.))
                         .right(px(3.))
-                        .id("view-image")
+                        .text_color(mix(colors.text_secondary, colors.accent, over))
                         .rounded(px(radius.sm.into()))
                         .bg(rgb(colors.panel).opacity(0.88))
                         .size(px(21.))
@@ -258,33 +289,49 @@ pub(super) fn strip(k: Key, c: &Chat, thumbnails: bool, cx: &Cx) -> impl IntoEle
                         .on_click(click(cx, move |s, w, cx| s.open_image(path.clone(), w, cx))),
                 );
             }
-            card = card.child(
-                row()
-                    .absolute()
-                    .top(px(3.))
-                    .right(px(3.))
-                    .id("remove-file")
-                    .rounded_full()
-                    .bg(rgb(colors.panel).opacity(0.88))
-                    .size(px(19.))
-                    .justify_center()
-                    .hover(|b| b.text_color(rgb(colors.error)))
-                    .aria_label(tr("移除附件", "Remove attachment"))
-                    .child(glyph(Glyph::Close, 12.))
-                    .on_click(click(cx, move |s, w, cx| s.remove_attachment(k, id, w, cx))),
-            );
+            if active {
+                let (remove, over) =
+                    w.with_element_namespace(k, |w| interactive(("remove-file", id), w, cx));
+                card = card.child(
+                    remove
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(3.))
+                        .rounded_full()
+                        .bg(rgb(colors.panel).opacity(0.88))
+                        .size(px(19.))
+                        .justify_center()
+                        .text_color(mix(colors.text_secondary, colors.error, over))
+                        .aria_label(tr("移除附件", "Remove attachment"))
+                        .child(glyph(Glyph::Close, 12.))
+                        .on_click(click(cx, move |s, w, cx| s.remove_attachment(k, id, w, cx))),
+                );
+            }
         } else {
             card = card
                 .justify_center()
                 .items_center()
                 .child(tr("正在添加…", "Importing…"));
         }
-        list = list.child(card.child(badge(id, cx).absolute().top(px(3.)).left(px(4.))));
+        list = list.child(
+            div()
+                .flex_none()
+                .w(px(width * extent))
+                .h(px(66. * extent))
+                .overflow_hidden()
+                .opacity(opacity)
+                .child(card.child(badge(id, cx).absolute().top(px(3.)).left(px(4.)))),
+        );
     }
-    list
+    Some(list)
 }
 
-pub(crate) fn sent_cards(cards: &[attachments::Card], thumbnails: bool, cx: &Cx) -> Div {
+pub(crate) fn sent_cards(
+    cards: &[attachments::Card],
+    thumbnails: bool,
+    w: &mut Window,
+    cx: &Cx,
+) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     let mut list = row()
@@ -293,8 +340,8 @@ pub(crate) fn sent_cards(cards: &[attachments::Card], thumbnails: bool, cx: &Cx)
         .text_size(type_size(12.))
         .line_height(type_size(20.));
     for card in cards {
-        let mut item = row()
-            .id(("sent-file", card.id))
+        let (item, hover) = interactive(("sent-file", card.id), w, cx);
+        let mut item = item
             .rounded(px(radius.md.into()))
             .max_w_full()
             .bg(rgb(colors.panel))
@@ -306,7 +353,7 @@ pub(crate) fn sent_cards(cards: &[attachments::Card], thumbnails: bool, cx: &Cx)
                 let path = file.path.clone();
                 item = item
                     .cursor_pointer()
-                    .hover(|b| b.bg(rgb(colors.activity)))
+                    .bg(mix(colors.panel, colors.activity, hover))
                     .on_click(click(cx, move |s, w, cx| s.open_image(path.clone(), w, cx)));
             }
             if file.image && thumbnails {
