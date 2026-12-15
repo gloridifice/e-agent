@@ -111,6 +111,7 @@ impl Desktop {
             && let Some(chat) = self.chats.get_mut(&k)
         {
             chat.manual_scroll = true;
+            chat.scrolling_up = matches!(action, Action::MoveStart | Action::PageUp);
             chat.flight = None;
             chat.return_to_bottom = None;
         }
@@ -168,6 +169,11 @@ impl Desktop {
             delta = delta.max(-view.page());
         }
         view.scroll(delta);
+        if delta < 0.
+            && let PageTarget::Transcript(k) = motion.target
+        {
+            self.chats.get_mut(&k).unwrap().scrolling_up = true;
+        }
         motion.remaining = remaining - delta;
         if motion.remaining != 0. {
             motion.last = now;

@@ -216,7 +216,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     conversation
         .activate(None, binding.clone(), RecordId::random()?)
         .await?;
-    for i in 0..6 {
+    for i in 0..60 {
         conversation
             .append(Record {
                 id: RecordId::random()?,
@@ -324,9 +324,11 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         loop {
             match next(&events).await {
                 Event::Control(k, role) if k == key => controller = Some(role),
-                Event::Transcript(k, items, older, TranscriptOrigin::History) if k == key => {
+                Event::Transcript(k, items, older, TranscriptOrigin::History)
+                    if k == key && items.len() >= 50 =>
+                {
                     assert!(older);
-                    assert!(matches!(items.last(), Some(Item::User(text)) if text == "5"));
+                    assert!(matches!(items.last(), Some(Item::User(text)) if text == "59"));
                     break;
                 }
                 _ => {}
@@ -347,7 +349,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                     }
                 })
                 .collect();
-            assert_eq!(text, ["0", "1", "2", "3", "4", "5"]);
+            assert_eq!(text, (0..60).map(|i| i.to_string()).collect::<Vec<_>>());
             break;
         }
     }

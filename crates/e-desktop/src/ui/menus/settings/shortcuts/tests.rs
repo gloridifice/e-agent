@@ -567,6 +567,36 @@ fn selectable_reply(
 }
 
 #[gpui::test]
+fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    let history = |start, older| {
+        app.tx
+            .try_send(Event::Transcript(
+                k,
+                (start..100)
+                    .map(|i| Item::User(format!("message {i}")))
+                    .collect(),
+                older,
+                TranscriptOrigin::History,
+            ))
+            .unwrap();
+    };
+    history(50, true);
+    cx.run_until_parked();
+    let list = cx.update(|cx| app.view.read(cx).chats[&k].list.clone().unwrap());
+    assert!(app.rx.is_empty());
+    press(app.handle, cx, "ctrl-home", false);
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Older(key)) if key == k));
+    history(0, false);
+    cx.run_until_parked();
+    assert_eq!(list.logical_scroll_top().item_ix, 50);
+    press(app.handle, cx, "ctrl-home", false);
+    assert_eq!(list.logical_scroll_top().item_ix, 0);
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
 fn paging_follows_conversation_focus(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let k = app.k;

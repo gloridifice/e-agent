@@ -513,6 +513,8 @@ struct Request {
     edit: bool,
 }
 
+const HISTORY_BATCH: usize = 50;
+
 struct Client {
     key: Key,
     out: Sender<Event>,
@@ -526,6 +528,7 @@ struct Client {
     next_id: u64,
     pending: Option<Request>,
     loading: bool,
+    history_remaining: usize,
     transcript: Transcript,
     waiting: Vec<Arc<Queued>>,
     decisions: Decisions,
@@ -641,6 +644,7 @@ impl Client {
             next_id: 0,
             pending: None,
             loading: false,
+            history_remaining: HISTORY_BATCH.saturating_sub(entries.len()),
             transcript: Transcript::default(),
             waiting: vec![],
             decisions: Decisions::default(),
@@ -711,6 +715,13 @@ impl Client {
         let mut since = Instant::now();
         loop {
             self.publish_state().await?;
+            if self.history_remaining > 0
+                && !self.loading
+                && let Some(before) = self.transcript.before
+            {
+                self.loading = true;
+                send(writer, ClientMessage::Older { before }).await?;
+            }
             if batch >= 64 || since.elapsed() >= Duration::from_millis(2) {
                 plot!("Live.BatchSize", batch);
                 tokio::task::yield_now().await;
@@ -831,11 +842,8 @@ impl Client {
 
     async fn command(&mut self, writer: &mut Writer, command: Command) -> Result<()> {
         if matches!(command, Command::Older(_)) {
-            if let Some(before) = self.transcript.before
-                && !self.loading
-            {
-                self.loading = true;
-                send(writer, ClientMessage::Older { before }).await?;
+            if self.history_remaining == 0 {
+                self.history_remaining = HISTORY_BATCH;
             }
             return Ok(());
         }
@@ -993,6 +1001,7 @@ impl Client {
             }
             ServerMessage::History { before, entries } if self.loading => {
                 self.loading = false;
+                self.history_remaining = self.history_remaining.saturating_sub(entries.len());
                 self.transcript.history(entries, before)?;
             }
             ServerMessage::Update { sequence, update } => {

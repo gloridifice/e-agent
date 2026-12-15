@@ -27,7 +27,10 @@ use settings::Saved;
 use std::path::PathBuf;
 use yummy_gpui::kit::{self, component::TitleBar, *};
 
-assets::icon_assets!(SettingsIcons, [TextCursor, Keyboard, RotateCcw, Terminal]);
+assets::icon_assets!(
+    ExtraIcons,
+    [TextCursor, Keyboard, RotateCcw, Terminal, Pencil]
+);
 
 // Monochrome marks from @lobehub/icons-static-svg 1.107.0 (assets/agents/LICENSE-LobeHub).
 const AGENT_MARKS: &[(&str, &[u8])] = &[
@@ -50,7 +53,7 @@ impl AssetSource for DesktopAssets {
         if let Some((_, bytes)) = AGENT_MARKS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
         }
-        match SettingsIcons.load(path)? {
+        match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => assets::Assets.load(path),
         }
@@ -58,7 +61,7 @@ impl AssetSource for DesktopAssets {
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         let mut names = assets::Assets.list(path)?;
-        names.extend(SettingsIcons.list(path)?);
+        names.extend(ExtraIcons.list(path)?);
         names.extend(
             AGENT_MARKS
                 .iter()

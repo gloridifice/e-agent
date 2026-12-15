@@ -165,6 +165,19 @@ impl Desktop {
                 );
             body = body.child(handle);
         }
+        if std::mem::take(&mut c.scrolling_up) && c.older {
+            let near_top = if let Some(list) = &c.list {
+                let top = list.logical_scroll_top();
+                let height = list.viewport_bounds().size.height;
+                (top.item_ix <= 3 && top.offset_in_item <= height)
+                    || list.max_offset_for_scrollbar().y <= px(0.)
+            } else {
+                -c.scroll.offset().y <= c.scroll.bounds().size.height
+            };
+            if near_top {
+                self.dispatch(Command::Older(k));
+            }
+        }
         #[cfg(feature = "tracy")]
         crate::profile::switch::built(k);
         body
@@ -270,8 +283,12 @@ fn chat(
         .min_h_0()
         .w_full()
         .items_center()
-        .on_scroll(cx.listener(move |s, _, _, cx| {
+        .on_scroll(cx.listener(move |s, event: &ScrollEvent, _, cx| {
             let c = s.chats.get_mut(&k).unwrap();
+            c.scrolling_up = match event.delta {
+                gpui::ScrollDelta::Lines(p) => p.y > 0.,
+                gpui::ScrollDelta::Pixels(p) => p.y > px(0.),
+            };
             c.manual_scroll = true;
             c.return_to_bottom = None;
             c.flight = None;
@@ -446,17 +463,6 @@ impl ChatFrame {
             .when(footer, |s| s.pb(px(16.)))
             .when(footer && !first, |s| s.pt(px(14.)))
             .gap(px(14.));
-        if first && c.older {
-            stack = stack.child(
-                button(w, cx, ("history", k))
-                    .justify_center()
-                    .child(tr("加载更早的消息", "Load earlier messages"))
-                    .on_click(click(cx, move |s, _, _| {
-                        s.chats.get_mut(&k).unwrap().flight = None;
-                        s.dispatch(Command::Older(k));
-                    })),
-            );
-        }
         if c.items.is_empty() {
             stack = stack.child(
                 column()
@@ -872,23 +878,6 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
         })
         .child(div().flex_1())
         .child(
-            icon_button(w, cx, ("dictate", k))
-                .aria_label(tr("语音输入", "Voice input"))
-                .child(glyph(
-                    if c.voice_preview.is_some() {
-                        Glyph::Square
-                    } else {
-                        Glyph::Mic
-                    },
-                    16.,
-                ))
-                .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                    w.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(click(cx, move |s, w, cx| s.toggle_voice(k, false, w, cx))),
-        )
-        .child(
             div()
                 .size(px(TOOL_HEIGHT))
                 .flex_shrink_0()
@@ -907,6 +896,23 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                             })),
                     )
                 }),
+        )
+        .child(
+            icon_button(w, cx, ("dictate", k))
+                .aria_label(tr("语音输入", "Voice input"))
+                .child(glyph(
+                    if c.voice_preview.is_some() {
+                        Glyph::Square
+                    } else {
+                        Glyph::Mic
+                    },
+                    16.,
+                ))
+                .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(click(cx, move |s, w, cx| s.toggle_voice(k, false, w, cx))),
         )
         .child(
             send.relative()

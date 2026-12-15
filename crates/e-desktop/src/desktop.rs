@@ -69,6 +69,7 @@ pub struct Chat {
     pub manual_preview: Option<usize>,
     pub previous_len: usize,
     pub older: bool,
+    pub scrolling_up: bool,
     pub scroll: ScrollHandle,
     pub detail: ScrollHandle,
     pub prefs: Preview,
@@ -123,6 +124,7 @@ impl Chat {
             manual_preview: None,
             previous_len: 0,
             older: false,
+            scrolling_up: false,
             scroll: ScrollHandle::new(),
             detail: ScrollHandle::new(),
             prefs,
@@ -207,7 +209,9 @@ impl Chat {
         let rows = crate::content::rows(items, &self.expanded);
         let old = self.rows.len();
         let count = rows.len();
-        if count == 0 || (items.len() <= 32 && self.list.is_none() && !self.gallery.active()) {
+        if count == 0
+            || (!self.older && items.len() <= 32 && self.list.is_none() && !self.gallery.active())
+        {
             self.list = None;
         } else if let Some(list) = &self.list {
             if history && count > old {
@@ -1645,13 +1649,13 @@ impl Desktop {
                         }
                         let evicted = c.gallery.sync(k, &items, &c.info.cwd, w, cx);
                         c.invalidate_images(&evicted);
+                        c.older = older;
                         c.update_rows(
                             &items,
                             origin == TranscriptOrigin::History,
                             w.viewport_size().height,
                         );
                         c.items = items;
-                        c.older = older;
                     }
                     Decision(_, d) => c.decision = d,
                     Queue(_, rows) => c.waiting = rows,
