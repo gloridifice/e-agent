@@ -24,7 +24,7 @@ pub(super) struct Database {
 
 impl Database {
     pub(super) fn open(path: Option<PathBuf>) -> Result<Self> {
-        let root = root::open(path)?;
+        let root = super::resolve_state_root(path)?;
         let mut sql = Connection::open(root.join("history.sqlite3"))?;
         sql.busy_timeout(Duration::from_millis(750))?;
         sql.pragma_update(None, "foreign_keys", true)?;
@@ -143,7 +143,7 @@ impl Database {
     }
 
     pub(super) fn open_read_only(path: Option<PathBuf>) -> Result<(Self, i64)> {
-        let root = root::existing(path)?;
+        let root = super::environment::state_root(path, false)?;
         let sql = Connection::open_with_flags(
             root.join("history.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,

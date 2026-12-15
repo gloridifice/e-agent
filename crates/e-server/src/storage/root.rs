@@ -5,17 +5,7 @@ use std::{
 
 use super::{Error, Result};
 
-pub(super) fn open(override_path: Option<PathBuf>) -> Result<PathBuf> {
-    resolve(override_path, true)
-}
-
-pub(super) fn existing(override_path: Option<PathBuf>) -> Result<PathBuf> {
-    resolve(override_path, false)
-}
-
-fn resolve(override_path: Option<PathBuf>, create: bool) -> Result<PathBuf> {
-    let override_path =
-        override_path.or_else(|| super::environment::data_root().map(|dir| dir.join("state")));
+pub(super) fn resolve(override_path: Option<PathBuf>, create: bool) -> Result<PathBuf> {
     let default_root = override_path.is_none();
     let path = match override_path {
         Some(path) => path,

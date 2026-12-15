@@ -102,7 +102,12 @@ fn seed_development_config(data: &Path, config: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn data_root() -> Option<PathBuf> {
+pub(super) fn state_root(override_path: Option<PathBuf>, create: bool) -> Result<PathBuf> {
+    let path = override_path.or_else(|| data_root().map(|dir| dir.join("state")));
+    root::resolve(path, create)
+}
+
+fn data_root() -> Option<PathBuf> {
     #[cfg(windows)]
     return DATA.get().cloned().flatten();
     #[cfg(not(windows))]

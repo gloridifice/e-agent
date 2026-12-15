@@ -41,7 +41,7 @@ type Job = Box<dyn FnOnce(&mut Database) + Send>;
 
 /// Prepares the private state root without opening SQLite or acquiring a conversation lease.
 pub fn resolve_state_root(override_path: Option<PathBuf>) -> Result<PathBuf> {
-    root::open(override_path)
+    environment::state_root(override_path, true)
 }
 
 /// Creates or verifies an owner-only directory under an already verified private parent.
