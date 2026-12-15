@@ -4,7 +4,7 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 
 ## 1. Share client behavior and type cross-boundary facts
 
-- [ ] 1.1 Establish the baseline and cross-client reference traces.
+- [x] 1.1 Establish the baseline and cross-client reference traces.
   - Acceptance: Record the executing revision, dependency graph, architecture gate result and representative workload counters. Use synthetic cases with independent expected observations for [V1](specs/verification.md#v1-conformance) and [V3](specs/verification.md#v3-comparable-workloads). Identify prior failures separately; do not encode them as expected behavior.
 - [ ] 1.2 Extract the headless attachment decoder and cursor state.
   - Dependencies: 1.1
@@ -81,7 +81,15 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 
 ## Verification
 
-Planning only. No implementation, migration or delivery acceptance has been performed for this change. Earlier audit runs are not evidence for these tasks. During execution record revision, platform, command, scenario, result and any limitations here. Do not check off a task solely because a structural check passes.
+### 1.1 Baseline
+
+Verification: clean `b785ca3697802c273cdfdaf3fbfcd11b80eb6b61`, GPUI `881186a7`, Windows x86_64 MSVC, rustc 1.99.1 (58cf8f9c3), default features. `cargo test --locked -p e-server --test architecture` reproduced 11 passed, 1 failed: `server_production_modules_are_acyclic_and_isolated` found `shared_session::actor → tasks → tasks::session → actor`. Prior defect, not an accepted exception. `cargo tree --locked -e normal --prefix none -p <package>` (unique first two fields): e-agent 485 name/version pairs, direct workspace edges to runtime, server and TUI; e-desktop 497, direct edges to runtime, server and frontend. TUI brings frontend to e-agent. No package split.
+
+Verification: `CARGO_TARGET_DIR=target/paired CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p e-agent -p e-desktop` (fresh target then incremental, warm dependency sources, Cargo defaults otherwise) 225 s clean, 26.80 s after touching `crates/e-runtime/src/shared_session.rs`, 17.25 s after touching `crates/e-server/src/storage/db.rs`. Timestamp invalidation without a semantic change. Concurrent baseline builds on this host; noisy observations, not speedup evidence. Repeat with the same invalidations. [Synthetic trace v1](reference-traces.md) defines independent outcomes and negative controls for V1/V3.
+
+Verification: baseline production sources plus workload test only, `CARGO_PROFILE_RELEASE_DEBUG=0 cargo test --release --locked -p e-desktop live:: -- --nocapture`: 19 passed, including real local service/two subscriptions/60 records/takeover, scripted stream disconnect and resume, and fixture reattach. Repeated `scrollback_stream_and_tool_workload_v1 --nocapture --test-threads=1` on that binary: 54 final items, 16 full emissions, 489 materialized items, 12 suffix deliveries. No per-view layout, frame, cache or reconnect counters on this path yet. Not proof of cross-client conformance or of native manual interaction.
+
+### Integrated gates
 
 - Baseline and final: `cargo test --locked -p e-server --test architecture`; `cargo tree --locked -p e-desktop -e normal` and the equivalent for `e-agent`. Compare isolated clean builds and incremental rebuilds after equivalent client and storage edits with identical profiles and toolchains.
 - Transport and storage: `cargo test --locked -p e-runtime --lib local_ipc::`, focused tests for the new client boundary, `cargo test --locked -p e-server --lib storage::tests::` and focused recording, actor and task tests. Use temporary state roots and pre-upgrade fixtures.

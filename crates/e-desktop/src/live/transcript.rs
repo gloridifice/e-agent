@@ -954,6 +954,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scrollback_stream_and_tool_workload_v1() {
+        let history = |first| {
+            (first..first + 4)
+                .map(|sequence| HistoryEntry {
+                    sequence,
+                    fact: HistoryFact::User(sequence.to_string()),
+                })
+                .collect()
+        };
+        let chunk = |s: &str| TimelineRecord {
+            sequence: None,
+            time_ms: None,
+            surface: None,
+            source_sequences: vec![],
+            fact: TimelineFact::AssistantChunk {
+                text: s.into(),
+                reasoning: String::new(),
+                turn: Some(1),
+                step: Some(1),
+                usage: None,
+            },
+        };
+        let mut t = Transcript::default();
+        let decisions = Decisions::default();
+        let (mut resets, mut materialized, mut suffixes) = (0, 0, 0);
+        let mut view = Vec::new();
+        let mut publish = |t: &mut Transcript| {
+            if let Some((index, suffix)) = t.take_append() {
+                let Item::Answer(answer) = &mut view[index] else {
+                    panic!("wrong suffix owner")
+                };
+                answer.text.push_str(&suffix);
+                suffixes += 1;
+            } else {
+                view = t.items(&decisions);
+                resets += 1;
+                materialized += view.len();
+            }
+        };
+        t.history(history(49), Some(49)).unwrap();
+        publish(&mut t);
+        t.origin = TranscriptOrigin::Live;
+        t.append(chunk("first"));
+        publish(&mut t);
+        for page in (0..12).rev() {
+            let first = page * 4 + 1;
+            t.history(history(first), (first > 1).then_some(first))
+                .unwrap();
+            publish(&mut t);
+            t.origin = TranscriptOrigin::Live;
+            t.append(chunk("中"));
+            publish(&mut t);
+        }
+        t.fact(TimelineFact::CommandStarted {
+            id: "a".into(),
+            name: "check".into(),
+            args: None,
+        });
+        publish(&mut t);
+        t.fact(TimelineFact::CommandFinished {
+            id: "a".into(),
+            success: true,
+            text: None,
+        });
+        publish(&mut t);
+        assert_eq!(view.len(), 54);
+        for (i, item) in view[..52].iter().enumerate() {
+            assert!(matches!(item, Item::User(s) if *s == (i + 1).to_string()));
+        }
+        assert!(
+            matches!(&view[52], Item::Answer(a) if a.text == format!("first{}", "中".repeat(12)))
+        );
+        assert!(matches!(
+            &view[53],
+            Item::Tool {
+                timing: ToolTiming::Finished(_),
+                ..
+            }
+        ));
+        eprintln!("scrollback-v1 resets={resets} materialized={materialized} suffixes={suffixes}");
+    }
+
+    #[test]
     fn parallel_commands_replace_response_wait_until_the_last_result() {
         let mut t = Transcript::default();
         let decisions = Decisions::default();
