@@ -1,0 +1,91 @@
+# Execution tasks
+
+Follow the [implementation design](implement.md) in four increments. IDs are stable across reviews. These are delivery tasks, not a record of drafting this package. Record evidence and any blocked gates under Verification.
+
+## 1. Share client behavior and type cross-boundary facts
+
+- [ ] 1.1 Establish the baseline and cross-client reference traces.
+  - Acceptance: Record the executing revision, dependency graph, architecture gate result and representative workload counters. Use synthetic cases with independent expected observations for [V1](specs/verification.md#v1-conformance) and [V3](specs/verification.md#v3-comparable-workloads). Identify prior failures separately; do not encode them as expected behavior.
+- [ ] 1.2 Extract the headless attachment decoder and cursor state.
+  - Dependencies: 1.1
+  - Acceptance: [C1 and C2](specs/session-client.md#acceptance-scenarios) pass at the protocol boundary, including invalid preambles, cancellation during reads, distinct sequence domains, filtered pages, resume and replacement. The existing ordered, bounded local transport remains the only conversation transport.
+- [ ] 1.3 Add request, control, private reply and disconnect handling to the shared client.
+  - Dependencies: 1.2
+  - Acceptance: [C3](specs/session-client.md#c3-request-ownership) distinguishes unsent from unknown, rejects stale ownership and verifies that a takeover update can precede its reply. No composer contents enter shared protocol state beyond the outgoing action.
+- [ ] 1.4 Migrate the terminal runner, including side subscriptions and private effects.
+  - Dependencies: 1.3
+  - Acceptance: [C1–C4](specs/session-client.md#acceptance-scenarios) pass for the terminal integration. Preserve existing effects, draft checkpoints, side focus, shell holds, branch and MCP routing. No blocking work occurs under a frontend state guard.
+- [ ] 1.5 Migrate the native desktop driver and remove duplicate protocol decisions.
+  - Dependencies: 1.3
+  - Acceptance: [C1–C4](specs/session-client.md#acceptance-scenarios) pass for desktop, including chart advertisement, deferred history demand, background subscriptions, edits and refinement. Fixture mode remains isolated. Desktop retains its own presentation cadence.
+- [ ] 1.6 Replace text-based conflict handling at the storage and UI boundary.
+  - Dependencies: 1.1
+  - Acceptance: [H3](specs/storage-and-history.md#h3-conflicts-and-leases) passes with changed diagnostics and localized desktop messages. No destructive action or automatic retry depends on error prose.
+- [ ] 1.7 Deliver typed tool facts, the additive migration and the paired IPC upgrade together.
+  - Dependencies: 1.4, 1.5
+  - Acceptance: [H1 and H2](specs/storage-and-history.md#acceptance-scenarios) pass for ordinary, wrapped, branched and delegated history, including legacy and unknown outcomes. Test mixed-version refusal, page sizing, migration failure and unchanged exports. Both clients stop parsing summaries for status.
+- [ ] 1.8 Verify protocol convergence against an isolated service.
+  - Dependencies: 1.6, 1.7
+  - Acceptance: Run [V1](specs/verification.md#v1-conformance) with both client integrations and a real local service using deterministic native fixtures. Compare expected semantic observations and dispatch counts, not identical UI frames. Synchronize delivered client, IPC and persistent-format facts before shipping the increment.
+
+## 2. Make actor state ownership explicit
+
+- [ ] 2.1 Separate task startup and result ownership from actor orchestration.
+  - Dependencies: 1.8
+  - Acceptance: [S5](specs/session-coordination.md#s5-tasks-and-shutdown) passes for independent launch and child delivery. The server module graph is acyclic, including `tasks::session`. Run the complete architecture target without changing cycle detection or adding exceptions.
+- [ ] 2.2 Extract subscription, replay and controller state.
+  - Dependencies: 2.1
+  - Acceptance: [S1](specs/session-coordination.md#s1-control-and-replay) and [C2](specs/session-client.md#c2-independent-cursors) pass through the service. Replay limits, generation fencing, atomic registration, private responses and cleanup after eviction are preserved.
+- [ ] 2.3 Separate backend support, negotiated evidence and operation eligibility.
+  - Dependencies: 2.1
+  - Acceptance: [S4](specs/session-coordination.md#s4-provider-evidence) passes for qualified, unavailable and uncertain cases. The same policy reports distinct typed holds for dispatch, handoff, worktree switch, Record advancement, reload, delivery and shutdown. No unsupported path gains a permission.
+- [ ] 2.4 Isolate binding lifecycle, startup evidence and handoff rollback.
+  - Dependencies: 2.2, 2.3
+  - Acceptance: [S3](specs/session-coordination.md#s3-handoff-and-recovery) verifies candidate failure and retirement, source revalidation, fresh-only recovery and scoped cleanup. A candidate cannot send before commit; retired callbacks cannot mutate a replacement.
+- [ ] 2.5 Move submission ordering, steering and operation barriers behind scoped transitions.
+  - Dependencies: 2.4
+  - Acceptance: [S2](specs/session-coordination.md#s2-queue-and-operation-barriers) and [S4](specs/session-coordination.md#s4-provider-evidence) pass, including compare-and-replace, cancellation races, no-run settlement, compaction and temporary route restoration. The recording path still fences dispatch and persists only qualified outcomes.
+- [ ] 2.6 Verify integrated scheduling, task receipts and shutdown.
+  - Dependencies: 2.5
+  - Acceptance: Run [S1–S5](specs/session-coordination.md#acceptance-scenarios) under interleaved control, queues, slow subscribers and late events. Verify cleanup under backpressure and no idle polling. Update delivered ownership and evidence rules in architecture and runtime contracts.
+
+## 3. Preserve identity through incremental projection
+
+- [ ] 3.1 Introduce scoped keys and source revisions at the projection boundary.
+  - Dependencies: 2.6
+  - Acceptance: [T2](specs/transcript-updates.md#t2-replace-and-evict) distinguishes repeated content, old bindings and live versus durable IDs. Terminal retains one `TimelineModel`; desktop retains history sequences. Correlation, not text, establishes replacement.
+- [ ] 3.2 Deliver ordered keyed changes to the desktop port and narrow terminal invalidation.
+  - Dependencies: 3.1
+  - Acceptance: [T3](specs/transcript-updates.md#t3-patch-recovery-and-cost) passes for both projection paths, including deterministic materialization comparison and desktop local reset on a dropped batch. No full transcript transfer on ordinary prepends, stream suffixes or tool enrichment. Match live and fixture desktop semantics.
+- [ ] 3.3 Move selection, folds, scroll anchors and asynchronous Preview work to keys.
+  - Dependencies: 3.2
+  - Acceptance: [T1 and T2](specs/transcript-updates.md#acceptance-scenarios) pass through history prefetch, grouping boundaries, tail changes, clipping and delayed images. Old desktop layouts open; only durable targets persist. Preserve exact copy source and view-specific reveal behavior.
+- [ ] 3.4 Partition desktop chat state and verify independent views.
+  - Dependencies: 3.3
+  - Acceptance: [T4](specs/transcript-updates.md#t4-independent-views) passes with tab retirement, background updates, picker focus and split panes. Each state owner controls its own mutations. Synchronize delivered projection, presentation and desktop state rules.
+
+## 4. Enforce access boundaries and verify the integrated change
+
+- [ ] 4.1 Separate passive inspection, catalog updates, maintenance and leased writes.
+  - Dependencies: 3.4
+  - Acceptance: [H3](specs/storage-and-history.md#h3-conflicts-and-leases) and [H4](specs/storage-and-history.md#h4-offline-independence) pass. Exercise real offline list, history, task and maintenance callers. Desktop performs no native operation through storage. Preserve transaction boundaries, task ownership, isolation, lease checks and cleanup retry behavior.
+- [ ] 4.2 Add bounded diagnostics for session, storage, task and projection phases.
+  - Dependencies: 4.1
+  - Acceptance: [V2](specs/verification.md#v2-diagnostic-isolation) passes with disabled, enabled and saturated instrumentation. Verify bounded retention and cleanup. Update the profiling guide for new definitions and reproducible procedures.
+- [ ] 4.3 Compare workloads and decide whether to propose physical extraction.
+  - Dependencies: 4.2
+  - Acceptance: [V3](specs/verification.md#v3-comparable-workloads) and [V4](specs/verification.md#v4-package-decision) include equal-work before/after measurements, deterministic counters, build provenance and separate client/storage decisions. Explain regressions or missing measurements. Do not introduce a new package in this change.
+- [ ] 4.4 Run final integration checks and review current-document impact.
+  - Dependencies: 4.3
+  - Acceptance: All five target specifications have evidence against the integrated revision; verify [the design gates](implement.md#6-verification-and-documentation-impact) and commands below. Recheck the production graph, client parity, ABI, offline compatibility, privacy and workload results. Synchronize only delivered facts, identify deferrals and leave any unverified required task open.
+
+## Verification
+
+Planning only. No implementation, migration or delivery acceptance has been performed for this change. Earlier audit runs are not evidence for these tasks. During execution record revision, platform, command, scenario, result and any limitations here. Do not check off a task solely because a structural check passes.
+
+- Baseline and final: `cargo test --locked -p e-server --test architecture`; `cargo tree --locked -p e-desktop -e normal` and the equivalent for `e-agent`. Compare isolated clean builds and incremental rebuilds after equivalent client and storage edits with identical profiles and toolchains.
+- Transport and storage: `cargo test --locked -p e-runtime --lib local_ipc::`, focused tests for the new client boundary, `cargo test --locked -p e-server --lib storage::tests::` and focused recording, actor and task tests. Use temporary state roots and pre-upgrade fixtures.
+- Integrations: `cargo test --locked -p e-agent --test pi_shared`, `--test codex_native`, `--test antigravity_native` and `--test dsh_shared` as separate targets. Run the matching supported experimental fixtures when touched. Distinguish a fixture from verified live-provider support.
+- Frontends: scoped terminal projection and shared-runner tests, `cargo test --locked -p e-desktop live::tests::` on supported Windows with the pinned GPUI dependency, and the affected desktop interaction fixtures. Use the [terminal compatibility gate](../../../../guides/testing.md#terminal-compatibility-gate) for changed terminal behavior. Check native scrolling, Preview, focus and tab retirement in addition to reducer outputs.
+- Integrated Rust delivery: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked`, and run [the crate verifier](../../../../../tools/verify-crate-packages.mjs) with Node from the repository root for the packaged CLI pair. Follow the [testing guide](../../../../guides/testing.md) for any actual Bridge or packaging changes. A local IPC bump is not a DSH protocol change.
+- Documentation: `doco check session-architecture-evolution` plus semantic review of the current architecture, contracts and changed measurement or validation procedures. Do not complete other active changes as a side effect.
