@@ -12,7 +12,6 @@ fn inner_extensions() -> MarkdownExtensions {
         MarkdownExtensions::default()
             .plugin(Block)
             .plugin(InlineMath)
-            .plugin(links::icons::Icons)
     });
     INNER.clone()
 }
@@ -194,7 +193,7 @@ impl MarkdownPlugin for Table {
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let raw = node.data::<SharedString>().unwrap().clone();
         let offset = node.source_range().map_or(0, |range| range.start);
-        let display = links::icons::decorate(
+        let (display, icons) = links::icons::decorate(
             raw.clone(),
             &self.0,
             true,
@@ -207,7 +206,7 @@ impl MarkdownPlugin for Table {
             &self.0,
             cx,
         )
-        .markdown_extensions(inner_extensions());
+        .markdown_extensions(inner_extensions().plugin(icons));
         controls::block_copy(
             ("table-block", offset),
             || crate::i18n::tr("复制表格", "Copy table"),

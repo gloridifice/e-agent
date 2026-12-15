@@ -701,7 +701,8 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
     );
     let attach_label = tr("添加附件", "Attach files");
     let size = InputSize::default();
-    let mut tools = row()
+    let (tools, toolbar_hover) = interactive(("composer-tools", k), w, cx);
+    let mut tools = tools
         .mx(px(TOOL_INSET) - size.input_px())
         .gap(px(4.))
         .text_color(rgb(colors.text_secondary))
@@ -782,6 +783,26 @@ fn composer(k: Key, c: &Chat, width: f32, thumbnails: bool, w: &mut Window, cx: 
                     cx.stop_propagation();
                 })
                 .on_click(click(cx, move |s, w, cx| s.toggle_voice(k, false, w, cx))),
+        )
+        .child(
+            div()
+                .size(px(TOOL_HEIGHT))
+                .flex_shrink_0()
+                .opacity(toolbar_hover)
+                .when(toolbar_hover > 0., |slot| {
+                    let label = workspace_label();
+                    slot.child(
+                        icon_button(w, cx, ("composer-folder", k))
+                            .aria_label(label)
+                            .tooltip(move |w, cx| {
+                                component::tooltip::Tooltip::new(label).build(w, cx)
+                            })
+                            .child(glyph(Glyph::FolderOpen, 16.))
+                            .on_click(click(cx, move |s, _, cx| {
+                                open_workspace(&s.chats[&k].info.cwd, cx)
+                            })),
+                    )
+                }),
         )
         .child(
             send.relative()

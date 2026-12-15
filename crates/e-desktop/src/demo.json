@@ -6,7 +6,7 @@
     "route": {"backend":"codex","model":null},
     "items": [
       {"User":"最近几次构建有变快吗？列一下耗时，再画一张趋势图。"},
-      {"Answer":"最近三次构建的总耗时从 **82 秒**降到 **72 秒**，缩短约 **12%**。以下是模拟数据。\n\n| 构建日期 | 总耗时（秒） | 较上次（秒） |\n| :--- | ---: | ---: |\n| 12-11 | 82 | — |\n| 12-12 | 75 | −7 |\n| 12-13 | 72 | −3 |\n\n```echart\n{\n  \"title\": \"构建耗时趋势\",\n  \"mark\": \"line\",\n  \"data\": {\"values\": [\n    {\"date\": \"12-11\", \"seconds\": 82},\n    {\"date\": \"12-12\", \"seconds\": 75},\n    {\"date\": \"12-13\", \"seconds\": 72}\n  ]},\n  \"encoding\": {\n    \"x\": {\"field\": \"date\", \"type\": \"ordinal\"},\n    \"y\": {\"field\": \"seconds\", \"type\": \"quantitative\", \"title\": \"秒\"}\n  }\n}\n```"}
+      {"Answer":{"text":"最近三次构建的总耗时从 **82 秒**降到 **72 秒**，缩短约 **12%**。以下是模拟数据。\n\n| 构建日期 | 总耗时（秒） | 较上次（秒） |\n| :--- | ---: | ---: |\n| 12-11 | 82 | — |\n| 12-12 | 75 | −7 |\n| 12-13 | 72 | −3 |\n\n```echart\n{\n  \"title\": \"构建耗时趋势\",\n  \"mark\": \"line\",\n  \"data\": {\"values\": [\n    {\"date\": \"12-11\", \"seconds\": 82},\n    {\"date\": \"12-12\", \"seconds\": 75},\n    {\"date\": \"12-13\", \"seconds\": 72}\n  ]},\n  \"encoding\": {\n    \"x\": {\"field\": \"date\", \"type\": \"ordinal\"},\n    \"y\": {\"field\": \"seconds\", \"type\": \"quantitative\", \"title\": \"秒\"}\n  }\n}\n```","completed":"14:42"}}
     ]
   },
   {
@@ -27,7 +27,7 @@
       {"Thinking":"再检查展开后能否选中原来的预览。"},
       {"Tool":{"label":"read src/content/rows.rs","detail":"assert_eq!(folded[3].fold, Some(4));\nassert_eq!(folded[3].items, 3..8);"}},
       {"Tool":{"label":"bash cargo test -p e-desktop only_closed_runs_fold","detail":"running 1 test\ntest content::rows::tests::only_closed_runs_fold_and_expanding_recovers_original_preview_indices ... ok"}},
-      {"Answer":"连续的工具调用和思考超过 **6 行**时，回答出现后会保留前后各 3 行。连续读取多个文件可以合并成一行，每个文件仍能单独点击预览。"}
+      {"Answer":{"text":"连续的工具调用和思考超过 **6 行**时，回答出现后会保留前后各 3 行。连续读取多个文件可以合并成一行，每个文件仍能单独点击预览。","completed":"14:36"}}
     ]
   },
   {
@@ -37,7 +37,7 @@
     "route": {"backend":"codex","model":null},
     "items": [
       {"User":"怎么计算最近三次构建的平均耗时？给我公式和 Rust 示例。"},
-      {"Answer":"## 三次构建的移动平均\n\n设 $t_i$ 为第 $i$ 次构建的耗时。最近三次分别是 82、75、72 秒，平均约为 **76.3 秒**。\n\n$$\n\\bar{t} = \\frac{1}{3} \\sum_{i=1}^{3} t_i = \\frac{82 + 75 + 72}{3} \\approx 76.3\n$$\n\n```rust\nfn latest_mean(times: &[f64]) -> Option<f64> {\n    let [.., a, b, c] = times else { return None };\n    Some((a + b + c) / 3.0)\n}\n```\n\n`times` 按时间从早到晚排列；不足三次时返回 `None`。\n\n```mermaid\nflowchart LR\n    A[读取构建耗时] --> B[取最近三次]\n    B --> C[计算平均值]\n```"}
+      {"Answer":{"text":"## 三次构建的移动平均\n\n设 $t_i$ 为第 $i$ 次构建的耗时。最近三次分别是 82、75、72 秒，平均约为 **76.3 秒**。\n\n$$\n\\bar{t} = \\frac{1}{3} \\sum_{i=1}^{3} t_i = \\frac{82 + 75 + 72}{3} \\approx 76.3\n$$\n\n```rust\nfn latest_mean(times: &[f64]) -> Option<f64> {\n    let [.., a, b, c] = times else { return None };\n    Some((a + b + c) / 3.0)\n}\n```\n\n`times` 按时间从早到晚排列；不足三次时返回 `None`。\n\n```mermaid\nflowchart LR\n    A[读取构建耗时] --> B[取最近三次]\n    B --> C[计算平均值]\n```","completed":"14:29"}}
     ]
   },
   {
@@ -48,7 +48,7 @@
     "context": "36%/272k",
     "items": [
       {"User":"看看过去一小时的内存走势，再对比一下各应用现在的占用。"},
-      {"Answer":"当前使用 **22.1 GB**，约占 31.7 GB 的 **70%**。以下是模拟数据。\n\n```echart\n{\n  \"title\": \"内存用量（GB）\",\n  \"mark\": \"line\",\n  \"data\": {\"values\": [\n    {\"time\":\"14:00\",\"gb\":16.2}, {\"time\":\"14:05\",\"gb\":16.5}, {\"time\":\"14:10\",\"gb\":16.1},\n    {\"time\":\"14:15\",\"gb\":18.4}, {\"time\":\"14:20\",\"gb\":19.2}, {\"time\":\"14:25\",\"gb\":18.7},\n    {\"time\":\"14:30\",\"gb\":21.8}, {\"time\":\"14:35\",\"gb\":24.0}, {\"time\":\"14:40\",\"gb\":23.6},\n    {\"time\":\"14:45\",\"gb\":21.6}, {\"time\":\"14:50\",\"gb\":21.9}, {\"time\":\"14:55\",\"gb\":21.7},\n    {\"time\":\"15:00\",\"gb\":22.1}\n  ]},\n  \"encoding\": {\"x\":{\"field\":\"time\"},\"y\":{\"field\":\"gb\"}}\n}\n```\n\n```echart\n{\n  \"title\": \"各应用当前占用（GB）\",\n  \"mark\": \"bar\",\n  \"data\": {\"values\": [\n    {\"app\":\"浏览器\",\"gb\":8}, {\"app\":\"编辑器\",\"gb\":5.3}, {\"app\":\"容器\",\"gb\":3.7},\n    {\"app\":\"数据库\",\"gb\":2.4}, {\"app\":\"终端\",\"gb\":1.6}, {\"app\":\"其他\",\"gb\":1.1}\n  ]},\n  \"encoding\": {\"x\":{\"field\":\"app\"},\"y\":{\"field\":\"gb\"}}\n}\n```"}
+      {"Answer":{"text":"当前使用 **22.1 GB**，约占 31.7 GB 的 **70%**。以下是模拟数据。\n\n```echart\n{\n  \"title\": \"内存用量（GB）\",\n  \"mark\": \"line\",\n  \"data\": {\"values\": [\n    {\"time\":\"14:00\",\"gb\":16.2}, {\"time\":\"14:05\",\"gb\":16.5}, {\"time\":\"14:10\",\"gb\":16.1},\n    {\"time\":\"14:15\",\"gb\":18.4}, {\"time\":\"14:20\",\"gb\":19.2}, {\"time\":\"14:25\",\"gb\":18.7},\n    {\"time\":\"14:30\",\"gb\":21.8}, {\"time\":\"14:35\",\"gb\":24.0}, {\"time\":\"14:40\",\"gb\":23.6},\n    {\"time\":\"14:45\",\"gb\":21.6}, {\"time\":\"14:50\",\"gb\":21.9}, {\"time\":\"14:55\",\"gb\":21.7},\n    {\"time\":\"15:00\",\"gb\":22.1}\n  ]},\n  \"encoding\": {\"x\":{\"field\":\"time\"},\"y\":{\"field\":\"gb\"}}\n}\n```\n\n```echart\n{\n  \"title\": \"各应用当前占用（GB）\",\n  \"mark\": \"bar\",\n  \"data\": {\"values\": [\n    {\"app\":\"浏览器\",\"gb\":8}, {\"app\":\"编辑器\",\"gb\":5.3}, {\"app\":\"容器\",\"gb\":3.7},\n    {\"app\":\"数据库\",\"gb\":2.4}, {\"app\":\"终端\",\"gb\":1.6}, {\"app\":\"其他\",\"gb\":1.1}\n  ]},\n  \"encoding\": {\"x\":{\"field\":\"app\"},\"y\":{\"field\":\"gb\"}}\n}\n```","completed":"14:18"}}
     ]
   },
   {
@@ -58,7 +58,7 @@
     "route": {"backend":"codex","model":null},
     "items": [
       {"User":"最新一次构建共 72 秒，时间主要花在哪一步？"},
-      {"Answer":"编译花了 **41 秒**，占总耗时的 **57%**，适合优先排查。\n\n```echart\n{\n  \"title\": \"12-13 各阶段耗时（秒）\",\n  \"mark\": \"arc\",\n  \"data\": {\"values\": [\n    {\"stage\": \"准备\", \"seconds\": 14},\n    {\"stage\": \"编译\", \"seconds\": 41},\n    {\"stage\": \"打包\", \"seconds\": 17}\n  ]},\n  \"encoding\": {\n    \"color\": {\"field\": \"stage\", \"type\": \"nominal\"},\n    \"theta\": {\"field\": \"seconds\", \"type\": \"quantitative\"}\n  }\n}\n```"}
+      {"Answer":{"text":"编译花了 **41 秒**，占总耗时的 **57%**，适合优先排查。\n\n```echart\n{\n  \"title\": \"12-13 各阶段耗时（秒）\",\n  \"mark\": \"arc\",\n  \"data\": {\"values\": [\n    {\"stage\": \"准备\", \"seconds\": 14},\n    {\"stage\": \"编译\", \"seconds\": 41},\n    {\"stage\": \"打包\", \"seconds\": 17}\n  ]},\n  \"encoding\": {\n    \"color\": {\"field\": \"stage\", \"type\": \"nominal\"},\n    \"theta\": {\"field\": \"seconds\", \"type\": \"quantitative\"}\n  }\n}\n```","completed":"13:57"}}
     ]
   },
   {"id":"search","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"优化会话搜索","route":{"backend":"codex","model":{"provider":"openai","model":"gpt-5.5","reasoning_effort":"high"}},"items":[
@@ -69,20 +69,20 @@
     {"Tool":{"label":"读取 tests.rs","detail":"#[test]\nfn search_across_projects() {\n    assert_eq!(search(&sessions, \"e-agent 预览\").len(), 1);\n}"}},
     {"Tool":{"label":"编辑 search.rs","detail":"diff --git a/src/session/search.rs b/src/session/search.rs\n--- a/src/session/search.rs\n+++ b/src/session/search.rs\n@@ -1,8 +1,17 @@\n use super::Session;\n \n pub fn search<'a>(\n     sessions: &'a [Session],\n     query: &str,\n ) -> Vec<&'a Session> {\n-    let q = query.to_lowercase();\n+    let terms: Vec<_> = query\n+        .split_whitespace()\n+        .map(str::to_lowercase)\n+        .collect();\n+\n     sessions.iter()\n-        .filter(|s| s.title.contains(&q))\n+        .filter(|s| matches(s, &terms))\n         .collect()\n }\n+\n+fn matches(s: &Session, terms: &[String]) -> bool {\n+    let title = s.title.to_lowercase();\n+    let path = s.path.to_lowercase();\n+    terms.iter().all(|t| title.contains(t) || path.contains(t))\n+}"}},
     {"Tool":{"label":"运行 cargo test session::","detail":"running 8 tests\ntest session::search ... ok\ntest session::project_path ... ok\n\ntest result: ok. 8 passed; 0 failed"}},
-    {"Answer":"已更新搜索逻辑，支持跨项目查找会话。\n\n- 同时匹配会话标题和项目路径，忽略大小写。\n- 以空格分隔多个关键词，所有词都匹配才会显示结果。\n\n例如，输入 `e-agent 预览` 就能找到该项目下标题含「预览」的会话。\n\n✓ 8 项测试全部通过"}
+    {"Answer":{"text":"已更新搜索逻辑，支持跨项目查找会话。\n\n- 同时匹配会话标题和项目路径，忽略大小写。\n- 以空格分隔多个关键词，所有词都匹配才会显示结果。\n\n例如，输入 `e-agent 预览` 就能找到该项目下标题含「预览」的会话。\n\n✓ 8 项测试全部通过","completed":"13:45"}}
   ]},
   {"id":"render","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"重构消息渲染管线","route":{"backend":"codex","model":null},"status":"Working","items":[{"User":"消息流式输出时，能不能只更新变化的行？"},{"Tool":{"label":"读取 render.rs","timing":{"Finished":310},"detail":"pub fn refresh(cache: &mut Cache) {\n    cache.reflow_from(cache.last_stable);\n}"}},{"Answer":"可以保留已经排版的前缀，从最后一个未完成的段落开始重排。窗口宽度变化时再清空缓存。"},{"Tool":{"label":"运行 cargo check -p e-desktop","timing":"Running","detail":"Checking e-desktop"}},{"Tool":{"label":"运行 cargo test -p e-tui streaming","timing":"Running","detail":"running streaming tests"}}]},
   {
     "id":"demo-children","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"子代理并行检查",
     "route":{"backend":"pi","model":null},
-    "items":[{"User":"请分别检查布局和键盘导航。"},{"Answer":"两个检查任务已启动。你可以继续发消息，也可以单独停止其中一个任务。"}],
+    "items":[{"User":"请分别检查布局和键盘导航。"},{"Answer":{"text":"两个检查任务已启动。你可以继续发消息，也可以单独停止其中一个任务。","completed":"13:30"}}],
     "children":[
       {"task":"layout","label":"Layout","backend":"pi","model":null,"started_unix_ms":0,"retrying":false},
       {"task":"keyboard","label":"Keyboard","backend":"codex","model":null,"started_unix_ms":0,"retrying":false}
     ]
   },
   {"id":"scroll","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"修复预览栏滚动问题","route":{"backend":"pi","model":null},"status":"Blocked","items":[{"User":"滚轮事件应该发给哪个面板？"},{"Answer":"发给指针下方的面板，而不是持有键盘焦点的面板。"}]},
-  {"id":"docs","cwd":"D:/MyProjects/Rust/doco","title":"支持多文档库索引","route":{"backend":"pi","model":null},"status":"Unread","items":[{"Answer":"索引已更新，当前项目排在最前。"}]},
-  {"id":"link","cwd":"D:/MyProjects/Rust/doco","title":"检查链接完整性","route":{"backend":"pi","model":null},"items":[{"Answer":"所有文档链接均有效。"}]},
+  {"id":"docs","cwd":"D:/MyProjects/Rust/doco","title":"支持多文档库索引","route":{"backend":"pi","model":null},"status":"Unread","items":[{"Answer":{"text":"索引已更新，当前项目排在最前。","completed":"11:26"}}]},
+  {"id":"link","cwd":"D:/MyProjects/Rust/doco","title":"检查链接完整性","route":{"backend":"pi","model":null},"items":[{"Answer":{"text":"所有文档链接均有效。","completed":"09:08"}}]},
   {"id":"theme","cwd":"D:/MyProjects/Rust/ferra-theme","title":"调整暗色主题对比度","route":{"backend":"pi","model":null},"items":[{"User":"稍微降低背景与 Dock 的对比度。"}]}
 ]

@@ -14,7 +14,6 @@ use target::{Target, resolve};
 #[derive(Default)]
 struct Gesture {
     press: Option<Point<Pixels>>,
-    first: Option<(SharedString, PathBuf)>,
 }
 impl Global for Gesture {}
 
@@ -23,29 +22,18 @@ fn track_gestures(window: &mut Window) {
         if !phase.capture() {
             return;
         }
-        let gesture = cx.default_global::<Gesture>();
-        let second = event.button == MouseButton::Left
-            && event.click_count == 2
-            && gesture.first.is_some()
-            && gesture
-                .press
-                .is_some_and(|p| (p - event.position).magnitude() <= 5.);
-        gesture.press = (event.button == MouseButton::Left).then_some(event.position);
-        if second {
-            // TextView otherwise selects a word and suppresses its link release.
-            cx.stop_propagation();
-        } else {
-            gesture.first = None;
-        }
+        cx.default_global::<Gesture>().press = (event.click_count == 1
+            && matches!(event.button, MouseButton::Left | MouseButton::Right))
+        .then_some(event.position);
     });
     window.on_mouse_event(|event: &MouseMoveEvent, phase, _, cx| {
-        if phase.capture() && event.pressed_button == Some(MouseButton::Left) {
+        if phase.capture() && event.pressed_button.is_some() {
             let gesture = cx.default_global::<Gesture>();
             if gesture
                 .press
                 .is_some_and(|p| (p - event.position).magnitude() > 5.)
             {
-                *gesture = Gesture::default();
+                gesture.press = None;
             }
         }
     });
@@ -62,20 +50,15 @@ pub(super) fn click(
         return;
     };
     let gesture = cx.default_global::<Gesture>();
-    if click.up.button != MouseButton::Left
-        || !gesture
-            .press
-            .is_some_and(|p| (p - click.up.position).magnitude() <= 5.)
+    if !gesture
+        .press
+        .take()
+        .is_some_and(|p| (p - click.up.position).magnitude() <= 5.)
     {
         return;
     }
-    let second = click.up.click_count == 2
-        && gesture
-            .first
-            .take()
-            .is_some_and(|(first, root)| first == *url && root == cwd);
-    if !second && !click.up.modifiers.control {
-        gesture.first = Some((url.clone(), cwd.to_owned()));
+    if click.up.button == MouseButton::Right {
+        cx.stop_propagation();
         cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
         let reset = window.spawn(cx, async |cx| {
             cx.background_executor()
@@ -92,6 +75,9 @@ pub(super) fn click(
         window.refresh();
         return;
     }
+    if click.up.button != MouseButton::Left {
+        return;
+    }
     cx.default_global::<Hover>().copy_reset = None;
     window.refresh();
     let url = url.clone();
@@ -103,8 +89,9 @@ pub(super) fn click(
             .await;
         cx.update(|cx| match target {
             Some(Target::Web(url)) => cx.open_url(url.as_str()),
-            Some(Target::Folder(path) | Target::File(path, true)) => cx.open_with_system(&path),
-            _ => (),
+            Some(Target::Folder(path)) => cx.open_with_system(&path),
+            Some(Target::File(path)) => cx.reveal_path(&path),
+            None => (),
         });
     })
     .detach();
@@ -128,6 +115,8 @@ pub(super) fn tooltip(url: &SharedString, _: &mut Window, cx: &mut App) -> AnyVi
 #[derive(Default)]
 struct Hover {
     hit: Option<SharedString>,
+    link: Option<Arc<icons::Link>>,
+    hit_link: Option<Arc<icons::Link>>,
     visible: bool,
     url: SharedString,
     position: Point<Pixels>,
@@ -168,13 +157,16 @@ pub(crate) fn overlay(window: &mut Window, cx: &mut App) -> impl IntoElement {
             |_, _, w, cx| {
                 track_gestures(w);
                 let state = cx.default_global::<Hover>();
+                let switched = state.link.as_ref().map(Arc::as_ptr)
+                    != state.hit_link.as_ref().map(Arc::as_ptr);
+                state.link = state.hit_link.take();
                 let changed = if let Some(url) = state.hit.take() {
                     state.show(url, w.mouse_position())
                 } else {
                     state.copy_reset = None;
                     std::mem::take(&mut state.visible)
                 };
-                if changed {
+                if changed || switched {
                     w.on_next_frame(|w, _| w.refresh());
                 }
             },

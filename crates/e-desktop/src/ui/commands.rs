@@ -81,7 +81,7 @@ impl Desktop {
                         Some(tr("没有已完成的回复可复制", "No completed reply to copy").into());
                     return true;
                 };
-                cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()));
+                cx.write_to_clipboard(ClipboardItem::new_string(answer.text.clone()));
             }
             _ => unreachable!(),
         }

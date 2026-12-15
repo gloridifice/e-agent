@@ -7,7 +7,7 @@ use std::path::Path;
 use yummy_gpui::kit::base;
 
 #[test]
-fn local_links_stay_in_the_workspace_unless_absolute_and_recheck_before_launch() {
+fn local_links_stay_in_the_workspace_unless_absolute_and_recheck_before_reveal() {
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().join("project");
     std::fs::create_dir(&cwd).unwrap();
@@ -16,18 +16,14 @@ fn local_links_stay_in_the_workspace_unless_absolute_and_recheck_before_launch()
     std::fs::write(cwd.join("a b.md"), "").unwrap();
     std::fs::write(cwd.join("install.CmD"), "").unwrap();
     assert!(matches!(resolve(".", &cwd), Some(Target::Folder(_))));
-    assert!(matches!(
-        resolve("a%20b.md", &cwd),
-        Some(Target::File(_, true))
-    ));
-    assert!(matches!(
-        resolve(outside.to_str().unwrap(), &cwd),
-        Some(Target::File(_, true))
-    ));
-    assert!(matches!(
-        resolve("install.CmD", &cwd),
-        Some(Target::File(_, false))
-    ));
+    for (input, expected) in [
+        ("a%20b.md", cwd.join("a b.md")),
+        (outside.to_str().unwrap(), outside.clone()),
+        ("install.CmD", cwd.join("install.CmD")),
+    ] {
+        assert!(matches!(resolve(input, &cwd), Some(Target::File(path))
+            if path.canonicalize().unwrap() == expected.canonicalize().unwrap()));
+    }
     std::fs::remove_file(cwd.join("a b.md")).unwrap();
     for input in [
         "a%20b.md",
@@ -46,12 +42,41 @@ struct Reply(&'static str);
 impl Render for Reply {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cwd = Path::new(".");
-        let body = icons::decorate(self.0.into(), cwd, false, "icons", w, cx);
+        let (body, icons) = icons::decorate(self.0.into(), cwd, false, "icons", w, cx);
         div()
             .child(base::TextSelectionLayer)
-            .child(markdown(base::TextView::markdown("reply", body), cwd, cx))
+            .child(markdown(base::TextView::markdown("reply", body), cwd, cx).plugin(icons))
             .child(overlay(w, cx))
     }
+}
+
+#[gpui::test]
+fn hover_is_local_to_one_occurrence_of_a_url(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        yummy_gpui::kit::init(cx);
+        crate::typography::Typography::default().install(&[], cx);
+        crate::theme::install(Default::default(), None, cx);
+        cx.set_reduce_motion(true);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| {
+        Reply("[first](https://example.org/) and [second](https://example.org/)")
+    });
+    cx.run_until_parked();
+    let cx: &mut gpui::VisualTestContext = cx;
+    cx.simulate_mouse_move(point(px(30.), px(12.)), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let colors = crate::theme::colors(cx);
+        let lines = w.painted_underlines();
+        for color in [colors.link_hover, colors.link] {
+            let ink = gpui::Hsla::from(gpui::rgb(color));
+            assert!(
+                lines.iter().any(|line| (line.color.h - ink.h).abs() < 0.001
+                    && (line.color.l - ink.l).abs() < 0.001),
+                "{color:x} in {lines:?}"
+            );
+        }
+    });
 }
 
 #[gpui::test]
@@ -65,11 +90,15 @@ fn output_links_distinguish_click_drag_and_open(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let position = point(px(40.), px(12.));
     let plain = Modifiers::default();
-    cx.simulate_mouse_down(position, MouseButton::Left, plain);
-    cx.simulate_mouse_move(point(px(78.), px(12.)), MouseButton::Left, plain);
-    cx.simulate_mouse_up(point(px(78.), px(12.)), MouseButton::Left, plain);
+    let click = |cx: &mut gpui::VisualTestContext, position, button| {
+        cx.simulate_mouse_down(position, button, plain);
+        cx.simulate_mouse_up(position, button, plain);
+        cx.run_until_parked();
+    };
+    click(cx, position, MouseButton::Middle);
+    assert!(cx.opened_url().is_none());
     assert!(cx.read_from_clipboard().is_none());
-    cx.simulate_click(position, plain);
+    click(cx, position, MouseButton::Right);
     assert_eq!(
         cx.read_from_clipboard().unwrap().text().as_deref(),
         Some("https://example.org/")
@@ -89,20 +118,31 @@ fn output_links_distinguish_click_drag_and_open(cx: &mut TestAppContext) {
         click_count: 2,
     });
     cx.run_until_parked();
+    assert!(cx.opened_url().is_none());
+    cx.simulate_click(position, plain);
+    cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.org/"));
-    cx.simulate_click(point(px(40.), px(48.)), plain);
+    let missing = point(px(40.), px(48.));
+    cx.simulate_click(missing, plain);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("https://example.org/")
+    );
+    click(cx, missing, MouseButton::Right);
     assert_eq!(
         cx.read_from_clipboard().unwrap().text().as_deref(),
         Some("missing.md")
     );
-    let ctrl = Modifiers {
-        control: true,
-        ..plain
-    };
-    cx.simulate_click(point(px(40.), px(84.)), ctrl);
+    cx.simulate_click(point(px(40.), px(84.)), plain);
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.net/path"));
-    cx.simulate_click(point(px(40.), px(120.)), ctrl);
+    cx.simulate_mouse_down(position, MouseButton::Left, plain);
+    cx.simulate_mouse_move(point(px(78.), px(12.)), MouseButton::Left, plain);
+    cx.simulate_mouse_up(point(px(78.), px(12.)), MouseButton::Left, plain);
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.net/path"));
+    cx.simulate_click(point(px(40.), px(120.)), plain);
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.net/path"));
 }

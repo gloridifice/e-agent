@@ -161,6 +161,29 @@ pub struct Session {
     pub route: Route,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Answer {
+    pub text: String,
+    #[serde(skip)]
+    pub completed: Option<String>,
+}
+
+impl Answer {
+    pub fn finish(&mut self) {
+        self.completed = Some(chrono::Local::now().format("%H:%M").to_string());
+    }
+}
+
+impl<T: Into<String>> From<T> for Answer {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            completed: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
     User(String),
     Skill {
@@ -168,7 +191,7 @@ pub enum Item {
         message: String,
         original: String,
     },
-    Answer(String),
+    Answer(#[serde(deserialize_with = "crate::demo::answer")] Answer),
     Thinking(String),
     Tool {
         label: String,

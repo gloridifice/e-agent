@@ -182,6 +182,24 @@ fn click(
         cx.notify();
     })
 }
+fn workspace_label() -> &'static str {
+    tr("打开工作区文件夹", "Open workspace folder")
+}
+
+fn open_workspace(path: &std::path::Path, cx: &mut App) {
+    let path = path.to_owned();
+    cx.spawn(async move |cx| {
+        let folder = cx
+            .background_executor()
+            .spawn(async move { path.is_dir().then_some(path) })
+            .await;
+        if let Some(folder) = folder {
+            cx.update(|cx| cx.open_with_system(&folder));
+        }
+    })
+    .detach();
+}
+
 fn elapsed_label(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds}s"),
@@ -524,18 +542,32 @@ impl Desktop {
                         .justify_end()
                         .opacity(over)
                         .when(over > 0., |action| {
-                            action.child(
-                                tool(
-                                    w,
-                                    cx,
-                                    ("new", i),
-                                    Glyph::Plus,
-                                    tr("新建会话", "New conversation"),
+                            let folder = path.clone();
+                            action
+                                .child(
+                                    tool(
+                                        w,
+                                        cx,
+                                        ("project-folder", i),
+                                        Glyph::FolderOpen,
+                                        workspace_label(),
+                                    )
+                                    .on_click(click(cx, move |_, _, cx| {
+                                        open_workspace(&folder, cx)
+                                    })),
                                 )
-                                .on_click(click(cx, move |s, w, cx| {
-                                    s.create(dir.clone(), None, w, cx)
-                                })),
-                            )
+                                .child(
+                                    tool(
+                                        w,
+                                        cx,
+                                        ("new", i),
+                                        Glyph::Plus,
+                                        tr("新建会话", "New conversation"),
+                                    )
+                                    .on_click(click(cx, move |s, w, cx| {
+                                        s.create(dir.clone(), None, w, cx)
+                                    })),
+                                )
                         }),
                 );
             let row_height = effects::row_height(w);

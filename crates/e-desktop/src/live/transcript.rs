@@ -17,7 +17,9 @@ use e_runtime::{
 
 use super::Decisions;
 use crate::i18n::tr;
-use crate::port::{Item, Queued, Section, Snapshot, ToolDetail, ToolTiming, TranscriptOrigin};
+use crate::port::{
+    Answer, Item, Queued, Section, Snapshot, ToolDetail, ToolTiming, TranscriptOrigin,
+};
 
 mod tool;
 
@@ -45,6 +47,7 @@ pub(super) struct Transcript {
     rows: VecDeque<(Id, Item)>,
     clipped: bool,
     turn: bool,
+    pending_answer: bool,
     awaiting_model: bool,
     pub restoring: bool,
     compacting: Option<String>,
@@ -106,7 +109,7 @@ impl Transcript {
         for entry in entries.into_iter().rev() {
             let mut item = match entry.fact {
                 HistoryFact::User(text) => Item::submitted(text),
-                HistoryFact::Assistant(text) => Item::Answer(text),
+                HistoryFact::Assistant(text) => Item::Answer(text.into()),
                 HistoryFact::Tool { tool, summary } => Item::Tool {
                     label: tool,
                     detail: summary.into(),
@@ -159,7 +162,7 @@ impl Transcript {
                         original,
                     } => name.len() + message.len() + original.len(),
                     Item::User(t)
-                    | Item::Answer(t)
+                    | Item::Answer(Answer { text: t, .. })
                     | Item::Thinking(t)
                     | Item::Notice(t)
                     | Item::TurnOutcome(t) => t.len(),
@@ -209,7 +212,7 @@ impl Transcript {
             .iter()
             .rposition(|(id, item)| {
                 matches!(id, Id::Fixed)
-                    && matches!(item, Item::Answer(text) if !text.trim().is_empty())
+                    && matches!(item, Item::Answer(answer) if !answer.text.trim().is_empty())
             })
             .map(|i| i + usize::from(self.clipped))
     }
@@ -245,6 +248,16 @@ impl Transcript {
 
     pub fn idle(&mut self) {
         let mut changed = self.awaiting_model;
+        if std::mem::take(&mut self.pending_answer)
+            && let Some((Id::Fixed, Item::Answer(answer))) = self
+                .rows
+                .iter_mut()
+                .rev()
+                .find(|(_, item)| !matches!(item, Item::Notice(_) | Item::ChildResult { .. }))
+        {
+            answer.finish();
+            changed = true;
+        }
         self.turn = false;
         self.awaiting_model = false;
         for (key, item) in &mut self.rows {
@@ -428,18 +441,21 @@ impl Transcript {
         }
         let id = Id::Stream(turn, step, thinking);
         if !done
-            && let Some((_, Item::Answer(body) | Item::Thinking(body))) =
+            && let Some((_, Item::Answer(Answer { text: body, .. }) | Item::Thinking(body))) =
                 self.rows.iter_mut().rev().find(|(key, _)| *key == id)
         {
             body.push_str(&text);
             return;
+        }
+        if !thinking {
+            self.pending_answer = done && !self.restoring;
         }
         self.put(
             id,
             if thinking {
                 Item::Thinking(text)
             } else {
-                Item::Answer(text)
+                Item::Answer(text.into())
             },
             done,
         );
@@ -588,7 +604,9 @@ impl Transcript {
                     .rev()
                     .find(|(_, (key, _))| *key == id)
                     .and_then(|(index, (_, item))| match item {
-                        Item::Answer(body) | Item::Thinking(body) if !body.trim().is_empty() => {
+                        Item::Answer(Answer { text: body, .. }) | Item::Thinking(body)
+                            if !body.trim().is_empty() =>
+                        {
                             match self.pending_append {
                                 Some((old, start)) => (old == index).then_some((index, start)),
                                 None => Some((index, body.len())),
@@ -606,7 +624,9 @@ impl Transcript {
 
     pub fn take_append(&mut self) -> Option<(usize, String)> {
         let (index, start) = self.pending_append.take()?;
-        let (_, Item::Answer(body) | Item::Thinking(body)) = self.rows.get(index)? else {
+        let (_, Item::Answer(Answer { text: body, .. }) | Item::Thinking(body)) =
+            self.rows.get(index)?
+        else {
             return None;
         };
         let suffix = body.get(start..)?;
@@ -995,7 +1015,7 @@ mod tests {
         t.notice("other".into());
         assert_eq!(t.take_append(), None);
         assert!(
-            matches!(t.items(&decisions).as_slice(), [Item::Notice(_), Item::Answer(s), Item::Notice(n)] if s == "first 中文!" && n == "other")
+            matches!(t.items(&decisions).as_slice(), [Item::Notice(_), Item::Answer(s), Item::Notice(n)] if s.text == "first 中文!" && n == "other")
         );
     }
 
@@ -1129,7 +1149,7 @@ mod tests {
             let items = transcript.items(&Decisions::default());
             assert!(
                 matches!(transcript.last_answer_index().and_then(|i| items.get(i)),
-                Some(Item::Answer(text)) if text == expected)
+                Some(Item::Answer(answer)) if answer.text == expected)
             );
         };
         transcript.assistant(Some(1), None, false, "complete".into(), true);
@@ -1139,6 +1159,21 @@ mod tests {
         check(&mut transcript, "complete");
         transcript.assistant(Some(3), None, false, "new answer".into(), true);
         check(&mut transcript, "new answer");
+        transcript.idle();
+        let items = transcript.items(&Decisions::default());
+        let [
+            Item::Answer(_),
+            Item::Answer(partial),
+            Item::Answer(final_answer),
+        ] = items.as_slice()
+        else {
+            panic!("expected three answers")
+        };
+        assert!(partial.completed.is_none());
+        assert!(
+            chrono::NaiveTime::parse_from_str(final_answer.completed.as_deref().unwrap(), "%H:%M")
+                .is_ok()
+        );
     }
 
     fn snapshot(conversation: &str) -> ToolSnapshot {

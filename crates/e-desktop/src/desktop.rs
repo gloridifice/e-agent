@@ -1412,8 +1412,10 @@ impl Desktop {
                         });
                     }
                     StreamAppend(_, index, suffix) => {
-                        if let Some(Item::Answer(body) | Item::Thinking(body)) =
-                            c.items.get_mut(index)
+                        if let Some(
+                            Item::Answer(crate::port::Answer { text: body, .. })
+                            | Item::Thinking(body),
+                        ) = c.items.get_mut(index)
                         {
                             body.push_str(&suffix);
                             if let Some(list) = &c.list {

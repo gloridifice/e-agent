@@ -71,6 +71,8 @@ pub struct Colors {
     pub text_secondary: u32,
     pub text_muted: u32,
     pub accent: u32,
+    pub link: u32,
+    pub link_hover: u32,
     pub hover: u32,
     pub active: u32,
     pub success: u32,

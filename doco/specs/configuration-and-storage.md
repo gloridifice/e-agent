@@ -53,7 +53,7 @@ Zoom percentages (`global`, `conversation`, `preview`, `code_block`) default to 
 
 At startup, live and fixture desktops read the optional `desktop-theme.toml` beside `config.toml`, independent of `--state-dir`. An absolute `EAGENT_CONFIG_DIR` overrides the configuration directory. Restart to apply file edits. The file is read-only to the application.
 
-Text input placeholders default to `colors.activity_detail` (Bark in Ferra). See the [desktop color roles](../guides/desktop-style.md#ferra-surfaces-and-color) for how this differs from secondary text.
+Markdown links use `colors.link` at rest and `colors.link_hover` under the pointer (Blush and Coral in Ferra). Text input placeholders default to `colors.activity_detail` (Bark in Ferra). See the [desktop color roles](../guides/desktop-style.md#ferra-surfaces-and-color) for how this differs from secondary text.
 
 Use any subset of the keys in [Ferra](../../crates/e-desktop/assets/themes/ferra.toml). `[colors]` accepts quoted `#RRGGBB` values (case-insensitive); `[radius]` accepts integers from 0 through 32 in logical pixels. Overrides apply to all three presets. Missing keys inherit the selected preset. A missing file leaves the preset unchanged. Read errors, invalid TOML, unknown sections or keys, and invalid values reject the entire override and report a diagnostic on stderr.
 

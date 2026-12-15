@@ -140,7 +140,6 @@ impl Render for CopyButton {
                 .sample(f32::from(self.visible), 100., !cx.reduce_motion(), window);
         base::Button::new("copy")
             .self_start()
-            .when(!self.block, |button| button.mt(px(4.)))
             .opacity(opacity)
             .size(px(24.))
             .cursor_pointer()

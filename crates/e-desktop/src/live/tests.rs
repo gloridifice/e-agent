@@ -627,7 +627,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             continue;
         }
         if let Event::Transcript(1, items, _, TranscriptOrigin::Live) = event
-            && matches!(items.last(), Some(Item::Answer(text)) if text == "final")
+            && matches!(items.last(), Some(Item::Answer(answer)) if answer.text == "final")
         {
             assert!(
                 matches!(items.as_slice(), [Item::Thinking(reason), Item::Answer(_)] if reason == "thinking")

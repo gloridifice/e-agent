@@ -648,7 +648,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         k,
         vec![
             Item::Thinking("Preview heading\n\nOnly preview text. ".repeat(4)),
-            Item::Answer("Transcript only.\n\n".repeat(12)),
+            Item::Answer("Transcript only.\n\n".repeat(12).into()),
         ],
         false,
         TranscriptOrigin::History,

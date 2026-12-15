@@ -3,7 +3,7 @@ use url::Url;
 
 pub(super) enum Target {
     Web(Url),
-    File(PathBuf, bool),
+    File(PathBuf),
     Folder(PathBuf),
 }
 
@@ -76,7 +76,7 @@ pub(super) fn resolve(raw: &str, cwd: &Path) -> Option<Target> {
     };
     #[cfg(windows)]
     let path = {
-        // Shell associations expect an ordinary drive path, not a verbatim or UNC name.
+        // Shell operations expect an ordinary drive path, not a verbatim or UNC name.
         let path = PathBuf::from(path.to_str()?.strip_prefix(r"\\?\")?);
         if !path.is_absolute()
             || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
@@ -89,23 +89,7 @@ pub(super) fn resolve(raw: &str, cwd: &Path) -> Option<Target> {
     if metadata.is_dir() {
         return Some(Target::Folder(path));
     }
-    if !metadata.is_file() {
-        return None;
-    }
-    // Never hand scripts, shortcuts or unknown file associations to the shell.
-    const PASSIVE: &[&str] = &[
-        "txt", "md", "markdown", "rst", "log", "csv", "tsv", "pdf", "json", "jsonl", "toml",
-        "yaml", "yml", "xml", "html", "css", "rs", "c", "cpp", "h", "hpp", "go", "java", "ts",
-        "tsx", "jsx", "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "mp4", "mp3", "wav",
-    ];
-    let safe = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| PASSIVE.contains(&ext.to_ascii_lowercase().as_str()));
-    #[cfg(unix)]
-    let safe =
-        safe && std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 == 0;
-    Some(Target::File(path, safe))
+    metadata.is_file().then_some(Target::File(path))
 }
 
 fn device(name: &str) -> bool {

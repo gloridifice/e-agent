@@ -1,39 +1,112 @@
 use super::*;
 use markdown::mdast::Node;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Mutex};
+use unicode_segmentation::UnicodeSegmentation;
 
-pub(in crate::content) struct Icons;
+pub(super) struct Link {
+    url: SharedString,
+    fade: Mutex<Transition<f32>>,
+}
+
+#[derive(Clone)]
+struct Part {
+    link: Arc<Link>,
+    icon: Option<IconName>,
+    label: SharedString,
+    code: bool,
+}
+
+#[derive(Clone, Default)]
+pub(in crate::content) struct Icons(Arc<HashMap<usize, Part>>);
 
 impl base::MarkdownPlugin for Icons {
     fn name(&self) -> &str {
-        "desktop-link-icon"
+        "desktop-link"
     }
 
     fn parse(&self, node: &Node, _: &base::MarkdownParseContext<'_>) -> Option<base::MarkdownNode> {
         let Node::Image(image) = node else {
             return None;
         };
-        let icon = match image.url.as_str() {
-            "e:globe" => IconName::Globe,
-            "e:file" => IconName::File,
-            "e:folder" => IconName::Folder,
-            _ => return None,
-        };
-        Some(base::MarkdownNode::new("desktop-link-icon", icon).text("\u{200b}"))
+        if image.url != "e:link" {
+            return None;
+        }
+        // A streaming TextView can parse its next text before it receives
+        // the new renderer. Resolve the occurrence only at render time.
+        Some(base::MarkdownNode::new(self.name(), ()).text(image.alt.clone()))
     }
 
     fn render_inline(
         &self,
         node: &base::MarkdownNode,
-        _: &base::InlineRenderContext,
+        context: &base::InlineRenderContext,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<base::InlineElement> {
+        let part = self.0.get(&node.source_range()?.start)?;
+        let colors = crate::theme::colors(cx);
+        let over = cx
+            .default_global::<Hover>()
+            .link
+            .as_ref()
+            .is_some_and(|link| Arc::ptr_eq(link, &part.link));
+        let t = part.link.fade.lock().unwrap().sample(
+            f32::from(over),
+            150.,
+            !cx.reduce_motion(),
+            window,
+        );
+        let color = rgb(colors.link).blend(rgb(colors.link_hover).opacity(t));
         let unit = window.rem_size() / 16.;
-        let icon = Icon::new(*node.data::<IconName>()?)
-            .with_size(unit * 14.)
-            .text_color(rgb(crate::theme::colors(cx).accent));
-        Some(base::InlineElement::new(div().pr(unit * 3.).child(icon)).with_baseline(unit * 12.))
+        let link = part.link.clone();
+        let mut style = context.text_style().clone();
+        style.color = color.into();
+        style.underline = Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(color.opacity(0.4).into()),
+            ..Default::default()
+        });
+        if part.code {
+            style.font_family = mono_font(cx).family;
+        }
+        let text =
+            StyledText::new(part.label.clone()).with_runs(vec![style.to_run(part.label.len())]);
+        let row = h_flex()
+            .relative()
+            .line_height(context.line_height())
+            .when_some(part.icon, |row, icon| {
+                row.child(
+                    div()
+                        .pr(unit * 3.)
+                        .child(Icon::new(icon).with_size(unit * 14.).text_color(color)),
+                )
+            })
+            .child(
+                div()
+                    .when(part.code, |d| d.bg(rgb(colors.hover).opacity(0.55)))
+                    .child(text),
+            )
+            .child(
+                canvas(
+                    |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |_, hit, w, cx| {
+                        if hit.is_hovered(w) {
+                            let hover = cx.default_global::<Hover>();
+                            hover.hit = Some(link.url.clone());
+                            hover.hit_link = Some(link.clone());
+                        }
+                        let hovered = hit.is_hovered(w);
+                        w.on_mouse_event(move |_: &MouseMoveEvent, phase, w, _| {
+                            if phase.bubble() && (hovered || hit.is_hovered(w)) {
+                                w.refresh();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+        Some(base::InlineElement::new(row))
     }
 }
 
@@ -41,6 +114,7 @@ struct Display {
     source: SharedString,
     cwd: PathBuf,
     decorated: SharedString,
+    icons: Icons,
     _task: Task<()>,
 }
 
@@ -51,9 +125,9 @@ pub(in crate::content) fn decorate(
     id: impl Into<ElementId>,
     window: &mut Window,
     cx: &mut App,
-) -> SharedString {
+) -> (SharedString, Icons) {
     if !(body.contains("://") || body.contains('[') || body.contains("www.")) {
-        return body;
+        return (body, Icons::default());
     }
     let state = window.use_keyed_state(id, cx, |_, _| None::<Display>);
     if state
@@ -62,20 +136,19 @@ pub(in crate::content) fn decorate(
         .is_none_or(|d| d.source != body || d.cwd != cwd)
     {
         state.update(cx, |state, cx| {
-            // Do not blink existing icons off between streaming updates.
-            let decorated = state
+            let (decorated, icons) = state
                 .as_ref()
                 .and_then(|previous| {
                     if previous.cwd != cwd || previous.source == previous.decorated {
                         return None;
                     }
                     let suffix = body.strip_prefix(previous.source.as_str())?;
-                    Some(SharedString::from(format!(
-                        "{}{suffix}",
-                        previous.decorated
-                    )))
+                    Some((
+                        SharedString::from(format!("{}{suffix}", previous.decorated)),
+                        previous.icons.clone(),
+                    ))
                 })
-                .unwrap_or_else(|| body.clone());
+                .unwrap_or_else(|| (body.clone(), Icons::default()));
             let input = body.clone();
             let root = cwd.to_owned();
             let task = cx.spawn(async move |this, cx| {
@@ -85,11 +158,11 @@ pub(in crate::content) fn decorate(
                     .await;
                 let _ = this.update(cx, |state, cx| {
                     if let Some(display) = state {
-                        let next = result
-                            .map(SharedString::from)
-                            .unwrap_or_else(|| display.source.clone());
+                        let (next, icons) =
+                            result.unwrap_or_else(|| (display.source.clone(), Icons::default()));
                         if next != display.decorated {
                             display.decorated = next;
+                            display.icons = icons;
                             cx.notify();
                         }
                     }
@@ -99,16 +172,18 @@ pub(in crate::content) fn decorate(
                 source: body,
                 cwd: cwd.to_owned(),
                 decorated,
+                icons,
                 _task: task,
             });
         });
     }
-    state.read(cx).as_ref().unwrap().decorated.clone()
+    let display = state.read(cx).as_ref().unwrap();
+    (display.decorated.clone(), display.icons.clone())
 }
 
-// Keep TextView's native link marks, wrapping, hit testing and selection. Only
-// decorate the display copy, and leave table source for its nested TextView.
-fn insert_icons(body: &str, cwd: &Path, table: bool) -> Option<String> {
+// Keep native link marks and click handling. Inline objects are atomic, so
+// break labels at word boundaries and bound long unbroken runs.
+fn insert_icons(body: &str, cwd: &Path, table: bool) -> Option<(SharedString, Icons)> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_flow = true;
     options.constructs.math_text = true;
@@ -133,6 +208,7 @@ fn insert_icons(body: &str, cwd: &Path, table: bool) -> Option<String> {
         }
     }
     let mut icons = HashMap::new();
+    let mut parts = HashMap::new();
     let mut display = String::new();
     let mut start = 0;
     for node in links {
@@ -146,28 +222,90 @@ fn insert_icons(body: &str, cwd: &Path, table: bool) -> Option<String> {
             }
             _ => unreachable!(),
         };
-        let marker = icons.entry(url).or_insert_with(|| match resolve(url, cwd) {
-            Some(Target::Web(_)) => "![](e:globe)",
-            Some(Target::File(..)) => "![](e:file)",
-            Some(Target::Folder(_)) => "![](e:folder)",
-            None => "",
+        let mut icon = *icons.entry(url).or_insert_with(|| match resolve(url, cwd) {
+            Some(Target::Web(_)) => Some(IconName::Globe),
+            Some(Target::File(_)) => Some(IconName::File),
+            Some(Target::Folder(_)) => Some(IconName::Folder),
+            None => None,
         });
-        if marker.is_empty() {
+        let span = node.position()?;
+        let source = body.get(span.start.offset..span.end.offset)?;
+        let inline = source.starts_with('[') && matches!(node, Node::Link(_));
+        let link = Arc::new(Link {
+            url: url.clone().into(),
+            fade: Mutex::new(Transition::new(0.)),
+        });
+        display.push_str(body.get(start..span.start.offset)?);
+        display.push('[');
+        let mut nodes: Vec<_> = node.children()?.iter().rev().collect();
+        let mut cursor = span.start.offset + usize::from(source.starts_with('['));
+        while let Some(child) = nodes.pop() {
+            let pos = child.position()?;
+            let label = match child {
+                Node::Text(text) => text.value.as_str(),
+                Node::InlineCode(code) => code.value.as_str(),
+                _ => {
+                    if let Some(children) = child.children() {
+                        nodes.extend(children.iter().rev());
+                    }
+                    continue;
+                }
+            };
+            if source.starts_with('[') {
+                display.push_str(body.get(cursor..pos.start.offset)?);
+            }
+            for word in label.split_word_bounds() {
+                let mut remaining = word;
+                while !remaining.is_empty() {
+                    let end = remaining
+                        .grapheme_indices(true)
+                        .nth(16)
+                        .map_or(remaining.len(), |(i, _)| i);
+                    let (chunk, rest) = remaining.split_at(end);
+                    remaining = rest;
+                    parts.insert(
+                        display.len(),
+                        Part {
+                            link: link.clone(),
+                            icon: icon.take(),
+                            label: chunk.to_owned().into(),
+                            code: matches!(child, Node::InlineCode(_)),
+                        },
+                    );
+                    display.push_str("![");
+                    display.push_str(
+                        &chunk
+                            .replace('\\', "\\\\")
+                            .replace('[', "\\[")
+                            .replace(']', "\\]"),
+                    );
+                    display.push_str("](e:link)");
+                }
+            }
+            cursor = pos.end.offset;
+        }
+        if inline {
+            display.push_str(body.get(cursor..span.end.offset)?);
+            start = span.end.offset;
             continue;
         }
-        let offset = node.position()?.start.offset;
-        let inline = matches!(node, Node::Link(_)) && body[offset..].starts_with('[');
-        let at = offset + usize::from(inline);
-        display.push_str(&body[start..at]);
-        display.push_str(marker);
-        if !inline {
-            display.push(' ');
+        if source.starts_with('[') {
+            let end = node.children()?.last()?.position()?.end.offset;
+            display.push_str(body.get(cursor..end)?);
         }
-        start = at;
+        display.push_str("](<");
+        display.push_str(
+            &url.replace('&', "&amp;")
+                .replace('\\', "\\\\")
+                .replace('<', "\\<")
+                .replace('>', "\\>"),
+        );
+        display.push_str(">)");
+        start = span.end.offset;
     }
-    if display.is_empty() {
+    if parts.is_empty() {
         return None;
     }
     display.push_str(&body[start..]);
-    Some(display)
+    Some((display.into(), Icons(Arc::new(parts))))
 }

@@ -64,7 +64,7 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
 pub fn text(item: &Item) -> &str {
     match item {
         Item::User(s)
-        | Item::Answer(s)
+        | Item::Answer(crate::port::Answer { text: s, .. })
         | Item::Thinking(s)
         | Item::Notice(s)
         | Item::TurnOutcome(s) => s,
@@ -94,7 +94,7 @@ fn markdown(view: base::TextView, cwd: &std::path::Path, cx: &App) -> base::Text
     let style = base::TextViewStyle::from_theme(&base::Theme::global(cx))
         .with_foreground(rgb(colors.message).into())
         .with_muted_foreground(rgb(colors.message_secondary).into())
-        .with_link(rgb(colors.accent).into())
+        .with_link(rgb(colors.link).into())
         .with_paragraph_gap(rems(0.55))
         .with_border(rgb(colors.activity_detail).opacity(0.30).into())
         .with_table(
@@ -521,10 +521,10 @@ pub fn transcript(
                 );
             }
             Item::Answer(answer) => {
-                let body = shared_body(format!("reply:{key}:{i}"), answer, window, cx);
+                let body = shared_body(format!("reply:{key}:{i}"), &answer.text, window, cx);
                 let prose = rich::prose(body.clone(), format!("tex:{key}:{i}"), window, cx);
                 let cwd = &chat.info.cwd;
-                let prose = links::icons::decorate(
+                let (prose, icons) = links::icons::decorate(
                     prose,
                     cwd,
                     false,
@@ -533,7 +533,12 @@ pub fn transcript(
                     cx,
                 );
                 let reply = reveal.reply(i, prose, window, cx);
-                stack = stack.child(div().w_full().min_w_0().child(markdown(reply, cwd, cx)));
+                stack = stack.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .child(markdown(reply, cwd, cx).plugin(icons)),
+                );
                 if matches!(
                     items.get(i + 1),
                     None | Some(
@@ -544,7 +549,21 @@ pub fn transcript(
                             | Item::ChildResult { .. }
                     )
                 ) {
-                    stack = stack.child(controls::copy(key, i, body, window, cx));
+                    stack = stack.child(
+                        h_flex()
+                            .gap(px(4.))
+                            .mt(px(4.))
+                            .child(controls::copy(key, i, body, window, cx))
+                            .when_some(answer.completed.clone(), |row, time| {
+                                row.child(
+                                    div()
+                                        .font(mono_font(cx))
+                                        .text_size(mono(cx, 12.))
+                                        .text_color(rgb(colors.activity_detail))
+                                        .child(time),
+                                )
+                            }),
+                    );
                 }
             }
             Item::Thinking(_) | Item::Tool { .. } => {
@@ -699,12 +718,16 @@ pub(crate) fn detail(
         .line_height(type_size(27.));
     if matches!(item, Item::Thinking(_)) {
         let prose = rich::prose(body, ("preview-tex", key), window, cx);
-        let prose = links::icons::decorate(prose, cwd, false, ("preview-links", key), window, cx);
-        container.child(markdown(
-            base::TextView::markdown(("detail-markdown", key), prose),
-            cwd,
-            cx,
-        ))
+        let (prose, icons) =
+            links::icons::decorate(prose, cwd, false, ("preview-links", key), window, cx);
+        container.child(
+            markdown(
+                base::TextView::markdown(("detail-markdown", key), prose),
+                cwd,
+                cx,
+            )
+            .plugin(icons),
+        )
     } else {
         container.child(base::SelectableText::new("body", body))
     }

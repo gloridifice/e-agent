@@ -7,6 +7,22 @@ use e_runtime::{
 use serde::Deserialize;
 use std::{collections::HashMap, time::Duration};
 
+pub fn answer<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Answer, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Reply {
+        Plain(String),
+        Timed { text: String, completed: String },
+    }
+    Ok(match Reply::deserialize(input)? {
+        Reply::Plain(text) => text.into(),
+        Reply::Timed { text, completed } => Answer {
+            text,
+            completed: Some(completed),
+        },
+    })
+}
+
 pub fn tool_timing<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolTiming, D::Error> {
     #[derive(Deserialize)]
     enum Timing {
@@ -315,7 +331,7 @@ impl Demo {
                     Event::LastAnswer(
                         key,
                         r.items.iter().rposition(
-                            |item| matches!(item, Item::Answer(s) if !s.trim().is_empty()),
+                            |item| matches!(item, Item::Answer(s) if !s.text.trim().is_empty()),
                         ),
                     ),
                     Event::Transcript(key, r.items.clone(), false, TranscriptOrigin::History),
@@ -396,7 +412,7 @@ impl Demo {
                     r.info.route = route;
                     r.status = Status::Working;
                     r.items
-                        .extend([Item::submitted(text), Item::Answer(String::new())]);
+                        .extend([Item::submitted(text), Item::Answer("".into())]);
                     self.pending.insert(i, 0);
                     batch.extend([
                         Event::Accepted(key),
@@ -476,7 +492,10 @@ impl Demo {
         self.pending.retain(|i, step| {
             let r = &mut self.rows[*i];
             if let Some(Item::Answer(answer)) = r.items.last_mut() {
-                answer.push_str(parts[*step]);
+                answer.text.push_str(parts[*step]);
+                if *step + 1 == parts.len() {
+                    answer.finish();
+                }
             }
             *step += 1;
             let done = *step == parts.len();
