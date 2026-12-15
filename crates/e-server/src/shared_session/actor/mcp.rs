@@ -33,7 +33,7 @@ impl Actor {
                 .as_mut()
                 .filter(|owner| {
                     owner.client == client
-                        && owner.generation == self.generation
+                        && self.subscriptions.owns(client, owner.generation)
                         && owner.binding == binding
                         && owner.local_id == request.id()
                         && !owner.cancelled
@@ -148,7 +148,7 @@ impl Actor {
         self.dispatch(AgentRequest::Mcp(request)).await?;
         self.mcp = Some(Operation {
             client,
-            generation: self.generation,
+            generation: self.subscriptions.generation(),
             binding,
             local_id,
             wire_id,
@@ -205,10 +205,7 @@ impl Actor {
             McpEvent::Authorization { .. } => return Ok(()),
             _ => (),
         }
-        if !owner.cancelled
-            && self.controller == Some(owner.client)
-            && self.generation == owner.generation
-        {
+        if !owner.cancelled && self.subscriptions.owns(owner.client, owner.generation) {
             let client = owner.client;
             self.direct(client, Arc::new(ServerMessage::Mcp { binding, event }));
         }
@@ -227,9 +224,7 @@ impl Actor {
                     .is_some_and(|idle| idle.has_changed().is_ok() && *idle.borrow()))
         {
             self.clear_mcp(None)?;
-        } else if !owner.cancelled
-            && (self.controller != Some(owner.client) || self.generation != owner.generation)
-        {
+        } else if !owner.cancelled && !self.subscriptions.owns(owner.client, owner.generation) {
             let id = owner.wire_id.clone();
             if self.backend == BackendId::Pi {
                 self.dispatch(AgentRequest::Mcp(McpRequest::Cancel { id }))
@@ -247,8 +242,7 @@ impl Actor {
         if let Some(error) = error.filter(|_| {
             !owner.cancelled
                 && !owner.finished
-                && self.controller == Some(owner.client)
-                && self.generation == owner.generation
+                && self.subscriptions.owns(owner.client, owner.generation)
         }) {
             self.direct(
                 owner.client,

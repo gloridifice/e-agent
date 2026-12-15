@@ -33,7 +33,7 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 - [x] 2.1 Separate task startup and result ownership from actor orchestration.
   - Dependencies: 1.8
   - Acceptance: [S5](specs/session-coordination.md#s5-tasks-and-shutdown) passes for independent launch and child delivery. The server module graph is acyclic, including `tasks::session`. Run the complete architecture target without changing cycle detection or adding exceptions.
-- [ ] 2.2 Extract subscription, replay and controller state.
+- [x] 2.2 Extract subscription, replay and controller state.
   - Dependencies: 2.1
   - Acceptance: [S1](specs/session-coordination.md#s1-control-and-replay) and [C2](specs/session-client.md#c2-independent-cursors) pass through the service. Replay limits, generation fencing, atomic registration, private responses and cleanup after eviction are preserved.
 - [ ] 2.3 Separate backend support, negotiated evidence and operation eligibility.
@@ -130,6 +130,10 @@ Verification: `cargo test --locked -p e-agent --bin e shared_frontend::` 7 passe
 Verification: On Windows with `CARGO_PROFILE_DEV_DEBUG=0`, the complete `e-server` architecture target passed all 12 tests, including the production graph without changes to the scanner. The task leaf returns a validated plan or the existing startup monitor; only the registry admits a new actor. `codex_native` verified repeated call identity and that the first real subscriber controls the independent session. Its scoped handoff, child, shell, eviction, queue, steering and idle-shutdown scenarios also passed.
 
 Verification: `pi_shared` now forces both receipt orders against an isolated service. In one run the last frontend leaves before the receiver registers; in the other the follow-up settles before the receipt arrives. Each holds the service past its two-second grace. A duplicate early receipt is rejected while the first is held, and the ledger remains Delivered until both events. Each run verified one child, one consumed result, same-binding reattachment during grace, clean shutdown and lease reacquisition. The companion long-follow-up test and the Antigravity and Windows DSH ACP fixture targets passed. No live provider was used.
+
+### 2.2 Subscription authority and replay
+
+Verification: On Windows, `CARGO_PROFILE_DEV_DEBUG=0`, `e-server` history tests (2) and the architecture target (12) passed. The new isolated service case resumed from an empty advancing page while a second peer kept its own original cursor. Both received the same contiguous control suffix, no private reply leaked into replay, and the resumed peer reached the oldest record once. The Desktop 60-record history/takeover case and `resume_presence` passed. `codex_native` exercised racing takeovers, a stalled winner, healthy-reader continuity, replay overflow and snapshot replacement, local shell fencing, MCP privacy and mid-turn decisions. `pi_shared` exercised last-detach recovery, both receipt orders and the two-dispatch oracle. Scoped Clippy finished with warnings.
 
 ### Integrated gates
 

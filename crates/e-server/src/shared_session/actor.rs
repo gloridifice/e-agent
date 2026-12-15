@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::HashSet,
     path::PathBuf,
     sync::{Arc, Weak},
     time::Duration,
@@ -13,8 +13,8 @@ use e_runtime::{
     },
     prompt_queue::PromptDelivery,
     shared_session::{
-        Action, AttachMode, ClientMessage, Control, Cursor, HistoryEntry, HistoryFact, Route,
-        ServerMessage, Submission, SubmissionPhase, SubmissionProgress, Update,
+        Action, AttachMode, ClientMessage, Cursor, HistoryEntry, HistoryFact, Route, ServerMessage,
+        Submission, SubmissionPhase, SubmissionProgress, Update,
     },
     AgentEvent, AgentRequest, ApprovalKey, BackendId, Binding, CommandEnvelope, NativeContinuation,
     OperationId, PromptInput, RuntimeCommand, RuntimeErrorKind, RuntimeEvent, RuntimeEventKind,
@@ -45,30 +45,18 @@ mod records;
 mod routes;
 mod snapshot;
 mod submissions;
+mod subscriptions;
 mod tasks;
 mod text;
 mod tool_preview;
 use snapshot::LiveState;
+use subscriptions::SubscriptionSet;
 pub(super) use tasks::Startup;
 use tasks::Tasks;
 
-const REPLAY_EVENTS: usize = 2048;
-const REPLAY_BYTES: usize = 8 * 1024 * 1024;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const DETACHED_IDLE: Duration = Duration::from_secs(30);
 const MAX_QUEUED_PROMPTS: usize = 4;
-
-struct Peer {
-    charts: bool,
-    out: mpsc::Sender<Wire>,
-    last_id: u64,
-    before: Option<Watermark>,
-}
-
-enum Replay {
-    Shared(Wire),
-    Control,
-}
 
 struct Starting {
     plan: activation::Plan,
@@ -110,8 +98,6 @@ struct Actor {
     title: String,
     text: text::Jobs,
     seed_draft: Option<String>,
-    initial_history: Wire,
-    initial_before: Option<Watermark>,
     worktree_discovery_us: Option<u64>,
     worker: Option<RuntimeHandle>,
     switching: Option<routes::Switching>,
@@ -141,14 +127,8 @@ struct Actor {
     approval: Option<ApprovalKey>,
     question: Option<(String, Vec<e_runtime::agent::Question>)>,
     pi_decision_ids: HashSet<String>,
-    controller: Option<u64>,
-    generation: u64,
+    subscriptions: SubscriptionSet,
     local_shell: Option<(u64, u64, u64)>, // connection, generation, acquisition request ID
-    peers: HashMap<u64, Peer>,
-    stream: String,
-    sequence: u64,
-    replay: VecDeque<(Replay, usize)>,
-    replay_bytes: usize,
     live: LiveState,
     tasks: Tasks,
 }
@@ -218,24 +198,21 @@ pub(super) async fn run(
     let mut detached_deadline = None;
     let mut pending: tool_preview::Pending = None;
     loop {
-        use e_runtime::shared_session::FrontendPresence;
-        presence.publish(actor.lease.is_some().then(|| {
-            if actor
-                .controller
-                .is_some_and(|client| actor.peers.contains_key(&client))
-            {
-                FrontendPresence::Controller
-            } else if actor.peers.is_empty() {
-                FrontendPresence::Unattached
-            } else {
-                FrontendPresence::ObserversOnly
-            }
-        }));
-        if actor.temporary && actor.peers.is_empty() && pending.is_none() && actor.shutdown_idle() {
+        presence.publish(
+            actor
+                .lease
+                .is_some()
+                .then(|| actor.subscriptions.presence()),
+        );
+        if actor.temporary
+            && actor.subscriptions.is_empty()
+            && pending.is_none()
+            && actor.shutdown_idle()
+        {
             detached_deadline
                 .get_or_insert_with(|| Instant::now() + std::time::Duration::from_millis(250));
         } else if !actor.temporary
-            && actor.peers.is_empty()
+            && actor.subscriptions.is_empty()
             && actor.worker.is_none()
             && actor.queue.is_empty()
             && !actor.tasks.holds_shutdown()
@@ -665,8 +642,6 @@ impl Actor {
             antigravity_cleanup_unconfirmed: false,
             title,
             seed_draft,
-            initial_history,
-            initial_before,
             worktree_discovery_us,
             worker: None,
             switching: None,
@@ -696,28 +671,29 @@ impl Actor {
             approval: None,
             question: None,
             pi_decision_ids: HashSet::new(),
-            controller: None,
-            generation: 0,
+            subscriptions: SubscriptionSet::new(
+                ConversationId::random()?.as_str().to_owned(),
+                initial_history,
+                initial_before,
+            ),
             local_shell: None,
-            peers: HashMap::new(),
-            stream: ConversationId::random()?.as_str().to_owned(),
-            sequence: 0,
-            replay: VecDeque::new(),
-            replay_bytes: 0,
             live: LiveState::default(),
             tasks: Tasks::default(),
         })
     }
 
-    fn control(&self, client: u64) -> Control {
-        Control {
-            generation: self.generation,
-            controller: self.controller == Some(client),
+    fn update_subscriptions<T>(&mut self, apply: impl FnOnce(&mut SubscriptionSet) -> T) -> T {
+        let owner = self.subscriptions.owner();
+        let result = apply(&mut self.subscriptions);
+        if self.subscriptions.owner() != owner {
+            self.local_shell = None;
+            self.recovery_request = None;
         }
+        result
     }
 
     fn chart_guidance(&self) -> Option<&'static str> {
-        self.peers.get(&self.controller?)?.charts.then_some(
+        self.subscriptions.charts().then_some(
             "When a chart helps, use a fenced `echart` block with Vega-Lite subset JSON, not Apache ECharts. \
              Use inline data.values and mark bar/line/area with encoding.x.field (unique categories in row order) \
              and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \
@@ -732,92 +708,85 @@ impl Actor {
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
     ) -> anyhow::Result<Vec<Wire>> {
-        self.peers.retain(|_, peer| !peer.out.is_closed());
-        self.clear_abandoned_control();
-        if self.peers.is_empty() && self.controller.is_none() {
-            self.advance_control(Some(client))?;
-        }
-        let control = self.control(client);
-        let replay_base = self.sequence - self.replay.len() as u64;
-        let sequence = cursor
-            .as_ref()
-            .filter(|c| {
-                c.stream == self.stream && (replay_base..=self.sequence).contains(&c.sequence)
-            })
-            .map(|c| c.sequence);
-        let (sequence, before, mode, binding, mut initial) = if let Some(sequence) = sequence {
-            let before = match (cursor.as_ref().and_then(|c| c.before), &self.lease) {
-                (Some(sequence), Some(lease)) => {
-                    let before =
-                        Watermark::from_sequence(sequence).context("Invalid history cursor")?;
-                    ensure!(
-                        before <= lease.watermark().await?,
-                        "History cursor exceeds durable records"
-                    );
-                    Some(before)
+        use subscriptions::{Join, Start};
+        let Join {
+            stream,
+            sequence,
+            control,
+            start,
+        } = self.update_subscriptions(|peers| peers.prepare(client, cursor.as_ref()))?;
+        let (before, mode, binding, mut initial) = match start {
+            Start::Resume { before } => {
+                let before = match (before, &self.lease) {
+                    (Some(sequence), Some(lease)) => {
+                        let before =
+                            Watermark::from_sequence(sequence).context("Invalid history cursor")?;
+                        ensure!(
+                            before <= lease.watermark().await?,
+                            "History cursor exceeds durable records"
+                        );
+                        Some(before)
+                    }
+                    (Some(_), None) => anyhow::bail!("Invalid history cursor"),
+                    (None, _) => None,
+                };
+                (before, AttachMode::Resume, None, Vec::new())
+            }
+            Start::Initial { history, before } => {
+                (before, AttachMode::Initial, None, vec![history])
+            }
+            Start::Snapshot => {
+                let durable = match &self.lease {
+                    Some(lease) => lease.watermark().await?,
+                    None => Watermark::default(),
+                };
+                let (mut history, before) = page(self.lease.as_ref(), None).await?;
+                if let Some(notice) = self
+                    .queue
+                    .first()
+                    .and_then(|head| head.display.as_ref()?.notice.as_ref())
+                {
+                    if let Some(ServerMessage::History { entries, .. }) = Arc::get_mut(&mut history)
+                    {
+                        entries.retain(|entry| entry.sequence != notice.sequence);
+                    }
                 }
-                (Some(_), None) => anyhow::bail!("Invalid history cursor"),
-                (None, _) => None,
-            };
-            (sequence, before, AttachMode::Resume, None, Vec::new())
-        } else if cursor.is_none() && replay_base == 0 {
-            (
-                0,
-                self.initial_before,
-                AttachMode::Initial,
-                None,
-                vec![self.initial_history.clone()],
-            )
-        } else {
-            let durable = match &self.lease {
-                Some(lease) => lease.watermark().await?,
-                None => Watermark::default(),
-            };
-            let (mut history, before) = page(self.lease.as_ref(), None).await?;
-            if let Some(notice) = self
-                .queue
-                .first()
-                .and_then(|head| head.display.as_ref()?.notice.as_ref())
-            {
-                if let Some(ServerMessage::History { entries, .. }) = Arc::get_mut(&mut history) {
-                    entries.retain(|entry| entry.sequence != notice.sequence);
+                let mut state = self
+                    .live
+                    .events(self.approval.is_some(), self.question.is_some());
+                if !self.tasks.decisions.is_empty() {
+                    let children = ServerMessage::SnapshotChildDecisions {
+                        decisions: self.tasks.decisions.clone(),
+                    };
+                    measure(&children)?;
+                    state.push(Arc::new(children));
                 }
-            }
-            let mut state = self
-                .live
-                .events(self.approval.is_some(), self.question.is_some());
-            if !self.tasks.decisions.is_empty() {
-                let children = ServerMessage::SnapshotChildDecisions {
-                    decisions: self.tasks.decisions.clone(),
+                if !self.tasks.live.is_empty() {
+                    let tasks = ServerMessage::SnapshotChildTasks {
+                        tasks: self.tasks.live.clone(),
+                    };
+                    measure(&tasks)?;
+                    state.push(Arc::new(tasks));
+                }
+                if !self.queue.is_empty() {
+                    let queue = ServerMessage::SnapshotSubmissions {
+                        entries: self.submission_projection(),
+                    };
+                    measure(&queue)?;
+                    state.push(Arc::new(queue));
+                }
+                ensure!(
+                    state.len() <= e_runtime::shared_session::MAX_SNAPSHOT_FRAMES,
+                    "snapshot exceeds session frame count"
+                );
+                let mode = AttachMode::Snapshot {
+                    durable_through: durable.sequence(),
+                    state_events: state.len(),
                 };
-                measure(&children)?;
-                state.push(Arc::new(children));
+                let mut initial = vec![history];
+                initial.extend(state);
+                (before, mode, self.binding(), initial)
             }
-            if !self.tasks.live.is_empty() {
-                let tasks = ServerMessage::SnapshotChildTasks {
-                    tasks: self.tasks.live.clone(),
-                };
-                measure(&tasks)?;
-                state.push(Arc::new(tasks));
-            }
-            if !self.queue.is_empty() {
-                let queue = ServerMessage::SnapshotSubmissions {
-                    entries: self.submission_projection(),
-                };
-                measure(&queue)?;
-                state.push(Arc::new(queue));
-            }
-            ensure!(
-                state.len() <= e_runtime::shared_session::MAX_SNAPSHOT_FRAMES,
-                "snapshot exceeds session frame count"
-            );
-            let mode = AttachMode::Snapshot {
-                durable_through: durable.sequence(),
-                state_events: state.len(),
-            };
-            let mut initial = vec![history];
-            initial.extend(state);
-            (self.sequence, before, mode, self.binding(), initial)
         };
         let attached = ServerMessage::Attached {
             conversation: self.id.as_str().into(),
@@ -826,7 +795,7 @@ impl Actor {
             cwd: self.cwd.clone(),
             title: self.title.clone(),
             seed_draft: cursor.is_none().then(|| self.seed_draft.clone()).flatten(),
-            stream: self.stream.clone(),
+            stream,
             mode,
             sequence,
             control,
@@ -836,122 +805,25 @@ impl Actor {
         };
         measure(&attached)?;
         initial.insert(0, Arc::new(attached));
-        initial.extend(
-            self.replay
-                .iter()
-                .enumerate()
-                .skip((sequence - replay_base) as usize)
-                .map(|(index, (item, _))| match item {
-                    Replay::Shared(wire) => wire.clone(),
-                    Replay::Control => Arc::new(ServerMessage::Update {
-                        sequence: replay_base + index as u64 + 1,
-                        update: Update::Control(control),
-                    }),
-                }),
-        );
-        self.peers.insert(
-            client,
-            Peer {
-                charts,
-                out,
-                last_id: 0,
-                before,
-            },
-        );
+        self.subscriptions
+            .register(client, charts, out, sequence, before, &mut initial);
         Ok(initial)
     }
 
     fn leave(&mut self, client: u64) {
-        self.peers.remove(&client);
-        self.clear_abandoned_control();
-    }
-
-    fn clear_abandoned_control(&mut self) {
-        while self
-            .controller
-            .is_some_and(|client| !self.peers.contains_key(&client))
-        {
-            self.local_shell = None;
-            if self.advance_control(None).is_err() {
-                self.controller = None;
-            }
-        }
-    }
-
-    fn advance_control(&mut self, controller: Option<u64>) -> anyhow::Result<()> {
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .context("Control generations exhausted")?;
-        let sequence = self.advance_sequence()?;
-        self.controller = controller;
-        self.recovery_request = None;
-        self.remember(Replay::Control, 128);
-        let generation = self.generation;
-        self.peers.retain(|id, peer| {
-            peer.out
-                .try_send(Arc::new(ServerMessage::Update {
-                    sequence,
-                    update: Update::Control(Control {
-                        generation,
-                        controller: Some(*id) == controller,
-                    }),
-                }))
-                .is_ok()
-        });
-        Ok(())
-    }
-
-    fn advance_sequence(&mut self) -> anyhow::Result<u64> {
-        self.sequence = self
-            .sequence
-            .checked_add(1)
-            .context("Session event sequence exhausted")?;
-        Ok(self.sequence)
-    }
-
-    fn remember(&mut self, replay: Replay, size: usize) {
-        self.replay_bytes += size;
-        self.replay.push_back((replay, size));
-        while self.replay_bytes > REPLAY_BYTES || self.replay.len() > REPLAY_EVENTS {
-            self.replay_bytes -= self.replay.pop_front().expect("nonempty replay window").1;
-        }
+        self.update_subscriptions(|peers| peers.leave(client));
     }
 
     fn broadcast(&mut self, update: Update) -> anyhow::Result<()> {
-        let sequence = self
-            .sequence
-            .checked_add(1)
-            .context("Session event sequence exhausted")?;
-        let wire = Arc::new(ServerMessage::Update { sequence, update });
-        let size = measure(&wire)?;
+        let (wire, size) = self.update_subscriptions(|peers| peers.broadcast(update))?;
         if let ServerMessage::Update { update, .. } = wire.as_ref() {
             self.live.observe(self.backend, update, size);
         }
-        self.advance_sequence()?;
-        self.remember(Replay::Shared(wire.clone()), size);
-        self.peers
-            .retain(|_, peer| peer.out.try_send(wire.clone()).is_ok());
-        self.clear_abandoned_control();
         Ok(())
     }
 
     fn direct(&mut self, client: u64, message: Wire) {
-        if self
-            .peers
-            .get(&client)
-            .is_some_and(|peer| peer.out.try_send(message).is_err())
-        {
-            self.leave(client);
-        }
-    }
-
-    fn fence(&mut self, client: u64, id: u64, generation: u64) -> anyhow::Result<()> {
-        let peer = self.peers.get_mut(&client).context("Not subscribed")?;
-        ensure!(id > peer.last_id, "Stale or duplicate request ID");
-        peer.last_id = id;
-        ensure!(generation == self.generation, "Stale control generation");
-        Ok(())
+        self.update_subscriptions(|peers| peers.direct(client, message));
     }
 
     async fn message(&mut self, client: u64, message: ClientMessage) {
@@ -964,9 +836,9 @@ impl Actor {
             } => {
                 let mut private_reply = None;
                 let result = async {
-                    self.fence(client, id, generation)?;
+                    self.subscriptions.fence(client, id, generation)?;
                     ensure!(
-                        self.controller == Some(client),
+                        self.subscriptions.owns(client, generation),
                         "Observer cannot modify this conversation"
                     );
                     ensure!(binding == self.binding(), "Stale native binding");
@@ -1055,9 +927,10 @@ impl Actor {
             }
             ClientMessage::TakeControl { generation, id } => {
                 let result = self
+                    .subscriptions
                     .fence(client, id, generation)
                     .and_then(|()| self.require_no_local_shell())
-                    .and_then(|()| self.advance_control(Some(client)));
+                    .and_then(|()| self.update_subscriptions(|peers| peers.take_control(client)));
                 self.direct(
                     client,
                     Arc::new(ServerMessage::Reply {
@@ -1065,7 +938,6 @@ impl Actor {
                         error: result.err().map(|error| error.to_string()),
                     }),
                 );
-                self.clear_abandoned_control();
             }
             ClientMessage::ReleaseLocalShell { generation, hold } => {
                 if self.local_shell == Some((client, generation, hold)) {
@@ -1073,20 +945,12 @@ impl Actor {
                 }
             }
             ClientMessage::Older { before } => {
-                let Some(cursor) = self
-                    .peers
-                    .get(&client)
-                    .and_then(|peer| peer.before)
-                    .filter(|cursor| cursor.sequence() == before)
-                else {
+                let Some(cursor) = self.subscriptions.older(client, before) else {
                     return;
                 };
                 match page(self.lease.as_ref(), Some(cursor)).await {
                     Ok((message, next)) => {
-                        if let Some(peer) = self.peers.get_mut(&client) {
-                            peer.before = next;
-                        }
-                        self.direct(client, message);
+                        self.update_subscriptions(|peers| peers.deliver_page(client, message, next))
                     }
                     Err(error) => self.direct(
                         client,
