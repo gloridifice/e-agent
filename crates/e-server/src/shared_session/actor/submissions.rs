@@ -157,6 +157,7 @@ impl Actor {
             self.scheduler.rollback(undo);
             return Err(error);
         }
+        self.scheduler.commit(undo);
         Ok(())
     }
 
@@ -432,6 +433,19 @@ impl Actor {
         }
     }
 
+    pub(super) async fn dispatch_submission(
+        &mut self,
+        id: u64,
+        request: AgentRequest,
+    ) -> anyhow::Result<OperationId> {
+        let span = self.scheduler.dispatch_timing(id);
+        let result = self.dispatch(request).await;
+        if let Some(span) = span {
+            span.finish(result.is_ok());
+        }
+        result
+    }
+
     async fn send_submission(&mut self, head: &Submission, steer: bool) -> anyhow::Result<()> {
         let prompt = PromptInput::text(head.text.clone());
         let request = if steer {
@@ -439,7 +453,7 @@ impl Actor {
         } else {
             AgentRequest::Input { prompt }
         };
-        let operation = self.dispatch(request).await?;
+        let operation = self.dispatch_submission(head.id, request).await?;
         if steer {
             self.scheduler.steering(operation);
             return self.phase(if self.backend == BackendId::Pi {

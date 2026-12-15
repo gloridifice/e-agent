@@ -12,6 +12,13 @@ const USAGE: &str = "Usage: e-server --state-dir <absolute path>";
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn main() -> ExitCode {
+    let _diagnostics = (!env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == crate::delegation::mcp_stdio::ARG))
+    .then(|| {
+        e_runtime::session_diagnostics::start(e_runtime::session_diagnostics::Process::Service)
+    })
+    .flatten();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

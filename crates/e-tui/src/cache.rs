@@ -57,6 +57,7 @@ pub struct CacheWorkStats {
     pub rebuilds: u64,
     pub patches: u64,
     pub materialized_rows: u64,
+    pub layout_reuses: u64,
 }
 
 type VisibleOwners = std::sync::Arc<[(usize, crate::display::DisplayId, bool)]>;
@@ -223,6 +224,7 @@ impl TranscriptRenderCache {
             && self.layout.generation == self.generation
             && self.layout.row_counts.len() == self.lines.len()
         {
+            self.work.layout_reuses += 1;
             return;
         }
         let _zone = crate::tracy_zone!("display layout");

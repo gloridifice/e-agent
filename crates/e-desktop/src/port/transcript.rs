@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use e_runtime::transcript_key::RowKey;
+use e_runtime::{
+    session_diagnostics::{self as timing, Owner, Phase, Scope, Work},
+    transcript_key::RowKey,
+};
 
 use super::{Item, TranscriptOrigin};
 
@@ -50,7 +53,6 @@ impl Batch {
         self.base.is_none()
     }
 
-    #[cfg(test)]
     pub fn materialized(&self) -> usize {
         self.splices.iter().map(|s| s.insert.len()).sum::<usize>()
             + self
@@ -61,12 +63,24 @@ impl Batch {
     }
 }
 
-#[derive(Default)]
 pub struct Publisher {
     revision: u64,
     order: Vec<Stamp>,
     positions: HashMap<RowKey, usize>,
     last: Option<RowKey>,
+    diagnostics: Owner,
+}
+
+impl Default for Publisher {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            order: Vec::new(),
+            positions: HashMap::new(),
+            last: None,
+            diagnostics: Owner::new(Scope::View),
+        }
+    }
 }
 
 impl Publisher {
@@ -97,8 +111,17 @@ impl Publisher {
         last: Option<usize>,
         reset: bool,
     ) -> Batch {
+        let span = self.diagnostics.span(Phase::Projection);
         let mut batch = self.batch(view, origin, older, reset);
-        if batch.base.is_none() {
+        if batch.reset() {
+            timing::count(
+                if reset {
+                    Work::LocalReset
+                } else {
+                    Work::AttachmentReset
+                },
+                1,
+            );
             self.positions.clear();
             self.order.clear();
         }
@@ -149,6 +172,10 @@ impl Publisher {
         }
         self.last = last.map(|index| self.order[index].key.clone());
         batch.last.clone_from(&self.last);
+        if self.diagnostics.enabled() {
+            timing::count(Work::MaterializedItem, batch.materialized());
+        }
+        span.finish(true);
         batch
     }
 
@@ -165,6 +192,7 @@ impl Publisher {
         if revision <= expected.revision {
             return None;
         }
+        let span = self.diagnostics.span(Phase::Projection);
         self.order[at].revision = revision;
         let mut batch = self.batch(view, TranscriptOrigin::Live, older, false);
         batch.patches.push(Patch {
@@ -173,6 +201,8 @@ impl Publisher {
             revision,
             content: Content::Suffix(text),
         });
+        timing::count(Work::Suffix, 1);
+        span.finish(true);
         Some(batch)
     }
 }

@@ -1223,8 +1223,12 @@ impl Actor {
             self.chart_guidance(),
         )
         .await?;
-        self.bindings
-            .start(bindings::Preparation::new(worker, plan, route));
+        self.bindings.start(bindings::Preparation::new(
+            worker,
+            plan,
+            route,
+            bindings::PreparationTiming::new(false),
+        ));
         Ok(())
     }
 
@@ -1380,6 +1384,7 @@ impl Actor {
                     .id;
                 self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
                 self.broadcast(Update::SubmissionEcho { submission, record })?;
+                self.scheduler.admitted();
                 self.scheduler.finish_flight();
                 self.consumed_submission()?;
             }
@@ -1666,6 +1671,7 @@ impl Actor {
                     self.scheduler.clear_echo();
                     self.consumed_submission()?;
                 } else if admitted {
+                    self.scheduler.admitted();
                     self.scheduler.finish_flight();
                     self.record_consumed();
                     if self.operations.record().is_none() {

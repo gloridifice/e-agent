@@ -1,4 +1,5 @@
 use super::*;
+use e_runtime::session_diagnostics::{self as timing, Work};
 
 pub struct Chat {
     pub session: SessionState,
@@ -371,7 +372,9 @@ impl Chat {
                 .take_while(|(a, b)| a == b && a.items.end <= first)
                 .count();
             // The next item determines spacing and whether an answer has a copy row.
-            list.remeasure_items(unchanged.saturating_sub(1)..count + 1);
+            let invalidated = unchanged.saturating_sub(1)..count + 1;
+            timing::count(Work::InvalidatedRow, invalidated.len());
+            list.remeasure_items(invalidated);
             if let Some((anchor, offset_in_item)) = anchor
                 && let Some(index) = anchor.restore(&self.transcript.index)
                 && let Some(item_ix) = rows.iter().position(|row| row.items.contains(&index))

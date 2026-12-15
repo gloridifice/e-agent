@@ -229,10 +229,13 @@ impl Actor {
         owner.phase = Phase::Body;
         owner.deadline = Some(Instant::now() + Duration::from_secs(600));
         owner.body = Some(operation);
-        self.dispatch(AgentRequest::Record {
-            record_id: operation.0,
-            request: Box::new(request),
-        })
+        self.dispatch_submission(
+            head_id,
+            AgentRequest::Record {
+                record_id: operation.0,
+                request: Box::new(request),
+            },
+        )
         .await?;
         if !text.trim_start().starts_with('/') || text.trim_start().starts_with("/skill:") {
             self.first_title(&text);

@@ -741,6 +741,7 @@ enum AfterCommit {
 }
 
 struct Client {
+    diagnostics: e_runtime::session_diagnostics::Owner,
     conversation: ConversationId,
     state_root: PathBuf,
     backend: BackendId,
@@ -797,6 +798,9 @@ impl Client {
         let shell = LocalShell::default();
         state.shell.name = shell.runner.name();
         Self {
+            diagnostics: e_runtime::session_diagnostics::Owner::new(
+                e_runtime::session_diagnostics::Scope::View,
+            ),
             conversation,
             state_root,
             backend,
@@ -1615,6 +1619,9 @@ impl Client {
             }
             _ => {}
         }
+        let span = self
+            .diagnostics
+            .span(e_runtime::session_diagnostics::Phase::Projection);
         let mut interaction = std::mem::take(&mut self.state.lock().unwrap().interaction);
         let actions = RuntimeController::apply_agent(
             event.into(),
@@ -1629,15 +1636,26 @@ impl Client {
             },
         );
         self.state.lock().unwrap().interaction = interaction;
+        span.finish(true);
         actions
     }
 
     fn history(&mut self, before: Option<u64>, entries: Vec<HistoryEntry>) -> anyhow::Result<()> {
+        let span = self
+            .diagnostics
+            .span(e_runtime::session_diagnostics::Phase::Projection);
         let entries = entries.into_iter().map(history_entry).collect::<Vec<_>>();
-        let mut state = self.state.lock().unwrap();
-        state.prepend_local_transcript(&entries);
-        state.session.history_exhausted = before.is_none();
-        state.session.history_loading = false;
+        {
+            let mut state = self.state.lock().unwrap();
+            state.prepend_local_transcript(&entries);
+            state.session.history_exhausted = before.is_none();
+            state.session.history_loading = false;
+        }
+        e_runtime::session_diagnostics::count(
+            e_runtime::session_diagnostics::Work::MaterializedItem,
+            entries.len(),
+        );
+        span.finish(true);
         Ok(())
     }
 

@@ -672,24 +672,28 @@ impl Conversation {
             return Err(Error::Invalid("invalid record page range"));
         }
         self.request(move |db, id| {
-            if through > db.watermark(id)? {
-                return Err(Error::Invalid(
-                    "record watermark is ahead of the conversation",
-                ));
-            }
-            db.records(id, through, after, false)
+            access::measure_read(|| {
+                if through > db.watermark(id)? {
+                    return Err(Error::Invalid(
+                        "record watermark is ahead of the conversation",
+                    ));
+                }
+                db.records(id, through, after, false)
+            })
         })
         .await
     }
 
     pub async fn recent_records(&self, before: Option<Watermark>) -> Result<LocalRecordPage> {
         self.request(move |db, id| {
-            let through = match before {
-                Some(Watermark(seq)) if seq > 0 => Watermark(seq - 1),
-                Some(_) => return Err(Error::Invalid("invalid transcript page cursor")),
-                None => db.watermark(id)?,
-            };
-            db.recent_records(id, through)
+            access::measure_read(|| {
+                let through = match before {
+                    Some(Watermark(seq)) if seq > 0 => Watermark(seq - 1),
+                    Some(_) => return Err(Error::Invalid("invalid transcript page cursor")),
+                    None => db.watermark(id)?,
+                };
+                db.recent_records(id, through)
+            })
         })
         .await
     }

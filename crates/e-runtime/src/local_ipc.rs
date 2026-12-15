@@ -14,6 +14,8 @@ use tokio::{
     time::{self, Instant},
 };
 
+use crate::session_diagnostics::{Owner, Phase, Scope};
+
 mod frame;
 #[cfg_attr(unix, path = "local_ipc/unix.rs")]
 #[cfg_attr(windows, path = "local_ipc/windows.rs")]
@@ -81,8 +83,14 @@ impl Endpoint {
 
     /// Connect and negotiate without launching a service.
     pub async fn connect(&self) -> io::Result<Connection> {
-        let stream = time::timeout(HANDSHAKE_TIMEOUT, self.platform.connect()).await??;
-        client_handshake(stream).await
+        let owner = Owner::new(Scope::Connection);
+        let span = owner.span(Phase::Connect);
+        let stream = time::timeout(HANDSHAKE_TIMEOUT, self.platform.connect())
+            .await
+            .map_err(io::Error::from)
+            .and_then(|r| r);
+        span.finish(stream.is_ok());
+        client_handshake(stream?, owner).await
     }
 
     /// Connect to a compatible service or start the installed sibling with
@@ -100,9 +108,14 @@ impl Endpoint {
 
     async fn start(&self) -> io::Result<Connection> {
         let mut launched: Option<(fs::File, platform::Child)> = None;
+        let owner = Owner::new(Scope::Connection);
+        let connected = owner.span(Phase::Connect);
         loop {
             match self.platform.connect().await {
-                Ok(stream) => return client_handshake(stream).await,
+                Ok(stream) => {
+                    connected.finish(true);
+                    return client_handshake(stream, owner).await;
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     time::sleep(START_RETRY).await;
                     continue;
@@ -197,8 +210,10 @@ pub struct Incoming {
 impl Incoming {
     /// Complete version negotiation before exchanging application messages.
     pub async fn negotiate(self) -> io::Result<Connection> {
-        time::timeout_at(self.deadline, async {
-            let mut connection = Connection::new(self.stream);
+        let owner = Owner::new(Scope::Connection);
+        let span = owner.span(Phase::Handshake);
+        let result = time::timeout_at(self.deadline, async {
+            let mut connection = Connection::with_owner(self.stream, owner);
             match connection.recv().await? {
                 Some(Handshake::Hello {
                     version: PROTOCOL_VERSION,
@@ -221,13 +236,18 @@ impl Incoming {
                 _ => Err(invalid_data("expected session protocol hello")),
             }
         })
-        .await?
+        .await
+        .map_err(io::Error::from)
+        .and_then(|r| r);
+        span.finish(result.is_ok());
+        result
     }
 }
 
-async fn client_handshake(stream: Stream) -> io::Result<Connection> {
-    time::timeout(HANDSHAKE_TIMEOUT, async {
-        let mut connection = Connection::new(stream);
+async fn client_handshake(stream: Stream, owner: Owner) -> io::Result<Connection> {
+    let span = owner.span(Phase::Handshake);
+    let result = time::timeout(HANDSHAKE_TIMEOUT, async {
+        let mut connection = Connection::with_owner(stream, owner);
         connection
             .send(&Handshake::Hello {
                 version: PROTOCOL_VERSION,
@@ -243,7 +263,11 @@ async fn client_handshake(stream: Stream) -> io::Result<Connection> {
             _ => Err(invalid_data("expected session protocol welcome")),
         }
     })
-    .await?
+    .await
+    .map_err(io::Error::from)
+    .and_then(|r| r);
+    span.finish(result.is_ok());
+    result
 }
 
 #[derive(Deserialize, Serialize)]

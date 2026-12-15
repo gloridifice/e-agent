@@ -1,5 +1,8 @@
 use super::*;
-use e_runtime::Capabilities;
+use e_runtime::{
+    session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
+    Capabilities,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Intent {
@@ -42,6 +45,33 @@ pub(super) struct Preparation {
     continuation: Option<NativeContinuation>,
     snapshot: bool,
     collaboration: bool,
+    timing: PreparationTiming,
+}
+
+pub(super) struct PreparationTiming {
+    owner: Owner,
+    handoff: Option<Span>,
+    readiness: Option<Span>,
+}
+
+impl PreparationTiming {
+    pub fn new(switching: bool) -> Self {
+        let owner = Owner::new(Scope::Binding);
+        Self {
+            handoff: switching.then(|| owner.span(Diagnostic::HandoffPrepare)),
+            readiness: None,
+            owner,
+        }
+    }
+
+    pub fn fail(&mut self) {
+        if let Some(span) = self.handoff.take() {
+            span.finish(false);
+        }
+        if let Some(span) = self.readiness.take() {
+            span.finish(false);
+        }
+    }
 }
 
 pub(super) struct Ready {
@@ -59,10 +89,17 @@ pub(super) struct Ready {
     pub skills: Option<CatalogEvent>,
     pub mcp_available: bool,
     pub collaboration: bool,
+    pub timing: Owner,
 }
 
 impl Preparation {
-    pub(super) fn new(worker: RuntimeHandle, plan: activation::Plan, route: Route) -> Self {
+    pub(super) fn new(
+        worker: RuntimeHandle,
+        plan: activation::Plan,
+        route: Route,
+        mut timing: PreparationTiming,
+    ) -> Self {
+        timing.readiness = Some(timing.owner.span(Diagnostic::Readiness));
         Self {
             worker,
             plan,
@@ -76,6 +113,7 @@ impl Preparation {
             continuation: None,
             snapshot: false,
             collaboration: false,
+            timing,
         }
     }
 
@@ -162,6 +200,9 @@ impl Preparation {
                     self.snapshot || !self.plan.requires_snapshot(),
                     "Native readiness omitted its startup snapshot"
                 );
+                if let Some(span) = self.timing.readiness.take() {
+                    span.finish(true);
+                }
                 return Ok(Some(capabilities));
             }
             RuntimeEventKind::Error(error) => return Err(error.into()),
@@ -180,6 +221,10 @@ impl Preparation {
             },
         };
         let idle = self.plan.pi_idle();
+        let commit = self.timing.handoff.take().map(|preparation| {
+            preparation.finish(true);
+            self.timing.owner.span(Diagnostic::HandoffCommit)
+        });
         let result = async {
             self.plan
                 .commit(
@@ -192,6 +237,9 @@ impl Preparation {
                 .await
         }
         .await;
+        if let Some(span) = commit {
+            span.finish(result.is_ok());
+        }
         let (log, notice, bridge, aliases) = match result {
             Ok(committed) => committed,
             Err(error) => {
@@ -214,6 +262,7 @@ impl Preparation {
             skills: self.skills,
             mcp_available: self.mcp_available,
             collaboration: self.collaboration,
+            timing: self.timing.owner,
         })
     }
 }
@@ -361,7 +410,14 @@ impl Bindings {
     }
 
     pub(super) async fn cancel_preparation(&mut self) {
+        self.end_preparation(false).await;
+    }
+
+    pub(super) async fn end_preparation(&mut self, failed: bool) {
         if let Some(mut pending) = self.take_preparation() {
+            if failed {
+                pending.timing.fail();
+            }
             let _ = pending.worker.shutdown().await;
         }
     }

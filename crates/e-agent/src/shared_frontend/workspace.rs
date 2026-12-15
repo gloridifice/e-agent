@@ -4,6 +4,7 @@ use std::{
 };
 
 use crossterm::event::{MouseButton, MouseEventKind};
+use e_runtime::session_diagnostics::{self as timing, Phase as Diagnostic, Span, Work};
 use e_tui::{
     event::PointerEvent,
     model_picker::ModelDiscovery,
@@ -35,6 +36,8 @@ struct Pane<'a> {
     picker: Option<Picker>,
     models: Option<models::Updates>,
     spinner: Option<Instant>,
+    first_content: Option<Span>,
+    content_seen: bool,
 }
 
 enum PaneEvent {
@@ -69,6 +72,8 @@ impl<'a> Pane<'a> {
             picker: None,
             models: None,
             spinner: None,
+            first_content: None,
+            content_seen: false,
         }
     }
 
@@ -183,6 +188,9 @@ impl<'a> Pane<'a> {
         drafts: &mut Option<Drafts>,
         private_inputs: &mut HashMap<ConversationId, InputState>,
     ) -> anyhow::Result<bool> {
+        if self.client.diagnostics.enabled() {
+            self.observe_first_content(&event);
+        }
         let client = &mut self.client;
         match event {
             PaneEvent::Message(Ok(Delivery {
@@ -198,6 +206,7 @@ impl<'a> Pane<'a> {
                 let effect = match client.inbound(msg, request) {
                     Ok(effect) => effect,
                     Err(error) => {
+                        self.first_content = None;
                         client.disconnect();
                         client.error(format!("Could not apply session update: {error:#}"));
                         return Ok(false);
@@ -318,6 +327,44 @@ impl<'a> Pane<'a> {
             }
         }
         Ok(false)
+    }
+
+    fn observe_first_content(&mut self, event: &PaneEvent) {
+        use e_runtime::agent::TimelineFact;
+        match event {
+            PaneEvent::Message(Err(_)) | PaneEvent::Reconnected(_) => {
+                self.first_content = None;
+                self.content_seen = false;
+            }
+            PaneEvent::Message(Ok(Delivery {
+                message: ServerMessage::Update { update, .. },
+                ..
+            })) => match update {
+                Update::Binding(_) => {
+                    self.first_content = None;
+                    self.content_seen = false;
+                }
+                Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
+                    match &record.fact {
+                        TimelineFact::RunStarted | TimelineFact::TurnStart => {
+                            self.first_content = None;
+                            self.content_seen = false;
+                        }
+                        TimelineFact::AssistantChunk { text, .. }
+                        | TimelineFact::AssistantMessage { text, .. }
+                            if !self.content_seen && !text.is_empty() =>
+                        {
+                            self.content_seen = true;
+                            self.first_content =
+                                Some(self.client.diagnostics.span(Diagnostic::FirstContent));
+                        }
+                        _ => (),
+                    }
+                }
+                _ => (),
+            },
+            _ => (),
+        }
     }
 
     async fn flush_startup_queue(&mut self) -> anyhow::Result<()> {
@@ -708,8 +755,12 @@ impl<'a> Workspace<'a> {
     fn draw(&mut self, terminal: &mut TerminalOwner) -> anyhow::Result<()> {
         let mut main = None;
         let mut side = None;
-        terminal.draw(|frame| {
+        let mut submit = None;
+        let mut overlay = false;
+        let result = terminal.draw(|frame| {
+            let geometry = self.main.client.diagnostics.span(Diagnostic::Layout);
             self.layout(frame.area());
+            geometry.finish(true);
             let cursor = if self.focus_side {
                 main = self.main.render(frame, false);
                 side = self.focused().render(frame, true);
@@ -723,7 +774,9 @@ impl<'a> Workspace<'a> {
                 main.as_ref().and_then(|output| output.cursor)
             };
             let chooser_focused = self.draw_fork(frame);
-            if self.confirming || self.focused().client.confirming_recovery() {
+            let confirming = self.confirming || self.focused().client.confirming_recovery();
+            overlay = chooser_focused || confirming;
+            let cursor = if confirming {
                 let area = frame.area();
                 let (message, width, height) = if self.confirming {
                     (
@@ -756,13 +809,23 @@ impl<'a> Workspace<'a> {
                 None
             } else {
                 cursor
-            }
-        })?;
+            };
+            submit = Some(self.main.client.diagnostics.span(Diagnostic::FrameSubmit));
+            cursor
+        });
+        if let Some(span) = submit {
+            span.finish(result.is_ok());
+        }
+        result?;
+        timing::count(Work::Frame, 1);
         if let Some(output) = main {
-            self.main.commit(output.presentation);
+            self.main.commit_frame(output.presentation, !overlay);
         }
         if let Some(output) = side {
-            self.side.as_mut().unwrap().commit(output.presentation);
+            self.side
+                .as_mut()
+                .unwrap()
+                .commit_frame(output.presentation, !overlay);
         }
         Ok(())
     }
@@ -1007,10 +1070,34 @@ impl Pane<'_> {
         Some(output)
     }
 
-    fn commit(&mut self, output: Presentation) {
+    fn commit_frame(&mut self, output: Presentation, unobscured: bool) {
         let mut state = self.client.state.lock().unwrap();
+        let visible_content = self.first_content.is_some()
+            && unobscured
+            && state.viewport.is_none_or(|view| view.main.is_some())
+            && state.interaction.scroll.follow
+            && !state.interaction.help_visible
+            && state.interaction.input_page.is_none()
+            && state.interaction.approval.is_none()
+            && state.reading.is_none()
+            && state.mcp.is_none();
         self.presentation
             .commit(output, &mut state.interaction.mouse_selection);
+        let work = self
+            .client
+            .diagnostics
+            .enabled()
+            .then(|| state.render.transcript_cache.take_work_stats());
+        drop(state);
+        if let Some(work) = work {
+            timing::count(Work::LayoutReuse, work.layout_reuses as usize);
+            timing::count(Work::LayoutRebuild, work.rebuilds as usize);
+            timing::count(Work::LayoutPatch, work.patches as usize);
+            timing::count(Work::MaterializedRow, work.materialized_rows as usize);
+        }
+        if let Some(span) = self.first_content.take_if(|_| visible_content) {
+            span.finish(true);
+        }
     }
 }
 

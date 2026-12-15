@@ -1,5 +1,8 @@
 use super::*;
-use e_runtime::shared_session::{cancellable_submission, SubmissionDisplay, SwitchNotice};
+use e_runtime::{
+    session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
+    shared_session::{cancellable_submission, SubmissionDisplay, SwitchNotice},
+};
 
 const MAX_QUEUED_PROMPTS: usize = 4;
 
@@ -13,6 +16,14 @@ pub(super) struct Scheduler {
     deferred: Option<u64>,
     interrupt: Option<Interrupt>,
     dsh_reply: Option<(u64, u64)>,
+    timings: Vec<SubmissionTiming>,
+    admission: Option<Span>,
+}
+
+struct SubmissionTiming {
+    id: u64,
+    owner: Owner,
+    waiting: Option<Span>,
 }
 
 enum Flight {
@@ -152,6 +163,46 @@ impl Scheduler {
         })
     }
 
+    pub fn commit(&mut self, undo: Undo) {
+        if let Undo::Insert {
+            index, replaced, ..
+        } = undo
+        {
+            if let Some(entry) = replaced {
+                self.timings.retain(|trace| trace.id != entry.id);
+            }
+            let owner = Owner::new(Scope::Submission);
+            if owner.enabled() {
+                self.timings.push(SubmissionTiming {
+                    id: self.queue[index].id,
+                    waiting: Some(owner.span(Diagnostic::QueueWait)),
+                    owner,
+                });
+            }
+        }
+    }
+
+    pub fn dispatch_timing(&mut self, id: u64) -> Option<Span> {
+        let timing = self.timings.iter_mut().find(|trace| trace.id == id)?;
+        if let Some(wait) = timing.waiting.take() {
+            wait.finish(true);
+        }
+        Some(timing.owner.span(Diagnostic::Dispatch))
+    }
+
+    pub fn admitted(&mut self) {
+        if let Some(span) = self.admission.take() {
+            span.finish(true);
+        }
+    }
+
+    fn expect_admission(&mut self) {
+        self.admission = self
+            .head()
+            .and_then(|head| self.timings.iter().find(|trace| trace.id == head.id))
+            .map(|trace| trace.owner.span(Diagnostic::Admission));
+    }
+
     pub fn edit(
         &mut self,
         id: u64,
@@ -206,6 +257,7 @@ impl Scheduler {
 
     pub fn remove(&mut self, id: u64) {
         self.queue.retain(|entry| entry.id != id);
+        self.timings.retain(|trace| trace.id != id);
         if self.deferred == Some(id) {
             self.deferred = None;
         }
@@ -217,7 +269,8 @@ impl Scheduler {
                 .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched),
             "Unowned submission consumption"
         );
-        self.queue.remove(0);
+        let id = self.queue.remove(0).id;
+        self.timings.retain(|trace| trace.id != id);
         Ok(())
     }
 
@@ -259,6 +312,8 @@ impl Scheduler {
         let Some(head) = self.queue.first_mut() else {
             return false;
         };
+        self.timings.retain(|trace| trace.id != head.id);
+        self.admission = None;
         let display = head.display.get_or_insert(SubmissionDisplay {
             progress: SubmissionProgress::Sending,
             notice: None,
@@ -303,13 +358,16 @@ impl Scheduler {
         self.deferred = None;
         self.flight = Some(Flight::Prompt(operation));
         self.echo = Some((operation, id, text));
+        self.expect_admission();
     }
 
     pub fn steering(&mut self, operation: OperationId) {
         self.flight = Some(Flight::Steer(operation));
+        self.expect_admission();
     }
 
     pub fn finish_flight(&mut self) -> bool {
+        self.admission = None;
         self.flight.take().is_some()
     }
 
@@ -358,11 +416,16 @@ impl Scheduler {
             .first_mut()
             .context("Missing deferred submission")?;
         self.flight = None;
+        self.admission = None;
         if head.phase == SubmissionPhase::CancellingSteer {
-            self.queue.remove(0);
+            let id = self.queue.remove(0).id;
+            self.timings.retain(|trace| trace.id != id);
         } else {
             self.deferred = Some(head.id);
             head.phase = SubmissionPhase::Waiting;
+            if let Some(timing) = self.timings.iter_mut().find(|timing| timing.id == head.id) {
+                timing.waiting = Some(timing.owner.span(Diagnostic::QueueWait));
+            }
         }
         Ok(())
     }

@@ -85,6 +85,8 @@ async fn main() {
         shared_session_handoff().await;
     } else if mode.as_deref() == Some("shared-routes") {
         shared_routes::run().await;
+    } else if mode.as_deref() == Some("failed-handoff") {
+        shared_routes::failed_handoff().await;
     } else if mode.as_deref() == Some("idle-shutdown") {
         idle_shutdown::run().await;
     } else if mode.as_deref() == Some("shared-mcp") {

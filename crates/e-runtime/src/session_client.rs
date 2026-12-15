@@ -4,6 +4,7 @@ use std::{io, path::PathBuf, time::Duration};
 use crate::{
     agent::ModelSelection,
     local_ipc::{Connection, Reader, Writer},
+    session_diagnostics::Phase,
     shared_session::{
         AttachMode, AttachTarget, ChildDecision, ChildTaskStatus, ClientMessage, Control, Cursor,
         HistoryEntry, ServerMessage, Submission, MAX_SNAPSHOT_FRAMES,
@@ -110,14 +111,25 @@ pub async fn attach(
     target: AttachTarget,
     advertisement: Advertisement,
 ) -> io::Result<(SessionClient, Attachment)> {
+    let span = connection.diagnostic_span(Phase::AttachRejected);
     let (mut reader, mut writer) = connection.split();
     let request = match advertisement {
         Advertisement::Standard => ClientMessage::Attach { target },
         Advertisement::Charts => ClientMessage::AttachWithCharts { target },
     };
-    tokio::time::timeout(WRITE_TIMEOUT, writer.send(&request)).await??;
-    let (cursor, attachment) =
-        tokio::time::timeout(ATTACH_TIMEOUT, preamble(&mut reader, &request)).await??;
+    let result = async {
+        tokio::time::timeout(WRITE_TIMEOUT, writer.send(&request)).await??;
+        tokio::time::timeout(ATTACH_TIMEOUT, preamble(&mut reader, &request)).await?
+    }
+    .await;
+    let (cursor, attachment, mode) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            span.finish(false);
+            return Err(error);
+        }
+    };
+    span.finish_as(mode, true);
     Ok((
         SessionClient {
             reader,
@@ -136,7 +148,7 @@ pub async fn attach(
 async fn preamble(
     reader: &mut Reader,
     request: &ClientMessage,
-) -> io::Result<(Cursor, Attachment)> {
+) -> io::Result<(Cursor, Attachment, Phase)> {
     let ServerMessage::Attached {
         conversation,
         backend,
@@ -208,7 +220,7 @@ async fn preamble(
                 c.stream == cursor.stream && c.sequence == sequence && c.before == before
             }) =>
         {
-            return Ok((cursor, attachment))
+            return Ok((cursor, attachment, Phase::AttachResume))
         }
         AttachMode::Initial if requested.is_none() && sequence == 0 => (None, 0),
         AttachMode::Snapshot {
@@ -250,7 +262,12 @@ async fn preamble(
     attachment.children = children.unwrap_or_default();
     attachment.child_tasks = tasks.unwrap_or_default();
     attachment.submissions = submissions.unwrap_or_default();
-    Ok((cursor, attachment))
+    let mode = if watermark.is_some() {
+        Phase::AttachSnapshot
+    } else {
+        Phase::AttachInitial
+    };
+    Ok((cursor, attachment, mode))
 }
 
 pub struct SessionClient {

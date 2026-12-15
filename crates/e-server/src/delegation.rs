@@ -32,6 +32,7 @@ use anyhow::{ensure, Context};
 use e_runtime::{
     agent::InteractionEvent,
     delegation_guidance::{CANCELLING_TASK_NEXT, RUNNING_TASK_NEXT},
+    session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
     AgentRequest, BackendId, Binding,
 };
 use serde_json::{json, Value};
@@ -64,6 +65,37 @@ struct Offer {
     receipt: TaskId,
     followup: PiFollowup,
     early_receipt: Option<(Binding, Request)>,
+    timing: CallbackTiming,
+}
+
+struct CallbackTiming {
+    owner: Owner,
+    offer: Option<Span>,
+    receipt: Option<Span>,
+}
+
+impl CallbackTiming {
+    fn new() -> Self {
+        let owner = Owner::new(Scope::Task);
+        Self {
+            offer: Some(owner.span(Diagnostic::TaskOffer)),
+            owner,
+            receipt: None,
+        }
+    }
+
+    fn offered(&mut self, accepted: bool) {
+        if let Some(span) = self.offer.take() {
+            span.finish(accepted);
+            self.receipt = accepted.then(|| self.owner.span(Diagnostic::TaskReceipt));
+        }
+    }
+
+    fn received(&mut self, consumed: bool) {
+        if let Some(span) = self.receipt.take() {
+            span.finish(consumed);
+        }
+    }
 }
 
 enum PiFollowup {
@@ -338,16 +370,22 @@ impl Delegation {
             receipt: receipt.clone(),
             followup: PiFollowup::AwaitingStart(Instant::now() + Duration::from_secs(60)),
             early_receipt: None,
+            timing: CallbackTiming::new(),
         });
         let body = json!({"task_id": task.id, "agent": task.target_agent, "status": task.child_state,
             "result": task.result_summary, "error": task.error_reason, "receipt": receipt});
-        if self
+        let accepted = self
             .waiting
             .take()
             .expect("registered receiver")
             .send(Response::ok(body))
-            .is_err()
-        {
+            .is_ok();
+        self.offer
+            .as_mut()
+            .expect("owned offer")
+            .timing
+            .offered(accepted);
+        if !accepted {
             self.expire(lease).await?;
         }
         Ok(())
@@ -429,12 +467,17 @@ impl Delegation {
                 TaskDeliveryState::Consumed,
             )
             .await?;
-        self.offer = None;
+        self.offer
+            .take()
+            .expect("matched offer")
+            .timing
+            .received(true);
         Ok(())
     }
 
     pub async fn expire(&mut self, lease: &Conversation) -> anyhow::Result<()> {
-        if let Some(offer) = self.offer.take() {
+        if let Some(mut offer) = self.offer.take() {
+            offer.timing.received(false);
             lease
                 .transition_task_delivery(
                     offer.id,

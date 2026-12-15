@@ -7,6 +7,8 @@ use std::{
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::io::{self as aio, AsyncRead, AsyncReadExt, AsyncWriteExt};
 
+use crate::session_diagnostics::{Owner, Phase, Span};
+
 use super::{invalid_data, ReadStream, Stream, WriteStream};
 
 /// Maximum JSON body length in bytes, not including the four-byte prefix.
@@ -20,7 +22,15 @@ pub struct Connection {
 }
 
 impl Connection {
+    #[cfg(test)]
     pub(super) fn new(stream: Stream) -> Self {
+        Self::with_owner(
+            stream,
+            Owner::new(crate::session_diagnostics::Scope::Connection),
+        )
+    }
+
+    pub(super) fn with_owner(stream: Stream, owner: Owner) -> Self {
         let (read, write) = aio::split(stream);
         Self {
             reader: Reader {
@@ -30,6 +40,7 @@ impl Connection {
                 eof: false,
                 failed: false,
                 lock: None,
+                diagnostic: owner,
             },
             writer: Writer {
                 stream: write,
@@ -52,6 +63,10 @@ impl Connection {
         self
     }
 
+    pub(crate) fn diagnostic_span(&self, phase: Phase) -> Span {
+        self.reader.diagnostic.span(phase)
+    }
+
     pub fn split(self) -> (Reader, Writer) {
         (self.reader, self.writer)
     }
@@ -72,6 +87,7 @@ pub struct Reader {
     eof: bool,
     failed: bool,
     lock: Option<Arc<File>>,
+    diagnostic: Owner,
 }
 
 impl Reader {

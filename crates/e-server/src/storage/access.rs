@@ -4,7 +4,12 @@ use std::{
     sync::Arc,
 };
 
-use e_runtime::{agent::ModelProvider, shared_session::Route, BackendId};
+use e_runtime::{
+    agent::ModelProvider,
+    session_diagnostics::{Owner, Phase, Scope},
+    shared_session::Route,
+    BackendId,
+};
 use tokio::sync::OnceCell;
 
 use super::{
@@ -231,9 +236,17 @@ impl HistoryReader {
 pub(super) async fn blocking<T: Send + 'static>(
     job: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    tokio::task::spawn_blocking(job)
+    tokio::task::spawn_blocking(move || measure_read(job))
         .await
         .map_err(|_| Error::Closed)?
+}
+
+pub(super) fn measure_read<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
+    let owner = Owner::new(Scope::Storage);
+    let span = owner.span(Phase::StorageRead);
+    let result = read();
+    span.finish(result.is_ok());
+    result
 }
 
 #[derive(Clone)]

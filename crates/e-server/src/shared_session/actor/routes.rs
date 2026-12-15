@@ -1,5 +1,6 @@
 use super::*;
-use bindings::Preparation;
+use bindings::{Preparation, PreparationTiming};
+use e_runtime::session_diagnostics::Phase as Diagnostic;
 
 impl Actor {
     pub(super) fn publish_confirmed_route(
@@ -37,7 +38,8 @@ impl Actor {
             lease.unsettled(None).await?.is_empty(),
             "Unsettled input; inspect history pending and do not replay uncertain work"
         );
-        let (plan, worker) = activation::Plan::open(
+        let mut timing = PreparationTiming::new(true);
+        let prepared = activation::Plan::open(
             route.backend,
             lease,
             &self.cwd,
@@ -50,9 +52,19 @@ impl Actor {
             true,
             self.chart_guidance(),
         )
-        .await?;
-        self.bindings
-            .prepare_switch(source, submission, Preparation::new(worker, plan, route));
+        .await;
+        let (plan, worker) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                timing.fail();
+                return Err(error);
+            }
+        };
+        self.bindings.prepare_switch(
+            source,
+            submission,
+            Preparation::new(worker, plan, route, timing),
+        );
         Ok(())
     }
 
@@ -68,7 +80,7 @@ impl Actor {
 
     pub(super) async fn fail_candidate(&mut self, reason: &str) {
         if self.bindings.switching() {
-            self.bindings.cancel_preparation().await;
+            self.bindings.end_preparation(true).await;
             self.fail_submission(reason, false);
         }
     }
@@ -128,7 +140,11 @@ impl Actor {
     ) -> anyhow::Result<()> {
         let binding = ready.worker.binding();
         let switching = self.binding().is_some();
+        let retire = switching.then(|| ready.timing.span(Diagnostic::HandoffRetire));
         let retired = self.bindings.install(ready.worker, ready.idle).await;
+        if let Some(span) = retire {
+            span.finish(retired.is_ok());
+        }
         self.log = Some(ready.log);
         self.tasks
             .replace_parent(binding, ready.bridge, ready.aliases);

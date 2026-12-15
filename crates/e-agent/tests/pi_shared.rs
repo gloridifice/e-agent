@@ -52,12 +52,9 @@ async fn main() {
             .unwrap(),
         Some("controls") => controls::check().await,
         Some("convergence") => convergence::check().await,
+        Some("receipts") => check_receipts().await,
         None => {
-            for early_receipt in [true, false] {
-                tokio::time::timeout(Duration::from_secs(30), sharing(early_receipt))
-                    .await
-                    .expect("shared Pi timeout");
-            }
+            check_receipts().await;
             tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
                 .await
                 .expect("shared Pi queue timeout");
@@ -68,6 +65,15 @@ async fn main() {
         }
         _ => panic!("unexpected fixture arguments: {args:?}"),
     }
+}
+
+async fn check_receipts() {
+    for early_receipt in [true, false] {
+        tokio::time::timeout(Duration::from_secs(30), sharing(early_receipt))
+            .await
+            .expect("shared Pi timeout");
+    }
+    println!("Pi receipts: two qualified orders, one prompt and one consumed result per service");
 }
 
 async fn next(client: &mut Connection) -> ServerMessage {

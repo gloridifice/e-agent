@@ -23,6 +23,21 @@ $env:EAGENT_FRAME_TIMING='1'; e --agent dsh
 
 `EAGENT_DISABLE_SYNC_OUTPUT=1` is a compatibility diagnostic for comparing the normal synchronized terminal transaction with unsynchronized output; it is not a performance mode.
 
+## Local session diagnostics
+
+Set `EAGENT_SESSION_DIAGNOSTICS` to an existing absolute directory writable by the current user, then start a fresh client and service. On normal exit, each enabled process writes a new `session-<pid>.json` file. Unset the variable to disable diagnostics; this is independent of terminal timing and Tracy. Use a disposable directory and synthetic sessions. An abandoned or killed process may leave no report.
+
+The report contains finite phase names, counts, summed and maximum nanoseconds on one monotonic clock, and outcomes (`observed`, `failed`, `abandoned`). Missing phase rows mean unavailable, not zero-duration success. At most 256 samples per process carry an opaque owner number and scope to link phases of one attachment, preparation, submission, callback or view. Owner numbers do not cross processes. Recorders never wait for the sample buffer: full and contended samples increment `samples_dropped`. Aggregates still include those observations. `owners_active` counts scopes still live at report time. No content, paths, provider identifiers, raw errors or configuration values are recorded.
+
+Interpret these boundaries separately:
+
+- Connect includes any local launch wait. Handshake is version negotiation; attachment ends only after the client validates the full initial or replacement preamble or the exact retained cursor. Storage read covers local query work, not waiting to enter the worker.
+- Readiness starts when the launched worker enters preparation. Handoff has separate preparation/source revalidation, durable commit and source retirement intervals. Queue wait ends at the dispatch attempt, which includes the durable send fence and native enqueue. Admission ends only on matching evidence; cancellation or local handling does not establish admission.
+- A task offer measures transfer to the result receiver or the native request queue. Receipt measures from offer to confirmed consumption or reconciliation. A worker or callback that goes away does not imply a receipt.
+- Projection records terminal reduction and Desktop batch construction. Layout includes terminal pane geometry and Desktop scoped layout requests; invalidated Desktop list rows are requests to remeasure, not paint counts. Terminal cache counters distinguish rebuilds, patches, rendered rows and matching layout reuse. Terminal frame submission measures from the end of buffer rendering through synchronized output; First Content measures from a new assistant-text update to its next eligible tail frame submission. Neither is hardware display latency. GPUI compositor submission is not observed by this report.
+
+For an isolation check, run the synthetic `codex_native` fixture with the `failed-handoff` argument and `pi_shared` with `receipts` (pass the argument after Cargo's `--`). Use the same private fixture roots and profiles in each run, with diagnostics disabled, enabled, and enabled with `EAGENT_SESSION_DIAGNOSTIC_SAMPLES=1`. The fixtures assert the dispatched inputs, tool outcome, failed candidate and consumed callback; check unchanged outcomes, no fixture strings in the report, zero active service owners after shutdown, and nonzero dropped samples at the smaller limit. The limit affects samples only, not the application workload.
+
 ## Repeatable workloads
 
 Run release builds for timing comparisons:

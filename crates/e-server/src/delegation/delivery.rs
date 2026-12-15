@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use crate::storage::{Conversation, TaskDeliveryState, TaskId};
 
-use super::{result_prompt, truncate, AppTask, Parent, TaskChildState as State};
+use super::{result_prompt, truncate, AppTask, CallbackTiming, Parent, TaskChildState as State};
 
 pub(super) struct SessionCallback {
     pub state: State,
@@ -69,6 +69,7 @@ pub struct NativeDelivery {
     operation: Option<OperationId>,
     completed: bool,
     pub deadline: Instant,
+    timing: CallbackTiming,
 }
 
 impl NativeDelivery {
@@ -88,6 +89,7 @@ impl NativeDelivery {
                 operation: None,
                 completed: false,
                 deadline: Instant::now() + Duration::from_secs(15 * 60),
+                timing: CallbackTiming::new(),
             },
             prompt,
         )))
@@ -95,6 +97,7 @@ impl NativeDelivery {
 
     pub fn dispatched(&mut self, operation: OperationId) {
         self.operation = Some(operation);
+        self.timing.offered(true);
     }
 
     pub fn owns(&self, operation: Option<OperationId>) -> bool {
@@ -136,7 +139,7 @@ impl NativeDelivery {
         None
     }
 
-    pub async fn finish(self, lease: &Conversation, consumed: bool) -> anyhow::Result<()> {
+    pub async fn finish(mut self, lease: &Conversation, consumed: bool) -> anyhow::Result<()> {
         let state = if consumed {
             TaskDeliveryState::Consumed
         } else {
@@ -145,6 +148,7 @@ impl NativeDelivery {
         lease
             .transition_task_delivery(self.id, TaskDeliveryState::Delivered, state)
             .await?;
+        self.timing.received(consumed);
         Ok(())
     }
 }

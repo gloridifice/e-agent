@@ -77,6 +77,8 @@ impl AssetSource for DesktopAssets {
 }
 
 fn main() -> anyhow::Result<()> {
+    let _diagnostics =
+        e_runtime::session_diagnostics::start(e_runtime::session_diagnostics::Process::Desktop);
     #[cfg(feature = "tracy")]
     let _tracy =
         (std::env::var("EAGENT_TRACY").as_deref() == Ok("1")).then(tracy_client::Client::start);

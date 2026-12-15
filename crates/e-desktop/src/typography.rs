@@ -1,3 +1,4 @@
+use e_runtime::session_diagnostics::{Owner, Phase, Scope};
 use serde::{Deserialize, Serialize};
 use yummy_gpui::kit::{component::theme::Theme, *};
 
@@ -120,6 +121,7 @@ impl Typography {
 
     pub fn pane(&self, percent: u16, child: impl IntoElement) -> Pane {
         Pane {
+            diagnostics: Owner::new(Scope::View),
             rem: self.rem(percent),
             child: child.into_any_element(),
         }
@@ -150,6 +152,7 @@ pub fn mono_font(cx: &App) -> Font {
 
 // Keep deferred Markdown, lists and input hit testing in the same type scale.
 pub struct Pane {
+    diagnostics: Owner,
     rem: Pixels,
     child: AnyElement,
 }
@@ -170,10 +173,10 @@ impl Element for Pane {
         w: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (
-            w.with_rem_size(Some(self.rem), |w| self.child.request_layout(w, cx)),
-            (),
-        )
+        let span = self.diagnostics.span(Phase::Layout);
+        let layout = w.with_rem_size(Some(self.rem), |w| self.child.request_layout(w, cx));
+        span.finish(true);
+        (layout, ())
     }
     fn prepaint(
         &mut self,

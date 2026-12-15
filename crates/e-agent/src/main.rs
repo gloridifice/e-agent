@@ -43,6 +43,8 @@ fn main() -> anyhow::Result<()> {
     {
         return file_opener::run_pane_helper();
     }
+    let _diagnostics =
+        e_runtime::session_diagnostics::start(e_runtime::session_diagnostics::Process::Terminal);
     // Nested frontend reducers and render state need more than the Windows
     // process entry thread's default stack, particularly in debug builds.
     std::thread::Builder::new()

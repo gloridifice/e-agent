@@ -6,6 +6,7 @@ const MODEL_CHANGE: &str = "fixture live model change";
 const FINISH: &str = "route-source-finished";
 const RELEASE: &str = "release-candidate";
 const CHILD: &str = "fixture child across handoff";
+const TOOL_SENTINEL: &str = "fixture-diag-tool-963ad";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Candidate {
@@ -25,7 +26,7 @@ pub(super) async fn run() {
         (PromptDelivery::AfterTurn, Candidate::Failed),
         (PromptDelivery::AfterTurn, Candidate::PromptRejected),
     ] {
-        tokio::time::timeout(Duration::from_secs(25), handoff(delivery, outcome))
+        tokio::time::timeout(Duration::from_secs(25), handoff(delivery, outcome, false))
             .await
             .unwrap_or_else(|_| panic!("{delivery:?} {outcome:?} handoff timed out"));
     }
@@ -33,6 +34,15 @@ pub(super) async fn run() {
         .await
         .expect("live model change timed out");
     queue_transitions().await;
+}
+
+pub(super) async fn failed_handoff() {
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        handoff(PromptDelivery::AfterTurn, Candidate::Failed, true),
+    )
+    .await
+    .expect("failed handoff fixture timed out");
 }
 
 async fn setup(
@@ -136,7 +146,7 @@ fn pi(text: &str, delivery: PromptDelivery) -> Action {
     }
 }
 
-async fn handoff(delivery: PromptDelivery, outcome: Candidate) {
+async fn handoff(delivery: PromptDelivery, outcome: Candidate, verify_shutdown: bool) {
     let (temp, endpoint, mut server, mut client, control, conversation) =
         setup(outcome == Candidate::WorkspaceChanged).await;
     let cwd = temp.path();
@@ -290,16 +300,18 @@ async fn handoff(delivery: PromptDelivery, outcome: Candidate) {
         .await;
         assert_retired(&cwd.join("candidate-lifetime"));
         fs::write(cwd.join(RELEASE), []).unwrap();
-        request(
-            &mut client,
-            control,
-            Some(source),
-            2,
-            submit("fixture original still attached", PromptDelivery::Asap),
-            None,
-        )
-        .await;
-        user(&mut client, "fixture original still attached").await;
+        if !verify_shutdown {
+            request(
+                &mut client,
+                control,
+                Some(source),
+                2,
+                submit("fixture original still attached", PromptDelivery::Asap),
+                None,
+            )
+            .await;
+            user(&mut client, "fixture original still attached").await;
+        }
         assert!(!cwd.join("interrupt-acknowledged").exists());
         assert!(
             !cwd.join("pi-prompt").exists(),
@@ -421,7 +433,35 @@ async fn handoff(delivery: PromptDelivery, outcome: Candidate) {
             assert!(!cwd.join("interrupt-acknowledged").exists());
         }
     }
-    server.kill().await.unwrap();
+    if verify_shutdown {
+        client.send(&ClientMessage::Detach).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(8), server.wait())
+            .await
+            .expect("failed candidate must not hold shutdown")
+            .unwrap()
+            .success());
+        let wire = fs::read_to_string(cwd.join("fixture.log")).unwrap();
+        assert_eq!(
+            wire.lines().filter(|line| *line == "routed-prompt").count(),
+            1
+        );
+        let read = e_server::storage::Inspection::new(Some(endpoint.state_dir().to_owned()));
+        let records = read
+            .history(ConversationId::parse(&conversation).unwrap())
+            .await
+            .unwrap()
+            .page(Default::default())
+            .await
+            .unwrap();
+        assert!(records.records.iter().any(|(_, record)| matches!(
+            &record.content, e_server::storage::RecordContent::ToolSummary { summary, .. } if summary.contains(TOOL_SENTINEL)
+        )));
+        println!(
+            "Failed handoff: 1 source dispatch, no candidate dispatch, tool outcome preserved"
+        );
+    } else {
+        server.kill().await.unwrap();
+    }
 }
 
 async fn wait_file(cwd: &std::path::Path, file: &str) {
@@ -723,6 +763,7 @@ pub(super) fn native_pi(args: &[String]) {
 
 pub(super) fn native_start(id: &Value, params: &Value, thread: &str) {
     let text = params["input"][0]["text"].as_str().unwrap();
+    mark("routed-prompt");
     reply(id, json!({"turn":turn("inProgress")}));
     if text.contains(CHILD) {
         fs::write("child-started", []).unwrap();
@@ -747,6 +788,17 @@ pub(super) fn native_start(id: &Value, params: &Value, thread: &str) {
             command_review(107, cwd.to_str().unwrap(), "route approval fixture");
         } else if !std::path::Path::new("interrupt-source").exists() {
             wait_for_gate(FINISH);
+            if std::path::Path::new("fail-candidate").exists() {
+                let item = |status| json!({"id":"diag-tool","type":"commandExecution","command":TOOL_SENTINEL,"status":status,"exitCode":0});
+                notify(
+                    "item/started",
+                    json!({"threadId":thread,"turnId":"turn","item":item("inProgress")}),
+                );
+                notify(
+                    "item/completed",
+                    json!({"threadId":thread,"turnId":"turn","item":item("completed")}),
+                );
+            }
             notify("turn/completed", scoped(thread, "completed"));
         }
     } else {
