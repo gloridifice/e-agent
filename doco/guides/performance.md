@@ -55,6 +55,10 @@ cargo run --release --example timing_frames
 cargo run --release --example timing_syntax
 ```
 
+For session changes, pair the release `scrollback_stream_and_tool_workload_v1` on Desktop with `timing_frames` on terminal. Check order, exact answer, tool outcome and suffix count before comparing resets and materialized items. Run the `session_trace_v1` cases for cold attachment, retained reconnect and replacement, and the Desktop background snapshot and retirement case for focus changes. These fixtures do not measure display-server frame latency. Record unavailable counters rather than treating them as zero.
+
+For a package-boundary decision, compare normal dependency graphs first. Use a fresh target directory for an equivalent locked build on each revision, then measure rebuilds after the same timestamp-only invalidations of the shared contract and storage database sources. Keep dependency sources warm, build profiles and feature selection identical, and report build contention separately from dependency changes.
+
 Use the same terminal dimensions, build profile, input fixture, machine power state, and profiler attachment state when comparing runs. Record the commit, environment, command, fixture provenance, and relevant feature/environment switches with any published result.
 
 ## Interpretation

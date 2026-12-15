@@ -868,6 +868,18 @@ fn background_snapshot_and_retirement_leave_the_active_picker_and_draft_local(
         .unwrap();
     cx.run_until_parked();
     assert_eq!(cx.update(|cx| view.read(cx).current), other);
+    for key in [k, other].into_iter().cycle().take(10) {
+        cx.update_window(handle, |_, w, cx| {
+            view.update(cx, |s, cx| s.activate(key, None, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| view.read(cx).current), key);
+        assert!(
+            rx.try_recv().is_err(),
+            "switching an open tab must not send a command"
+        );
+    }
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| {
             s.activate(k, None, w, cx);

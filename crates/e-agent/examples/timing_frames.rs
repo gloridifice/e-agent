@@ -209,6 +209,8 @@ fn run(width: u16, height: u16) -> anyhow::Result<()> {
     state.preview.take_work_stats();
     let mut rebuilds = 0u64;
     let mut patches = 0u64;
+    let mut layout_reuses = 0u64;
+    let mut materialized_rows = 0u64;
     let mut preview_rebuilds = 0u64;
     let mut preview_patches = 0u64;
     let mut preview_rows = 0u64;
@@ -261,6 +263,8 @@ fn run(width: u16, height: u16) -> anyhow::Result<()> {
         let preview_work = state.preview.take_work_stats();
         rebuilds += work.rebuilds;
         patches += work.patches;
+        layout_reuses += work.layout_reuses;
+        materialized_rows += work.materialized_rows;
         preview_rebuilds += preview_work.rebuilds;
         preview_patches += preview_work.patches;
         preview_rows += preview_work.materialized_rows;
@@ -273,7 +277,7 @@ fn run(width: u16, height: u16) -> anyhow::Result<()> {
     let cells_p95 = percentile(&mut cells, 0.95);
     let bytes_p95 = percentile(&mut bytes, 0.95);
     println!(
-        "{width}x{height}: frames={FRAMES} p50={p50:.3}ms p95={p95:.3}ms cells_p95={cells_p95:.0} bytes_p95={bytes_p95:.0} cache_rebuilds={rebuilds} cache_patches={patches} preview_rebuilds={preview_rebuilds} preview_patches={preview_patches} preview_rows={preview_rows} reading_moves={reading_moves} cached_lines={}",
+        "{width}x{height}: frames={FRAMES} p50={p50:.3}ms p95={p95:.3}ms cells_p95={cells_p95:.0} bytes_p95={bytes_p95:.0} cache_rebuilds={rebuilds} cache_patches={patches} layout_reuses={layout_reuses} materialized_rows={materialized_rows} preview_rebuilds={preview_rebuilds} preview_patches={preview_patches} preview_rows={preview_rows} reading_moves={reading_moves} cached_lines={}",
         state.render.transcript_cache.lines.len()
     );
     Ok(())
