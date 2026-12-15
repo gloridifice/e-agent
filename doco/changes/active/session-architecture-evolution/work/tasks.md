@@ -6,10 +6,10 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 
 - [x] 1.1 Establish the baseline and cross-client reference traces.
   - Acceptance: Record the executing revision, dependency graph, architecture gate result and representative workload counters. Use synthetic cases with independent expected observations for [V1](specs/verification.md#v1-conformance) and [V3](specs/verification.md#v3-comparable-workloads). Identify prior failures separately; do not encode them as expected behavior.
-- [ ] 1.2 Extract the headless attachment decoder and cursor state.
+- [x] 1.2 Extract the headless attachment decoder and cursor state.
   - Dependencies: 1.1
   - Acceptance: [C1 and C2](specs/session-client.md#acceptance-scenarios) pass at the protocol boundary, including invalid preambles, cancellation during reads, distinct sequence domains, filtered pages, resume and replacement. The existing ordered, bounded local transport remains the only conversation transport.
-- [ ] 1.3 Add request, control, private reply and disconnect handling to the shared client.
+- [x] 1.3 Add request, control, private reply and disconnect handling to the shared client.
   - Dependencies: 1.2
   - Acceptance: [C3](specs/session-client.md#c3-request-ownership) distinguishes unsent from unknown, rejects stale ownership and verifies that a takeover update can precede its reply. No composer contents enter shared protocol state beyond the outgoing action.
 - [ ] 1.4 Migrate the terminal runner, including side subscriptions and private effects.
@@ -93,7 +93,11 @@ Terminal baseline: `CARGO_PROFILE_RELEASE_DEBUG=0 cargo run --release --locked -
 
 ### 1.2 Decoder and cursors
 
-Verification: `cargo test --locked -p e-runtime --lib -- session_client:: local_ipc::` passed 7 on the Windows host above. Negotiated private endpoint, staged initial, replacement and resume, malformed and truncated sections, frame count, duplicate tasks, unbound decisions, wrong identity, history order and watermark, individual resume mismatches, unsolicited and non-advancing older pages, empty advancing page, gap, uncommitted delivery and transport cancellation. Full populated decision/task/submission, interleaved private results and cross-client checks remain open.
+Verification: `cargo test --locked -p e-runtime --lib -- session_client:: local_ipc::` passed 7 on the Windows host above. Negotiated private endpoint, staged initial, replacement and resume, malformed and truncated sections, frame count, duplicate tasks, unbound decisions, wrong identity, history order and watermark, individual resume mismatches, unsolicited and non-advancing older pages, empty advancing page, gap, uncommitted delivery and transport cancellation. The follow-up below includes a populated replacement, interleaved private result and both cursor domains. Client integration remains a separate gate. `cargo test --locked -p e-server --lib shared_session::actor::` 2 passed (narrow smoke check only).
+
+### 1.3 Protocol ownership
+
+Verification: `cargo test --locked -p e-runtime --lib -- session_client:: local_ipc::` 11 passed. Real isolated connections covered private reply between older request and page, control before takeover reply, single-use recovery, reused IDs across connections, exact shell release, changed binding before refinement, wrong reply class, oversize unsent vs failed write unknown and retired connection. The replacement includes a partial assistant, waiting submission, child task and decision. No submitted body is retained by the request tracker. These are protocol tests, not acceptance of either frontend migration.
 
 ### 1.6 Maintenance refusals (independent of client migration)
 

@@ -148,6 +148,10 @@ pub struct Writer {
 }
 
 impl Writer {
+    pub(crate) fn failed(&self) -> bool {
+        self.failed
+    }
+
     /// A serialization failure writes nothing. After I/O fails or a send is
     /// cancelled, discard the connection; the peer may have received part of it.
     pub async fn send<T: Serialize + ?Sized>(&mut self, message: &T) -> io::Result<()> {

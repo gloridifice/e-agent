@@ -1,0 +1,328 @@
+use std::{io, sync::Arc};
+
+use super::{invalid, SessionClient};
+use crate::{
+    mcp::{McpEvent, McpRequest},
+    shared_session::{Action, ClientMessage, Control, ServerMessage, Update},
+    Binding,
+};
+
+#[derive(Clone, Debug)]
+pub struct RequestKey {
+    incarnation: Arc<()>,
+    id: u64,
+}
+
+impl RequestKey {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl PartialEq for RequestKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.incarnation, &other.incarnation)
+    }
+}
+impl Eq for RequestKey {}
+
+#[derive(Debug)]
+pub enum SendError {
+    Unsent(io::Error),
+    Unknown(RequestKey, io::Error),
+}
+
+pub enum Intent {
+    Act(Action),
+    TakeControl,
+    Confirm { original: RequestKey, proceed: bool },
+}
+
+enum Expected {
+    Ordinary,
+    Submit,
+    Branch,
+    Choices,
+    Shell,
+    Refine(u64),
+    Mcp {
+        local: String,
+        continuation: bool,
+        cancel: bool,
+    },
+}
+
+struct Awaiting {
+    id: u64,
+    expected: Expected,
+    generation: u64,
+    binding: Option<Binding>,
+}
+
+pub(super) struct Requests {
+    incarnation: Arc<()>,
+    last_id: u64,
+    control: Control,
+    binding: Option<Binding>,
+    replies: Vec<Awaiting>,
+    recovery: Option<u64>,
+    shell: Option<(u64, u64)>,
+    refinement: Option<u64>,
+    mcp: Option<String>,
+}
+
+impl Requests {
+    pub(super) fn new(control: Control, binding: Option<Binding>) -> Self {
+        Self {
+            incarnation: Arc::new(()),
+            last_id: 0,
+            control,
+            binding,
+            replies: vec![],
+            recovery: None,
+            shell: None,
+            refinement: None,
+            mcp: None,
+        }
+    }
+
+    pub(super) fn binding(&self) -> Option<Binding> {
+        self.binding
+    }
+
+    fn key(&self, id: u64) -> RequestKey {
+        RequestKey {
+            incarnation: self.incarnation.clone(),
+            id,
+        }
+    }
+
+    fn prepare(&self, intent: Intent) -> io::Result<(ClientMessage, Awaiting)> {
+        let generation = self.control.generation;
+        let binding = self.binding;
+        let id = self
+            .last_id
+            .checked_add(1)
+            .ok_or_else(|| invalid("session request IDs exhausted"))?;
+        let action = match intent {
+            Intent::TakeControl => None,
+            _ if !self.control.controller => return Err(invalid("session is read-only")),
+            Intent::Confirm { original, proceed }
+                if self
+                    .recovery
+                    .is_some_and(|request| self.key(request) == original) =>
+            {
+                Some(Action::ConfirmRecovery {
+                    request: original.id,
+                    proceed,
+                })
+            }
+            Intent::Confirm { .. } | Intent::Act(Action::ConfirmRecovery { .. }) => {
+                return Err(invalid("stale session recovery"))
+            }
+            Intent::Act(_) if self.recovery.is_some() => {
+                return Err(invalid("session recovery pending"))
+            }
+            Intent::Act(action) => Some(action),
+        };
+        let expected = match &action {
+            Some(Action::Mcp { request }) => {
+                if binding.is_none()
+                    || request.id().len() > 96
+                    || self
+                        .replies
+                        .iter()
+                        .filter(|r| matches!(r.expected, Expected::Mcp { .. }))
+                        .count()
+                        >= 4
+                {
+                    return Err(invalid("unavailable or busy MCP binding"));
+                }
+                if request.is_continuation() && self.mcp.as_deref() != Some(request.id()) {
+                    return Err(invalid("stale MCP continuation"));
+                }
+                Expected::Mcp {
+                    local: request.id().to_owned(),
+                    continuation: request.is_continuation(),
+                    cancel: matches!(request, McpRequest::Cancel { .. }),
+                }
+            }
+            _ if self
+                .replies
+                .iter()
+                .any(|r| !matches!(r.expected, Expected::Mcp { .. })) =>
+            {
+                return Err(invalid("session acknowledgment pending"))
+            }
+            Some(Action::Submit { .. }) => Expected::Submit,
+            Some(Action::Branch { .. }) => Expected::Branch,
+            Some(Action::BranchChoices) => Expected::Choices,
+            Some(Action::AcquireLocalShell) if self.shell.is_some() => {
+                return Err(invalid("local shell already held"))
+            }
+            Some(Action::AcquireLocalShell) => Expected::Shell,
+            Some(Action::Refine { request, .. }) => {
+                if self.refinement.is_some() {
+                    return Err(invalid("refinement pending"));
+                }
+                Expected::Refine(*request)
+            }
+            _ => Expected::Ordinary,
+        };
+        let message = match action {
+            Some(action) => ClientMessage::Act {
+                generation,
+                id,
+                binding,
+                action,
+            },
+            None => ClientMessage::TakeControl { generation, id },
+        };
+        Ok((
+            message,
+            Awaiting {
+                id,
+                expected,
+                generation,
+                binding,
+            },
+        ))
+    }
+
+    pub(super) fn update(&mut self, update: &Update) {
+        let changed = match update {
+            Update::Control(control) => {
+                let changed = self.control.generation != control.generation
+                    || self.control.controller != control.controller;
+                self.control = *control;
+                changed
+            }
+            Update::Binding(binding) => std::mem::replace(&mut self.binding, *binding) != *binding,
+            _ => false,
+        };
+        if changed {
+            self.recovery = None;
+            self.refinement = None;
+            self.mcp = None;
+        }
+    }
+
+    pub(super) fn private(
+        &mut self,
+        message: &mut ServerMessage,
+    ) -> io::Result<Option<RequestKey>> {
+        let id = match message {
+            ServerMessage::Reply { id, .. }
+            | ServerMessage::Branched { id, .. }
+            | ServerMessage::BranchChoices { id, .. }
+            | ServerMessage::RecoveryRequired { id } => *id,
+            ServerMessage::Refined { request, .. } if self.refinement == Some(*request) => {
+                self.refinement = None;
+                return Ok(None);
+            }
+            ServerMessage::Mcp { binding, event }
+                if self.binding == Some(*binding) && self.control.controller =>
+            {
+                let owner = self
+                    .mcp
+                    .as_ref()
+                    .ok_or_else(|| invalid("unowned MCP result"))?;
+                if !matches!(event, McpEvent::Saved { .. })
+                    && event.request_id_mut().as_deref() != Some(owner)
+                {
+                    return Err(invalid("incorrect MCP owner"));
+                }
+                if matches!(event, McpEvent::Finished { .. }) {
+                    self.mcp = None;
+                }
+                return Ok(None);
+            }
+            _ => return Err(invalid("unexpected session message or sequence gap")),
+        };
+        let index = self
+            .replies
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or_else(|| invalid("unsolicited session reply"))?;
+        let request = self.replies.swap_remove(index);
+        let current = request.generation == self.control.generation
+            && request.binding == self.binding
+            && self.control.controller;
+        match (message, request.expected) {
+            (ServerMessage::RecoveryRequired { .. }, Expected::Submit) if current => {
+                self.recovery = Some(id)
+            }
+            (ServerMessage::Branched { .. }, Expected::Branch)
+            | (ServerMessage::BranchChoices { .. }, Expected::Choices)
+                if current =>
+            {
+                ()
+            }
+            (ServerMessage::Reply { error: Some(_), .. }, Expected::Refine(_)) => {
+                self.refinement = None
+            }
+            (ServerMessage::Reply { error: Some(_), .. }, _) => (),
+            (ServerMessage::Reply { .. }, Expected::Shell) if current => {
+                self.shell = Some((request.generation, id))
+            }
+            (
+                ServerMessage::Reply { .. },
+                Expected::Mcp {
+                    local,
+                    continuation,
+                    cancel,
+                },
+            ) if current => {
+                if cancel {
+                    self.mcp = None;
+                } else if !continuation {
+                    self.mcp = Some(local);
+                }
+            }
+            (
+                ServerMessage::Reply { .. },
+                Expected::Ordinary | Expected::Submit | Expected::Refine(_),
+            ) => (),
+            _ => return Err(invalid("wrong session reply class or owner")),
+        }
+        Ok(Some(self.key(id)))
+    }
+}
+
+impl SessionClient {
+    pub async fn request(&mut self, intent: Intent) -> Result<RequestKey, SendError> {
+        self.ready().map_err(SendError::Unsent)?;
+        let (message, request) = self.requests.prepare(intent).map_err(SendError::Unsent)?;
+        let key = self.requests.key(request.id);
+        match self.write(&message).await {
+            Err(error) if self.retired => return Err(SendError::Unknown(key, error)),
+            Err(error) => return Err(SendError::Unsent(error)),
+            Ok(()) => (),
+        }
+        self.requests.last_id = request.id;
+        self.requests.recovery = None;
+        if let Expected::Refine(id) = request.expected {
+            self.requests.refinement = Some(id);
+        }
+        self.requests.replies.push(request);
+        Ok(key)
+    }
+
+    pub async fn release_shell(&mut self, key: &RequestKey) -> io::Result<()> {
+        self.ready()?;
+        let (generation, hold) = self
+            .requests
+            .shell
+            .filter(|(_, hold)| &self.requests.key(*hold) == key)
+            .ok_or_else(|| invalid("stale local shell release"))?;
+        self.write(&ClientMessage::ReleaseLocalShell { generation, hold })
+            .await?;
+        self.requests.shell = None;
+        Ok(())
+    }
+
+    pub async fn detach(mut self) -> io::Result<()> {
+        self.ready()?;
+        self.write(&ClientMessage::Detach).await
+    }
+}

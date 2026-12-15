@@ -11,6 +11,9 @@ use crate::{
     AgentEvent, BackendId, Binding,
 };
 
+mod requests;
+pub use requests::{Intent, RequestKey, SendError};
+
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -100,6 +103,8 @@ pub async fn attach(
             reader,
             writer,
             cursor,
+            conversation: attachment.conversation.clone(),
+            requests: requests::Requests::new(attachment.control, attachment.binding),
             pending: None,
             older: false,
             retired: false,
@@ -231,12 +236,15 @@ pub struct SessionClient {
     reader: Reader,
     writer: Writer,
     cursor: Cursor,
+    conversation: String,
+    requests: requests::Requests,
     pending: Option<(std::sync::Arc<()>, Advance)>,
     older: bool,
     retired: bool,
 }
 
 enum Advance {
+    Private,
     Live(u64),
     History(Option<u64>),
 }
@@ -244,11 +252,50 @@ enum Advance {
 pub struct DeliveryToken(std::sync::Arc<()>);
 
 pub struct Delivery {
+    pub request: Option<RequestKey>,
     pub message: ServerMessage,
     pub token: DeliveryToken,
 }
 
+#[derive(Clone)]
+pub struct ResumePoint {
+    conversation: String,
+    cursor: Option<Cursor>,
+    binding: Option<Binding>,
+}
+
+impl ResumePoint {
+    pub async fn reconnect(
+        &self,
+        connection: Connection,
+        advertisement: Advertisement,
+    ) -> io::Result<(SessionClient, Attachment)> {
+        let target = AttachTarget::Existing {
+            conversation: self.conversation.clone(),
+            cursor: self.cursor.clone(),
+        };
+        let (mut client, mut attachment) = attach(connection, target, advertisement).await?;
+        if attachment.page.is_none() {
+            attachment.binding = self.binding;
+            client.requests = requests::Requests::new(attachment.control, self.binding);
+        }
+        Ok((client, attachment))
+    }
+}
+
 impl SessionClient {
+    pub fn resume_point(&self) -> ResumePoint {
+        ResumePoint {
+            conversation: self.conversation.clone(),
+            cursor: self.cursor(),
+            binding: self.requests.binding(),
+        }
+    }
+
+    pub fn can_page(&self) -> bool {
+        !self.older && self.cursor.before.is_some() && self.ready().is_ok()
+    }
+
     /// A failed application must reopen without a cursor, never resume a partial projection.
     pub fn cursor(&self) -> Option<Cursor> {
         self.pending.is_none().then(|| self.cursor.clone())
@@ -270,38 +317,48 @@ impl SessionClient {
             .before
             .filter(|_| !self.older)
             .ok_or_else(|| invalid("history is exhausted or pending"))?;
-        self.retired = true;
-        tokio::time::timeout(
-            WRITE_TIMEOUT,
-            self.writer.send(&ClientMessage::Older { before }),
-        )
-        .await??;
-        self.retired = false;
+        self.write(&ClientMessage::Older { before }).await?;
         self.older = true;
         Ok(())
+    }
+
+    async fn write(&mut self, message: &ClientMessage) -> io::Result<()> {
+        self.retired = true;
+        let result = tokio::time::timeout(WRITE_TIMEOUT, self.writer.send(message)).await?;
+        self.retired = self.writer.failed();
+        result
     }
 
     pub async fn next(&mut self) -> io::Result<Delivery> {
         self.ready()?;
         let message = receive(&mut self.reader).await;
         self.retired = true;
-        let message = message?;
+        let mut message = message?;
+        let mut request = None;
         let advance = match &message {
-            ServerMessage::Update { sequence, .. }
+            ServerMessage::Update { sequence, update }
                 if self.cursor.sequence.checked_add(1) == Some(*sequence) =>
             {
+                self.requests.update(update);
                 Advance::Live(*sequence)
             }
             ServerMessage::History { before, entries } if self.older => {
                 validate_page(entries, *before, self.cursor.before, None)?;
                 Advance::History(*before)
             }
-            _ => return Err(invalid("unexpected session message or sequence gap")),
+            _ => {
+                request = self.requests.private(&mut message)?;
+                Advance::Private
+            }
         };
         let token = DeliveryToken(std::sync::Arc::new(()));
         self.pending = Some((token.0.clone(), advance));
         self.retired = false;
-        Ok(Delivery { message, token })
+        Ok(Delivery {
+            message,
+            token,
+            request,
+        })
     }
 
     pub fn commit(&mut self, token: DeliveryToken) -> io::Result<()> {
@@ -310,6 +367,7 @@ impl SessionClient {
             .take_if(|(owner, _)| std::sync::Arc::ptr_eq(owner, &token.0))
             .ok_or_else(|| invalid("stale session delivery"))?;
         match advance {
+            Advance::Private => (),
             Advance::Live(sequence) => self.cursor.sequence = sequence,
             Advance::History(before) => {
                 self.cursor.before = before;

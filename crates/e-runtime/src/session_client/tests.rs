@@ -123,7 +123,7 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
             .kind(),
         io::ErrorKind::UnexpectedEof
     );
-    let mut replacement = snapshot(5);
+    let mut replacement = snapshot(6);
     if let ServerMessage::Attached { binding, .. } = &mut replacement {
         *binding = Some(Binding {
             instance: 1,
@@ -133,7 +133,11 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
     let status = |status| ServerMessage::SnapshotEvent {
         event: AgentEvent::Session(crate::agent::SessionEvent::Status(status)),
     };
-    use crate::agent::AgentStatus;
+    use crate::{
+        agent::{AgentStatus, TimelineEvent, TimelineFact, TimelineRecord},
+        prompt_queue::PromptDelivery,
+        shared_session::{ChildReview, Route, SubmissionPhase},
+    };
     let (_, attachment, _) = open(
         Some(Cursor {
             stream: "expired".into(),
@@ -144,20 +148,74 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
             replacement,
             page(),
             status(AgentStatus::Running),
-            ServerMessage::SnapshotChildDecisions { decisions: vec![] },
-            tasks(),
-            ServerMessage::SnapshotSubmissions { entries: vec![] },
+            ServerMessage::SnapshotEvent {
+                event: AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+                    sequence: None,
+                    source_sequences: vec![],
+                    surface: None,
+                    time_ms: None,
+                    fact: TimelineFact::AssistantChunk {
+                        text: "partial".into(),
+                        reasoning: String::new(),
+                        turn: Some(1),
+                        step: Some(1),
+                        usage: None,
+                    },
+                })),
+            },
+            ServerMessage::SnapshotChildDecisions {
+                decisions: vec![ChildDecision {
+                    task: "child".into(),
+                    review: ChildReview::Questions {
+                        request_id: "q".into(),
+                        session_id: "s".into(),
+                        questions: vec![],
+                    },
+                }],
+            },
+            ServerMessage::SnapshotChildTasks {
+                tasks: vec![ChildTaskStatus {
+                    task: "child".into(),
+                    label: "worker".into(),
+                    command_log: None,
+                    backend: BackendId::Pi,
+                    model: None,
+                    started_unix_ms: 10,
+                    retrying: false,
+                }],
+            },
+            ServerMessage::SnapshotSubmissions {
+                entries: vec![Submission {
+                    id: 40,
+                    route: Route {
+                        backend: BackendId::Pi,
+                        model: None,
+                    },
+                    delivery: PromptDelivery::AfterTurn,
+                    text: "waiting".into(),
+                    record: None,
+                    phase: SubmissionPhase::Waiting,
+                    agent_transition: false,
+                    display: None,
+                }],
+            },
             status(AgentStatus::Waiting),
         ],
     )
     .await?;
     assert_eq!(attachment.page.unwrap().entries.len(), 2);
+    assert!(matches!(attachment.children.as_slice(), [decision] if decision.task == "child"));
+    assert!(matches!(attachment.child_tasks.as_slice(), [task] if task.started_unix_ms == 10));
+    assert!(
+        matches!(attachment.submissions.as_slice(), [entry] if entry.id == 40 && entry.phase == SubmissionPhase::Waiting)
+    );
     assert!(matches!(
         attachment.events.as_slice(),
         [
             AgentEvent::Session(crate::agent::SessionEvent::Status(AgentStatus::Running)),
+            AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord { fact: TimelineFact::AssistantChunk { text, .. }, .. })),
             AgentEvent::Session(crate::agent::SessionEvent::Status(AgentStatus::Waiting))
-        ]
+        ] if text == "partial"
     ));
     for (stream, sequence, before) in [("R", 0, Some(9)), ("S", 1, Some(9)), ("S", 0, None)] {
         let cursor = Cursor {
@@ -176,6 +234,8 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
     }
     Ok(())
 }
+
+mod requests;
 
 #[tokio::test]
 async fn history_and_live_progress_commit_independently() -> io::Result<()> {
