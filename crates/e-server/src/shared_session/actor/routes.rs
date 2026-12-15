@@ -72,7 +72,7 @@ impl Actor {
         if !self.tasks.decisions.is_empty() {
             return Err("The source binding still owns a pending child decision");
         }
-        if self.tasks.delivery.is_some() || self.tasks.coordinator.awaiting_receipt() {
+        if self.tasks.delivering() {
             return Err("Wait for the in-flight child result receipt");
         }
         Ok(())

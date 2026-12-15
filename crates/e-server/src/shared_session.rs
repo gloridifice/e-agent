@@ -70,7 +70,7 @@ enum Command {
         prompt: String,
         title: Option<String>,
         route: e_runtime::shared_session::Route,
-        reply: watch::Sender<Option<Result<serde_json::Value, String>>>,
+        reply: watch::Sender<actor::Startup>,
     },
     Join {
         client: u64,
@@ -128,6 +128,62 @@ impl Registry {
             },
         );
         Ok(tx)
+    }
+
+    fn start_independent(
+        self: &Arc<Self>,
+        parent: &ConversationId,
+        new: activation::New,
+        prompt: String,
+        title: Option<String>,
+    ) -> anyhow::Result<watch::Receiver<actor::Startup>> {
+        let id = ConversationId::random()?;
+        let route = e_runtime::shared_session::Route {
+            backend: new.backend,
+            model: new.route.clone(),
+        };
+        let (reply, monitor) = watch::channel(None);
+        let origin = {
+            let mut sessions = self.sessions.lock().unwrap();
+            anyhow::ensure!(!self.lifecycle.stopping(), "Session service is stopping");
+            sessions
+                .entries
+                .retain(|_, session| !session.task.is_finished());
+            anyhow::ensure!(!sessions.entries.contains_key(&id), "Session ID collision");
+            let origin = sessions
+                .entries
+                .get(parent)
+                .ok_or_else(|| anyhow::anyhow!("Parent retired"))?
+                .tx
+                .downgrade();
+            let tx = self.start_actor(
+                &mut sessions,
+                id.clone(),
+                Some(new),
+                BranchLaunch::default(),
+            )?;
+            tx.try_send(Command::Start {
+                prompt,
+                title,
+                route,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("Session failed to start"))?;
+            origin
+        };
+        let mut started = monitor.clone();
+        tokio::spawn(async move {
+            let accepted = started
+                .wait_for(|value| value.is_some())
+                .await
+                .is_ok_and(|v| matches!(&*v, Some(Ok(_))));
+            if accepted {
+                if let Some(tx) = origin.upgrade() {
+                    let _ = tx.send(Command::SessionCreated(id.as_str().into())).await;
+                }
+            }
+        });
+        Ok(monitor)
     }
 
     fn start_branch(

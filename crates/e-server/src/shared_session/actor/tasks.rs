@@ -9,7 +9,7 @@ use e_runtime::{
     shared_session::{
         ChildDecision, ChildResponse, ChildReview, ChildTaskStatus, SubmissionPhase, Update,
     },
-    AgentEvent, AgentRequest, BackendId, Binding, OperationId,
+    AgentEvent, AgentRequest, BackendId, Binding, OperationId, PromptInput,
 };
 use serde_json::{json, Value};
 
@@ -20,28 +20,86 @@ use crate::{
         Parent, PendingInteraction, Progress, Request, Response, Targets,
     },
     model_aliases::Snapshot,
-    storage::{AppTask, TaskChildState, TaskId},
+    storage::{AppTask, Conversation, TaskChildState, TaskId},
     worktrees,
 };
 
-use super::Actor;
+use super::{activation, Actor};
+
+pub type Startup = Option<Result<Value, String>>;
 
 #[derive(Default)]
 pub(super) struct Tasks {
-    pub(super) start_reply: Option<watch::Sender<session::Startup>>,
-    launches: std::collections::HashMap<TaskId, (RunId, watch::Receiver<session::Startup>)>,
+    start_reply: Option<watch::Sender<Startup>>,
+    launches: std::collections::HashMap<TaskId, (RunId, watch::Receiver<Startup>)>,
     pub coordinator: Delegation,
     pub decisions: Vec<ChildDecision>,
     pub(super) live: Vec<ChildTaskStatus>,
-    pub delivery: Option<NativeDelivery>,
+    delivery: Option<NativeDelivery>,
     pub bridge: Option<(Binding, Bridge)>,
     pub aliases: Option<Snapshot>,
-    pi_receipt: Option<(Binding, Request)>,
     pending_results: bool,
     started: bool,
 }
 
 impl Tasks {
+    pub(super) fn await_start(&mut self, reply: watch::Sender<Startup>) {
+        self.start_reply = Some(reply);
+    }
+
+    pub(super) fn delivering(&self) -> bool {
+        self.delivery.is_some() || self.coordinator.awaiting_receipt()
+    }
+
+    pub(super) fn holds_shutdown(&self) -> bool {
+        self.pending_results || self.delivering() || self.coordinator.has_live_children()
+    }
+
+    async fn refresh_results(
+        &mut self,
+        lease: &Conversation,
+        parent: &Parent,
+    ) -> anyhow::Result<()> {
+        self.pending_results = lease
+            .pending_task_result(parent.binding.clone(), parent.epoch as i64)
+            .await?
+            .is_some();
+        Ok(())
+    }
+
+    async fn offer(
+        &mut self,
+        lease: &Conversation,
+        parent: &Parent,
+        backend: BackendId,
+    ) -> anyhow::Result<Option<PromptInput>> {
+        if backend == BackendId::Pi {
+            if self.coordinator.can_offer() {
+                self.coordinator.offer(lease, parent).await?;
+                self.refresh_results(lease, parent).await?;
+            }
+            return Ok(None);
+        }
+        let Some((delivery, prompt)) =
+            NativeDelivery::begin(lease, parent, self.bridge.is_some()).await?
+        else {
+            self.pending_results = false;
+            return Ok(None);
+        };
+        self.delivery = Some(delivery);
+        Ok(Some(prompt))
+    }
+
+    pub(super) fn delivery_deadline(&self) -> Option<tokio::time::Instant> {
+        self.delivery.as_ref().map(|delivery| delivery.deadline)
+    }
+
+    pub(super) fn owns_delivery(&self, operation: Option<OperationId>) -> bool {
+        self.delivery
+            .as_ref()
+            .is_some_and(|delivery| delivery.owns(operation))
+    }
+
     fn command_callback(&self) -> Option<&TaskId> {
         self.coordinator
             .command_callback()
@@ -58,7 +116,6 @@ impl Tasks {
         self.launches.clear();
         self.bridge = bridge.map(|bridge| (binding, bridge));
         self.aliases = aliases;
-        self.pi_receipt = None;
         self.pending_results = false;
     }
 }
@@ -71,6 +128,49 @@ pub(super) async fn receive(bridge: &mut Option<(Binding, Bridge)>) -> (Binding,
 }
 
 impl Actor {
+    pub(super) fn finish_start(&mut self, error: Option<&str>) {
+        let Some(reply) = self.tasks.start_reply.take() else {
+            return;
+        };
+        let status = if let Some(reason) = error {
+            Err(format!("Session {}: {reason}", self.id.as_str()))
+        } else {
+            Ok(
+                json!({"conversation":self.id.as_str(),"workspace":self.cwd,"agent":self.backend.name(),"route":self.live_model,"submitted":true}),
+            )
+        };
+        reply.send_replace(Some(status));
+    }
+
+    async fn start_independent(
+        &mut self,
+        parent: &Parent,
+        caller: &Caller,
+        action: Action,
+    ) -> anyhow::Result<watch::Receiver<Startup>> {
+        let plan = match self
+            .tasks
+            .prepare_session(self.backend, &self.cwd, parent, caller, action)
+            .await?
+        {
+            session::Launch::Existing(monitor) => return Ok(monitor),
+            session::Launch::New(plan) => plan,
+        };
+        let new = activation::New {
+            backend: plan.route.backend,
+            cwd: Some(plan.cwd),
+            executable: self.executable_for(plan.route.backend),
+            route: plan.route.model,
+            project_approval: None,
+            dsh: None,
+        };
+        let registry = self.registry.upgrade().context("Session service stopped")?;
+        let monitor = registry.start_independent(&self.id, new, plan.prompt, plan.title)?;
+        self.tasks
+            .remember_session(plan.key, plan.run, monitor.clone());
+        Ok(monitor)
+    }
+
     fn task_parent(&self) -> anyhow::Result<Parent> {
         let (_, endpoint) = self
             .tasks
@@ -251,16 +351,11 @@ impl Actor {
     }
 
     pub(super) async fn bridge_request(&mut self, binding: Binding, request: Request) {
-        let Request {
-            caller,
-            action,
-            reply,
-        } = request;
-        if reply.is_closed() {
+        if request.reply.is_closed() {
             return;
         }
         let caller_matches = self.dsh_cancellation.is_none()
-            && match (&caller, self.backend) {
+            && match (&request.caller, self.backend) {
                 (Caller::Mcp, BackendId::Codex | BackendId::Antigravity) => true,
                 (Caller::Mcp, BackendId::Dsh) => self.uses_dsh_acp(),
                 (Caller::Pi { session_id }, BackendId::Pi) => self.matches_session(session_id),
@@ -269,50 +364,24 @@ impl Actor {
         let parent = match self.task_parent() {
             Ok(parent) if caller_matches && self.binding() == Some(binding) => parent,
             _ => {
-                let _ = reply.send(Response::error(
+                let _ = request.reply.send(Response::error(
                     403,
                     "Parent binding or session is no longer active",
                 ));
                 return;
             }
         };
+        let Some(Request {
+            caller,
+            action,
+            reply,
+        }) = self.tasks.coordinator.gate_receipt(binding, request)
+        else {
+            return;
+        };
         if matches!(action, Action::Receive) && matches!(caller, Caller::Pi { .. }) {
             self.tasks.coordinator.register_receiver(reply);
             return;
-        }
-        if let Action::Receipt { task_id, receipt } = &action {
-            if !matches!(caller, Caller::Pi { .. })
-                || !self.tasks.coordinator.matches_receipt(task_id, receipt)
-            {
-                let _ = reply.send(Response::error(
-                    409,
-                    "No matching result receipt for this binding",
-                ));
-                return;
-            }
-            if !self.tasks.coordinator.pi_followup_settled() {
-                if self
-                    .tasks
-                    .pi_receipt
-                    .as_ref()
-                    .is_some_and(|(_, request)| !request.reply.is_closed())
-                {
-                    let _ = reply.send(Response::error(
-                        409,
-                        "A result receipt is already awaiting settlement",
-                    ));
-                } else {
-                    self.tasks.pi_receipt = Some((
-                        binding,
-                        Request {
-                            caller,
-                            action,
-                            reply,
-                        },
-                    ));
-                }
-                return;
-            }
         }
         if matches!(caller, Caller::Pi { .. }) {
             match action {
@@ -380,7 +449,12 @@ impl Actor {
             return;
         }
         if matches!(action, Action::SpawnSession { .. }) {
-            self.independent(&parent, &caller, action, reply).await;
+            match self.start_independent(&parent, &caller, action).await {
+                Ok(monitor) => session::reply_to_launch(monitor, reply),
+                Err(error) => {
+                    let _ = reply.send(Response::error(409, error));
+                }
+            }
             return;
         }
         let response = match self.bridge_action(&parent, &caller, action).await {
@@ -704,10 +778,15 @@ impl Actor {
                     TaskChildState::Completed
                     | TaskChildState::Failed
                     | TaskChildState::Cancelled => {
-                        if epoch.is_some()
-                            && epoch == self.task_parent().ok().map(|parent| parent.epoch)
+                        if let Some(parent) = self
+                            .task_parent()
+                            .ok()
+                            .filter(|parent| Some(parent.epoch) == epoch)
                         {
-                            self.tasks.pending_results = true;
+                            // Another completion can reserve this row before its job is joined.
+                            self.tasks
+                                .refresh_results(self.lease.as_ref().expect("task lease"), &parent)
+                                .await?;
                         } else {
                             self.lease
                                 .as_ref()
@@ -728,7 +807,6 @@ impl Actor {
             }
             Progress::NativeDeliveryExpired => return self.finish_task_delivery(false).await,
             Progress::ReceiptExpired => {
-                self.tasks.pi_receipt = None;
                 self.tasks
                     .coordinator
                     .expire(self.lease.as_ref().expect("committed lease"))
@@ -758,24 +836,17 @@ impl Actor {
             return Ok(());
         }
         let parent = self.task_parent()?;
-        if self.backend == BackendId::Pi {
-            self.tasks
-                .coordinator
-                .offer(self.lease.as_ref().expect("committed lease"), &parent)
-                .await?;
-            return Ok(());
-        }
-        let Some((delivery, prompt)) = NativeDelivery::begin(
-            self.lease.as_ref().expect("committed lease"),
-            &parent,
-            self.tasks.bridge.is_some(),
-        )
-        .await?
+        let Some(prompt) = self
+            .tasks
+            .offer(
+                self.lease.as_ref().expect("committed lease"),
+                &parent,
+                self.backend,
+            )
+            .await?
         else {
-            self.tasks.pending_results = false;
             return Ok(());
         };
-        self.tasks.delivery = Some(delivery);
         match self.dispatch(AgentRequest::Input { prompt }).await {
             Ok(operation) => self
                 .tasks
@@ -792,12 +863,8 @@ impl Actor {
     }
 
     pub(super) async fn settle_pi_followup(&mut self) {
-        if self.tasks.coordinator.awaiting_receipt() {
-            self.tasks.coordinator.settle_pi_followup();
-            // The companion's agent_end hook can reach HTTP before JSONL settlement.
-            if let Some((binding, receipt)) = self.tasks.pi_receipt.take() {
-                self.bridge_request(binding, receipt).await;
-            }
+        if let Some((binding, receipt)) = self.tasks.coordinator.settle_pi_followup() {
+            self.bridge_request(binding, receipt).await;
         }
     }
 

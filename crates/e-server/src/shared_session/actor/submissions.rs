@@ -503,8 +503,7 @@ impl Actor {
             || self.steer.is_some()
             || self.approval.is_some()
             || self.question.is_some()
-            || self.tasks.delivery.is_some()
-            || self.tasks.coordinator.awaiting_receipt()
+            || self.tasks.delivering()
         {
             return self.wait_submission();
         }

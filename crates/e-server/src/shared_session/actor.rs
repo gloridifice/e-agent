@@ -49,6 +49,7 @@ mod tasks;
 mod text;
 mod tool_preview;
 use snapshot::LiveState;
+pub(super) use tasks::Startup;
 use tasks::Tasks;
 
 const REPLAY_EVENTS: usize = 2048;
@@ -237,7 +238,7 @@ pub(super) async fn run(
             && actor.peers.is_empty()
             && actor.worker.is_none()
             && actor.queue.is_empty()
-            && !actor.tasks.coordinator.has_live_children()
+            && !actor.tasks.holds_shutdown()
         {
             detached_deadline.get_or_insert_with(|| Instant::now() + DETACHED_IDLE);
         } else {
@@ -260,11 +261,7 @@ pub(super) async fn run(
             .handoff_interrupt
             .as_ref()
             .and_then(|handoff| handoff.deadline);
-        let delivery_deadline = actor
-            .tasks
-            .delivery
-            .as_ref()
-            .map(|delivery| delivery.deadline);
+        let delivery_deadline = actor.tasks.delivery_deadline();
         // Sample the Pi watch version before evaluating the actor's idle fence.
         let pi_fence = actor.pi_idle.clone().map(|mut fence| {
             fence.borrow_and_update();
@@ -350,7 +347,7 @@ pub(super) async fn run(
                 }
                 .await;
                 match result {
-                    Ok(()) => actor.tasks.start_reply = Some(reply),
+                    Ok(()) => actor.tasks.await_start(reply),
                     Err(error) => {
                         reply.send_replace(Some(Err(error.to_string())));
                         break;
@@ -1151,7 +1148,7 @@ impl Actor {
             && self.route_control.is_none()
             && self.queue.is_empty()
             && self.local_shell.is_none()
-            && !self.tasks.coordinator.has_live_children()
+            && !self.tasks.holds_shutdown()
             && if self.worker.is_some() {
                 self.settled_binding().is_ok()
             } else {
@@ -2168,12 +2165,7 @@ impl Actor {
                         return Ok(());
                     }
                 }
-                if self
-                    .tasks
-                    .delivery
-                    .as_ref()
-                    .is_some_and(|delivery| delivery.owns(operation))
-                {
+                if self.tasks.owns_delivery(operation) {
                     self.finish_task_delivery(false).await?;
                 }
                 if operation.is_none()

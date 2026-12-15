@@ -30,7 +30,7 @@ Follow the [implementation design](implement.md) in four increments. IDs are sta
 
 ## 2. Make actor state ownership explicit
 
-- [ ] 2.1 Separate task startup and result ownership from actor orchestration.
+- [x] 2.1 Separate task startup and result ownership from actor orchestration.
   - Dependencies: 1.8
   - Acceptance: [S5](specs/session-coordination.md#s5-tasks-and-shutdown) passes for independent launch and child delivery. The server module graph is acyclic, including `tasks::session`. Run the complete architecture target without changing cycle detection or adding exceptions.
 - [ ] 2.2 Extract subscription, replay and controller state.
@@ -124,6 +124,12 @@ Verification: On Windows, compared the baseline b785ca3 and candidate e7fe960 us
 Verification: Windows, e7fe960 plus the acceptance changes, `CARGO_PROFILE_DEV_DEBUG=0`. Both `session_trace_v1` cases passed against the [same peer](../../../../../crates/e-agent/tests/support/session_v1.rs). They exercise the terminal pane and desktop subscription with separate expected observations: advertisement, duplicate-looking users, binding and waiting queue, private acceptance interleaved with an empty advancing page, older records, lost second reply, resume at S:3/end, title, takeover update before reply, rejection of 7 after 5, and R:12 replacement with partial answer, decision, child and queued entry. Invalid attachment forks, partial-frame reads and truncated input are tested at the shared decoder/transport rather than exposing raw I/O to either frontend. The desktop GPUI edit case changes the draft before the acceptance arrives. The separate two-pane test exercises sibling isolation.
 
 Verification: `cargo test --locked -p e-agent --bin e shared_frontend::` 7 passed; `cargo test --locked -p e-desktop -- live:: desktop_keyboard_ownership_and_live_editing` 23 passed; `cargo test --locked -p e-runtime --lib -- session_client:: local_ipc::` 11 passed. `cargo test --locked -p e-agent --test pi_shared` passed, including [the process oracle](../../../../../crates/e-agent/tests/pi_shared/convergence.rs) with an isolated e-server, controller, observer and deterministic Pi worker. Abandoned the second private reply after independent queue observation, resumed and took control. Only the second echo replayed. Exactly one worker start and two ordinary prompts were recorded after service shutdown, with no pending deliveries. Separate `resume_presence`, `codex_native`, `antigravity_native` and `dsh_shared` targets passed; no hosted inference. Workspace formatting passed; scoped Clippy passed with warnings. Reviewed the delivered architecture, IPC and storage updates. The architecture target still fails the original cycle (11 passed, 1 failed); this is the next task, not an exemption.
+
+### 2.1 Startup and delivery ownership
+
+Verification: On Windows with `CARGO_PROFILE_DEV_DEBUG=0`, the complete `e-server` architecture target passed all 12 tests, including the production graph without changes to the scanner. The task leaf returns a validated plan or the existing startup monitor; only the registry admits a new actor. `codex_native` verified repeated call identity and that the first real subscriber controls the independent session. Its scoped handoff, child, shell, eviction, queue, steering and idle-shutdown scenarios also passed.
+
+Verification: `pi_shared` now forces both receipt orders against an isolated service. In one run the last frontend leaves before the receiver registers; in the other the follow-up settles before the receipt arrives. Each holds the service past its two-second grace. A duplicate early receipt is rejected while the first is held, and the ledger remains Delivered until both events. Each run verified one child, one consumed result, same-binding reattachment during grace, clean shutdown and lease reacquisition. The companion long-follow-up test and the Antigravity and Windows DSH ACP fixture targets passed. No live provider was used.
 
 ### Integrated gates
 

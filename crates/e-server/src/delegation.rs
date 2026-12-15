@@ -63,6 +63,7 @@ struct Offer {
     id: TaskId,
     receipt: TaskId,
     followup: PiFollowup,
+    early_receipt: Option<(Binding, Request)>,
 }
 
 enum PiFollowup {
@@ -315,8 +316,16 @@ impl Delegation {
         self.waiting = Some(reply);
     }
 
+    pub(crate) fn can_offer(&self) -> bool {
+        self.offer.is_none()
+            && self
+                .waiting
+                .as_ref()
+                .is_some_and(|reply| !reply.is_closed())
+    }
+
     pub async fn offer(&mut self, lease: &Conversation, parent: &Parent) -> anyhow::Result<()> {
-        if self.offer.is_some() || self.waiting.as_ref().is_none_or(|reply| reply.is_closed()) {
+        if !self.can_offer() {
             return Ok(());
         }
         let receipt = TaskId::random()?;
@@ -328,6 +337,7 @@ impl Delegation {
             id: task.id.clone(),
             receipt: receipt.clone(),
             followup: PiFollowup::AwaitingStart(Instant::now() + Duration::from_secs(60)),
+            early_receipt: None,
         });
         let body = json!({"task_id": task.id, "agent": task.target_agent, "status": task.child_state,
             "result": task.result_summary, "error": task.error_reason, "receipt": receipt});
@@ -353,23 +363,46 @@ impl Delegation {
         }
     }
 
-    pub(crate) fn settle_pi_followup(&mut self) {
-        if let Some(offer) = self
-            .offer
-            .as_mut()
-            .filter(|o| !matches!(o.followup, PiFollowup::Settled(_)))
-        {
+    pub(crate) fn settle_pi_followup(&mut self) -> Option<(Binding, Request)> {
+        let offer = self.offer.as_mut()?;
+        if !matches!(offer.followup, PiFollowup::Settled(_)) {
             offer.followup = PiFollowup::Settled(Instant::now() + Duration::from_secs(15));
         }
+        offer.early_receipt.take()
     }
 
-    pub(crate) fn pi_followup_settled(&self) -> bool {
-        self.offer
+    pub(crate) fn gate_receipt(&mut self, binding: Binding, request: Request) -> Option<Request> {
+        let Action::Receipt { task_id, receipt } = &request.action else {
+            return Some(request);
+        };
+        if !matches!(request.caller, Caller::Pi { .. }) || !self.matches_receipt(task_id, receipt) {
+            let _ = request.reply.send(Response::error(
+                409,
+                "No matching result receipt for this binding",
+            ));
+            return None;
+        }
+        let offer = self.offer.as_mut().expect("matched offer");
+        if matches!(offer.followup, PiFollowup::Settled(_)) {
+            return Some(request);
+        }
+        // Pi's agent_end hook can reach HTTP before the JSONL settlement.
+        if offer
+            .early_receipt
             .as_ref()
-            .is_some_and(|offer| matches!(offer.followup, PiFollowup::Settled(_)))
+            .is_some_and(|(_, pending)| !pending.reply.is_closed())
+        {
+            let _ = request.reply.send(Response::error(
+                409,
+                "A result receipt is already awaiting settlement",
+            ));
+        } else {
+            offer.early_receipt = Some((binding, request));
+        }
+        None
     }
 
-    pub(crate) fn matches_receipt(&self, task: &str, receipt: &str) -> bool {
+    fn matches_receipt(&self, task: &str, receipt: &str) -> bool {
         self.offer
             .as_ref()
             .is_some_and(|offer| offer.id.as_str() == task && offer.receipt.as_str() == receipt)
@@ -382,7 +415,11 @@ impl Delegation {
         receipt: &str,
     ) -> anyhow::Result<()> {
         ensure!(
-            self.matches_receipt(task.id.as_str(), receipt),
+            self.matches_receipt(task.id.as_str(), receipt)
+                && self
+                    .offer
+                    .as_ref()
+                    .is_some_and(|offer| matches!(offer.followup, PiFollowup::Settled(_))),
             "No matching result receipt for this binding"
         );
         lease

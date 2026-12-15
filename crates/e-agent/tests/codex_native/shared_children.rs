@@ -237,16 +237,31 @@ pub(super) async fn background() {
         tool(&bridge, 21, "e_command", args).1["task_id"],
         job["task_id"]
     );
-    let (ok, other) = tool(
-        &bridge,
-        22,
-        "e_spawn_session",
-        json!({"workspace":"other","title":"Independent","prompt":"fixture-mcp","agent":"codex","model":"test/fixture-model"}),
-    );
+    let spawn = json!({"workspace":"other","title":"Independent","prompt":"fixture-mcp","agent":"codex","model":"test/fixture-model"});
+    let (ok, other) = tool(&bridge, 22, "e_spawn_session", spawn.clone());
     assert!(
         ok && other["submitted"] == true && other["conversation"] != conversation,
         "{other}"
     );
+    assert_eq!(
+        tool(&bridge, 22, "e_spawn_session", spawn),
+        (true, other.clone())
+    );
+    let mut independent = endpoint.connect().await.unwrap();
+    independent
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: other["conversation"].as_str().unwrap().into(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(shared_message(&mut independent).await, ServerMessage::Attached { control, .. } if control.controller),
+        "the launching parent must not own control"
+    );
+    independent.send(&ClientMessage::Detach).await.unwrap();
     let slow = if cfg!(windows) {
         "Start-Sleep -Seconds 60"
     } else {

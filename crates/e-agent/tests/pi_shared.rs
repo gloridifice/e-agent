@@ -53,9 +53,11 @@ async fn main() {
         Some("controls") => controls::check().await,
         Some("convergence") => convergence::check().await,
         None => {
-            tokio::time::timeout(Duration::from_secs(30), sharing())
-                .await
-                .expect("shared Pi timeout");
+            for early_receipt in [true, false] {
+                tokio::time::timeout(Duration::from_secs(30), sharing(early_receipt))
+                    .await
+                    .expect("shared Pi timeout");
+            }
             tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
                 .await
                 .expect("shared Pi queue timeout");
@@ -659,10 +661,13 @@ async fn queue_after_turn() {
     server.kill().await.unwrap();
 }
 
-async fn sharing() {
+async fn sharing(early_receipt: bool) {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
+    if early_receipt {
+        fs::write(cwd.join("early-receipt"), []).unwrap();
+    }
     let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
@@ -1021,6 +1026,44 @@ async fn sharing() {
             break;
         }
     }
+    if !early_receipt {
+        loop {
+            if matches!(next(&mut d).await, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. }
+                if matches!(&record.fact, TimelineFact::RunFinished))
+            {
+                break;
+            }
+        }
+    }
+    c.send(&ClientMessage::Detach).await.unwrap();
+    d.send(&ClientMessage::Detach).await.unwrap();
+    loop {
+        let presence: PresenceSnapshot = watch.recv().await.unwrap().unwrap();
+        if presence.rows == [(conversation.clone(), FrontendPresence::Unattached)] {
+            break;
+        }
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(2300), server.wait())
+            .await
+            .is_err(),
+        "server exited with result or receipt outstanding"
+    );
+    if early_receipt {
+        assert_eq!(
+            read_tasks().await.unwrap()[0].delivery_state,
+            TaskDeliveryState::Pending
+        );
+        fs::write(cwd.join("allow-offer"), []).unwrap();
+        while !cwd.join("receipt-held").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert_eq!(
+        read_tasks().await.unwrap()[0].delivery_state,
+        TaskDeliveryState::Delivered
+    );
+    fs::write(cwd.join("release-result"), []).unwrap();
     loop {
         let tasks = read_tasks().await.unwrap();
         assert_eq!(tasks.len(), 1);
@@ -1043,7 +1086,25 @@ async fn sharing() {
             .collect::<Vec<_>>(),
         ["decision confirm-1 true", "decision select-1 second"]
     );
-    server.kill().await.unwrap();
+    let mut rejoined = endpoint.connect().await.unwrap();
+    rejoined
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation,
+                cursor: Some(unretained_cursor()),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(next(&mut rejoined).await, ServerMessage::Attached { binding: Some(current), control, .. } if current == binding && control.controller)
+    );
+    rejoined.send(&ClientMessage::Detach).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(8), server.wait())
+        .await
+        .expect("idle shutdown")
+        .unwrap()
+        .success());
     let store = Store::open(Some(endpoint.state_dir().to_owned()))
         .await
         .unwrap();
@@ -1228,6 +1289,9 @@ impl TaskBridge {
         );
         let receiver = self.clone();
         let receive = std::thread::spawn(move || {
+            if Path::new("early-receipt").exists() {
+                wait_for_file("allow-offer");
+            }
             let result = receiver.ok(json!({"action":"receive"}));
             assert!(
                 Path::new("pi-finishing").exists(),
@@ -1261,8 +1325,32 @@ impl TaskBridge {
             "agent":"codex", "prompt":"This must not launch from a Pi result follow-up"}));
         assert_eq!(code, 403, "{error}");
         assert_eq!(error["code"], "parent_run_pending");
-        finish_pi_turn("Pi fixture incorporated the child answer");
-        self.ok(json!({"action":"receipt", "task_id":task, "receipt":receipt}));
+        let request = json!({"action":"receipt", "task_id":task, "receipt":receipt});
+        let answer = "Pi fixture incorporated the child answer";
+        if Path::new("early-receipt").exists() {
+            let (send, results) = std::sync::mpsc::channel();
+            for _ in 0..2 {
+                let bridge = self.clone();
+                let request = request.clone();
+                let send = send.clone();
+                std::thread::spawn(move || send.send(bridge.post(request)).unwrap());
+            }
+            let (code, duplicate) = results.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(code, 409, "{duplicate}");
+            assert!(duplicate["error"]
+                .as_str()
+                .unwrap()
+                .contains("awaiting settlement"));
+            fs::write("receipt-held", []).unwrap();
+            wait_for_file("release-result");
+            finish_pi_turn(answer);
+            let (code, result) = results.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(code, 200, "{result}");
+        } else {
+            finish_pi_turn(answer);
+            wait_for_file("release-result");
+            assert_eq!(self.ok(request)["status"], "consumed");
+        }
     }
 }
 
