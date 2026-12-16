@@ -37,7 +37,7 @@ pub(super) async fn completed(
         }
     }
     Some(Completion::Current(NativeCompaction {
-        identity: None,
+        identity: Some(Sha256::digest(serde_json::to_vec(result).ok()?).into()),
         reusable: None,
     }))
 }

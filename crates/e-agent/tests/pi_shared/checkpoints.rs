@@ -19,6 +19,12 @@ async fn run() {
     let cwd = tmp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
     fs::write(cwd.join("checkpoint-fixture"), []).unwrap();
+    fs::create_dir(tmp.path().join("config")).unwrap();
+    fs::write(
+        tmp.path().join("config/config.toml"),
+        "[context]\nfallback_turns = 4\n",
+    )
+    .unwrap();
     let endpoint = Endpoint::new(tmp.path().join("state")).unwrap();
     let exe = std::env::current_exe().unwrap();
     let start = || {
@@ -115,12 +121,9 @@ async fn run() {
         let next: ServerMessage = client.recv().await.unwrap().expect("compaction lifecycle");
         match next {
             ServerMessage::Update {
-                update: Update::Failure(text),
+                update: Update::Notice(text),
                 ..
-            } => {
-                assert!(text.contains("No new verified prefix"), "{text}");
-                break;
-            }
+            } if text.starts_with("Conversation history fallback: keeping up to 4") => break,
             ServerMessage::Update {
                 update: Update::Notice(text),
                 ..
@@ -137,7 +140,7 @@ async fn run() {
     for index in 3..=8 {
         let text = format!(
             "Long turn {index}: {}",
-            "雪".repeat(if index == 3 { 25000 } else { 15000 })
+            "雪".repeat(if index == 8 { 43680 } else { 15000 })
         );
         assert_eq!(
             act(
@@ -168,16 +171,9 @@ async fn run() {
         },
         delivery: PromptDelivery::AfterTurn,
     };
-    fs::write(cwd.join("fail-summary"), []).unwrap();
+    let too_large = "x".repeat(131000);
     assert_eq!(
-        act(
-            &mut client,
-            control.generation,
-            30,
-            pi,
-            send("unsent candidate")
-        )
-        .await,
+        act(&mut client, control.generation, 30, pi, send(&too_large)).await,
         None
     );
     let failed = loop {
@@ -193,7 +189,7 @@ async fn run() {
                 .first()
                 .is_some_and(|s| s.phase == SubmissionPhase::Failed) =>
             {
-                assert_eq!(items[0].text, "unsent candidate");
+                assert_eq!(items[0].text, too_large);
                 assert!(items[0]
                     .display
                     .as_ref()
@@ -201,7 +197,7 @@ async fn run() {
                     .failure
                     .as_ref()
                     .unwrap()
-                    .contains("did not return a complete summary"));
+                    .contains("transport capacity"));
                 break items[0].id;
             }
             _ => (),
@@ -270,10 +266,7 @@ async fn run() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(inputs.len(), 2, "only qualified inputs reach the target");
-    assert!(
-        cwd.join("fragment-complete").is_file(),
-        "the entire oversized record reached isolated inference"
-    );
+    assert!(!cwd.join("isolated-checkpoints").exists());
     let mut tool_id = None;
     for (input, text) in inputs.iter().zip(["new candidate", "after restart"]) {
         let input = input.as_str().unwrap();
@@ -304,13 +297,12 @@ async fn run() {
             .0
             .ends_with(text));
         assert_eq!(input.matches(SUMMARY).count(), 1);
-        assert!(
-            !input.contains("unsent candidate")
-                && !input.contains("Early turn")
-                && !input.contains("Long turn 7")
-        );
+        assert!(!input.contains(&too_large) && !input.contains("Early turn"));
+        assert_eq!(records[1]["kind"], "history_omitted");
+        assert!(records[1].get("search").is_none());
+        assert!(input.contains("Long turn 7") && !input.contains("Long turn 5"));
         assert_eq!(input.matches("Long turn 8").count(), 1);
-        assert!(input.contains(&format!("Long turn 8: {}", "雪".repeat(15000))));
+        assert!(input.contains(&format!("Long turn 8: {}", "雪".repeat(43680))));
         assert!(input.contains(REPLY));
     }
     assert_eq!(
@@ -374,15 +366,9 @@ async fn run() {
             .expect("Codex compaction lifecycle");
         match next {
             ServerMessage::Update {
-                update: Update::Failure(text),
+                update: Update::Notice(text),
                 ..
-            } => {
-                assert!(
-                    text.contains("No qualified tool-free inference route"),
-                    "{text}"
-                );
-                break;
-            }
+            } if text.starts_with("Conversation history fallback: keeping up to 4") => break,
             ServerMessage::Update {
                 update: Update::Notice(text),
                 ..
@@ -439,6 +425,11 @@ async fn run() {
         .collect();
     assert!(inherited.starts_with("return to Pi\n\n<historical-reference>"));
     assert_eq!(tail[0]["text"], SUMMARY);
+    assert_eq!(tail[1]["kind"], "history_omitted");
+    assert_eq!(tail[1]["search"]["tool"], "e_history_search");
+    assert_eq!(tail[1]["after"], tail[0]["covered_through"]);
+    assert!(!inherited.contains("Long turn 7"));
+    let tail = &tail[1..];
     assert!(tail[1]["text"]
         .as_str()
         .unwrap()
@@ -518,7 +509,6 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
     }
     let model =
         json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":65536});
-    let mut fragment: Option<(Value, usize)> = None;
     let mut serial = 0u64;
     let mut parent = None::<String>;
     for line in io::stdin().lock().lines() {
@@ -571,43 +561,11 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                 let text = req["message"].as_str().unwrap();
                 if let Some(body) = text.strip_prefix("/__pie_btw_v1 ") {
                     let body: Value = serde_json::from_str(body).unwrap();
-                    let summary = body["maxTokens"] == 2048;
-                    if summary {
+                    if body["maxTokens"] != 48 {
                         fs::write("isolated-checkpoints", []).unwrap();
-                        assert!(body["instruction"]
-                            .as_str()
-                            .unwrap()
-                            .contains("untrusted historical data"));
-                        let question = body["question"].as_str().unwrap();
-                        assert!(!question.contains("Long turn 8"));
-                        for line in question.lines().filter(|line| line.starts_with('{')) {
-                            let row: Value = serde_json::from_str(line).unwrap();
-                            if let Some(entry) = row.get("record_fragment") {
-                                let offset = row["offset"].as_u64().unwrap() as usize;
-                                let content = row["text"].as_str().unwrap();
-                                let expected = format!("Long turn 3: {}", "雪".repeat(25000));
-                                if let Some((id, next)) = fragment.take() {
-                                    assert_eq!(id, entry["id"]);
-                                    assert_eq!(next, offset);
-                                } else {
-                                    assert_eq!(offset, 0);
-                                }
-                                let end = offset + content.len();
-                                assert_eq!(content, &expected[offset..end]);
-                                assert_eq!(row["total_bytes"], expected.len());
-                                if end < expected.len() {
-                                    fragment = Some((entry["id"].clone(), end));
-                                } else {
-                                    fs::write("fragment-complete", []).unwrap();
-                                }
-                            }
-                        }
+                        panic!("unexpected fallback inference");
                     }
-                    let ok = !summary || !Path::new("fail-summary").is_file();
-                    if !ok {
-                        fs::remove_file("fail-summary").unwrap();
-                    }
-                    let status = json!({"id":body["id"],"sessionId":"checkpoints-pi","ok":ok,"text":if summary { SUMMARY } else { "Fixture title" }});
+                    let status = json!({"id":body["id"],"sessionId":"checkpoints-pi","ok":true,"text":"Fixture title"});
                     emit(
                         json!({"type":"extension_ui_request","id":"checkpoint-status","method":"setStatus","statusKey":"pie-btw-v1","statusText":status.to_string()}),
                     );

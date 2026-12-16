@@ -141,16 +141,6 @@ impl Actor {
                     self.fail_submission(&error.to_string(), false);
                 }
             }
-            Err(error)
-                if matches!(
-                    error.downcast_ref::<crate::storage::Error>(),
-                    Some(crate::storage::Error::ContextTransportCapacity)
-                ) =>
-            {
-                if let Err(cause) = self.compact_for_transport().await {
-                    self.fail_submission(&format!("{error}; {cause}"), false);
-                }
-            }
             Err(error) => {
                 self.hold_failed_workspace_trust();
                 self.fail_submission(&error.to_string(), false);

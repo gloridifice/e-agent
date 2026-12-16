@@ -219,6 +219,12 @@ impl Preparation {
                 if let Some(span) = self.timing.readiness.take() {
                     span.finish(true);
                 }
+                if let activation::Plan::Antigravity(plan, _) = &mut self.plan {
+                    plan.history_tools = matches!(
+                        capabilities.host_tools,
+                        e_runtime::Support::Available { .. }
+                    );
+                }
                 return Ok(Some(capabilities));
             }
             RuntimeEventKind::Error(error) => return Err(error.into()),

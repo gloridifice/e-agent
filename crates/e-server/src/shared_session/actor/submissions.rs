@@ -128,7 +128,6 @@ impl Actor {
                 "Shared DSH only supports ordinary input without a queue"
             );
         } else if self.live.compacting()
-            || self.compaction.is_some()
             || self.operations.control().is_some()
             || self.operations.mcp().is_some()
         {
@@ -328,14 +327,6 @@ impl Actor {
             Cancellation::Waiting => Ok(()),
         };
         self.scheduler.remove(id);
-        if self
-            .compaction
-            .as_ref()
-            .and_then(checkpoint::Compaction::submission)
-            == Some(id)
-        {
-            self.end_checkpoint(Some("The capacity-blocked submission was cancelled"));
-        }
         if let Some((client, id)) = self.scheduler.take_reply() {
             self.reply(
                 client,

@@ -399,6 +399,8 @@ pub struct Config {
     pub long_content_lines: usize,
     pub copy_toast_secs: u64,
     pub history_limit: usize,
+    #[serde(default)]
+    pub context: e_runtime::shared_session::ContextSettings,
     // 显示
     pub show_model_in_status: bool,
     pub show_tool_duration: bool,

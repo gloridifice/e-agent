@@ -224,9 +224,7 @@ impl Actor {
             }),
             prompt: self.scheduler.prompt().is_some(),
             steer: self.scheduler.steer().is_some(),
-            control: self.operations.control().is_some()
-                || self.compaction.is_some()
-                || self.native_compaction.is_some(),
+            control: self.operations.control().is_some() || self.native_compaction.is_some(),
             record: self.operations.record().is_some(),
             mcp: self.operations.mcp().is_some(),
             compacting: self.live.compacting(),

@@ -93,32 +93,72 @@ impl Conversation {
         self.request(|db, id| latest(&db.sql, id)).await
     }
 
-    pub(crate) async fn compaction_source(&self, binding: BindingId) -> Result<CompactionSource> {
-        self.request(move |db, id| source(&db.sql, id, &binding, None))
-            .await
-    }
-
-    pub(crate) async fn native_compaction_source(
+    pub(crate) async fn compaction_source(
         &self,
         binding: BindingId,
-        retained: String,
+        retained: Option<String>,
     ) -> Result<CompactionSource> {
-        self.request(move |db, id| source(&db.sql, id, &binding, Some(&retained)))
+        self.request(move |db, id| source(&db.sql, id, &binding, retained.as_deref()))
             .await
     }
 
-    pub(crate) async fn claim_native_compaction(
+    pub(crate) async fn omission(&self) -> Result<Watermark> {
+        self.request(|db, id| {
+            Ok(db
+                .sql
+                .query_row(
+                    "SELECT through_seq FROM conversation_omissions WHERE conversation = ?",
+                    [id],
+                    |row| row.get(0).map(Watermark),
+                )
+                .optional()?
+                .unwrap_or_default())
+        })
+        .await
+    }
+
+    pub(crate) async fn tail_boundaries(
+        &self,
+        after: Watermark,
+        through: Watermark,
+        turns: u32,
+    ) -> Result<Vec<Watermark>> {
+        self.request(move |db, id| {
+            let mut query = db.sql.prepare(
+                "SELECT through_seq FROM conversation_turn_ends WHERE conversation = ? AND through_seq > ? AND through_seq <= ?
+                 ORDER BY through_seq DESC LIMIT ? OFFSET 1",
+            )?;
+            let rows = query.query_map(params![id, after.0, through.0, turns], |r| r.get(0).map(Watermark))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        }).await
+    }
+
+    pub(crate) async fn commit_omission(
         &self,
         binding: BindingId,
         identity: [u8; 32],
+        turns: u32,
     ) -> Result<bool> {
         self.request(move |db, id| {
             let tx = db.sql.transaction_with_behavior(Immediate)?;
             current_history(&tx, id, &binding)?;
+            if tx.query_row("SELECT EXISTS (SELECT 1 FROM unresolved_deliveries WHERE conversation = ?)", [id], |r| r.get::<_, bool>(0))? {
+                return Err(Error::Conflict("Conversation has unsettled deliveries"));
+            }
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO native_compaction_receipts (conversation, binding, identity) VALUES (?, ?, ?)",
                 params![id, binding, identity],
             )?;
+            if inserted == 1 {
+                tx.execute(
+                    "INSERT INTO conversation_omissions(conversation, through_seq)
+                     SELECT conversation, through_seq FROM conversation_turn_ends WHERE conversation = ?1
+                     AND through_seq > coalesce((SELECT covered FROM conversation_checkpoints WHERE conversation = ?1), 0)
+                     ORDER BY through_seq DESC LIMIT 1 OFFSET ?2
+                     ON CONFLICT(conversation) DO UPDATE SET through_seq = max(through_seq, excluded.through_seq)",
+                    params![id, turns],
+                )?;
+            }
             tx.commit()?;
             Ok(inserted == 1)
         }).await
@@ -128,12 +168,12 @@ impl Conversation {
         &self,
         binding: BindingId,
         identity: [u8; 32],
-        covered: Watermark,
+        covered: Option<Watermark>,
     ) -> Result<bool> {
         self.request(move |db, id| Ok(db.sql.query_row(
             "SELECT EXISTS (SELECT 1 FROM native_compaction_receipts
-                            WHERE conversation = ? AND binding = ? AND identity = ? AND reused_through = ?)",
-            params![id, binding, identity, covered.0], |row| row.get(0),
+                            WHERE conversation = ?1 AND binding = ?2 AND identity = ?3 AND (?4 IS NULL OR reused_through = ?4))",
+            params![id, binding, identity, covered.map(|mark| mark.0)], |row| row.get(0),
         )?)).await
     }
 
@@ -159,9 +199,10 @@ impl Conversation {
                  ON CONFLICT (conversation) DO UPDATE SET covered = excluded.covered, observed = excluded.observed, summary = excluded.summary",
                 params![id, current.covered.0, current.observed.0, summary],
             )?;
+            tx.execute("DELETE FROM conversation_omissions WHERE conversation = ? AND through_seq <= ?", params![id, current.covered.0])?;
             if let Some(identity) = reused {
                 if tx.execute(
-                    "UPDATE native_compaction_receipts SET reused_through = ? WHERE conversation = ? AND binding = ? AND identity = ? AND reused_through IS NULL",
+                    "INSERT OR IGNORE INTO native_compaction_receipts (reused_through, conversation, binding, identity) VALUES (?, ?, ?, ?)",
                     params![current.covered.0, id, binding, identity],
                 )? != 1 {
                     return Err(Error::Conflict("Native compaction receipt changed"));

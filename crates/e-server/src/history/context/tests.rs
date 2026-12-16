@@ -149,6 +149,30 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
             Err(Error::ContextTransportCapacity)
         ));
     }
+    let indexed = prepare_for(
+        &chat,
+        BackendId::Antigravity,
+        Watermark::default(),
+        mark,
+        &large_input,
+        true,
+    )
+    .await?
+    .unwrap();
+    assert!(indexed.selected.is_empty());
+    let index: Value = serde_json::from_str(
+        indexed
+            .reference
+            .lines()
+            .find(|s| s.starts_with('{'))
+            .unwrap(),
+    )?;
+    assert_eq!(index["kind"], "history_omitted");
+    assert_eq!(
+        index["search"]["arguments"],
+        serde_json::json!({"after":0,"through":mark.sequence()})
+    );
+    assert!(!indexed.reference.contains("Question 132"));
     let claude = prepare(
         &chat,
         BackendId::Claude,
@@ -183,8 +207,33 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
         "a handoff with more than 256 records must reach the ledger"
     );
     let binding = log.task_parent().0;
-    let stale = chat.compaction_source(binding.clone()).await?;
+    let stale = chat.compaction_source(binding.clone(), None).await?;
     assert_eq!(stale.covered, covered);
+    let page = chat
+        .agent_history_search(
+            binding.clone(),
+            serde_json::from_value(index["search"]["arguments"].clone())?,
+        )
+        .await?;
+    let message = chat
+        .agent_history_read(
+            binding.clone(),
+            serde_json::from_value(serde_json::json!({"id":page["records"][1]["id"]}))?,
+        )
+        .await?;
+    assert_eq!(message["message"]["text"], "Question 132");
+    assert!(chat.commit_omission(binding.clone(), [1; 32], 10).await?);
+    assert!(!chat.commit_omission(binding.clone(), [1; 32], 1).await?);
+    drop(log);
+    drop(chat);
+    drop(store);
+    let store = Store::open(Some(tmp.path().join("state"))).await?;
+    let chat = store.acquire(id.clone()).await?;
+    let fallback = prepare(&chat, BackendId::Codex, Watermark::default(), mark, user)
+        .await?
+        .unwrap();
+    let retained = payload(&fallback.prompt(BackendId::Codex, user)?, user);
+    assert_eq!(&retained[1..], &expected[244..]);
     chat.append(Record {
         id: RecordId::random()?,
         binding: binding.clone(),
@@ -202,10 +251,9 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
         Err(Error::Conflict("Conversation changed during compaction"))
     ));
     assert!(chat.context_checkpoint().await?.is_none());
-    let source = chat.compaction_source(binding.clone()).await?;
+    let source = chat.compaction_source(binding.clone(), None).await?;
     chat.commit_checkpoint(binding, source, "Decisions from earlier turns".into(), None)
         .await?;
-    drop(log);
     drop(chat);
     drop(store);
     let store = Store::open(Some(tmp.path().join("state"))).await?;

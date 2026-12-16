@@ -13,13 +13,19 @@
 - [ ] 3.1 Produce and reuse a verified durable conversation compaction checkpoint
   - Dependencies: 1.2
   - Acceptance: <code>/compact</code> and native automatic compaction converge with qualified capacity compaction; reusable native summaries take no second inference. Duplicate, reordered, cancelled, failed, unshareable and split-turn results do not publish unsafe checkpoints. Original records and unsent input survive failure.
-  - Blocked: Effective pre-admission model-token accounting is not established by the installed metadata. No qualified isolated text inference is available on Codex, whose native completion lacks a shareable summary and cut. See [pending qualification](implement.md#pending-qualification).
+  - Acceptance: When a verified native completion lacks a shareable summary, persist a fixed, configurable complete-turn cutoff with prior summary and explicit gap. No fallback inference or sliding truncation. Apply narrower whole-turn projections for known capacity limits on all routes, including cold activation.
+  - Blocked: Effective pre-admission model-token accounting is not established by the installed metadata. See [pending qualification](implement.md#pending-qualification).
 - [ ] 4.1 Run acceptance and synchronize current contracts
   - Dependencies: 1.1, 1.2, 2.1, 3.1
-  - Acceptance: Pi automatic C1 → Codex receives C1 and its full tail → Codex compact C2 → Pi receives C2 and its full tail → reopen restores C2 → an admitted agent can still obtain separate authorization for a pre-C1 tool snapshot. Exercise manual instructions, duplicate/failure/no-boundary and capacity cases as well. Run scoped regressions, installed loopback, formatting and Clippy; synchronize only delivered contracts.
+  - Acceptance: Pi automatic C1 → Codex receives C1 and its full tail → Codex truncation checkpoint C2 → Pi receives C1, any gap and the full C2 tail → reopen restores C2 → an admitted agent can still obtain separate authorization for a pre-C1 tool snapshot. Exercise manual instructions, duplicate/failure/no-boundary and capacity cases as well. Run scoped regressions, installed loopback, formatting and Clippy; synchronize only delivered contracts.
   - Blocked: Installed Antigravity ACP requires authentication for a live session. The OAuth and native review path was exercised with a controlled peer, not a credentialed installation. Model-window automation has not reached acceptance.
 
 ## Verification
+
+### Local index and fixed-turn fallback
+
+- `cargo test -p e-server --lib --locked -- history::context storage::tests`: 16 passed. The index-only case retrieves an omitted record using the advertised bounds and ID. The same oversized input without retrieval is refused. Duplicate receipts do not shorten the tail.
+- `cargo test -p e-agent --test pi_shared --locked`: passed. The checkpoint fixture uses four configured turns, verifies the earlier native summary, scope-limited transport reduction, unchanged unsent input, Codex fallback and indexed Pi handoff with no second inference. TUI config (11) and server architecture (12) passed. The earlier inference-based checks below describe superseded behavior.
 
 ### Unified compaction follow-up
 

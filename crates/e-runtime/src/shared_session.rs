@@ -1,6 +1,20 @@
 //! Version-negotiated frontend messages for the local session service.
 use std::path::PathBuf;
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ContextSettings {
+    pub fallback_turns: std::num::NonZeroU32,
+}
+
+impl Default for ContextSettings {
+    fn default() -> Self {
+        Self {
+            fallback_turns: std::num::NonZeroU32::new(10).unwrap(),
+        }
+    }
+}
+
 pub const MAX_SNAPSHOT_ROWS: usize = 512;
 /// Live rows, fourteen live-state slots and three singleton collections.
 pub const MAX_SNAPSHOT_FRAMES: usize = MAX_SNAPSHOT_ROWS + 14 + 3;

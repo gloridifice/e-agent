@@ -17,6 +17,7 @@ pub(super) struct Plan {
     cwd: PathBuf,
     route: Option<ModelSelection>,
     watermark: Watermark,
+    pub(super) history_tools: bool,
 }
 
 impl Plan {
@@ -55,6 +56,7 @@ impl Plan {
                 cwd,
                 route,
                 watermark,
+                history_tools: false,
             },
             worker,
         ))
@@ -98,12 +100,13 @@ impl Plan {
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
             "Source history or delivery changed during startup; nothing was sent"
         );
-        let context = history::context::prepare(
+        let context = history::context::prepare_for(
             lease,
             BackendId::Antigravity,
             Watermark::default(),
             self.watermark,
             input,
+            self.history_tools,
         )
         .await?
         .map(ContextReference::new);

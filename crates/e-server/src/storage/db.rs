@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -219,6 +219,15 @@ impl Database {
                         reused_through INTEGER,
                         PRIMARY KEY (conversation, binding, identity),
                         FOREIGN KEY (conversation, binding) REFERENCES bindings(conversation, id) ON DELETE CASCADE
+                    ) STRICT;",
+                )?;
+            }
+            if version < 22 {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS conversation_omissions (
+                        conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                        through_seq INTEGER NOT NULL,
+                        FOREIGN KEY (conversation, through_seq) REFERENCES conversation_turn_ends(conversation, through_seq)
                     ) STRICT;",
                 )?;
             }

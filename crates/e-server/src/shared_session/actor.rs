@@ -92,9 +92,7 @@ struct Actor {
     operations: Operations,
     title: String,
     text: text::Jobs,
-    compaction: Option<checkpoint::Compaction>,
     native_compaction: Option<e_runtime::NativeCompaction>,
-    capacity_compaction_attempt: Option<u64>,
     history_access: history_access::Access,
     seed_draft: Option<String>,
     worktree_discovery_us: Option<u64>,
@@ -209,7 +207,7 @@ pub(super) async fn run(
             _ = async { let _ = stop.wait_for(|stop| *stop).await; } => break,
             _ = until(detached_deadline) => Event::Deadline,
             event = actor.operations.deadline() => event,
-            _ = until(actor.text.deadline().into_iter().chain(actor.compaction.as_ref().map(checkpoint::Compaction::deadline)).min()) => Event::TextDeadline,
+            _ = until(actor.text.deadline()) => Event::TextDeadline,
             _ = until(handoff_deadline) => Event::HandoffDeadline,
             _ = until(actor.history_access.deadline()) => Event::HistoryAccessDeadline,
             event = actor.bindings.next(pending.is_none()) => event,
@@ -246,16 +244,7 @@ pub(super) async fn run(
                     actor.retire(&error.to_string()).await;
                 }
             }
-            Event::TextDeadline => {
-                actor.expire_text();
-                if actor
-                    .compaction
-                    .as_ref()
-                    .is_some_and(|job| job.deadline() <= Instant::now())
-                {
-                    actor.end_checkpoint(Some("Isolated Pi inference timed out"));
-                }
-            }
+            Event::TextDeadline => actor.expire_text(),
             Event::McpDeadline => {
                 actor
                     .retire("Native MCP settlement timed out; the operation was not replayed")
@@ -613,9 +602,7 @@ impl Actor {
             pi_approval,
             operation: 0,
             text: text::Jobs::load(lease.as_ref()).await?,
-            compaction: None,
             native_compaction: None,
-            capacity_compaction_attempt: None,
             history_access: Default::default(),
             lease,
             backend,
@@ -1054,7 +1041,6 @@ impl Actor {
             eligibility::implements(self.backend, self.uses_dsh_acp(), &Action::StopAll),
             "This backend does not support interruption"
         );
-        self.end_checkpoint(Some("Cancelled by the controller"));
         self.withdraw_history_access("cancelled");
         if self.scheduler.discard_waiting_tail() {
             self.publish_queue()?;
@@ -1139,10 +1125,6 @@ impl Actor {
             }
             Action::Interrupt => {
                 self.withdraw_history_access("cancelled");
-                if self.compaction.is_some() {
-                    self.end_checkpoint(Some("Cancelled by the controller"));
-                    return Ok(None);
-                }
                 ensure!(
                     self.operations.mcp().is_none(),
                     "Close or cancel the MCP operation before interrupting"
@@ -1475,9 +1457,7 @@ impl Actor {
                 return Err(error.clone().into())
             }
             RuntimeEventKind::Agent(AgentEvent::GeneratedText { id, text }) => {
-                if !self.checkpoint_text(*id, text.clone()).await {
-                    self.finish_text(*id, text.clone()).await;
-                }
+                self.finish_text(*id, text.clone()).await;
                 return Ok(());
             }
             RuntimeEventKind::Agent(AgentEvent::Compacted { summary }) => {
@@ -1995,7 +1975,6 @@ impl Actor {
     }
 
     async fn stop_worker(&mut self) {
-        self.end_checkpoint(Some("The source binding retired"));
         self.withdraw_history_access("retired");
         self.clear_workspace_trust();
         self.text.reset_binding();
@@ -2043,7 +2022,6 @@ impl Actor {
 
     async fn retire(&mut self, error: &str) {
         self.native_compaction = None;
-        self.end_checkpoint(Some(error));
         self.finish_start(Some(error));
         self.scheduler.take_recovery();
         if self.backend != BackendId::Dsh {

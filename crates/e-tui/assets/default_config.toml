@@ -27,6 +27,7 @@ paste_file_bytes = 4096
 long_content_lines = 20
 copy_toast_secs = 3
 history_limit = 1000
+context.fallback_turns = 10
 
 # Display
 show_model_in_status = true
