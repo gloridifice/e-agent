@@ -87,7 +87,7 @@ impl Actor {
         Ok(())
     }
 
-    fn generate(
+    pub(super) fn generate(
         &mut self,
         instruction: &str,
         text: String,
@@ -129,7 +129,7 @@ impl Actor {
         }
     }
     pub(super) fn maybe_summarize(&mut self) {
-        if self.operations.control().is_some() {
+        if self.operations.control().is_some() || self.compaction.is_some() {
             return;
         }
         if let Some(summary) = self.text.summary.take() {
@@ -139,6 +139,7 @@ impl Actor {
     pub(super) fn refine(&mut self, client: u64, request: u64, text: String) {
         let eligible = text.len() <= 8192
             && self.text.refinement.is_none()
+            && self.compaction.is_none()
             && self.operations.control().is_none();
         if let Some((id, deadline)) = eligible
             .then(|| self.generate(REFINE, text, 2048))

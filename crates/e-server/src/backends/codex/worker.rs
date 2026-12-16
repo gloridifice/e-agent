@@ -1625,7 +1625,36 @@ impl Actor {
             }
         }
         for fact in facts.into_iter().flatten() {
-            self.timeline(fact).await?;
+            let payload = self
+                .shared_steering
+                .then(|| match &fact {
+                    TimelineFact::ToolCall(_) => item.get("arguments").or_else(|| {
+                        (item["type"] == "commandExecution")
+                            .then(|| item.get("command"))
+                            .flatten()
+                    }),
+                    TimelineFact::ToolResult { .. } => item
+                        .get("result")
+                        .filter(|value| !value.is_null())
+                        .or_else(|| item.get("aggregatedOutput"))
+                        .or_else(|| item.get("contentItems")),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|value| !value.is_null());
+            if let Some(payload) = payload {
+                self.output
+                    .send(
+                        self.active.as_ref().map(|active| active.operation),
+                        RuntimeEventKind::CapturedTool {
+                            record: history::record(fact),
+                            payload: payload.clone(),
+                        },
+                    )
+                    .await?;
+            } else {
+                self.timeline(fact).await?;
+            }
         }
         Ok(())
     }

@@ -91,6 +91,14 @@ impl SubscriptionSet {
         self.controller.map(|client| (client, self.generation))
     }
 
+    pub(super) fn live_owner(&self) -> Option<(u64, u64)> {
+        self.owner().filter(|(client, _)| {
+            self.peers
+                .get(client)
+                .is_some_and(|peer| !peer.out.is_closed())
+        })
+    }
+
     pub(super) fn owns(&self, client: u64, generation: u64) -> bool {
         self.owner() == Some((client, generation))
     }

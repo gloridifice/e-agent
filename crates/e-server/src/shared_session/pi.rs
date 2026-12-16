@@ -19,6 +19,17 @@ use crate::{
     storage::{BindingId, Conversation, NativeSession, Watermark},
 };
 
+#[derive(Debug)]
+pub(super) struct StaleContinuation;
+
+impl std::fmt::Display for StaleContinuation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pi native coverage changed during startup; nothing was sent")
+    }
+}
+
+impl std::error::Error for StaleContinuation {}
+
 pub(super) struct Plan {
     cwd: PathBuf,
     directory: PathBuf,
@@ -75,10 +86,11 @@ impl Plan {
             std::env::var("PI_CODING_AGENT_DIR").ok(),
         ]);
         let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&("pi", &cwd, profile))?).into();
-        let compatibility = format!("pi-v2:{digest:02x?}");
+        let compatibility = format!("pi-v3:{digest:02x?}");
         let watermark = lease.watermark().await?;
         let mut reuse = None;
         if !fresh {
+            let checkpoint = lease.context_checkpoint().await?;
             for entry in lease.bindings().await? {
                 if entry.agent_instance != "pi" || entry.compatibility != compatibility {
                     continue;
@@ -87,6 +99,11 @@ impl Plan {
                     entry.native,
                     lease.native_context_seal(entry.id.clone()).await?,
                 ) {
+                    if let Some(checkpoint) = &checkpoint {
+                        if lease.covered(entry.id.clone()).await? < checkpoint.covered {
+                            continue;
+                        }
+                    }
                     if verify_seal(&directory, &cwd, &expected, None).await == Some(seal) {
                         reuse = Some((entry.id, expected, seal));
                         break;
@@ -179,11 +196,11 @@ impl Plan {
             "Pi did not confirm the requested model and effort"
         );
         if let Some((_, expected, seal)) = &self.reuse {
-            ensure!(
-                attached.id == expected.resume_ref
-                    && verify_seal(&self.directory, &self.cwd, expected, None).await == Some(*seal),
-                "Pi native coverage changed during startup; nothing was sent"
-            );
+            if attached.id != expected.resume_ref
+                || verify_seal(&self.directory, &self.cwd, expected, None).await != Some(*seal)
+            {
+                return Err(StaleContinuation.into());
+            }
         }
         ensure!(
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
@@ -196,7 +213,8 @@ impl Plan {
         let context = history::context::prepare(lease, BackendId::Pi, after, self.watermark, input)
             .await?
             .map(ContextReference::new);
-        LiveTranscript::attach_with_route(
+        let head = self.reuse.as_ref().map(|(_, _, seal)| *seal);
+        let (mut log, notice) = LiveTranscript::attach_with_route(
             lease.clone(),
             BackendId::Pi,
             attached,
@@ -206,7 +224,9 @@ impl Plan {
             context,
             shared_route,
         )
-        .await
+        .await?;
+        log.pi_seal_baseline(head);
+        Ok((log, notice))
     }
 }
 
@@ -221,16 +241,20 @@ fn native(directory: &Path, cwd: &Path, reference: &str) -> Option<NativeSession
 pub(super) async fn save_native(
     lease: &Conversation,
     cwd: &Path,
-    log: &LiveTranscript,
+    log: &mut LiveTranscript,
 ) -> anyhow::Result<()> {
     let directory = lease.pi_session_dir().await?;
+    let anchor = log.take_pi_seal_anchor();
     if let Some(session) = native(&directory, cwd, log.session()) {
-        let seal = if let Some(anchor) = log.pi_wire_hash() {
+        let seal = if let Some(anchor) = anchor {
             verify_seal(&directory, cwd, &session, Some(anchor)).await
         } else {
             None
         };
         log.save_native(session, seal).await?;
+        if seal.is_some() {
+            log.pi_seal_baseline(seal);
+        }
     }
     Ok(())
 }
@@ -239,7 +263,7 @@ async fn verify_seal(
     directory: &Path,
     cwd: &Path,
     session: &NativeSession,
-    anchor: Option<[u8; 32]>,
+    anchor: Option<([u8; 32], Option<[u8; 32]>)>,
 ) -> Option<[u8; 32]> {
     let directory = directory.to_owned();
     let cwd = cwd.to_owned();
@@ -270,6 +294,9 @@ async fn verify_seal(
         let mut read = 0u64;
         let mut latest_user: Option<[u8; 32]> = None;
         let mut has_answer = false;
+        let prior = anchor.and_then(|(_, prior)| prior);
+        let mut at_prior = prior.is_none();
+        let mut new_users = 0;
         while reader.read_until(b'\n', &mut line).ok()? != 0 {
             read += line.len() as u64;
             if line.last() != Some(&b'\n') {
@@ -283,6 +310,7 @@ async fn verify_seal(
                     let message = entry.message?;
                     match message["role"].as_str() {
                         Some("user") => {
+                            new_users += usize::from(at_prior);
                             let mut input = Sha256::new();
                             if let Some(text) = message["content"].as_str() {
                                 input.update(text);
@@ -304,11 +332,16 @@ async fn verify_seal(
                 }
                 _ => hash.update(&line),
             }
+            if !at_prior && line.starts_with(b"{") {
+                let current: [u8; 32] = hash.clone().finalize().into();
+                at_prior = Some(current) == prior;
+            }
             line.clear();
         }
         (has_answer
             && latest_user.is_some()
-            && anchor.is_none_or(|anchor| latest_user == Some(anchor))
+            && anchor
+                .is_none_or(|(input, _)| at_prior && new_users == 1 && latest_user == Some(input))
             && size == read
             && reader.get_ref().get_ref().metadata().ok()?.len() == size)
             .then(|| hash.finalize().into())
@@ -339,15 +372,21 @@ mod tests {
         let anchor = Sha256::digest("admitted input").into();
         let seal = |anchor| verify_seal(tmp.path(), tmp.path(), &native, anchor);
         std::fs::write(&path, format!("{header}\n{user}\n"))?;
-        assert!(seal(Some(anchor)).await.is_none());
+        assert!(seal(Some((anchor, None))).await.is_none());
         let complete = format!("{header}\n{user}\n{assistant}\n");
         std::fs::write(&path, &complete)?;
-        let expected = seal(Some(anchor))
+        let expected = seal(Some((anchor, None)))
             .await
             .context("settled native checkpoint")?;
-        assert!(seal(Some(Sha256::digest("different input").into()))
+        assert!(seal(Some((Sha256::digest("different input").into(), None)))
             .await
             .is_none());
+        assert!(
+            seal(Some((anchor, Some(expected)))).await.is_none(),
+            "the preceding identical input cannot certify a new turn"
+        );
+        std::fs::write(&path, format!("{complete}{user}\n{assistant}\n"))?;
+        assert!(seal(Some((anchor, Some(expected)))).await.is_some());
         std::fs::write(
             &path,
             format!("{complete}{}\n", json!({"type":"model_change","id":"1"})),

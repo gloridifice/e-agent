@@ -638,26 +638,13 @@ impl Conversation {
         self.request(|db, id| db.branch_choices(id)).await
     }
 
-    pub(crate) async fn branch_anchor(
-        &self,
-        point: e_runtime::shared_session::BranchPoint,
-        binding: BindingId,
-    ) -> Result<Option<String>> {
-        self.request(move |db, source| db.branch_anchor(source, point, &binding))
-            .await
-    }
-
     pub(crate) async fn branch_history(
         &self,
         target: ConversationId,
         point: e_runtime::shared_session::BranchPoint,
         route: String,
-        native: Option<Binding>,
     ) -> Result<Option<String>> {
-        if let Some(native) = native.as_ref().and_then(|binding| binding.native.as_ref()) {
-            check_native(native)?;
-        }
-        self.request(move |db, source| db.branch_history(source, &target, point, &route, native))
+        self.request(move |db, source| db.branch_history(source, &target, point, &route))
             .await
     }
 
@@ -826,6 +813,12 @@ impl Conversation {
                 "duplicate handoff item or invalid instruction version",
             ));
         }
+        self.request(move |db, id| db.prepare_handoff(id, handoff))
+            .await
+    }
+
+    pub(crate) async fn prepare_model_handoff(&self, handoff: Handoff) -> Result<()> {
+        debug_assert!(handoff.history_index.is_none() && handoff.omitted.is_empty());
         self.request(move |db, id| db.prepare_handoff(id, handoff))
             .await
     }

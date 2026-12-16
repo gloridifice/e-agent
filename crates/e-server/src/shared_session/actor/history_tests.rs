@@ -46,6 +46,7 @@ async fn oversized_history_keeps_the_newest_suffix_and_pages_without_skips() -> 
                     conversation: id.as_str().into(),
                     call: Some("f".repeat(32)),
                     result: None,
+                    raw_call: None,
                 }),
             )
         });

@@ -1,0 +1,128 @@
+use rusqlite::{params, OptionalExtension, TransactionBehavior::Immediate};
+
+use super::{current_history, BindingId, Conversation, Error, Result, Watermark};
+use crate::storage::{ConversationId, DeliveryState, OperationId};
+
+pub(crate) const MAX_SUMMARY_BYTES: usize = 16 * 1024;
+
+#[derive(Clone)]
+pub(crate) struct Checkpoint {
+    pub covered: Watermark,
+    pub summary: String,
+}
+
+pub(crate) struct CompactionSource {
+    pub observed: Watermark,
+    pub covered: Watermark,
+    pub previous: Option<Checkpoint>,
+}
+
+fn latest(sql: &rusqlite::Connection, id: &ConversationId) -> Result<Option<Checkpoint>> {
+    Ok(sql
+        .query_row(
+            "SELECT covered, summary FROM conversation_checkpoints WHERE conversation = ?",
+            [id],
+            |row| {
+                Ok(Checkpoint {
+                    covered: Watermark(row.get(0)?),
+                    summary: row.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn source(
+    sql: &rusqlite::Connection,
+    id: &ConversationId,
+    binding: &BindingId,
+) -> Result<CompactionSource> {
+    let observed = current_history(sql, id, binding)?;
+    let unsettled: bool = sql.query_row(
+        "SELECT EXISTS (SELECT 1 FROM unresolved_deliveries WHERE conversation = ?)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if unsettled {
+        return Err(Error::Conflict("Conversation has unsettled deliveries"));
+    }
+    let previous = latest(sql, id)?;
+    // Retain the newest entire enclosing run. A steering delivery is not a boundary.
+    let covered = sql.query_row(
+        "SELECT through_seq FROM conversation_turn_ends WHERE conversation = ?1 AND through_seq < ?2
+         AND through_seq < (SELECT max(through_seq) FROM conversation_turn_ends WHERE conversation = ?1)
+         ORDER BY through_seq DESC LIMIT 1",
+        params![id, observed.0], |r| r.get(0),
+    ).optional()?.map(Watermark).filter(|cut| {
+        *cut > previous.as_ref().map_or(Watermark::default(), |cp| cp.covered)
+    }).ok_or(Error::Missing("No new verified prefix with a complete recent turn to retain"))?;
+    Ok(CompactionSource {
+        observed,
+        covered,
+        previous,
+    })
+}
+
+impl Conversation {
+    pub(crate) async fn context_checkpoint(&self) -> Result<Option<Checkpoint>> {
+        self.request(|db, id| latest(&db.sql, id)).await
+    }
+
+    pub(crate) async fn compaction_source(&self, binding: BindingId) -> Result<CompactionSource> {
+        self.request(move |db, id| source(&db.sql, id, &binding))
+            .await
+    }
+
+    pub(crate) async fn commit_checkpoint(
+        &self,
+        binding: BindingId,
+        expected: CompactionSource,
+        summary: String,
+    ) -> Result<()> {
+        if summary.trim().is_empty() || summary.len() > MAX_SUMMARY_BYTES {
+            return Err(Error::Invalid("Invalid generated conversation summary"));
+        }
+        self.request(move |db, id| {
+            let tx = db.sql.transaction_with_behavior(Immediate)?;
+            let current = source(&tx, id, &binding)?;
+            if current.observed != expected.observed || current.covered != expected.covered
+                || current.previous.as_ref().map(|cp| cp.covered) != expected.previous.as_ref().map(|cp| cp.covered) {
+                return Err(Error::Conflict("Conversation changed during compaction"));
+            }
+            tx.execute(
+                "INSERT INTO conversation_checkpoints (conversation, covered, observed, summary) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (conversation) DO UPDATE SET covered = excluded.covered, observed = excluded.observed, summary = excluded.summary",
+                params![id, current.covered.0, current.observed.0, summary],
+            )?;
+            tx.commit()?;
+            Ok(())
+        }).await
+    }
+
+    pub(crate) async fn settle_context_turn(
+        &self,
+        binding: BindingId,
+        operation: OperationId,
+        boundary: bool,
+    ) -> Result<()> {
+        self.request(move |db, id| {
+            let tx = db.sql.transaction_with_behavior(Immediate)?;
+            let mark = current_history(&tx, id, &binding)?;
+            if tx.execute(
+                "UPDATE deliveries SET state = ?1 WHERE conversation = ?2 AND operation = ?3 AND binding = ?4 AND state = ?5 AND run IS NOT NULL",
+                params![DeliveryState::Settled as i64, id, operation, binding, DeliveryState::Accepted as i64],
+            )? != 1 {
+                return Err(Error::Conflict("Turn settlement delivery changed"));
+            }
+            tx.execute(
+                "UPDATE bindings SET covered_seq = max(covered_seq, ?1), context_seal = NULL WHERE conversation = ?2 AND id = ?3",
+                params![mark.0, id, binding],
+            )?;
+            if boundary {
+                tx.execute("INSERT INTO conversation_turn_ends (conversation, through_seq) VALUES (?1, ?2)", params![id, mark.0])?;
+            }
+            tx.commit()?;
+            Ok(())
+        }).await
+    }
+}

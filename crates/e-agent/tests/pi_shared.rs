@@ -32,6 +32,8 @@ fn submit(text: &str, delivery: e_runtime::prompt_queue::PromptDelivery) -> Acti
 
 use e_runtime::prompt_queue::{PromptDelivery, SubmissionPhase};
 
+#[path = "pi_shared/checkpoints.rs"]
+mod checkpoints;
 #[path = "pi_shared/controls.rs"]
 mod controls;
 #[path = "pi_shared/convergence.rs"]
@@ -46,6 +48,8 @@ async fn main() {
     match args.get(1).map(String::as_str) {
         Some("--mode") => native_fixture(&args),
         Some("app-server") => codex_fixture(),
+        Some("acp") => checkpoints::native_acy(),
+        Some("checkpoints") => checkpoints::check().await,
         Some("steering") => check_steering().await,
         Some("queue") => tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
             .await
@@ -61,6 +65,7 @@ async fn main() {
             check_steering().await;
             controls::check().await;
             convergence::check().await;
+            checkpoints::check().await;
             println!("Pi native worker, shared handoff, managed delegation, and queues passed");
         }
         _ => panic!("unexpected fixture arguments: {args:?}"),
@@ -1486,6 +1491,10 @@ fn native_fixture(args: &[String]) {
         .unwrap();
     let session = Path::new(&dir[1]).join("fixture.jsonl");
     let cwd = std::env::current_dir().unwrap();
+    if cwd.join("checkpoint-fixture").is_file() {
+        checkpoints::native_pi(&session, args.iter().any(|arg| arg == "--session"));
+        return;
+    }
     if cwd.join("controls-fixture").is_file() {
         controls::native(&session);
         return;

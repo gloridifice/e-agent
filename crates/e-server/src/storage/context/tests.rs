@@ -76,6 +76,7 @@ async fn history_pages_are_scoped_and_do_not_authorize_snapshot_access() -> anyh
                 conversation: chat.id().as_str().into(),
                 call: None,
                 result: Some("a".repeat(32)),
+                raw_call: None,
             }),
         ))),
     )?;

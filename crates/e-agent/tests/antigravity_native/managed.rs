@@ -21,6 +21,8 @@ const ADMITTED: &str = "Parent has started";
 const BRIEF: &str = "Return a test result";
 const ANSWER: &str = "Managed Antigravity child answer";
 const RECEIVED: &str = "Parent received the managed result";
+const SNAPSHOT_OUTPUT: &str = "雪🙂PRIVATE_SNAPSHOT_BODY";
+const SNAPSHOT_ARGUMENT: &str = "PRIVATE_ARGUMENT_BODY";
 
 pub(super) async fn check() {
     for settled in [true, false] {
@@ -98,6 +100,7 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
     let mut result_seen = false;
     let mut settlements = 0;
     let mut approvals = 0;
+    let mut history_approvals = 0u64;
     loop {
         match client
             .recv::<ServerMessage>()
@@ -196,6 +199,9 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
                     if text == ADMITTED {
                         fs::write(cwd.join("delegate-now"), []).unwrap();
                     }
+                    if text == "History projection checked" {
+                        fs::write(cwd.join("history-projection-now"), []).unwrap();
+                    }
                     result_seen |= text == RECEIVED;
                 }
             }
@@ -212,6 +218,106 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
                 if live.is_none() || settlements == 2 {
                     break;
                 }
+            }
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                        label,
+                        review,
+                        ..
+                    })),
+                ..
+            } if live.is_none() => {
+                assert_eq!(label, "Historical tool data (application permission)");
+                let review = review.expect("missing application history review");
+                let field = review
+                    .fields
+                    .iter()
+                    .find(|item| item.label == "Field")
+                    .unwrap();
+                assert_eq!(
+                    field.value,
+                    if history_approvals == 0 {
+                        "result"
+                    } else {
+                        "arguments"
+                    }
+                );
+                assert!(!serde_json::to_string(&review).unwrap().contains("PRIVATE_"));
+                history_approvals += 1;
+                if !settled && field.value == "arguments" {
+                    let mut observer = join(&endpoint, &conversation, snapshot_cursor()).await;
+                    let ServerMessage::Attached { control, .. } = next(&mut observer).await else {
+                        panic!("missing observer")
+                    };
+                    assert!(!control.controller);
+                    act(
+                        &mut observer,
+                        control.generation,
+                        1,
+                        Some(review.key.binding),
+                        e_runtime::shared_session::Action::DecideApproval {
+                            key: review.key,
+                            decision: ApprovalDecision::Approve,
+                        },
+                    )
+                    .await;
+                    loop {
+                        if let ServerMessage::Reply { id: 1, error } = next(&mut observer).await {
+                            assert!(error.unwrap().contains("Observer"));
+                            break;
+                        }
+                    }
+                    observer
+                        .send(&ClientMessage::TakeControl {
+                            generation: control.generation,
+                            id: 2,
+                        })
+                        .await
+                        .unwrap();
+                    while !matches!(
+                        next(&mut observer).await,
+                        ServerMessage::Reply { id: 2, error: None }
+                    ) {}
+                    continue;
+                }
+                let decision = if settled {
+                    ApprovalDecision::Approve
+                } else {
+                    ApprovalDecision::Deny
+                };
+                let mut stale = review.key.clone();
+                stale.request_id.push('x');
+                let id = 10 + history_approvals * 2;
+                act(
+                    &mut client,
+                    control.generation,
+                    id,
+                    Some(stale.binding),
+                    e_runtime::shared_session::Action::DecideApproval {
+                        key: stale,
+                        decision,
+                    },
+                )
+                .await;
+                loop {
+                    if let ServerMessage::Reply { id: request, error } = next(&mut client).await {
+                        assert_eq!(request, id);
+                        assert!(error.unwrap().contains("no longer pending"));
+                        break;
+                    }
+                }
+                act(
+                    &mut client,
+                    control.generation,
+                    id + 1,
+                    Some(review.key.binding),
+                    e_runtime::shared_session::Action::DecideApproval {
+                        key: review.key,
+                        decision,
+                    },
+                )
+                .await;
             }
             ServerMessage::Update {
                 update:
@@ -248,6 +354,12 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
             }
             _ => {}
         }
+    }
+    if live.is_none() {
+        assert_eq!(
+            history_approvals, 2,
+            "both fields require a separate review"
+        );
     }
     let tasks = Store::read_task_list(
         endpoint.state_dir().to_owned(),
@@ -433,6 +545,12 @@ pub(super) fn fixture(cwd: &str) {
                         .as_str()
                         .unwrap()
                         .contains("active parent run"));
+                    super::update(
+                        json!({"sessionUpdate":"tool_call","toolCallId":"private-source","name":"fixture_data","kind":"other","status":"in_progress","rawInput":{"data":SNAPSHOT_ARGUMENT}}),
+                    );
+                    super::update(
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"private-source","status":"completed","rawOutput":SNAPSHOT_OUTPUT}),
+                    );
                     chunk(ADMITTED);
                     wait_for("delegate-now");
                     let response = mcp.rpc(6, "tools/call", search);
@@ -453,6 +571,100 @@ pub(super) fn fixture(cwd: &str) {
                         serde_json::from_str(response["content"][0]["text"].as_str().unwrap())
                             .unwrap();
                     assert_eq!(payload["message"]["text"], INPUT);
+                    let tools = |mcp: &mut Mcp, id| {
+                        mcp.rpc(
+                            id,
+                            "tools/call",
+                            json!({"name":"e_history_search","arguments":{"kind":"tool_summary"}}),
+                        )
+                    };
+                    let read = |mcp: &mut Mcp, id, args| {
+                        mcp.rpc(
+                            id,
+                            "tools/call",
+                            json!({"name":"e_history_read","arguments":args}),
+                        )
+                    };
+                    let body = |reply: Value| -> Value {
+                        assert_eq!(reply["isError"], false, "{reply}");
+                        serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+                    };
+                    let found = body(tools(mcp, 20));
+                    let [source] = found["records"].as_array().unwrap().as_slice() else {
+                        panic!("expected one source snapshot");
+                    };
+                    let record = &source["id"];
+                    let result = body(read(
+                        mcp,
+                        21,
+                        json!({"id":record,"field":"result","bytes":4}),
+                    ));
+                    if std::path::Path::new("unsettled-result").exists() {
+                        assert_eq!(result["result"], json!({"status":"denied"}));
+                    } else {
+                        assert_eq!(result["result"]["text"], "雪");
+                        assert_eq!(result["result"]["next_offset"], 3);
+                        let grant = &result["result"]["grant"];
+                        assert_eq!(
+                            read(
+                                mcp,
+                                22,
+                                json!({"id":record,"field":"arguments","offset":3,"grant":grant})
+                            )["isError"],
+                            true
+                        );
+                        assert_eq!(
+                            read(
+                                mcp,
+                                23,
+                                json!({"id":record,"field":"result","offset":4,"grant":grant})
+                            )["isError"],
+                            true
+                        );
+                        let tail = body(read(
+                            mcp,
+                            24,
+                            json!({"id":record,"field":"result","offset":3,"grant":grant}),
+                        ));
+                        assert_eq!(tail["result"]["text"], &SNAPSHOT_OUTPUT[3..]);
+                        assert!(tail["result"]["next_offset"].is_null());
+                        assert!(tail["result"].get("grant").is_none());
+                        assert_eq!(
+                            read(
+                                mcp,
+                                25,
+                                json!({"id":record,"field":"result","offset":3,"grant":grant})
+                            )["isError"],
+                            true
+                        );
+                    }
+                    let retry = body(read(mcp, 26, json!({"id":record,"field":"result"})));
+                    assert_eq!(retry["result"]["status"], "permission_spent");
+                    let args = body(read(mcp, 27, json!({"id":record,"field":"arguments"})));
+                    if std::path::Path::new("unsettled-result").exists() {
+                        assert_eq!(args["arguments"], json!({"status":"expired"}));
+                    } else {
+                        assert_eq!(
+                            serde_json::from_str::<Value>(
+                                args["arguments"]["text"].as_str().unwrap()
+                            )
+                            .unwrap(),
+                            json!({"data":SNAPSHOT_ARGUMENT})
+                        );
+                    }
+                    super::update(
+                        json!({"sessionUpdate":"tool_call","toolCallId":"history-source","name":"mcp_e_agent_e_history_read","kind":"other","status":"in_progress","rawInput":{"record":record}}),
+                    );
+                    super::update(
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"history-source","status":"completed","rawOutput":result}),
+                    );
+                    chunk("History projection checked");
+                    wait_for("history-projection-now");
+                    assert_eq!(
+                        body(tools(mcp, 28))["records"].as_array().unwrap().len(),
+                        1,
+                        "history retrieval was recursively stored"
+                    );
                     let first = mcp.delegate(4);
                     let task_id = |reply: Value| {
                         assert_eq!(reply["isError"], false, "{reply}");

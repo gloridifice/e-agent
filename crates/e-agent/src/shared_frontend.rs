@@ -1926,6 +1926,12 @@ impl Client {
                     title: (!title.is_empty()).then(|| title.to_owned()),
                 }
             }
+            AgentRequest::Command { line, images }
+                if images.is_empty()
+                    && line.split_whitespace().eq(["/compact", "conversation"]) =>
+            {
+                Action::CompactConversation
+            }
             AgentRequest::Command { line, images } => {
                 use e_runtime::shared_session::NativeControl;
                 if self.backend != BackendId::Pi || !images.is_empty() {

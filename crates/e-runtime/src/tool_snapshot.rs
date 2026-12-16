@@ -21,6 +21,14 @@ pub struct ToolSnapshot {
     pub conversation: String,
     pub call: Option<String>,
     pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_call: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Captured {
+    fact: TimelineFact,
+    payload: serde_json::Value,
 }
 
 impl ToolSnapshot {
@@ -54,11 +62,48 @@ impl ToolSnapshot {
         }
         Ok(facts)
     }
+
+    /// Read only the requested blob, preserving the original captured payload if present.
+    pub fn load_field(
+        &self,
+        root: &Path,
+        conversation: &str,
+        result: bool,
+    ) -> io::Result<(TimelineFact, Option<serde_json::Value>)> {
+        validate_id(conversation)?;
+        if self.conversation != conversation {
+            return Err(invalid("snapshot belongs to another conversation"));
+        }
+        let id = if result {
+            self.result.as_ref()
+        } else {
+            self.raw_call.as_ref().or(self.call.as_ref())
+        };
+        let field = read_capture(
+            root,
+            conversation,
+            id.ok_or_else(|| not_found("snapshot field missing"))?,
+        )?;
+        if result != matches!(&field.0, TimelineFact::ToolResult { .. }) {
+            return Err(invalid("snapshot field has the wrong fact kind"));
+        }
+        Ok(field)
+    }
 }
 
 /// Atomically publishes an immutable blob. Re-writing identical bytes is a
 /// no-op; differing content fails with `AlreadyExists`.
 pub fn write(root: &Path, conversation: &str, id: &str, fact: &TimelineFact) -> io::Result<()> {
+    write_capture(root, conversation, id, fact, None)
+}
+
+pub fn write_capture(
+    root: &Path,
+    conversation: &str,
+    id: &str,
+    fact: &TimelineFact,
+    payload: Option<serde_json::Value>,
+) -> io::Result<()> {
     validate_id(conversation)?;
     validate_id(id)?;
     if !storable(fact) {
@@ -66,7 +111,14 @@ pub fn write(root: &Path, conversation: &str, id: &str, fact: &TimelineFact) -> 
             "only tool call and tool result facts may be stored",
         ));
     }
-    let bytes = serde_json::to_vec(fact).map_err(io::Error::other)?;
+    let bytes = match payload {
+        Some(payload) => serde_json::to_vec(&Captured {
+            fact: fact.clone(),
+            payload,
+        }),
+        None => serde_json::to_vec(fact),
+    }
+    .map_err(io::Error::other)?;
     if bytes.len() as u64 > MAX_BLOB_BYTES {
         return Err(invalid("snapshot exceeds size limit"));
     }
@@ -132,6 +184,14 @@ pub fn remove_conversation(root: &Path, conversation: &str) -> io::Result<()> {
 }
 
 fn read(root: &Path, conversation: &str, id: &str) -> io::Result<TimelineFact> {
+    read_capture(root, conversation, id).map(|(fact, _)| fact)
+}
+
+fn read_capture(
+    root: &Path,
+    conversation: &str,
+    id: &str,
+) -> io::Result<(TimelineFact, Option<serde_json::Value>)> {
     validate_id(id)?;
     let snapshots =
         checked_dir(root, SNAPSHOTS_DIR)?.ok_or_else(|| not_found("snapshot store missing"))?;
@@ -139,11 +199,14 @@ fn read(root: &Path, conversation: &str, id: &str) -> io::Result<TimelineFact> {
         checked_dir(&snapshots, conversation)?.ok_or_else(|| not_found("conversation missing"))?;
     let path = dir.join(format!("{id}.{BLOB_EXT}"));
     let bytes = read_bounded(&path)?;
-    let fact: TimelineFact = serde_json::from_slice(&bytes).map_err(invalid_from)?;
+    let (fact, payload) = match serde_json::from_slice::<Captured>(&bytes) {
+        Ok(captured) => (captured.fact, Some(captured.payload)),
+        Err(_) => (serde_json::from_slice(&bytes).map_err(invalid_from)?, None),
+    };
     if !storable(&fact) {
         return Err(invalid("stored snapshot has a forbidden fact kind"));
     }
-    Ok(fact)
+    Ok((fact, payload))
 }
 
 fn storable(fact: &TimelineFact) -> bool {
@@ -374,13 +437,28 @@ mod tests {
             conversation: CONV.into(),
             call: Some(CALL.into()),
             result: Some(RESULT.into()),
+            raw_call: None,
         }
     }
 
     #[test]
     fn round_trip_is_immutable_and_removable() {
         let root = tempfile::tempdir().unwrap();
-        write(root.path(), CONV, CALL, &call("t1")).unwrap();
+        let args = serde_json::json!({"body":"exact input"});
+        write_capture(root.path(), CONV, CALL, &call("t1"), Some(args.clone())).unwrap();
+        assert_eq!(
+            snapshot().load_field(root.path(), CONV, false).unwrap(),
+            (call("t1"), Some(args))
+        );
+        let changed = write_capture(
+            root.path(),
+            CONV,
+            CALL,
+            &call("t1"),
+            Some(serde_json::json!({"body":"different"})),
+        )
+        .unwrap_err();
+        assert_eq!(changed.kind(), io::ErrorKind::AlreadyExists);
         write(root.path(), CONV, RESULT, &result("t1", "ok")).unwrap();
         write(root.path(), CONV, RESULT, &result("t1", "ok")).unwrap();
         let err = write(root.path(), CONV, RESULT, &result("t1", "changed")).unwrap_err();
@@ -417,6 +495,7 @@ mod tests {
             conversation: CONV.into(),
             call: Some(RESULT.into()),
             result: None,
+            raw_call: None,
         };
         assert!(swapped.load(root.path(), CONV).is_err());
     }
@@ -435,6 +514,7 @@ mod tests {
             conversation: CONV.into(),
             call: Some(CALL.into()),
             result: None,
+            raw_call: None,
         };
         assert!(only_call.load(root.path(), CONV).is_err());
         fs::write(

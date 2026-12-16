@@ -193,6 +193,8 @@ impl Preparation {
                 )
                 | AgentEvent::Mcp(_),
             ) if backend == BackendId::Pi => {}
+            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Title(_)))
+                if backend == BackendId::Pi && self.snapshot => {}
             RuntimeEventKind::Agent(AgentEvent::Session(
                 SessionEvent::Status(AgentStatus::Idle) | SessionEvent::Title(_),
             )) if !candidate && matches!(backend, BackendId::Pi | BackendId::Dsh) => {}
@@ -462,13 +464,6 @@ impl Bindings {
         let cleaned = require_cleanup(result);
         self.cleanup_unconfirmed |= cleaned.is_err();
         cleaned
-    }
-
-    pub(super) async fn receive_source(&mut self) -> Option<RuntimeEvent> {
-        match &mut self.state {
-            State::Active { worker, .. } => worker.recv().await,
-            _ => None,
-        }
     }
 
     pub(super) fn pending_source_event(&mut self) -> anyhow::Result<Option<RuntimeEvent>> {

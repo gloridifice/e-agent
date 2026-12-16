@@ -29,6 +29,7 @@ pub struct LiveTranscript {
     context: Option<ContextReference>,
     pi_inputs: VecDeque<String>,
     pi_wire_hash: Option<[u8; 32]>,
+    pi_verified_head: Option<Option<[u8; 32]>>,
     pi_run: Option<RunId>,
     outcome: Option<RunOutcome>,
     failed: bool,
@@ -91,7 +92,7 @@ impl ContextReference {
     ) -> storage::Result<storage::HandoffId> {
         let id = storage::HandoffId::random()?;
         conversation
-            .prepare_handoff(storage::Handoff {
+            .prepare_model_handoff(storage::Handoff {
                 id: id.clone(),
                 target: binding.clone(),
                 watermark: self.context.through,
@@ -186,6 +187,7 @@ impl LiveTranscript {
             context,
             pi_inputs: VecDeque::new(),
             pi_wire_hash: None,
+            pi_verified_head: None,
             pi_run: None,
             outcome: None,
             failed: false,
@@ -206,8 +208,13 @@ impl LiveTranscript {
             .await
     }
 
-    pub(crate) fn pi_wire_hash(&self) -> Option<[u8; 32]> {
-        self.pi_wire_hash
+    pub(crate) fn pi_seal_baseline(&mut self, head: Option<[u8; 32]>) {
+        self.pi_verified_head = Some(head);
+    }
+
+    pub(crate) fn take_pi_seal_anchor(&mut self) -> Option<([u8; 32], Option<[u8; 32]>)> {
+        let prior = self.pi_verified_head.take();
+        self.pi_wire_hash.take().zip(prior)
     }
 
     pub fn session(&self) -> &str {
@@ -937,8 +944,8 @@ impl LiveTranscript {
             input.state = DeliveryState::Accepted;
             if self.backend == BackendId::Pi {
                 use sha2::{Digest, Sha256};
-                self.pi_wire_hash =
-                    (!input.record).then(|| Sha256::digest(input.wire_text.as_bytes()).into());
+                self.pi_wire_hash = (!input.record && !input.context_excluded)
+                    .then(|| Sha256::digest(input.wire_text.as_bytes()).into());
             }
             for (record, full) in std::mem::take(&mut input.buffered) {
                 self.append_context(Some(input.run.clone()), record, full)
@@ -968,18 +975,23 @@ impl LiveTranscript {
                     )
                     .await?;
             }
-            if self.backend != BackendId::Dsh {
+            if self.backend == BackendId::Dsh {
                 self.conversation
-                    .cover_current(self.binding.clone())
+                    .transition_delivery(
+                        input.delivery.clone(),
+                        DeliveryState::Accepted,
+                        DeliveryState::Settled,
+                    )
+                    .await?;
+            } else {
+                self.conversation
+                    .settle_context_turn(
+                        self.binding.clone(),
+                        input.delivery.clone(),
+                        !input.context_excluded && !input.record,
+                    )
                     .await?;
             }
-            self.conversation
-                .transition_delivery(
-                    input.delivery.clone(),
-                    DeliveryState::Accepted,
-                    DeliveryState::Settled,
-                )
-                .await?;
             self.native_input = None;
             if let Some(observation) = &mut self.dsh_observation {
                 observation.phase = DshCapture::Finished;
@@ -1010,9 +1022,10 @@ impl LiveTranscript {
         if self.backend == BackendId::Dsh {
             return false;
         }
-        let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) = event
-        else {
-            return false;
+        let record = match event {
+            RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+            | RuntimeEventKind::CapturedTool { record, .. } => record,
+            _ => return false,
         };
         let named = |name: &str| {
             ["e_history_search", "e_history_read"].iter().any(|tool| {

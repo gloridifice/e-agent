@@ -28,6 +28,7 @@ export async function settings(ctx) {
 async function startPi(ctx) {
   const requests = [];
   const titles = [];
+  const summaries = [];
   const server = http.createServer(async (req, res) => {
     try {
       assert.equal(req.url, '/v1/chat/completions');
@@ -40,29 +41,44 @@ async function startPi(ctx) {
       const last = messages.at(-1);
       const { content, role } = last;
       const text = typeof content === 'string' ? content : content.map(part => part.text).join('');
-      const title = (max_completion_tokens ?? max_tokens) === 48;
-      const lookup = role === 'user' && text === 'lookup the first turn';
+      const budget = max_completion_tokens ?? max_tokens;
+      const title = budget === 48;
+      const summary = budget === 2048 && /Summarize the supplied conversation prefix/.test(messages[0].content);
+      const lookup = role === 'user' && ['lookup the first turn', 'review saved tool result', 'record a tool snapshot'].includes(text);
       if (lookup || role === 'tool') {
         let name, args;
         if (lookup) {
           assert(tools.some(tool => tool.function.name === 'e_history_search'));
           assert(tools.some(tool => tool.function.name === 'e_history_read'));
           requests.push([model, text]);
-          name = 'e_history_search';
-          args = { keyword: 'first turn', kind: 'user', order: 'asc', limit: 1 };
+          if (text === 'record a tool snapshot') {
+            name = 'read';
+            args = { path: 'snapshot-fixture.txt' };
+          } else {
+            name = 'e_history_search';
+            args = text === 'lookup the first turn'
+              ? { keyword: 'first turn', kind: 'user', order: 'asc', limit: 1 }
+              : { keyword: 'snapshot-fixture.txt', kind: 'tool_summary', order: 'asc', limit: 1 };
+          }
         } else if (last.tool_call_id === 'call_history_search') {
           const { records } = JSON.parse(text);
           assert.equal(records.length, 1);
-          assert.equal(records[0].kind, 'user');
           assert(!Object.hasOwn(records[0], 'text'));
           name = 'e_history_read';
-          args = { id: records[0].id };
+          args = records[0].kind === 'user' ? { id: records[0].id } : { id: records[0].id, field: 'result' };
+        } else if (last.tool_call_id === 'call_read') {
+          assert.match(text, /PI_LOCAL_SNAPSHOT_MARKER/);
         } else {
           assert.equal(last.tool_call_id, 'call_history_read');
-          assert.equal(JSON.parse(text).message.text, 'first turn');
+          const data = JSON.parse(text);
+          if (data.message) assert.equal(data.message.text, 'first turn');
+          else {
+            assert.equal(data.result.status, 'available');
+            assert.match(data.result.text, /PI_LOCAL_SNAPSHOT_MARKER/);
+          }
         }
         if (name) {
-          const id = name.replace(/^e_/, 'call_');
+          const id = `call_${name.replace(/^e_/, '')}`;
           const tool_calls = [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }];
           res.writeHead(200, { 'content-type': 'text/event-stream' });
           for (const stop of [false, true]) {
@@ -81,10 +97,17 @@ async function startPi(ctx) {
         assert.match(messages[0].content, /conversation title/i);
         assert.equal(tools?.length ?? 0, 0, 'Title request exposed tools');
         titles.push([model, text]);
+      } else if (summary) {
+        assert.equal(messages.length, 2, 'Compaction included native conversation history');
+        assert.equal(tools?.length ?? 0, 0, 'Compaction request exposed tools');
+        const lines = text.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+        assert.deepEqual(lines.map(line => line.text), ['first turn', 'Receipt-1-baseline', 'temporary turn', 'Receipt-2-temporary', 'after override', 'Receipt-3-baseline']);
+        assert(lines.every(line => /^[a-f0-9]{32}$/.test(line.id)), 'Original record references are missing');
+        summaries.push(model);
       } else if (role !== 'tool') {
         requests.push([model, text]);
       }
-      const answer = title ? 'Acceptance title' : `Receipt-${requests.length}-${model}`;
+      const answer = title ? 'Acceptance title' : summary ? 'Earlier turns resolved model routing and confirmed restored defaults.' : `Receipt-${requests.length}-${model}`;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       for (const stop of [false, true]) {
         const delta = stop ? {} : { role: 'assistant', content: answer };
@@ -133,11 +156,16 @@ startup_model = { agent = "pi", provider = "acceptance", model = "baseline" }
 backend = "pi"
 prompt_macros = [{ id = "alternate", model = "acceptance/temporary", prompt = "temporary turn" }]
 `);
+  writeFileSync(path.join(ctx.cwd, 'snapshot-fixture.txt'), 'PI_LOCAL_SNAPSHOT_MARKER\n');
   await ctx.start('pi');
   const expected = [];
   async function send(input, model = 'baseline', body = input) {
     expected.push([model, body]);
     await ctx.submit(input);
+    if (input === 'review saved tool result') {
+      await ctx.expect('Historical tool data (application permission)');
+      ctx.key('y');
+    }
     await ctx.expect(`Receipt-${expected.length}-${model}`);
     await ctx.until(() => titles.length > 0, 'isolated first-turn title request');
     assert.deepEqual(titles, [['baseline', 'first turn']]);
@@ -145,7 +173,7 @@ prompt_macros = [{ id = "alternate", model = "acceptance/temporary", prompt = "t
     ctx.step(`Turn ${expected.length}: ${body} on ${model}`);
   }
   await send('first turn');
-  return { send, requests };
+  return { send, requests, summaries };
 }
 
 export async function handled(ctx) {
@@ -172,8 +200,15 @@ export async function command(ctx) {
 }
 
 export async function route(ctx) {
-  const { send } = await startPi(ctx);
+  const { send, summaries } = await startPi(ctx);
   await send('alternate', 'temporary', 'temporary turn');
   await send('after override');
   await send('lookup the first turn');
+  await ctx.submit('/compact conversation');
+  await ctx.expect('Conversation checkpoint saved');
+  assert.deepEqual(summaries, ['baseline']);
+  ctx.step('Installed Pi generated a durable conversation checkpoint via a tool-free completion');
+  await send('record a tool snapshot');
+  await send('review saved tool result');
+  ctx.step('Controller approved one saved raw result through the installed Pi companion');
 }

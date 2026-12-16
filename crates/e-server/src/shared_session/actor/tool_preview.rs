@@ -13,8 +13,9 @@ use crate::storage::RecordId;
 pub(super) type Pending = Option<JoinHandle<RuntimeEvent>>;
 
 pub(super) fn needs_write(event: &RuntimeEvent) -> bool {
-    matches!(&event.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
-        if matches!(record.fact, TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. }))
+    matches!(&event.kind, RuntimeEventKind::CapturedTool { .. })
+        || matches!(&event.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+            if matches!(record.fact, TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. }))
 }
 
 pub(super) async fn receive(pending: &mut Pending) -> Option<RuntimeEvent> {
@@ -29,12 +30,24 @@ pub(super) fn publish(
     conversation: String,
     mut event: RuntimeEvent,
 ) -> RuntimeEvent {
+    let mut payload = None;
+    event.kind = match event.kind {
+        RuntimeEventKind::CapturedTool {
+            record,
+            payload: raw,
+        } => {
+            payload = Some(raw);
+            RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+        }
+        kind => kind,
+    };
     if let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
         &mut event.kind
     {
         let call = matches!(record.fact, TimelineFact::ToolCall(_));
+        let raw_call = call && payload.is_some();
         let saved = RecordId::random().ok().and_then(|id| {
-            tool_snapshot::write(&root, &conversation, id.as_str(), &record.fact)
+            tool_snapshot::write_capture(&root, &conversation, id.as_str(), &record.fact, payload)
                 .map_err(|error| eprintln!("Cannot save tool preview: {error}"))
                 .ok()
                 .map(|()| id.as_str().to_owned())
@@ -72,6 +85,7 @@ pub(super) fn publish(
                 fact: Box::new(record.fact.clone()),
                 snapshot: ToolSnapshot {
                     conversation,
+                    raw_call: if raw_call { call.clone() } else { None },
                     call,
                     result,
                 },

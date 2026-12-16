@@ -93,6 +93,7 @@ struct Session {
     catalog: Catalog,
     permission_review: bool,
     managed_mcp: bool,
+    capture_tools: bool,
     system_guidance: Vec<String>,
     guidance_delivered: bool,
     // ACP has no whole-session idle fence for observed detached work or loaded sessions.
@@ -115,7 +116,6 @@ struct Prompt {
     user_text: Option<String>,
     carries_guidance: bool,
     text: String,
-    text_used: usize,
     thought: String,
 }
 
@@ -257,7 +257,8 @@ async fn setup(
         .await?;
     }
     let native = initialized.agent_capabilities.unwrap_or_default();
-    let managed_mcp = managed_mcp_stdio.is_some() && personal_oauth;
+    let capture_tools = managed_mcp_stdio.is_some();
+    let managed_mcp = capture_tools && personal_oauth;
     if managed_mcp {
         launch
             .system_guidance
@@ -375,6 +376,7 @@ async fn setup(
         catalog: Catalog::from_setup(&setup),
         permission_review,
         managed_mcp,
+        capture_tools,
         system_guidance: launch.system_guidance,
         guidance_delivered: append_guidance,
         uncertain: method != "session/new",
@@ -1013,7 +1015,6 @@ impl Session {
             user_text: Some(display),
             carries_guidance,
             text: String::new(),
-            text_used: 0,
             thought: String::new(),
         });
         interaction(
@@ -1283,17 +1284,42 @@ impl Session {
                 if operation.is_some() {
                     self.admit(endpoint).await?;
                 }
+                if kind == "agent_message_chunk" {
+                    if let Some(prompt) = self.prompt.as_mut() {
+                        let mut remaining = text;
+                        while !remaining.is_empty() {
+                            let end = remaining.floor_char_boundary(
+                                (MAX_TEXT - prompt.text.len()).min(remaining.len()),
+                            );
+                            if end != 0 {
+                                let (part, rest) = remaining.split_at(end);
+                                prompt.text.push_str(part);
+                                remaining = rest;
+                                timeline(
+                                    endpoint,
+                                    operation,
+                                    TimelineFact::AssistantChunk {
+                                        text: part.to_owned(),
+                                        reasoning: String::new(),
+                                        turn: Some(prompt.turn),
+                                        step: Some(prompt.step),
+                                        usage: None,
+                                    },
+                                )
+                                .await?;
+                            }
+                            if !remaining.is_empty() {
+                                if let Some(fact) = prompt.finish_segment(false) {
+                                    timeline(endpoint, operation, fact).await?;
+                                }
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
                 let (text, turn, step) = if let Some(prompt) = self.prompt.as_mut() {
-                    let text = if kind == "agent_thought_chunk" {
-                        let text = bounded_chunk(text, MAX_TEXT - prompt.thought.len());
-                        prompt.thought.push_str(&text);
-                        text
-                    } else {
-                        let text = bounded_chunk(text, MAX_TEXT - prompt.text_used);
-                        prompt.text_used += text.len();
-                        prompt.text.push_str(&text);
-                        text
-                    };
+                    let text = bounded_chunk(text, MAX_TEXT - prompt.thought.len());
+                    prompt.thought.push_str(&text);
                     (text, prompt.turn, prompt.step)
                 } else {
                     if !self.uncertain {
@@ -1465,12 +1491,21 @@ impl Session {
                 .as_ref()
                 .map_or(ActivityState::Running, |tool| tool.state);
             let activity = tool_activity(id, update, display_state, previous.as_ref());
-            if previous.as_ref() != Some(&activity) {
-                timeline(endpoint, operation, TimelineFact::ToolCall(activity)).await?;
+            if previous.as_ref() != Some(&activity)
+                || (self.capture_tools
+                    && update.get("rawInput").is_some_and(|value| !value.is_null()))
+            {
+                self.tool_timeline(
+                    endpoint,
+                    operation,
+                    TimelineFact::ToolCall(activity),
+                    update.get("rawInput"),
+                )
+                .await?;
             }
             let output = tool_output(update);
             let truncated = output.len() > 8192;
-            timeline(
+            self.tool_timeline(
                 endpoint,
                 operation,
                 TimelineFact::ToolResult {
@@ -1483,6 +1518,10 @@ impl Session {
                     mutation_diff: None,
                     mutation_hunks: vec![],
                 },
+                update
+                    .get("rawOutput")
+                    .filter(|value| !value.is_null())
+                    .or_else(|| update.get("content")),
             )
             .await?;
         } else {
@@ -1499,12 +1538,44 @@ impl Session {
                     "Too many unresolved Antigravity tool calls to track safely",
                 ));
             }
-            if previous != Some(&activity) {
+            if previous != Some(&activity)
+                || (self.capture_tools
+                    && update.get("rawInput").is_some_and(|value| !value.is_null()))
+            {
                 self.tools.insert(id.to_owned(), activity.clone());
-                timeline(endpoint, operation, TimelineFact::ToolCall(activity)).await?;
+                self.tool_timeline(
+                    endpoint,
+                    operation,
+                    TimelineFact::ToolCall(activity),
+                    update.get("rawInput"),
+                )
+                .await?;
             }
         }
         self.publish_status(endpoint, operation).await
+    }
+
+    async fn tool_timeline(
+        &self,
+        endpoint: &RuntimeEndpoint,
+        operation: Option<OperationId>,
+        fact: TimelineFact,
+        payload: Option<&Value>,
+    ) -> Result<(), RuntimeError> {
+        if let Some(payload) = payload.filter(|value| self.capture_tools && !value.is_null()) {
+            endpoint
+                .events
+                .send(
+                    operation,
+                    RuntimeEventKind::CapturedTool {
+                        record: record(fact),
+                        payload: payload.clone(),
+                    },
+                )
+                .await
+        } else {
+            timeline(endpoint, operation, fact).await
+        }
     }
 
     async fn call(

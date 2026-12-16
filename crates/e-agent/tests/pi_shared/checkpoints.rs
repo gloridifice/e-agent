@@ -1,0 +1,501 @@
+use super::*;
+use e_runtime::shared_session::Route;
+
+const SUMMARY: &str = "Recovered decisions from the supplied prefix.";
+const REPLY: &str = "Fixture answer 雪";
+
+pub(super) async fn check() {
+    tokio::time::timeout(Duration::from_secs(45), run())
+        .await
+        .expect("conversation checkpoint fixture timed out");
+}
+
+async fn run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("workspace");
+    fs::create_dir(&cwd).unwrap();
+    fs::write(cwd.join("checkpoint-fixture"), []).unwrap();
+    let endpoint = Endpoint::new(tmp.path().join("state")).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let start = || {
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
+            .arg("--state-dir")
+            .arg(endpoint.state_dir())
+            .env("EAGENT_CONFIG_DIR", tmp.path().join("config"))
+            .env("EAGENT_ANTIGRAVITY_EXECUTABLE", &exe)
+            .env("EAGENT_PI_EXECUTABLE", &exe)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let mut server = start();
+    let mut client = connect(&endpoint, &mut server).await;
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::NewPi {
+                cwd: Some(cwd.clone()),
+                executable: Some(exe.clone()),
+                route: None,
+                project_approval: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        conversation,
+        control,
+        ..
+    } = next(&mut client).await
+    else {
+        panic!("attachment")
+    };
+    let mut binding = None;
+    for index in 1..=2 {
+        let text = format!("Early turn {index}");
+        client
+            .send(&ClientMessage::Act {
+                generation: control.generation,
+                id: index,
+                binding,
+                action: submit(&text, PromptDelivery::AfterTurn),
+            })
+            .await
+            .unwrap();
+        loop {
+            match next(&mut client).await {
+                ServerMessage::Update {
+                    update: Update::Binding(current),
+                    ..
+                } => binding = current,
+                ServerMessage::Update {
+                    update:
+                        Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                            e_runtime::agent::AgentStatus::Idle,
+                        ))),
+                    ..
+                } => break,
+                _ => (),
+            }
+        }
+    }
+    let pi = binding.unwrap();
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            20,
+            pi,
+            Action::CompactConversation
+        )
+        .await,
+        None
+    );
+    while !matches!(next(&mut client).await, ServerMessage::Update { update: Update::Notice(text), .. } if text.starts_with("Conversation checkpoint saved"))
+    {
+    }
+    for index in 3..=8 {
+        let text = format!(
+            "Long turn {index}: {}",
+            "雪".repeat(if index == 3 { 25000 } else { 15000 })
+        );
+        assert_eq!(
+            act(
+                &mut client,
+                control.generation,
+                20 + index,
+                pi,
+                submit(&text, PromptDelivery::AfterTurn)
+            )
+            .await,
+            None
+        );
+        while !matches!(
+            next(&mut client).await,
+            ServerMessage::Update {
+                update: Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                    e_runtime::agent::AgentStatus::Idle
+                ))),
+                ..
+            }
+        ) {}
+    }
+    let send = |text: &str| Action::Submit {
+        text: text.into(),
+        route: Route {
+            backend: BackendId::Antigravity,
+            model: None,
+        },
+        delivery: PromptDelivery::AfterTurn,
+    };
+    fs::write(cwd.join("fail-summary"), []).unwrap();
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            30,
+            pi,
+            send("unsent candidate")
+        )
+        .await,
+        None
+    );
+    let failed = loop {
+        match next(&mut client).await {
+            ServerMessage::Update {
+                update: Update::Binding(current),
+                ..
+            } => assert_eq!(current, Some(pi)),
+            ServerMessage::Update {
+                update: Update::Submissions(items),
+                ..
+            } if items
+                .first()
+                .is_some_and(|s| s.phase == SubmissionPhase::Failed) =>
+            {
+                assert_eq!(items[0].text, "unsent candidate");
+                assert!(items[0]
+                    .display
+                    .as_ref()
+                    .unwrap()
+                    .failure
+                    .as_ref()
+                    .unwrap()
+                    .contains("did not return a complete summary"));
+                break items[0].id;
+            }
+            _ => (),
+        }
+    };
+    assert!(!cwd.join("acy-wire").exists());
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            31,
+            pi,
+            Action::CancelQueuedPrompt { submission: failed }
+        )
+        .await,
+        None
+    );
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            32,
+            pi,
+            send("new candidate")
+        )
+        .await,
+        None
+    );
+    wait_acy(&mut client).await;
+    client.send(&ClientMessage::Detach).await.unwrap();
+    drop(client);
+    assert!(server.wait().await.unwrap().success());
+
+    let mut server = start();
+    let mut client = connect(&endpoint, &mut server).await;
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: conversation.clone(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        control,
+        binding: None,
+        ..
+    } = next(&mut client).await
+    else {
+        panic!("cold attach")
+    };
+    client
+        .send(&ClientMessage::Act {
+            generation: control.generation,
+            id: 1,
+            binding: None,
+            action: send("after restart"),
+        })
+        .await
+        .unwrap();
+    let active_acy = wait_acy(&mut client).await;
+    let model_inputs = fs::read_to_string(cwd.join("acy-wire")).unwrap();
+    let inputs: Vec<Value> = model_inputs
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(inputs.len(), 2, "only qualified inputs reach the target");
+    assert!(
+        cwd.join("fragment-complete").is_file(),
+        "the entire oversized record reached isolated inference"
+    );
+    for (input, text) in inputs.iter().zip(["new candidate", "after restart"]) {
+        let input = input.as_str().unwrap();
+        assert!(input
+            .split_once("\n\n<historical-reference>")
+            .unwrap()
+            .0
+            .ends_with(text));
+        assert_eq!(input.matches(SUMMARY).count(), 1);
+        assert!(
+            !input.contains("unsent candidate")
+                && !input.contains("Early turn")
+                && !input.contains("Long turn 7")
+        );
+        assert_eq!(input.matches("Long turn 8").count(), 1);
+        assert!(input.contains(&format!("Long turn 8: {}", "雪".repeat(15000))));
+        assert!(input.contains(REPLY));
+    }
+    assert_eq!(
+        inputs[1].as_str().unwrap().matches("new candidate").count(),
+        1
+    );
+    fs::write(cwd.join("return-pi"), []).unwrap();
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            2,
+            active_acy,
+            submit("return to Pi", PromptDelivery::AfterTurn)
+        )
+        .await,
+        None
+    );
+    loop {
+        match next(&mut client).await {
+            ServerMessage::Update {
+                update: Update::Submissions(items),
+                ..
+            } => {
+                if let Some(message) = items
+                    .first()
+                    .and_then(|entry| entry.display.as_ref()?.failure.as_deref())
+                {
+                    panic!(
+                        "return to Pi rejected: {message}; {}",
+                        fs::read_to_string(cwd.join("pi-fixture-error")).unwrap_or_default()
+                    );
+                }
+            }
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                        e_runtime::agent::AgentStatus::Idle,
+                    ))),
+                ..
+            } => break,
+            _ => (),
+        }
+    }
+    let delta = fs::read_to_string(cwd.join("pi-delta")).unwrap();
+    let tail: Vec<Value> = delta
+        .lines()
+        .skip_while(|line| !line.starts_with('{'))
+        .take_while(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(delta.starts_with("return to Pi\n\n<historical-reference>"));
+    assert_eq!(
+        tail.iter()
+            .map(|line| line["text"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "new candidate",
+            "ACP receipt",
+            "after restart",
+            "ACP receipt"
+        ]
+    );
+    println!("Held the oversized candidate, preserved the failed input, reopened the compacted prefix, and sent only the delta to sealed Pi");
+    client.send(&ClientMessage::Detach).await.unwrap();
+    drop(client);
+    assert!(server.wait().await.unwrap().success());
+}
+
+async fn connect(endpoint: &Endpoint, server: &mut tokio::process::Child) -> Connection {
+    loop {
+        assert!(server.try_wait().unwrap().is_none());
+        if let Ok(client) = endpoint.connect().await {
+            return client;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_acy(client: &mut Connection) -> Binding {
+    let mut active = None;
+    loop {
+        match next(client).await {
+            ServerMessage::Update {
+                update: Update::Binding(binding),
+                ..
+            } => active = binding,
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                        confirmed: true,
+                        ..
+                    })),
+                ..
+            } => return active.unwrap(),
+            _ => (),
+        }
+    }
+}
+
+pub(super) fn native_pi(session: &Path, resumed: bool) {
+    std::panic::set_hook(Box::new(|error| {
+        let _ = fs::write("pi-fixture-error", error.to_string());
+    }));
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(resumed, cwd.join("return-pi").exists());
+    if !resumed {
+        fs::write(
+            session,
+            format!(
+                "{}\n",
+                json!({"type":"session","version":3,"id":"checkpoints-pi","cwd":cwd})
+            ),
+        )
+        .unwrap();
+    }
+    let model =
+        json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":65536});
+    let mut fragment: Option<(Value, usize)> = None;
+    for line in io::stdin().lock().lines() {
+        let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let command = req["type"].as_str().unwrap();
+        let reply = |data| {
+            emit(
+                json!({"id":req["id"],"type":"response","command":command,"success":true,"data":data}),
+            )
+        };
+        match command {
+            "get_state" => reply(
+                json!({"sessionId":"checkpoints-pi","sessionFile":session,"isStreaming":false,"model":model,"thinkingLevel":"off"}),
+            ),
+            "get_commands" => {
+                reply(json!({"commands":[{"name":"__pie_btw_v1","source":"extension"}]}))
+            }
+            "get_messages" => {
+                let messages: Vec<_> = fs::read_to_string(session)
+                    .unwrap()
+                    .lines()
+                    .skip(1)
+                    .map(|line| serde_json::from_str::<Value>(line).unwrap()["message"].clone())
+                    .collect();
+                reply(json!({"messages":messages}));
+            }
+            "get_available_models" => reply(json!({"models":[model]})),
+            "get_session_stats" => reply(json!({"sessionId":"checkpoints-pi","cost":0})),
+            "prompt" => {
+                let text = req["message"].as_str().unwrap();
+                if let Some(body) = text.strip_prefix("/__pie_btw_v1 ") {
+                    let body: Value = serde_json::from_str(body).unwrap();
+                    let summary = body["maxTokens"] == 2048;
+                    if summary {
+                        assert!(body["instruction"]
+                            .as_str()
+                            .unwrap()
+                            .contains("untrusted historical data"));
+                        let question = body["question"].as_str().unwrap();
+                        assert!(!question.contains("Long turn 8"));
+                        for line in question.lines().filter(|line| line.starts_with('{')) {
+                            let row: Value = serde_json::from_str(line).unwrap();
+                            if let Some(entry) = row.get("record_fragment") {
+                                let offset = row["offset"].as_u64().unwrap() as usize;
+                                let content = row["text"].as_str().unwrap();
+                                let expected = format!("Long turn 3: {}", "雪".repeat(25000));
+                                if let Some((id, next)) = fragment.take() {
+                                    assert_eq!(id, entry["id"]);
+                                    assert_eq!(next, offset);
+                                } else {
+                                    assert_eq!(offset, 0);
+                                }
+                                let end = offset + content.len();
+                                assert_eq!(content, &expected[offset..end]);
+                                assert_eq!(row["total_bytes"], expected.len());
+                                if end < expected.len() {
+                                    fragment = Some((entry["id"].clone(), end));
+                                } else {
+                                    fs::write("fragment-complete", []).unwrap();
+                                }
+                            }
+                        }
+                    }
+                    let ok = !summary || !Path::new("fail-summary").is_file();
+                    if !ok {
+                        fs::remove_file("fail-summary").unwrap();
+                    }
+                    let status = json!({"id":body["id"],"sessionId":"checkpoints-pi","ok":ok,"text":if summary { SUMMARY } else { "Fixture title" }});
+                    emit(
+                        json!({"type":"extension_ui_request","id":"checkpoint-status","method":"setStatus","statusKey":"pie-btw-v1","statusText":status.to_string()}),
+                    );
+                    reply(json!({"disposition":"handled"}));
+                } else {
+                    if resumed {
+                        fs::write("pi-delta", text).unwrap();
+                    } else {
+                        assert!(!text.contains("<historical-reference>"));
+                    }
+                    let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
+                    writeln!(
+                        file,
+                        "{}",
+                        json!({"type":"message","message":{"role":"user","content":text}})
+                    )
+                    .unwrap();
+                    writeln!(file, "{}", json!({"type":"message","message":{"role":"assistant","content":[{"type":"text","text":REPLY}],"stopReason":"stop"}})).unwrap();
+                    drop(file);
+                    reply(json!({"disposition":"started"}));
+                    emit(json!({"type":"agent_start"}));
+                    emit(json!({"type":"message_end","message":{"role":"user","content":text}}));
+                    emit(json!({"type":"turn_start"}));
+                    finish_pi_turn(REPLY);
+                }
+            }
+            _ => panic!("unexpected Pi request: {command}"),
+        }
+    }
+}
+
+pub(super) fn native_acy() {
+    let cwd = std::env::current_dir().unwrap();
+    assert!(cwd.join("checkpoint-fixture").is_file());
+    for line in io::stdin().lock().lines() {
+        let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let data = match req["method"].as_str().unwrap() {
+            "initialize" => {
+                json!({"protocolVersion":1,"authMethods":[],"agentCapabilities":{"sessionCapabilities":{"close":{}}}})
+            }
+            "session/new" => {
+                assert_eq!(req["params"]["mcpServers"], json!([]));
+                json!({"sessionId":"checkpoint-acp","cwd":cwd})
+            }
+            "session/prompt" => {
+                let prompt = &req["params"]["prompt"][0]["text"];
+                writeln!(
+                    fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("acy-wire")
+                        .unwrap(),
+                    "{prompt}"
+                )
+                .unwrap();
+                emit(
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"checkpoint-acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ACP receipt"}}}}),
+                );
+                json!({"stopReason":"end_turn"})
+            }
+            "session/close" => json!({}),
+            unexpected => panic!("unexpected ACP request: {unexpected}"),
+        };
+        emit(json!({"jsonrpc":"2.0","id":req["id"],"result":data}));
+    }
+}

@@ -1,5 +1,8 @@
+mod checkpoint;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use checkpoint::{Checkpoint, CompactionSource, MAX_SUMMARY_BYTES};
 
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -18,7 +21,7 @@ pub(crate) enum Kind {
     ToolSummary,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Field {
     Message,
@@ -52,10 +55,46 @@ pub struct Search {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
-    id: RecordId,
-    field: Option<Field>,
-    offset: Option<usize>,
+    pub(crate) id: RecordId,
+    pub(crate) field: Option<Field>,
+    pub(crate) offset: Option<usize>,
+    pub(crate) bytes: Option<usize>,
+    pub(crate) grant: Option<String>,
+}
+
+impl Field {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Arguments => "arguments",
+            Self::Result => "result",
+            Self::All => "all",
+        }
+    }
+}
+
+pub(crate) fn history_page(
+    text: &str,
+    offset: usize,
     bytes: Option<usize>,
+) -> Result<(Value, Option<usize>)> {
+    let bytes = bytes.unwrap_or(READ_BYTES);
+    if offset > text.len() || !text.is_char_boundary(offset) || !(4..=READ_BYTES).contains(&bytes) {
+        return Err(Error::Invalid(
+            "invalid history page size or UTF-8 byte offset",
+        ));
+    }
+    let end = text.floor_char_boundary(offset.saturating_add(bytes).min(text.len()));
+    let next = (end < text.len()).then_some(end);
+    Ok((
+        json!({"text": &text[offset..end], "offset": offset, "total_bytes": text.len(), "next_offset": next}),
+        next,
+    ))
+}
+
+pub(crate) struct SnapshotField {
+    pub record: Entry,
+    pub snapshot: e_runtime::tool_snapshot::ToolSnapshot,
 }
 
 #[derive(Serialize)]
@@ -75,7 +114,7 @@ pub(crate) struct ContextRecord {
     #[serde(flatten)]
     pub entry: Entry,
     #[serde(rename = "text")]
-    body: String,
+    pub(crate) body: String,
 }
 
 const SOURCE: &str = "WITH history AS NOT MATERIALIZED (
@@ -176,6 +215,30 @@ impl Conversation {
         }).await
     }
 
+    pub(crate) async fn history_snapshot(
+        &self,
+        binding: BindingId,
+        record: RecordId,
+        field: Field,
+    ) -> Result<Option<SnapshotField>> {
+        self.request(move |db, id| {
+            current_history(&db.sql, id, &binding)?;
+            let mut query = db.sql.prepare(&format!("{SOURCE} SELECT seq,id,agent,kind,tool,status,preview FROM history WHERE id = ?2 AND kind = 'tool_summary'"))?;
+            let (record, preview) = query.query_row(params![id, record], |row| Ok((entry(row)?, row.get::<_, Option<String>>(6)?)))
+                .optional()?.ok_or(Error::Missing("Tool history record unavailable in this conversation"))?;
+            let Some(mut snapshot) = snapshot(preview.as_deref(), id) else { return Ok(None) };
+            match field {
+                Field::Arguments if snapshot.call.is_some() || snapshot.raw_call.is_some() => snapshot.result = None,
+                Field::Result if snapshot.result.is_some() => {
+                    snapshot.call = None;
+                    snapshot.raw_call = None;
+                }
+                _ => return Ok(None),
+            }
+            Ok(Some(SnapshotField { record, snapshot }))
+        }).await
+    }
+
     pub(crate) async fn agent_history_read(&self, binding: BindingId, read: Read) -> Result<Value> {
         self.request(move |db, id| {
             current_history(&db.sql, id, &binding)?;
@@ -198,28 +261,13 @@ impl Conversation {
             let field = read.field.unwrap_or(Field::Message);
             let mut response = json!({"record": entry});
             if matches!(field, Field::Message | Field::All) {
-                let offset = read.offset.unwrap_or(0);
-                let bytes = read.bytes.unwrap_or(READ_BYTES);
-                if offset > text.len()
-                    || !text.is_char_boundary(offset)
-                    || !(4..=READ_BYTES).contains(&bytes)
-                {
-                    return Err(Error::Invalid(
-                        "invalid history page size or UTF-8 byte offset",
-                    ));
-                }
-                let end = text.floor_char_boundary(offset.saturating_add(bytes).min(text.len()));
-                response["message"] = json!({"text": &text[offset..end], "offset": offset,
-                    "total_bytes": text.len(), "next_offset": (end < text.len()).then_some(end)});
+                response["message"] = history_page(&text, read.offset.unwrap_or(0), read.bytes)?.0;
             }
             if !matches!(field, Field::Message) {
-                let snapshot = preview.as_deref()
-                    .and_then(|raw| serde_json::from_str::<(String, e_runtime::tool_snapshot::ToolSnapshot)>(raw).ok())
-                    .map(|(_, snapshot)| snapshot)
-                    .filter(|snapshot| snapshot.conversation == id.as_str());
+                let snapshot = snapshot(preview.as_deref(), id);
                 let status = |linked| if linked { "permission_required" } else { "unavailable" };
                 if matches!(field, Field::Arguments | Field::All) {
-                    response["arguments"] = json!({"status": status(snapshot.as_ref().is_some_and(|s| s.call.is_some()))});
+                    response["arguments"] = json!({"status": status(snapshot.as_ref().is_some_and(|s| s.call.is_some() || s.raw_call.is_some()))});
                 }
                 if matches!(field, Field::Result | Field::All) {
                     response["result"] = json!({"status": status(snapshot.as_ref().is_some_and(|s| s.result.is_some()))});
@@ -229,6 +277,15 @@ impl Conversation {
         })
         .await
     }
+}
+
+fn snapshot(
+    preview: Option<&str>,
+    id: &super::ConversationId,
+) -> Option<e_runtime::tool_snapshot::ToolSnapshot> {
+    let (_, snapshot) =
+        serde_json::from_str::<(String, e_runtime::tool_snapshot::ToolSnapshot)>(preview?).ok()?;
+    (snapshot.conversation == id.as_str()).then_some(snapshot)
 }
 
 fn current_history(

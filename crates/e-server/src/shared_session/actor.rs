@@ -40,8 +40,10 @@ use super::{
 
 mod bindings;
 mod branches;
+mod checkpoint;
 mod controls;
 mod eligibility;
+mod history_access;
 mod mcp;
 mod operations;
 mod records;
@@ -88,6 +90,9 @@ struct Actor {
     operations: Operations,
     title: String,
     text: text::Jobs,
+    compaction: Option<checkpoint::Compaction>,
+    capacity_compaction_attempt: Option<u64>,
+    history_access: history_access::Access,
     seed_draft: Option<String>,
     worktree_discovery_us: Option<u64>,
     bindings: bindings::Bindings,
@@ -117,6 +122,7 @@ enum Event {
     NativeControlDeadline,
     McpDeadline,
     TextDeadline,
+    HistoryAccessDeadline,
     RecordDeadline,
     HandoffDeadline,
     Candidate(Option<RuntimeEvent>),
@@ -199,8 +205,9 @@ pub(super) async fn run(
             _ = async { let _ = stop.wait_for(|stop| *stop).await; } => break,
             _ = until(detached_deadline) => Event::Deadline,
             event = actor.operations.deadline() => event,
-            _ = until(actor.text.deadline()) => Event::TextDeadline,
+            _ = until(actor.text.deadline().into_iter().chain(actor.compaction.as_ref().map(checkpoint::Compaction::deadline)).min()) => Event::TextDeadline,
             _ = until(handoff_deadline) => Event::HandoffDeadline,
+            _ = until(actor.history_access.deadline()) => Event::HistoryAccessDeadline,
             event = actor.bindings.next(pending.is_none()) => event,
             command = commands.recv() => Event::Command(command),
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
@@ -230,7 +237,16 @@ pub(super) async fn run(
                     actor.retire(&error.to_string()).await;
                 }
             }
-            Event::TextDeadline => actor.expire_text(),
+            Event::TextDeadline => {
+                actor.expire_text();
+                if actor
+                    .compaction
+                    .as_ref()
+                    .is_some_and(|job| job.deadline() <= Instant::now())
+                {
+                    actor.end_checkpoint(Some("Isolated Pi inference timed out"));
+                }
+            }
             Event::McpDeadline => {
                 actor
                     .retire("Native MCP settlement timed out; the operation was not replayed")
@@ -242,6 +258,7 @@ pub(super) async fn run(
                     actor.retire(&error.to_string()).await;
                 }
             }
+            Event::HistoryAccessDeadline => actor.expire_history_access(),
             Event::HandoffDeadline => actor.fail_handoff(
                 "Source interrupt settlement timed out; target was not started",
                 true,
@@ -338,6 +355,7 @@ pub(super) async fn run(
                     .await
             }
         }
+        actor.expire_history_access();
         if actor.bindings.switching() && !actor.owns_switch() {
             actor
                 .fail_candidate("Source binding changed while preparing the route")
@@ -569,6 +587,9 @@ impl Actor {
             pi_approval,
             operation: 0,
             text: text::Jobs::load(lease.as_ref()).await?,
+            compaction: None,
+            capacity_compaction_attempt: None,
+            history_access: Default::default(),
             lease,
             backend,
             cwd,
@@ -672,9 +693,10 @@ impl Actor {
                         entries.retain(|entry| entry.sequence != notice.sequence);
                     }
                 }
-                let mut state = self
-                    .live
-                    .events(self.approval.is_some(), self.question.is_some());
+                let mut state = self.live.events(
+                    self.approval.is_some() || self.history_access.reviewing(),
+                    self.question.is_some(),
+                );
                 if !self.tasks.decisions.is_empty() {
                     let children = ServerMessage::SnapshotChildDecisions {
                         decisions: self.tasks.decisions.clone(),
@@ -779,6 +801,12 @@ impl Actor {
                         );
                     }
                     match action {
+                        Action::CompactConversation => self.compact_conversation().await,
+                        Action::DecideApproval { key, decision }
+                            if key.request_id.starts_with(history_access::KEY_PREFIX) =>
+                        {
+                            self.decide_history_access(key, decision).await
+                        }
                         Action::Rename { title } => self.rename(title).await,
                         Action::Refine { request, text } => {
                             self.refine(client, request, text);
@@ -966,6 +994,8 @@ impl Actor {
             eligibility::implements(self.backend, self.uses_dsh_acp(), &Action::StopAll),
             "This backend does not support interruption"
         );
+        self.end_checkpoint(Some("Cancelled by the controller"));
+        self.withdraw_history_access("cancelled");
         if self.scheduler.discard_waiting_tail() {
             self.publish_queue()?;
         }
@@ -1003,7 +1033,8 @@ impl Actor {
             self.backend.name()
         );
         let request = match action {
-            Action::StopAll
+            Action::CompactConversation
+            | Action::StopAll
             | Action::Rename { .. }
             | Action::Refine { .. }
             | Action::AcquireLocalShell
@@ -1047,6 +1078,11 @@ impl Actor {
                 return Ok(None);
             }
             Action::Interrupt => {
+                self.withdraw_history_access("cancelled");
+                if self.compaction.is_some() {
+                    self.end_checkpoint(Some("Cancelled by the controller"));
+                    return Ok(None);
+                }
                 ensure!(
                     self.operations.mcp().is_none(),
                     "Close or cancel the MCP operation before interrupting"
@@ -1228,7 +1264,7 @@ impl Actor {
         })
     }
 
-    async fn activate(&mut self, route: Route) -> anyhow::Result<()> {
+    async fn activate(&mut self, route: Route, fresh: bool) -> anyhow::Result<()> {
         self.require_no_local_shell()?;
         if self.lease.is_none() {
             let lease = self
@@ -1271,7 +1307,7 @@ impl Actor {
                 (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
             }),
             self.dsh.clone(),
-            self.bindings.fresh(),
+            fresh || self.bindings.fresh(),
             self.chart_guidance(),
         )
         .await?;
@@ -1353,13 +1389,20 @@ impl Actor {
             return Ok(());
         }
         match &event.kind {
+            RuntimeEventKind::Agent(AgentEvent::Interaction(
+                InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },
+            )) => {
+                self.withdraw_history_access("superseded");
+            }
             RuntimeEventKind::Error(error)
                 if error.kind == RuntimeErrorKind::CleanupUnconfirmed =>
             {
                 return Err(error.clone().into())
             }
             RuntimeEventKind::Agent(AgentEvent::GeneratedText { id, text }) => {
-                self.finish_text(*id, text.clone()).await;
+                if !self.checkpoint_text(*id, text.clone()).await {
+                    self.finish_text(*id, text.clone()).await;
+                }
                 return Ok(());
             }
             RuntimeEventKind::Agent(AgentEvent::Compacted { summary }) => {
@@ -1371,18 +1414,21 @@ impl Actor {
         }
         if self.bindings.starting() {
             if let Some(capabilities) = self.bindings.observe(event)? {
-                let ready = self
+                let head = self
+                    .scheduler
+                    .head()
+                    .context("Startup submission retired")?;
+                match self
                     .bindings
-                    .commit_preparation(
-                        self.lease.as_ref().expect("startup lease"),
-                        &self
-                            .scheduler
-                            .head()
-                            .context("Startup submission retired")?
-                            .text,
-                    )
-                    .await?;
-                self.install_binding(ready, capabilities).await?;
+                    .commit_preparation(self.lease.as_ref().expect("startup lease"), &head.text)
+                    .await
+                {
+                    Ok(ready) => self.install_binding(ready, capabilities).await?,
+                    Err(error) if error.is::<pi::StaleContinuation>() => {
+                        self.activate(head.route.clone(), true).await?;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             return Ok(());
         }
@@ -1710,6 +1756,13 @@ impl Actor {
                 {
                     self.tasks.coordinator.start_pi_followup();
                 }
+                if let AgentEvent::Timeline(TimelineEvent::Append(record)) = &mut event {
+                    if let e_runtime::agent::TimelineFact::ToolSnapshot { snapshot, .. } =
+                        &mut record.fact
+                    {
+                        snapshot.raw_call = None;
+                    }
+                }
                 self.observe_task_result(operation, &event).await?;
                 let dsh_settled = self.backend == BackendId::Dsh
                     && matches!(
@@ -1841,6 +1894,8 @@ impl Actor {
     }
 
     async fn stop_worker(&mut self) {
+        self.end_checkpoint(Some("The source binding retired"));
+        self.withdraw_history_access("retired");
         self.text.reset_binding();
         self.tasks.bridge = None;
         self.evidence = Evidence::default();
@@ -2018,12 +2073,15 @@ async fn page(
                         facts,
                         preview,
                     } => match preview {
-                        Some((tool, snapshot)) => HistoryFact::ToolSnapshot {
-                            tool,
-                            summary,
-                            facts,
-                            snapshot: *snapshot,
-                        },
+                        Some((tool, mut snapshot)) => {
+                            snapshot.raw_call = None;
+                            HistoryFact::ToolSnapshot {
+                                tool,
+                                summary,
+                                facts,
+                                snapshot: *snapshot,
+                            }
+                        }
                         None => HistoryFact::Tool {
                             tool,
                             summary,

@@ -13,7 +13,7 @@ use crate::{
     backends::codex::CodexFactory,
     history,
     live_transcript::{ContextReference, LiveTranscript},
-    storage::{BindingId, Conversation, Watermark},
+    storage::{Conversation, Watermark},
 };
 
 pub(super) fn observed_collaboration(event: &e_runtime::RuntimeEventKind) -> bool {
@@ -45,7 +45,6 @@ pub(super) struct Plan {
     compatibility: String,
     pub route: Option<ModelSelection>,
     watermark: Watermark,
-    reuse: Option<(BindingId, NativeContinuation)>,
 }
 
 impl Plan {
@@ -57,7 +56,6 @@ impl Plan {
         binding: Binding,
         previous_workspace: bool,
         host_mcp: HostMcpServer,
-        fresh: bool,
         chart_guidance: Option<&str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
@@ -82,22 +80,8 @@ impl Plan {
         ]);
         let digest: [u8; 32] =
             Sha256::digest(serde_json::to_vec(&("codex", &cwd, profile))?).into();
-        let compatibility = format!("codex-v3:{digest:02x?}");
+        let compatibility = format!("codex-v4:{digest:02x?}");
         let watermark = lease.watermark().await?;
-        let reuse = lease.bindings().await?.into_iter().find_map(|entry| {
-            if fresh || entry.agent_instance != "codex" || entry.compatibility != compatibility {
-                return None;
-            }
-            let native = entry.native?;
-            Some((
-                entry.id,
-                NativeContinuation {
-                    backend: BackendId::Codex,
-                    resume_ref: native.resume_ref,
-                    source_id: native.source_id,
-                },
-            ))
-        });
         let factory = executable
             .map(CodexFactory::new)
             .unwrap_or_default()
@@ -112,7 +96,7 @@ impl Plan {
         let worker = factory.open(LaunchRequest {
             binding,
             cwd: cwd.clone(),
-            continuation: reuse.as_ref().map(|(_, continuation)| continuation.clone()),
+            continuation: None,
             initial_route: route.clone(),
             policy: LaunchPolicy::FullAccess,
             host_tools: Vec::new(),
@@ -125,7 +109,6 @@ impl Plan {
                 compatibility,
                 route,
                 watermark,
-                reuse,
             },
             worker,
         ))
@@ -137,15 +120,14 @@ impl Plan {
         truncated: bool,
     ) -> anyhow::Result<()> {
         ensure!(
-            self.reuse.is_some()
-                || (!truncated
-                    && !records.iter().any(|record| matches!(
-                        record.fact,
-                        TimelineFact::UserMessage { .. }
-                            | TimelineFact::AssistantMessage { .. }
-                            | TimelineFact::ToolCall(_)
-                            | TimelineFact::ToolResult { .. }
-                    ))),
+            !truncated
+                && !records.iter().any(|record| matches!(
+                    record.fact,
+                    TimelineFact::UserMessage { .. }
+                        | TimelineFact::AssistantMessage { .. }
+                        | TimelineFact::ToolCall(_)
+                        | TimelineFact::ToolResult { .. }
+                )),
             "Native startup did not confirm a fresh session; nothing was sent"
         );
         Ok(())
@@ -182,33 +164,29 @@ impl Plan {
         );
         let native = continuation.context("Missing persisted Codex continuation")?;
         ensure!(
-            native.backend == BackendId::Codex
-                && native.source_id == attached.id
-                && self
-                    .reuse
-                    .as_ref()
-                    .is_none_or(|(_, expected)| *expected == native),
+            native.backend == BackendId::Codex && native.source_id == attached.id,
             "Native continuation does not match the verified attachment"
         );
         ensure!(
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
             "Source history or delivery changed during startup; nothing was sent"
         );
-        let after = match &self.reuse {
-            Some((id, _)) => lease.covered(id.clone()).await?,
-            None => Watermark::default(),
-        };
-        let context =
-            history::context::prepare(lease, BackendId::Codex, after, self.watermark, input)
-                .await?
-                .map(ContextReference::new);
+        let context = history::context::prepare(
+            lease,
+            BackendId::Codex,
+            Watermark::default(),
+            self.watermark,
+            input,
+        )
+        .await?
+        .map(ContextReference::new);
         LiveTranscript::attach_with_route(
             lease.clone(),
             BackendId::Codex,
             attached,
             Some(native),
             self.compatibility,
-            self.reuse.map(|(id, _)| id),
+            None,
             context,
             shared_route,
         )

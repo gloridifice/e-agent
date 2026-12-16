@@ -104,7 +104,8 @@ function registerApplicationDelegation(pi) {
     parameters: { type: "object", additionalProperties: false, required, properties },
     async execute(callId, args, signal, _update, ctx) {
       if (action === "command" && (typeof ctx.executeTool !== "function" || !ctx.tools.some(t => t.name === "bash"))) throw new Error("Native nested Bash unavailable.");
-      const deadline = AbortSignal.timeout(action === "spawn_session" ? 90000 : 8000);
+      const rawRead = action === "history_read" && ["arguments", "result"].includes(args.field);
+      const deadline = AbortSignal.timeout(action === "spawn_session" ? 90000 : rawRead ? 50000 : 8000);
       const combined = AbortSignal.any([stop.signal, deadline, ...(signal ? [signal] : [])]);
       const parameters = ["delegate", "command", "spawn_session"].includes(action) ? { ...args, call_id: callId } : args;
       const owner = sessionKey(ctx);
@@ -146,8 +147,8 @@ function registerApplicationDelegation(pi) {
       keyword: text, kind: { type: "string", enum: ["user", "assistant", "tool_summary"] }, tool: text, status: text, agent: text,
       before: sequence, after: sequence, through: sequence, order: { type: "string", enum: ["asc", "desc"] }, limit: { type: "integer", minimum: 1, maximum: 32 },
     }, []);
-    tool("e_history_read", "history_read", "Page a historical record by ID. Use next_offset to continue. Snapshot bodies require a separate permission decision.", {
-      id, field: { type: "string", enum: ["message", "arguments", "result", "all"] }, offset: sequence, bytes: { type: "integer", minimum: 4, maximum: 8192 },
+    tool("e_history_read", "history_read", "Page a historical record by ID. To request a one-time controller review, select exactly one raw field at offset zero. On approval use the returned grant and next_offset for the same field.", {
+      id, field: { type: "string", enum: ["message", "arguments", "result", "all"] }, offset: sequence, bytes: { type: "integer", minimum: 4, maximum: 8192 }, grant: id,
     }, ["id"]);
     tool("e_command", "command", "Run a native Bash command in the background. Continue independent work; do not poll. Completion wakes this session.", {
       command: text, cwd: text, timeout: { type: "integer", minimum: 1, maximum: 86400, description: "Seconds" }, label: text,

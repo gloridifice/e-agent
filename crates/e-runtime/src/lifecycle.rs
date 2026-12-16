@@ -249,6 +249,11 @@ pub struct RuntimeEvent {
 #[derive(Debug, Clone)]
 pub enum RuntimeEventKind {
     Agent(AgentEvent),
+    /// Worker-to-storage only. Publish the projected record, never the payload.
+    CapturedTool {
+        record: crate::agent::TimelineRecord,
+        payload: serde_json::Value,
+    },
     Ready(Capabilities),
     Continuation(NativeContinuation),
     HistoryExport(crate::HistoryExport),

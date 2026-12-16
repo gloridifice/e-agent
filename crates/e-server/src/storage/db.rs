@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -175,6 +175,22 @@ impl Database {
                     "ALTER TABLE records ADD COLUMN context_text TEXT;
                     ALTER TABLE records ADD COLUMN context_excluded INTEGER NOT NULL DEFAULT 0 CHECK (context_excluded IN (0, 1));
                     ALTER TABLE bindings ADD COLUMN context_seal BLOB;",
+                )?;
+            }
+            if version < 19 {
+                tx.execute_batch(
+                    "CREATE TABLE conversation_turn_ends (
+                        conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                        through_seq INTEGER NOT NULL CHECK (through_seq > 0),
+                        PRIMARY KEY (conversation, through_seq)
+                    ) STRICT;
+                    CREATE TABLE conversation_checkpoints (
+                        conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                        covered INTEGER NOT NULL CHECK (covered > 0),
+                        observed INTEGER NOT NULL CHECK (observed > covered),
+                        summary TEXT NOT NULL CHECK (length(CAST(summary AS BLOB)) BETWEEN 1 AND 16384),
+                        FOREIGN KEY (conversation, covered) REFERENCES conversation_turn_ends(conversation, through_seq)
+                    ) STRICT;",
                 )?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -506,36 +522,12 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub(super) fn branch_anchor(
-        &self,
-        source: &ConversationId,
-        point: e_runtime::shared_session::BranchPoint,
-        binding: &BindingId,
-    ) -> Result<Option<String>> {
-        let sequence = match point {
-            e_runtime::shared_session::BranchPoint::SettledHead => return Ok(None),
-            e_runtime::shared_session::BranchPoint::BeforeLatestUser => None,
-            e_runtime::shared_session::BranchPoint::BeforeUser { sequence } => Some(
-                Watermark::from_sequence(sequence)
-                    .ok_or(Error::Invalid("invalid branch record sequence"))?
-                    .0,
-            ),
-        };
-        Ok(self.sql.query_row(
-            "SELECT native_item FROM records WHERE conversation = ?1 AND binding = ?3 AND seq = (
-                SELECT max(seq) FROM records WHERE conversation = ?1 AND (?2 IS NULL OR seq = ?2)
-                AND json_extract(body, '$.kind') = 'user')",
-            params![source, sequence, binding], |row| row.get(0),
-        ).optional()?.flatten())
-    }
-
     pub(super) fn branch_history(
         &mut self,
         source: &ConversationId,
         target: &ConversationId,
         point: e_runtime::shared_session::BranchPoint,
         route: &str,
-        native: Option<Binding>,
     ) -> Result<Option<String>> {
         use e_runtime::shared_session::BranchPoint;
         let tx = self.sql.transaction_with_behavior(Immediate)?;
@@ -607,16 +599,6 @@ impl Database {
              WHERE conversation = ?1 AND seq <= ?3 ORDER BY seq",
             params![source, target, through],
         )?;
-        if let Some(binding) = native {
-            let native = binding
-                .native
-                .ok_or(Error::Invalid("missing branch continuation"))?;
-            tx.execute(
-                "INSERT INTO bindings (conversation, id, agent_instance, compatibility, resume_ref, source_id, covered_seq)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT coalesce(max(seq), 0) FROM records WHERE conversation = ?1))",
-                params![target, binding.id, binding.agent_instance, binding.compatibility, native.resume_ref, native.source_id],
-            )?;
-        }
         tx.commit()?;
         Ok(editor)
     }

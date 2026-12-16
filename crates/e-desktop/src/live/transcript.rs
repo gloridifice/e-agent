@@ -1750,6 +1750,7 @@ mod tests {
             conversation: conversation.into(),
             call: Some("ab".into()),
             result: None,
+            raw_call: None,
         }
     }
 

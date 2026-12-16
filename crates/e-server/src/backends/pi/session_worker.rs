@@ -529,6 +529,7 @@ async fn run(
     let mut input_anchor = None;
     let mut steering = Steering::default();
     let mut after_agent_events = None;
+    let mut tool_payload = None;
     let mut materializing = None;
     let mut materializations = tokio::task::JoinSet::new();
     let initialization_deadline = Instant::now() + Duration::from_secs(30);
@@ -552,11 +553,28 @@ async fn run(
             history |= matches!(&event, AgentEvent::Timeline(TimelineEvent::Snapshot { .. }));
             commands |= matches!(&event, AgentEvent::Catalog(CatalogEvent::Commands(_)));
             models |= matches!(&event, AgentEvent::Catalog(CatalogEvent::Models { .. }));
+            let kind = match event {
+                AgentEvent::Timeline(TimelineEvent::Append(record))
+                    if tool_payload.is_some()
+                        && matches!(
+                            record.fact,
+                            e_runtime::agent::TimelineFact::ToolCall(_)
+                                | e_runtime::agent::TimelineFact::ToolResult { .. }
+                        ) =>
+                {
+                    RuntimeEventKind::CapturedTool {
+                        record,
+                        payload: tool_payload.take().expect("owned capture"),
+                    }
+                }
+                event => RuntimeEventKind::Agent(event),
+            };
             io.runtime_events
-                .send(None, RuntimeEventKind::Agent(event))
+                .send(None, kind)
                 .await
                 .map_err(|error| error.to_string())?;
         }
+        tool_payload = None;
         if let Some((operation, event)) = after_agent_events.take() {
             io.runtime_events
                 .send(operation, event)
@@ -664,6 +682,13 @@ async fn run(
                 }
                 let source = runtime.adapter.native_session_id().to_owned();
                 if !super::side::is_control_record(&record) {
+                    if runtime.adapter.shared_extension_ui {
+                        tool_payload = match record.kind.as_str() {
+                            "tool_execution_start" => record.field("args"),
+                            "tool_execution_end" => record.field("result"),
+                            _ => None,
+                        }.filter(|value| !value.is_null()).cloned();
+                    }
                     io.output(runtime.adapter.record(record), &rpc).await?;
                 }
                 if runtime.adapter.native_session_id() != source {

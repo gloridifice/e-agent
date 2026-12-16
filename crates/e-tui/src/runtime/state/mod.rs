@@ -113,6 +113,7 @@ pub fn parse_tool_snapshot_preview_key(key: &PreviewKey) -> Option<ToolSnapshot>
         conversation,
         call,
         result,
+        raw_call: None,
     })
 }
 
@@ -1395,6 +1396,7 @@ mod tests {
             conversation: "room".into(),
             call: Some("retired-call".into()),
             result: None,
+            raw_call: None,
         };
         state.attach_projection("room", "s", None);
         state.prepend_local_transcript(&[entry(Some(snapshot.clone()))]);
@@ -1565,6 +1567,7 @@ mod tests {
             conversation: "c".repeat(32),
             call: Some("a".repeat(32)),
             result: result.map(str::to_owned),
+            raw_call: None,
         };
         let wrap = |fact, snapshot| TimelineFact::ToolSnapshot {
             fact: Box::new(fact),

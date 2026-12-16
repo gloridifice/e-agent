@@ -341,7 +341,7 @@ async fn application_branches_keep_the_selected_prefix_without_native_ownership(
     ] {
         let id = ConversationId::random()?;
         let prefill = source
-            .branch_history(id.clone(), point, route.into(), None)
+            .branch_history(id.clone(), point, route.into())
             .await?;
         assert_ne!(id, source_id);
         assert_eq!(prefill.as_deref(), editor);
@@ -556,7 +556,10 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
          ALTER TABLE bindings DROP COLUMN context_seal;
          ALTER TABLE records DROP COLUMN tool_preview;
          ALTER TABLE conversations DROP COLUMN manual_title;
-         ALTER TABLE conversations DROP COLUMN shared_route; PRAGMA user_version = 11;",
+         ALTER TABLE conversations DROP COLUMN shared_route;
+         DROP TABLE conversation_checkpoints;
+         DROP TABLE conversation_turn_ends;
+         PRAGMA user_version = 11;",
     )?;
     let tasks = inspection.tasks(parent_id.clone(), None).await?;
     assert_eq!(tasks[0].child_conversation.as_ref(), Some(&child_id));
@@ -712,7 +715,10 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
         ALTER TABLE records DROP COLUMN tool_preview;
         ALTER TABLE conversations DROP COLUMN manual_title;
         DROP INDEX delegated_conversation_by_task;
-        ALTER TABLE conversations DROP COLUMN delegated_task; PRAGMA user_version = 11;",
+        ALTER TABLE conversations DROP COLUMN delegated_task;
+        DROP TABLE conversation_checkpoints;
+        DROP TABLE conversation_turn_ends;
+        PRAGMA user_version = 11;",
     )?;
     let inspection = Inspection::new(Some(state.clone()));
     assert!(inspection.tasks(id.clone(), None).await?.is_empty());
@@ -736,7 +742,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        18
+        19
     );
     Ok(())
 }

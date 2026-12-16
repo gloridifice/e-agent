@@ -191,9 +191,10 @@ fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
             "order":{"type":"string","enum":["asc","desc"]}, "limit":{"type":"integer","minimum":1,"maximum":32},
             "before":{"type":"integer","minimum":0}, "after":{"type":"integer","minimum":0}, "through":{"type":"integer","minimum":0}
         }), &[]));
-        history.push(tool("e_history_read", "Page a historical record by ID. Use next_offset to continue byte paging. Snapshot bodies require a separate permission decision.", json!({
+        history.push(tool("e_history_read", "Page a historical record by ID. To request a one-time controller review, select exactly one raw field (arguments or result) at offset zero. On approval use the returned grant and next_offset for the same field until the page has no next_offset.", json!({
             "id":{"type":"string","pattern":"^[a-f0-9]{32}$"}, "field":{"type":"string","enum":["message","arguments","result","all"]},
-            "offset":{"type":"integer","minimum":0}, "bytes":{"type":"integer","minimum":4,"maximum":8192}
+            "offset":{"type":"integer","minimum":0}, "bytes":{"type":"integer","minimum":4,"maximum":8192},
+            "grant":{"type":"string","pattern":"^[a-f0-9]{32}$"}
         }), &["id"]));
     }
     let task = json!({"task_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}});

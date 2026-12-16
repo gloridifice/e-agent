@@ -213,11 +213,13 @@ impl Actor {
             }),
             prompt: self.scheduler.prompt().is_some(),
             steer: self.scheduler.steer().is_some(),
-            control: self.operations.control().is_some(),
+            control: self.operations.control().is_some() || self.compaction.is_some(),
             record: self.operations.record().is_some(),
             mcp: self.operations.mcp().is_some(),
             compacting: self.live.compacting(),
-            decision: self.approval.is_some() || self.question.is_some(),
+            decision: self.approval.is_some()
+                || self.question.is_some()
+                || self.history_access.reviewing(),
             idle: self.status == AgentStatus::Idle,
             confirmed: self.operations.cancellation().is_none()
                 && !self.antigravity_work_unconfirmed()

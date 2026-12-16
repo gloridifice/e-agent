@@ -11,4 +11,4 @@ Users should be able to continue one conversation across Pi, Codex and Antigravi
 - Leave offline history limits, DSH routing, admission, settlement, workspace, cancellation and no-replay fences intact. Verify live transports as well as storage and routing regressions.
 
 ## Result
-Pending. The private chronological handoff and scoped text retrieval are implemented. The change remains active: exact Codex coverage, authorized snapshot reads, and persistent application compaction have not reached acceptance.
+Partial delivery. Fresh bindings receive durable checkpoints and the full subsequent model history. Settled Pi can generate an explicit checkpoint or compact to fit a verified destination transport bound. Qualified Pi native reuse receives only the uncovered suffix; unverified shared continuations are fresh. Separate controller approval gates paged access to saved tool fields. The change remains active for effective model-budget automation and installed Antigravity acceptance.

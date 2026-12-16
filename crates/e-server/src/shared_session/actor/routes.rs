@@ -19,6 +19,7 @@ impl Actor {
         &mut self,
         route: Route,
         submission: u64,
+        fresh: bool,
     ) -> anyhow::Result<()> {
         let source = self.binding().context("No committed source binding")?;
         ensure!(
@@ -49,7 +50,7 @@ impl Actor {
             self.previous_workspace.is_some(),
             None,
             None,
-            route.backend != BackendId::Pi,
+            fresh || route.backend != BackendId::Pi,
             self.chart_guidance(),
         )
         .await;
@@ -124,6 +125,23 @@ impl Actor {
             )
             .await
         {
+            Err(error) if error.is::<pi::StaleContinuation>() => {
+                let head = self.scheduler.head().expect("owned candidate");
+                let (route, submission) = (head.route.clone(), head.id);
+                if let Err(error) = self.begin_switch(route, submission, true).await {
+                    self.fail_submission(&error.to_string(), false);
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<crate::storage::Error>(),
+                    Some(crate::storage::Error::ContextTransportCapacity)
+                ) =>
+            {
+                if let Err(cause) = self.compact_for_transport().await {
+                    self.fail_submission(&format!("{error}; {cause}"), false);
+                }
+            }
             Err(error) => self.fail_submission(&error.to_string(), false),
             Ok(ready) => {
                 // From this point the durable binding is the destination. Never roll back to the source.

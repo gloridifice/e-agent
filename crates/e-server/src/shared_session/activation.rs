@@ -54,7 +54,6 @@ impl Plan {
                     binding,
                     previous_workspace,
                     bridge.host_mcp(),
-                    fresh,
                     chart_guidance,
                 )
                 .await?;

@@ -18,6 +18,7 @@ struct Call {
     operand: Option<(ToolKind, String)>,
     label: String,
     blob: Option<String>,
+    raw_blob: Option<String>,
     started: std::time::Instant,
 }
 
@@ -40,6 +41,7 @@ impl Activities {
             .filter(|_| self.run.as_ref() == run)
         {
             snapshot.call.clone_from(&call.blob);
+            snapshot.raw_call.clone_from(&call.raw_blob);
             if let Some(metrics) = execution_metrics {
                 metrics
                     .duration_ms
@@ -76,6 +78,11 @@ impl Activities {
                         .calls
                         .get(&call.id)
                         .map_or_else(std::time::Instant::now, |c| c.started);
+                    let raw_blob = snapshot.and_then(|s| s.raw_call.clone()).or_else(|| {
+                        self.calls
+                            .get(&call.id)
+                            .and_then(|prior| prior.raw_blob.clone())
+                    });
                     self.calls.insert(
                         call.id.clone(),
                         Call {
@@ -83,6 +90,7 @@ impl Activities {
                             label,
                             started,
                             blob: snapshot.and_then(|s| s.call.clone()),
+                            raw_blob,
                         },
                     );
                 }

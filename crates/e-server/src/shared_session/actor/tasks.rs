@@ -470,6 +470,22 @@ impl Actor {
             }
             return;
         }
+        let action = match action {
+            Action::HistoryRead(read)
+                if read.grant.is_some()
+                    || matches!(
+                        read.field,
+                        Some(
+                            crate::storage::context::Field::Arguments
+                                | crate::storage::context::Field::Result
+                        )
+                    ) =>
+            {
+                self.history_snapshot_request(&parent, read, reply).await;
+                return;
+            }
+            action => action,
+        };
         let response = match self.bridge_action(&parent, &caller, action).await {
             Ok(body) => Response::ok(body),
             Err(error) => Response::error(409, error),

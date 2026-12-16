@@ -44,6 +44,7 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
                         conversation: id.as_str().into(),
                         call: None,
                         result: Some("a".repeat(32)),
+                        raw_call: None,
                     }),
                 )),
             },
@@ -91,6 +92,8 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
         ALTER TABLE records DROP COLUMN context_text;
         ALTER TABLE records DROP COLUMN context_excluded;
         ALTER TABLE bindings DROP COLUMN context_seal;
+        DROP TABLE conversation_checkpoints;
+        DROP TABLE conversation_turn_ends;
         PRAGMA user_version=16;",
     )?;
     let (readonly, version) = Database::open_read_only(Some(root.clone()))?;
@@ -173,7 +176,6 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
         branch.clone(),
         BranchPoint::SettledHead,
         r#"{"backend":"pi","model":null}"#.into(),
-        None,
     )
     .await?;
     let inherited = tools(store.acquire(branch).await?.recent_records(None).await?);

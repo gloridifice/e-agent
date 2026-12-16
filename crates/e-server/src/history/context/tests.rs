@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
-    live_transcript::LiveTranscript,
-    storage::{ConversationId, RecordContent, Store, MAX_TEXT_BYTES},
+    live_transcript::{ContextReference, LiveTranscript},
+    storage::{
+        ConversationId, Record, RecordContent, RecordId, RunId, RunOutcome, Store, MAX_TEXT_BYTES,
+    },
 };
 use e_runtime::{
     agent::{
@@ -106,7 +108,7 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
     drop(chat);
     drop(store);
     let store = Store::open(Some(state)).await?;
-    let chat = store.acquire(id).await?;
+    let chat = store.acquire(id.clone()).await?;
     let mark = chat.watermark().await?;
     let public = chat.records(mark, covered).await?;
     assert!(
@@ -147,9 +149,83 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
             &large_input
         )
         .await,
-        Err(Error::Limit(_))
+        Err(Error::ContextTransportCapacity)
     ));
     assert_eq!(chat.watermark().await?, mark);
     assert!(chat.unsettled(None).await?.is_empty());
+
+    let (log, _) = LiveTranscript::attach(
+        chat.clone(),
+        BackendId::Pi,
+        &attached,
+        None,
+        "new-pi".into(),
+        None,
+        Some(ContextReference::new(context)),
+    )
+    .await?;
+    assert!(
+        log.has_pending_context(),
+        "a handoff with more than 256 records must reach the ledger"
+    );
+    let binding = log.task_parent().0;
+    let stale = chat.compaction_source(binding.clone()).await?;
+    assert_eq!(stale.covered, covered);
+    chat.append(Record {
+        id: RecordId::random()?,
+        binding: binding.clone(),
+        run: Some(RunId::random()?),
+        native_item: None,
+        content: RecordContent::RunOutcome {
+            outcome: RunOutcome::Completed,
+        },
+        attachments: vec![],
+    })
+    .await?;
+    assert!(matches!(
+        chat.commit_checkpoint(binding.clone(), stale, "stale".into())
+            .await,
+        Err(Error::Conflict("Conversation changed during compaction"))
+    ));
+    assert!(chat.context_checkpoint().await?.is_none());
+    let source = chat.compaction_source(binding.clone()).await?;
+    chat.commit_checkpoint(binding, source, "Decisions from earlier turns".into())
+        .await?;
+    drop(log);
+    drop(chat);
+    drop(store);
+    let store = Store::open(Some(tmp.path().join("state"))).await?;
+    let chat = store.acquire(id).await?;
+    let mark = chat.watermark().await?;
+    let fresh = prepare(&chat, BackendId::Codex, Watermark::default(), mark, user)
+        .await?
+        .unwrap();
+    let text = payload(&fresh.prompt(BackendId::Codex, user)?);
+    assert_eq!(text[0], "Decisions from earlier turns");
+    assert_eq!(&text[1..], &expected[262..]);
+    let reuse = prepare(&chat, BackendId::Pi, covered, mark, user)
+        .await?
+        .unwrap();
+    assert_eq!(
+        payload(&reuse.prompt(BackendId::Pi, user)?),
+        expected[262..]
+    );
+    assert!(matches!(
+        prepare(
+            &chat,
+            BackendId::Pi,
+            Watermark::from_sequence(1).unwrap(),
+            mark,
+            user
+        )
+        .await,
+        Err(Error::Conflict(_))
+    ));
+    assert!(chat
+        .records(mark, Watermark::default())
+        .await?
+        .records
+        .iter()
+        .any(|(_, r)| matches!(&r.content, RecordContent::User { text } if text == "Question 1")));
     Ok(())
 }

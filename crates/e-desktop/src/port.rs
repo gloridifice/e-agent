@@ -125,6 +125,9 @@ impl Directory {
                 }
                 NativeControl::ResetCompactionModel
             }
+            (Some("/compact"), Some("conversation")) if words.next().is_none() => {
+                return Ok(Action::CompactConversation);
+            }
             (Some("/compact"), _) => NativeControl::Compact {
                 instructions: line["/compact".len()..].trim().into(),
             },
