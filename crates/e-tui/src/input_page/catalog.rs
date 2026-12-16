@@ -562,7 +562,7 @@ pub struct EffortPage {
     pub default_effort: Option<String>,
     pub loading: bool,
     pub unavailable: bool,
-    pub(super) backend: Option<e_runtime::BackendId>,
+    pub(crate) backend: Option<e_runtime::BackendId>,
 }
 
 impl EffortPage {

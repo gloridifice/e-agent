@@ -8,6 +8,8 @@ Shared conversation projectors distinguish durable history by conversation and s
 
 Desktop live and fixture drivers deliver ordered, revision-checked changes. Only initial load, snapshot replacement and explicit local resynchronization replace the view. Ignore duplicate deliveries; on a gap, request one fresh view from the local projector and ignore deltas until recovery. Recovery never sends a prompt. Grouping and folding do not change a member's Preview identity or copy source.
 
+Both native effort pickers mark the Codex `persistent` option with ∞ and a localized long-task hint only when the selected model advertises it. The hint is not part of the effort ID.
+
 ## Native desktop workspace
 
 The optional shortcut row reserves one scaled line below the dock tree. It takes no focus or input. The left group follows the current keyboard owner and operation state; the quieter right group shows available global shortcuts. Local input layers replace underlying hints. At narrow widths drop whole hints rather than splitting chords or wrapping. Disabling the row returns its space to the docks. Menus and the row display effective bindings using SVG modifiers, arrows and Return, without changing how keys are dispatched.

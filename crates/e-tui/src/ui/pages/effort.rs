@@ -64,6 +64,10 @@ pub(super) fn render_effort_page(
             if default {
                 label.push_str(&crate::i18n::tr(language, "input_page.effort.default"));
             }
+            if page.backend == Some(e_runtime::BackendId::Codex) && effort.id == "persistent" {
+                label.push_str("  ∞ ");
+                label.push_str(&crate::i18n::tr(language, "input_page.effort.long_tasks"));
+            }
             rows.push(Line::from(vec![
                 Span::styled(if selected { "● " } else { "○ " }, style),
                 Span::styled(

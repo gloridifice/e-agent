@@ -596,7 +596,9 @@ fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
         rx,
         k,
     } = open_desktop(cx);
-    let route = cx.update(|cx| view.read(cx).chats[&k].route().clone());
+    let mut route = cx.update(|cx| view.read(cx).chats[&k].route().clone());
+    route.backend = BackendId::Codex;
+    tx.try_send(Event::Route(k, route.clone())).unwrap();
     let mut other = route.clone();
     other.model.as_mut().unwrap().model = "another".into();
     tx.try_send(Event::Models(vec![route.clone(), other.clone()]))
@@ -618,7 +620,7 @@ fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
     };
     tx.try_send(Event::Efforts(vec![(
         route.clone(),
-        vec!["low".into(), "high".into()],
+        vec!["low".into(), "persistent".into()],
     )]))
     .unwrap();
     cx.run_until_parked();
@@ -645,7 +647,7 @@ fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
     press(handle, cx, "up", false);
     press(handle, cx, "shift-d", false);
     assert!(
-        matches!(rx.try_recv(), Ok(Command::Preference(r, ModelPreference::Effort(e))) if r == route && e == "high")
+        matches!(rx.try_recv(), Ok(Command::Preference(r, ModelPreference::Effort(e))) if r == route && e == "persistent")
     );
     cx.update(|cx| {
         let s = view.read(cx);

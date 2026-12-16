@@ -509,7 +509,7 @@ async fn model_change() {
                 model: Some(ModelSelection {
                     provider: "test".into(),
                     model: "fixture-switch".into(),
-                    reasoning_effort: Some("high".into()),
+                    reasoning_effort: Some("persistent".into()),
                 }),
             },
             delivery: PromptDelivery::Asap,
@@ -538,7 +538,7 @@ async fn model_change() {
     assert!(!cwd.join("interrupt-acknowledged").exists());
     assert_eq!(
         fs::read_to_string(cwd.join("live-settings")).unwrap(),
-        "fixture-switch:high"
+        "fixture-switch:persistent"
     );
     assert_eq!(
         fs::read_to_string(cwd.join("fixture.log"))
@@ -832,12 +832,12 @@ pub(super) fn native_interrupt(id: &Value, params: &Value, thread: &str) {
 pub(super) fn native_settings(id: &Value, params: &Value, thread: &str) {
     assert_eq!(
         params,
-        &json!({"threadId":thread,"model":"fixture-switch","effort":"high"})
+        &json!({"threadId":thread,"model":"fixture-switch","effort":"persistent"})
     );
-    fs::write("live-settings", "fixture-switch:high").unwrap();
+    fs::write("live-settings", "fixture-switch:persistent").unwrap();
     notify(
         "thread/settings/updated",
-        json!({"threadId":thread,"threadSettings":{"modelProvider":"test","model":"fixture-switch","effort":"high"}}),
+        json!({"threadId":thread,"threadSettings":{"modelProvider":"test","model":"fixture-switch","effort":"persistent"}}),
     );
     reply(id, json!({}));
 }

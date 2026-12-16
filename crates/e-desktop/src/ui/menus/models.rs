@@ -428,15 +428,19 @@ impl Desktop {
     ) -> AnyElement {
         let colors = crate::theme::colors(cx);
         let rows = self.options(Menu::Effort(k), cx);
-        let default = self
-            .chats
-            .get(&k)
-            .and_then(|chat| {
-                self.efforts
-                    .iter()
-                    .find(|(r, _)| same_model(r, chat.route()))
-            })
-            .and_then(|(r, _)| r.model.as_ref()?.reasoning_effort.as_ref());
+        let choices = self.chats.get(&k).and_then(|chat| {
+            self.efforts
+                .iter()
+                .find(|(r, _)| same_model(r, chat.route()))
+        });
+        let default = choices.and_then(|(r, _)| r.model.as_ref()?.reasoning_effort.as_ref());
+        let persistent_row = choices
+            .filter(|(route, _)| route.backend == BackendId::Codex)
+            .and_then(|_| {
+                rows.iter().position(
+                    |(_, op)| matches!(op, Op::Effort(_, Some(level)) if level == "persistent"),
+                )
+            });
         let scroll = &self.picker.models_scroll;
         let highlight = SlidingHighlights::new(("effort-highlight", k), Some(self.menu_index), w);
         let radius = px(crate::theme::radius(cx).sm.into());
@@ -468,6 +472,9 @@ impl Desktop {
                             }),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(label))
+                    .when(persistent_row == Some(i), |b| {
+                        b.child(note(tr("∞ 长任务", "∞ Long tasks"), colors.text_secondary))
+                    })
                     .when(marked, |b| {
                         b.child(note(tr("默认", "Default"), colors.accent))
                     })
@@ -506,7 +513,7 @@ impl Desktop {
             .header(
                 content,
                 size(
-                    w.rem_size() * 14.,
+                    w.rem_size() * if persistent_row.is_some() { 18. } else { 14. },
                     preferred
                         .min(px(410.))
                         .min(

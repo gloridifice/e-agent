@@ -399,6 +399,36 @@ mod tests {
     }
 
     #[test]
+    fn persistent_hint_is_specific_to_codex_effort_choices() {
+        use crate::agent::{ModelReasoning, ModelSelection, ReasoningEffort};
+        use e_runtime::BackendId;
+
+        let route = ModelSelection {
+            provider: "openai".into(),
+            model: "test".into(),
+            reasoning_effort: Some("persistent".into()),
+        };
+        let reasoning = ModelReasoning {
+            efforts: vec![ReasoningEffort {
+                id: "persistent".into(),
+                name: "persistent".into(),
+                description: None,
+            }],
+            default_effort: None,
+        };
+        let render = |backend| {
+            rendered_page_text(
+                InputPageSession::effort_for(backend, &route, &reasoning),
+                crate::Language::English,
+            )
+        };
+        let codex = render(BackendId::Codex);
+        assert!(codex.contains("● persistent") && codex.contains("∞ Long tasks"));
+        let other = render(BackendId::Pi);
+        assert!(other.contains("● persistent") && !other.contains('∞'));
+    }
+
+    #[test]
     fn effort_height_includes_default_row_and_scroll_keeps_focus_visible() {
         let mut session = InputPageSession::effort();
         assert_eq!(preferred_rows(&session), 7);

@@ -1505,7 +1505,14 @@ fn server() {
                     json!({"model":"fixture-model","displayName":"Fixture Model","description":"fixture","hidden":false,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High effort"}]}),
                 ];
                 if route_fixture {
-                    models.push(json!({"model":"fixture-switch","displayName":"Fixture Switch","description":"fixture","hidden":false,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High effort"}]}));
+                    models.push(json!({
+                        "model":"fixture-switch", "displayName":"Fixture Switch",
+                        "description":"fixture", "hidden":false, "defaultReasoningEffort":"high",
+                        "supportedReasoningEfforts":[
+                            {"reasoningEffort":"high","description":"High effort"},
+                            {"reasoningEffort":"persistent","description":"Keep working on long-running tasks"}
+                        ]
+                    }));
                 }
                 reply(id, json!({"data": models}));
             }
