@@ -877,6 +877,62 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
 }
 
 #[tokio::test]
+async fn both_v19_layouts_upgrade_without_losing_checkpoint_or_cursor_catalog() -> Result<()> {
+    for checkpoint_build in [false, true] {
+        let tmp = tempfile::tempdir()?;
+        let state = tmp.path().join("state");
+        let id = ConversationId::random()?;
+        let store = Store::open(Some(state.clone())).await?;
+        store
+            .create(id.clone(), tmp.path().to_owned(), "Saved".into())
+            .await?;
+        drop(store);
+        let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+        if checkpoint_build {
+            sql.execute_batch(
+                "DROP TABLE detached_model_catalogs;
+                 CREATE TABLE detached_model_catalogs (
+                     backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity')),
+                     catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
+                 ) STRICT;",
+            )?;
+            sql.execute(
+                "INSERT INTO conversation_turn_ends VALUES (?, 1)",
+                [id.as_str()],
+            )?;
+            sql.execute(
+                "INSERT INTO conversation_checkpoints VALUES (?, 1, 2, 'keep')",
+                [id.as_str()],
+            )?;
+        } else {
+            sql.execute_batch(
+                "DROP TABLE conversation_checkpoints;
+                 DROP TABLE conversation_turn_ends;
+                 INSERT INTO detached_model_catalogs VALUES ('cursor', x'5b5d');",
+            )?;
+        }
+        sql.pragma_update(None, "user_version", 19)?;
+        let upgraded = Store::open(Some(state)).await?;
+        let summary: Option<String> = sql.query_row(
+            "SELECT (SELECT summary FROM conversation_checkpoints WHERE conversation = ?)",
+            [id.as_str()],
+            |row| row.get(0),
+        )?;
+        assert_eq!(summary.as_deref(), checkpoint_build.then_some("keep"));
+        if checkpoint_build {
+            upgraded
+                .save_detached_model_catalog(BackendId::Cursor, &[])
+                .await?;
+        }
+        assert_eq!(
+            upgraded.detached_model_catalogs().await?,
+            vec![(BackendId::Cursor, vec![])]
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn resume_picker_scopes_workspace_before_recent_limit() -> Result<()> {
     let dir = tempfile::tempdir()?;
     #[cfg(unix)]
