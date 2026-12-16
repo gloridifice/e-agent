@@ -4,6 +4,11 @@ use crate::{
     desktop::{Chat, PanelTab},
 };
 use crate::{i18n::tr, port::DecisionReview};
+pub(super) use e_desktop::components::action::{TOOL_HEIGHT, composer_button};
+use e_desktop::components::{
+    action::{TOOL_INSET, icon_button},
+    input::hinted_textarea,
+};
 use yummy_gpui::kit::base::{ElementExt, TextSelection, TextSelectionScopeId};
 
 fn selection_pane(
@@ -898,23 +903,6 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     Some(rows)
 }
 
-const TOOL_INSET: f32 = 12.;
-pub(super) const TOOL_HEIGHT: f32 = 32.;
-
-pub(super) fn composer_button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
-    let radius = f32::from(crate::theme::radius(cx).xxl);
-    button(w, cx, id)
-        .h(px(TOOL_HEIGHT))
-        .rounded(px((radius - TOOL_INSET).max(0.)))
-}
-
-fn icon_button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
-    composer_button(w, cx, id)
-        .w(px(TOOL_HEIGHT))
-        .px_0()
-        .justify_center()
-}
-
 fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
@@ -1085,9 +1073,7 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
         );
     let field = column()
         .flex_shrink_0()
-        .rounded(px(radius.xxl.into()))
-        .bg(rgb(colors.surface))
-        .inset_stroke(cx)
+        .composer(cx)
         .px(size.input_px())
         .py(px(TOOL_INSET))
         .gap(px(8.))
@@ -1111,67 +1097,55 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
                 s.paste_attachment(k, w, cx);
             }
         }))
-        .child(
-            div()
-                .min_h(px(48.))
-                .cursor_text()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, w, cx| {
-                        if let Some(editor) = &s.chats[&k].composer.editor {
-                            cx.focus_view(editor, w);
-                        }
-                    }),
-                )
-                .relative()
-                .when(editor.read(cx).text().len() == 0, |field| {
-                    field.child(
-                        input_hint(c.composer.composer_hint.clone(), size, cx)
-                            .absolute()
-                            .top(size.input_py())
-                            .left(size.input_px())
-                            .right(size.input_px()),
-                    )
-                })
-                .child(
-                    Textarea::new(editor)
-                        .aria_label(c.composer.composer_hint.clone())
-                        .context_menu(menus::text_context(cx))
-                        .on_token_hover(cx.listener(
-                            move |s, event: &base::input::InlineTokenHoverEvent, _, cx| {
-                                if let Some(id) = files::reference(event.token()) {
-                                    s.hover_file(k, id, event.is_hovered(), cx);
-                                }
-                            },
-                        ))
-                        .token(move |token, _, _| {
-                            let id = files::reference(token.token());
-                            row()
-                                .h(token.line_height())
-                                .max_w(token.available_width())
-                                .px(px(5.))
-                                .rounded(px(radius.sm.into()))
-                                .bg(mix(
-                                    colors.activity,
-                                    colors.active,
-                                    if token.is_selected() {
-                                        1.
-                                    } else {
-                                        id.and_then(|id| hover.get(&id).copied())
-                                            .unwrap_or_default()
-                                    },
-                                ))
-                                .text_color(rgb(if id.is_some() {
-                                    colors.accent
+        .child(hinted_textarea(
+            div().min_h(px(48.)).cursor_text().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, w, cx| {
+                    if let Some(editor) = &s.chats[&k].composer.editor {
+                        cx.focus_view(editor, w);
+                    }
+                }),
+            ),
+            editor,
+            c.composer.composer_hint.clone(),
+            size,
+            cx,
+            |textarea| {
+                textarea
+                    .context_menu(menus::text_context(cx))
+                    .on_token_hover(cx.listener(
+                        move |s, event: &base::input::InlineTokenHoverEvent, _, cx| {
+                            if let Some(id) = files::reference(event.token()) {
+                                s.hover_file(k, id, event.is_hovered(), cx);
+                            }
+                        },
+                    ))
+                    .token(move |token, _, _| {
+                        let id = files::reference(token.token());
+                        row()
+                            .h(token.line_height())
+                            .max_w(token.available_width())
+                            .px(px(5.))
+                            .rounded(px(radius.sm.into()))
+                            .bg(mix(
+                                colors.activity,
+                                colors.active,
+                                if token.is_selected() {
+                                    1.
                                 } else {
-                                    colors.text
-                                }))
-                                .child(div().truncate().child(token.token().label().clone()))
-                        })
-                        .appearance(false)
-                        .bordered(false),
-                ),
-        )
+                                    id.and_then(|id| hover.get(&id).copied())
+                                        .unwrap_or_default()
+                                },
+                            ))
+                            .text_color(rgb(if id.is_some() {
+                                colors.accent
+                            } else {
+                                colors.text
+                            }))
+                            .child(div().truncate().child(token.token().label().clone()))
+                    })
+            },
+        ))
         .child(tools);
     column().flex_shrink_0().children(files).child(field)
 }

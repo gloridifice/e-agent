@@ -5,15 +5,21 @@ use crate::{
     port::{Command, Key, Status},
     typography::{self, mono, mono_font, text as type_size},
 };
+pub(crate) use e_desktop::components::surface::Surface;
+use e_desktop::components::{
+    action::{button, tool, tool_with_hover},
+    column, glyph,
+    input::text_input,
+    row,
+};
 use std::time::{Duration, Instant};
 use yummy_gpui::{
     IconButton, chrome,
     kit::{
         assets::IconName as Glyph,
         component::{
-            Disableable, Icon, Sizable, Size as InputSize, StyleSized,
-            button::{ButtonCustomVariant, ButtonVariants},
-            input::{Input, InputState, Textarea},
+            Disableable, Icon, Size as InputSize, StyleSized,
+            input::{Input, Textarea},
         },
         prelude::FluentBuilder,
         *,
@@ -36,7 +42,7 @@ mod conversation;
 mod dictation;
 pub(crate) use dictation::Dictation;
 mod effects;
-use effects::{hover, interactive, marker, mix, status};
+use effects::{interactive, marker, mix, status};
 mod gestures;
 mod grab;
 mod hints;
@@ -73,64 +79,10 @@ struct ProjectFrame {
 
 pub(crate) const CHAT_MIN: f32 = 360.;
 pub(crate) const PREVIEW_MIN: f32 = 160.;
-pub(crate) trait Surface: Styled + Sized {
-    fn inset_stroke(mut self, cx: &App) -> Self {
-        let ink = rgb(crate::theme::colors(cx).text).opacity(0.04);
-        self.style().box_shadow.get_or_insert_default().push(
-            BoxShadow::new(px(0.), px(0.), ink.into())
-                .spread_radius(px(2.))
-                .inset(),
-        );
-        self
-    }
-}
-impl<T: Styled> Surface for T {}
-
 fn action_inset(radius: crate::theme::Radius) -> Pixels {
     px(16.).max(px(radius.xl.into()))
 }
 type Cx<'a> = Context<'a, Desktop>;
-fn row() -> Div {
-    div().flex().items_center()
-}
-fn column() -> Div {
-    div().flex().flex_col().min_h_0().min_w_0()
-}
-fn input_hint(label: impl Into<SharedString>, size: InputSize, cx: &App) -> Div {
-    div()
-        .input_text_size(size)
-        .line_height(rems(1.25))
-        .text_color(rgb(crate::theme::colors(cx).activity_detail))
-        .truncate()
-        .child(label.into())
-}
-
-fn text_input(
-    state: &Entity<InputState>,
-    label: &'static str,
-    size: InputSize,
-    cx: &App,
-    configure: impl FnOnce(Input) -> Input,
-) -> Div {
-    // Native placeholders share the muted color with unrelated labels and chart axes.
-    div()
-        .relative()
-        .w_full()
-        .min_w_0()
-        .input_h(size)
-        .child(configure(
-            Input::new(state).with_size(size).aria_label(label),
-        ))
-        .when(state.read(cx).text().len() == 0, |field| {
-            field.child(
-                row()
-                    .absolute()
-                    .inset_0()
-                    .px(size.input_px())
-                    .child(input_hint(label, size, cx)),
-            )
-        })
-}
 
 fn place(r: Rect) -> Div {
     div()
@@ -144,62 +96,6 @@ fn agent_mark(backend: e_runtime::BackendId) -> Svg {
     svg()
         .path(format!("agents/{}.svg", backend.name()))
         .flex_shrink_0()
-}
-fn glyph(g: Glyph, s: f32) -> Icon {
-    Icon::new(g).with_size(px(s))
-}
-fn tool(
-    w: &mut Window,
-    cx: &App,
-    id: impl Into<ElementId>,
-    g: Glyph,
-    name: impl Into<SharedString>,
-) -> IconButton {
-    tool_with_hover(w, cx, id, g, name, crate::theme::colors(cx).text)
-}
-fn tool_with_hover(
-    w: &mut Window,
-    cx: &App,
-    id: impl Into<ElementId>,
-    g: Glyph,
-    name: impl Into<SharedString>,
-    hover_ink: u32,
-) -> IconButton {
-    let colors = crate::theme::colors(cx);
-    let id = id.into();
-    let (t, change) = hover(&id, w, cx);
-    let bg = rgb(colors.hover).opacity(t);
-    let style = ButtonCustomVariant::new(cx)
-        .color(rgb(colors.text).opacity(t * 0.31).into())
-        .hover(bg.into())
-        .active(rgb(colors.active).into())
-        .foreground(mix(colors.text_secondary, hover_ink, t).into());
-    let name = name.into();
-    IconButton::new(id, g, name.clone())
-        .icon_only(true)
-        .motion(yummy_gpui::IconMotion::None)
-        .map_button(|b| {
-            b.custom(style)
-                .tooltip(name)
-                .child(div().id("tool-hover").absolute().inset_0().on_hover(change))
-        })
-}
-fn button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
-    let colors = crate::theme::colors(cx);
-    let radius = crate::theme::radius(cx);
-    let (button, t) = interactive(id, w, cx);
-    button
-        .cursor_pointer()
-        .flex_shrink_0()
-        .min_h(px(28.))
-        .px(px(8.))
-        .gap(px(6.))
-        .text_size(type_size(13.))
-        .line_height(relative(1.22))
-        .rounded(px(radius.sm.into()))
-        .text_color(mix(colors.text_secondary, colors.text, t))
-        .bg(rgb(colors.hover).opacity(t))
-        .active(|s| s.bg(rgb(colors.active)))
 }
 fn click(
     cx: &Cx,
@@ -402,9 +298,7 @@ impl Desktop {
             .px(px(12.))
             .min_h(px(36.))
             .flex_shrink_0()
-            .rounded(px(radius.lg.into()))
-            .bg(rgb(colors.surface))
-            .inset_stroke(cx)
+            .raised(cx)
             .gap(px(6.))
             .text_color(rgb(colors.text_secondary))
             .child(glyph(Glyph::Search, 14.))
@@ -1400,9 +1294,7 @@ impl Render for Desktop {
                     .id(("dock", id))
                     .flex()
                     .flex_col()
-                    .rounded(px(radius.xl.into()))
-                    .bg(rgb(colors.panel))
-                    .inset_stroke(cx)
+                    .dock(cx)
                     .overflow_hidden()
                     .child(head)
                     .child(body)
