@@ -553,6 +553,12 @@ impl Session {
                 active.initialized = true;
             }
             Some("status" | "compact_boundary" | "api_retry") => {}
+            Some("thinking_tokens")
+                if self
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.initialized && a.terminal.is_none())
+                    && frame.get("parent_tool_use_id").is_none_or(Value::is_null) => {}
             _ => return Err(invalid()),
         }
         Ok(())

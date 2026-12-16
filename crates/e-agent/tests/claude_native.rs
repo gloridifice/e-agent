@@ -30,6 +30,7 @@ use tokio::{
 };
 
 const WAIT: Duration = Duration::from_secs(25);
+const PRIVATE_THINKING: &str = "synthetic-private-thinking";
 
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -136,11 +137,18 @@ async fn connect(endpoint: &Endpoint, child: &mut Child) -> Connection {
 }
 
 async fn next(connection: &mut Connection) -> ServerMessage {
-    timeout(WAIT, connection.recv())
+    let message = timeout(WAIT, connection.recv())
         .await
         .expect("shared IPC timeout")
         .unwrap()
-        .expect("IPC disconnected")
+        .expect("IPC disconnected");
+    assert!(
+        !serde_json::to_string(&message)
+            .unwrap()
+            .contains(PRIVATE_THINKING),
+        "private thinking leaked to live IPC or history"
+    );
+    message
 }
 
 async fn find<T>(
@@ -643,6 +651,8 @@ async fn failure_cases() {
         "missing",
         "model",
         "wrong-echo",
+        "unknown-system",
+        "foreign-thinking",
         "bad-frame",
         "process-loss",
         "auth",
@@ -701,7 +711,10 @@ async fn failure_cases() {
                 1
             }
         );
-        if matches!(case, "wrong-echo" | "bad-frame" | "process-loss") {
+        if matches!(
+            case,
+            "wrong-echo" | "unknown-system" | "foreign-thinking" | "bad-frame" | "process-loss"
+        ) {
             let _ = find(&mut client.connection, |m| match m {
                 ServerMessage::Update {
                     update: Update::Binding(None),
