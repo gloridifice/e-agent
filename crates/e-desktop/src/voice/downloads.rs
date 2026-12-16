@@ -1,5 +1,6 @@
 //! One owner for network, staging and resource mutations. The UI only reads snapshots.
 use super::*;
+use crate::i18n::tr;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::Client;
 use ring::signature::{ED25519, UnparsedPublicKey};
@@ -11,10 +12,12 @@ use std::{
 
 #[cfg(test)]
 mod tests;
-const RELEASES: &str = "https://github.com/gloridifice/e-agent-tui/releases";
+const RELEASE: &str = "https://github.com/gloridifice/e-agent/releases/download/voice-v1";
 const SENSE: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main";
 const TOKENS: u64 = 315894;
-const KEY: Option<&str> = option_env!("UPDATE_PUBLIC_KEY");
+const KEY: &str = include_str!("../../assets/voice-release.pub");
+const BUNDLE_KEY: Option<&str> = option_env!("E_BUNDLED_VOICE_KEY");
+pub const BUNDLED: bool = BUNDLE_KEY.is_some();
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
@@ -111,16 +114,20 @@ struct State {
 }
 impl State {
     fn refresh(&self, dir: &Path) {
+        let mut versions = std::collections::HashMap::new();
         let resources = MODELS
             .iter()
             .map(|m| {
+                let version = versions
+                    .entry(m.engine())
+                    .or_insert_with(|| verified_engine(dir, m).ok().map(|(_, v, _)| v));
                 (
                     m.id,
                     Resource {
                         installed: m.installed(dir),
-                        ready: m.ready(dir),
+                        ready: version.is_some() && m.ready(dir),
                         usage: usage(dir, m),
-                        version: version(dir, m),
+                        version: version.clone(),
                         folder: dir.is_dir(),
                     },
                 )
@@ -169,7 +176,13 @@ impl Manager {
                         .and_then(|n| n.parse().ok())
                         .unwrap_or_default();
                     if path.join("cancelled").exists() {
-                        p.phase = Phase::CleanupFailed("Previous cleanup was interrupted".into());
+                        p.phase = Phase::CleanupFailed(
+                            tr(
+                                "上次清理被中断，请重试。",
+                                "Previous cleanup was interrupted. Retry cleanup.",
+                            )
+                            .into(),
+                        );
                     }
                     state.set(&p);
                 }
@@ -179,9 +192,9 @@ impl Manager {
                         && let Some(mut p) = state.snapshot()
                     {
                         let failure = if installing && stage(&dir, p.model).exists() {
-                            Phase::Failed(e.to_string())
+                            Phase::Failed(failure_message(&e))
                         } else {
-                            Phase::Error(e.to_string())
+                            Phase::Error(failure_message(&e))
                         };
                         state.phase(&mut p, failure);
                     }
@@ -302,8 +315,10 @@ fn run(
         .truncate(false)
         .write(true)
         .open(dir.join(".manager.lock"))?;
-    lock.try_lock()
-        .context("Another window is managing voice resources")?;
+    lock.try_lock().context(tr(
+        "另一个窗口正在管理语音资源。",
+        "Another window is managing voice resources.",
+    ))?;
     let path = stage(dir, m);
     if let Some(other) = MODELS
         .iter()
@@ -321,7 +336,13 @@ fn run(
             return Ok(());
         }
         Action::Remove | Action::Uninstall => {
-            ensure!(!path.exists(), "Cancel the unfinished download first");
+            ensure!(
+                !path.exists(),
+                tr(
+                    "请先取消未完成的下载。",
+                    "Cancel the unfinished download first."
+                )
+            );
             let all = matches!(req.action, Action::Uninstall);
             for item in MODELS
                 .iter()
@@ -366,7 +387,7 @@ fn run(
         }
         Ok(phase) => state.phase(&mut p, phase),
         Err(e) if e.is::<Corrupt>() || (!check && partial_size(&path) == 0) => {
-            cleanup(state, &mut p, &path, Phase::Error(e.to_string()))
+            cleanup(state, &mut p, &path, Phase::Error(failure_message(&e)))
         }
         Err(e) => return Err(e),
     }
@@ -391,11 +412,42 @@ async fn interruptible(
     }
 }
 
+fn failure_message(error: &anyhow::Error) -> String {
+    if let Some(e) = error.downcast_ref::<reqwest::Error>() {
+        if let Some(status) = e.status() {
+            return format!(
+                "{} (HTTP {})",
+                tr(
+                    "下载失败，请检查下载源或镜像地址。",
+                    "Download failed. Check the source or mirror URL."
+                ),
+                status.as_u16()
+            );
+        }
+        return if e.is_timeout() {
+            tr(
+                "下载超时，请重试或更换镜像。",
+                "Download timed out. Retry or use another mirror.",
+            )
+        } else {
+            tr(
+                "无法连接下载源，请检查网络或镜像地址。",
+                "Cannot reach the download source. Check the network or mirror URL.",
+            )
+        }
+        .into();
+    }
+    error.to_string()
+}
+
 #[derive(Debug)]
 struct Corrupt;
 impl std::fmt::Display for Corrupt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Voice resource size or SHA-256 mismatch")
+        f.write_str(tr(
+            "语音资源大小或 SHA-256 校验失败，请重新下载。",
+            "Voice resource size or SHA-256 mismatch. Download again.",
+        ))
     }
 }
 impl std::error::Error for Corrupt {}
@@ -414,14 +466,6 @@ struct Manifest {
 fn asset_name(m: &Model) -> String {
     format!("e-voice-{}-v1-windows-x64.exe", m.engine())
 }
-fn verify_manifest(data: &[u8], sig: &[u8], m: &Model) -> Result<(String, Asset)> {
-    signed_asset(
-        data,
-        sig,
-        m,
-        KEY.context("No release verification key in this build")?,
-    )
-}
 fn signed_asset(data: &[u8], sig: &[u8], m: &Model, public_key: &str) -> Result<(String, Asset)> {
     let key = STANDARD.decode(public_key.trim())?;
     let raw = key
@@ -429,8 +473,16 @@ fn signed_asset(data: &[u8], sig: &[u8], m: &Model, public_key: &str) -> Result<
         .context("Invalid release key")?;
     UnparsedPublicKey::new(&ED25519, raw)
         .verify(data, sig)
-        .map_err(|_| anyhow::anyhow!("Invalid engine release signature"))?;
-    let mut manifest: Manifest = serde_json::from_slice(data)?;
+        .map_err(|_| {
+            anyhow::anyhow!(tr(
+                "语音引擎签名验证失败，已阻止安装。",
+                "Invalid speech engine signature. Installation blocked."
+            ))
+        })?;
+    let mut manifest: Manifest = serde_json::from_slice(data).context(tr(
+        "语音引擎清单格式错误。",
+        "Invalid speech engine manifest.",
+    ))?;
     ensure!(
         manifest.target == "windows-x64"
             && manifest.channel == "stable"
@@ -439,15 +491,15 @@ fn signed_asset(data: &[u8], sig: &[u8], m: &Model, public_key: &str) -> Result<
                 .version
                 .split('.')
                 .all(|n| n.parse::<u32>().is_ok()),
-        "Incompatible engine release"
+        tr("语音引擎版本不兼容。", "Incompatible engine release.")
     );
-    let asset = manifest
-        .assets
-        .remove(&asset_name(m))
-        .context("No compatible voice engine in this release")?;
+    let asset = manifest.assets.remove(&asset_name(m)).context(tr(
+        "当前版本未提供兼容的语音引擎。",
+        "No compatible voice engine in this release.",
+    ))?;
     ensure!(
         asset.size > 0 && asset.size < 512_000_000,
-        "Invalid engine size"
+        tr("语音引擎文件大小无效。", "Invalid engine size.")
     );
     Ok((manifest.version, asset))
 }
@@ -456,16 +508,12 @@ pub fn binary(dir: &Path, m: &Model) -> PathBuf {
 }
 fn receipt(dir: &Path, m: &Model) -> Result<(String, Asset)> {
     let root = dir.join(m.engine());
-    verify_manifest(
-        &fs::read(root.join("latest.json"))?,
-        &fs::read(root.join("latest.json.sig"))?,
-        m,
-    )
-}
-fn version(dir: &Path, m: &Model) -> Option<String> {
-    fs::read_to_string(dir.join(m.engine()).join("version"))
-        .ok()
-        .filter(|s| s.len() <= 32)
+    let data = fs::read(root.join("latest.json"))?;
+    let sig = fs::read(root.join("latest.json.sig"))?;
+    signed_asset(&data, &sig, m, KEY).or_else(|err| match BUNDLE_KEY {
+        Some(key) => signed_asset(&data, &sig, m, key),
+        None => Err(err),
+    })
 }
 fn usage(dir: &Path, m: &Model) -> u64 {
     let mut paths = vec![binary(dir, m)];
@@ -498,13 +546,39 @@ fn digest(path: &Path) -> Result<String> {
     Ok(hex(hash))
 }
 pub(super) fn verified_binary(dir: &Path, m: &Model) -> Result<PathBuf> {
+    Ok(verified_engine(dir, m)?.0)
+}
+fn verified_engine(dir: &Path, m: &Model) -> Result<(PathBuf, String, Asset)> {
     let exe = binary(dir, m);
-    let (_, asset) = receipt(dir, m)?;
+    let (version, asset) = receipt(dir, m)?;
     ensure!(
         exe.metadata()?.len() == asset.size && digest(&exe)? == asset.sha256,
-        "Invalid installed engine. Reinstall it in Voice settings."
+        tr(
+            "已安装的语音引擎校验失败，请在语音设置中重新安装。",
+            "Invalid installed engine. Reinstall it in Voice settings."
+        )
     );
-    Ok(exe.canonicalize()?)
+    Ok((exe.canonicalize()?, version, asset))
+}
+fn stage_bundle(bundle: &Path, root: &Path, m: &Model, key: &str) -> Result<()> {
+    let missing = tr(
+        "随附的语音引擎文件缺失，请重新安装应用。",
+        "Bundled speech engine files are missing. Reinstall the app.",
+    );
+    let data = fs::read(bundle.join("latest.json")).context(missing)?;
+    let sig = fs::read(bundle.join("latest.json.sig")).context(missing)?;
+    let (_, asset) = signed_asset(&data, &sig, m, key)?;
+    remove(root)?;
+    fs::create_dir_all(root)?;
+    let path = root.join("e-voice.exe");
+    let size = fs::copy(bundle.join(asset_name(m)), &path).context(missing)?;
+    ensure!(
+        size == asset.size && digest(&path)? == asset.sha256,
+        Corrupt
+    );
+    fs::write(root.join("latest.json"), data)?;
+    fs::write(root.join("latest.json.sig"), sig)?;
+    Ok(())
 }
 fn install(dir: &Path, m: &Model, stage: &Path) -> Result<()> {
     if stage.join("engine").exists() {
@@ -551,29 +625,40 @@ impl Transfer<'_> {
         if self.mirror.is_empty() {
             return Ok(url.into());
         }
-        let base = url::Url::parse(self.mirror)?;
+        let hint = tr(
+            "请使用有效的 HTTPS 镜像前缀。",
+            "Use a valid HTTPS mirror prefix.",
+        );
+        let base = url::Url::parse(self.mirror).context(hint)?;
         ensure!(
             base.scheme() == "https"
                 && base.username().is_empty()
                 && base.password().is_none()
                 && base.query().is_none()
                 && base.fragment().is_none(),
-            "Use an HTTPS mirror prefix"
+            hint
         );
         Ok(format!("{}/{}", self.mirror.trim_end_matches('/'), url))
     }
     async fn small(&self, name: &str) -> Result<Vec<u8>> {
         let mut response = self
             .client
-            .get(self.url(&format!("{RELEASES}/latest/download/{name}"))?)
+            .get(self.url(&format!("{RELEASE}/{name}"))?)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        ensure!(
+            response.status() != reqwest::StatusCode::NOT_FOUND,
+            tr(
+                "下载源没有提供语音引擎清单，请检查镜像或稍后重试。",
+                "The speech engine manifest is unavailable. Check your mirror or try again later."
+            )
+        );
+        response = response.error_for_status()?;
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             ensure!(
                 data.len() + chunk.len() <= 131072,
-                "Release metadata too large"
+                tr("语音引擎清单过大。", "Speech engine metadata too large.")
             );
             data.extend_from_slice(&chunk);
         }
@@ -582,25 +667,24 @@ impl Transfer<'_> {
     async fn prepare(&self, p: &mut Progress, check: bool) -> Result<Phase> {
         ensure!(
             cfg!(all(windows, target_arch = "x86_64")),
-            "Local speech engines require Windows x64"
+            tr(
+                "本地语音引擎仅支持 Windows x64。",
+                "Local speech engines require Windows x64."
+            )
         );
         let m = p.model;
         let mut parts = vec![];
         let mut manifest = None;
-        if check
-            || verified_binary(self.dir, m).is_err()
-            || m.installed(self.dir)
-            || self.stage.join("engine").exists()
-        {
-            ensure!(
-                KEY.is_some_and(|k| !k.is_empty()),
-                "This build lacks a voice release key. Install a signed release build."
-            );
+        let installed = verified_engine(self.dir, m).ok();
+        let bundle_key = BUNDLE_KEY.filter(|_| !check && installed.is_none());
+        let root = self.stage.join("engine");
+        if bundle_key.is_some() {
+            remove(&root)?;
+        } else if check || installed.is_none() || m.ready(self.dir) || root.exists() {
             let data = self.small("latest.json").await?;
             let sig = self.small("latest.json.sig").await?;
-            let (version, asset) = verify_manifest(&data, &sig, m)?;
-            let current = receipt(self.dir, m).is_ok_and(|(_, a)| a.sha256 == asset.sha256)
-                && verified_binary(self.dir, m).is_ok();
+            let (version, asset) = signed_asset(&data, &sig, m, KEY)?;
+            let current = installed.is_some_and(|(_, _, a)| a.sha256 == asset.sha256);
             if check {
                 return Ok(if current {
                     Phase::Current
@@ -609,20 +693,19 @@ impl Transfer<'_> {
                 });
             }
             if !current {
-                let root = self.stage.join("engine");
                 if fs::read_to_string(root.join("version")).ok().as_ref() != Some(&version) {
                     remove(&root)?;
                 }
                 fs::create_dir_all(&root)?;
                 fs::write(root.join("version"), &version)?;
                 parts.push(Part {
-                    url: format!("{RELEASES}/download/v{version}/{}", asset_name(m)),
+                    url: format!("{RELEASE}/{}", asset_name(m)),
                     path: root.join("e-voice.exe"),
                     asset,
                 });
                 manifest = Some((root, data, sig));
             } else {
-                remove(&self.stage.join("engine"))?;
+                remove(&root)?;
             }
         }
         if !m.installed(self.dir)
@@ -690,6 +773,10 @@ impl Transfer<'_> {
             ensure!(hex(hash) == part.asset.sha256, Corrupt);
             base += part.asset.size;
         }
+        if let Some(key) = bundle_key {
+            let bundle = std::env::current_exe()?.with_file_name("voice-bundle");
+            stage_bundle(&bundle, &self.stage.join("engine"), m, key)?;
+        }
         if let Some((root, data, sig)) = manifest {
             fs::write(root.join("latest.json"), data)?;
             fs::write(root.join("latest.json.sig"), sig)?;
@@ -724,7 +811,10 @@ impl Transfer<'_> {
                     == Some(&format!("bytes {offset}-{}/{size}", size - 1)),
                 Corrupt
             ),
-            _ => bail!("Unexpected download response"),
+            _ => bail!(tr(
+                "下载源返回了意外的响应。",
+                "Unexpected download response."
+            )),
         }
         ensure!(
             response
@@ -761,7 +851,10 @@ impl Transfer<'_> {
         }
         ensure!(
             p.bytes == base + size,
-            "Download interrupted. Resume to retry."
+            tr(
+                "下载中断，请点击继续下载。",
+                "Download interrupted. Resume to retry."
+            )
         );
         file.sync_all()?;
         Ok(())

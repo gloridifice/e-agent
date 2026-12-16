@@ -1,0 +1,99 @@
+name: Windows speech engines
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Independent engine version (X.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: voice-v1
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build both CPU engines
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          ./tools/voice/build.ps1 -TargetDir "$env:RUNNER_TEMP/ev" -Out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-engines
+          path: dist/*.exe
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    environment: release-signing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: voice-engines
+          path: dist
+      - name: Bind the exact helper files to the voice version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 tools/windows/release.py voice dist "$VERSION"
+      - name: Sign the manifest
+        env:
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
+          RELEASE_TAG: v${{ inputs.version }}
+        run: |
+          test "$UPDATE_PUBLIC_KEY" = "$(cat crates/e-desktop/assets/voice-release.pub)"
+          node tools/windows/sign.mjs sign dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-signature
+          path: dist/latest.json*
+          if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: voice-*
+          merge-multiple: true
+          path: dist
+      - name: Verify and publish without changing the latest application release
+        env:
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          python3 tools/windows/release.py voice dist "$VERSION"
+          node tools/windows/sign.mjs verify dist
+          if gh release view voice-v1 >/dev/null 2>&1; then
+            gh release upload voice-v1 dist/*.exe --clobber
+            gh release upload voice-v1 dist/latest.json* --clobber
+          else
+            gh release create voice-v1 dist/* --draft --prerelease --target "$GITHUB_SHA" --title 'Windows speech engines (protocol 1)'
+          fi
+          gh release download voice-v1 --dir uploaded
+          diff -r dist uploaded
+          gh release edit voice-v1 --draft=false --prerelease --latest=false --title "Windows speech engines $VERSION (protocol 1)"

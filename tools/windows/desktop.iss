@@ -28,6 +28,7 @@ Name: addpath; Description: "Add the installation folder to the current user's &
 Source: "{#Payload}\*.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#Payload}\voice-bundle\*"; DestDir: "{app}\voice-bundle"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\e Desktop"; Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"

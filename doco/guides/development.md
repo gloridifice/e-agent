@@ -61,9 +61,16 @@ In the TUI, use `/resume` to search recent e conversations in the current worksp
 
 ## Optional Windows speech engines
 
-The Windows x64 release builds the two CPU helpers separately with `tools/voice/build.ps1` in the VS developer shell. Their versioned protocol filenames and hashes are part of the signed `latest.json` assets, not the installer, application update archives or portable ZIP. The independent helper lockfile keeps native inference dependencies out of normal Desktop builds. Build one helper with `cargo build --manifest-path tools/voice/Cargo.toml --release --locked --features whisper` or use the packaging script for both and pinned Sherpa libraries.
+Desktop embeds [the official verification key](../../crates/e-desktop/assets/voice-release.pub) in every build. No local environment variable is required. To publish both CPU helpers independently, run [Windows speech engines](../../.github/workflows/voice.yml) on `master` with a new `X.Y.Z` engine version. The protected signing job requires the repository `UPDATE_PUBLIC_KEY` to match that file. The `voice-v1` GitHub prerelease holds both protocol-1 executables and their signed `latest.json`; it does not replace the latest application release. Keep signing secrets out of build environments.
 
-Desktop embeds `UPDATE_PUBLIC_KEY` at compile time. Local recognition requires a build with the trusted public key and a published stable release containing both the signed manifest and matching helper asset. An unsigned local build without this key cannot install or launch downloaded executables. Do not copy signing secrets into build environments. Cloud transcription is independent of release signing.
+Normal Desktop builds and installers omit native inference dependencies. To make a local package that works before the first engine publication, use the VS x64 developer shell with PowerShell 7, CMake, libclang, Python 3.11+ and Node.js. Use a short build path for MSBuild:
+
+```powershell
+./tools/voice/build.ps1 -TargetDir "$env:TEMP/ev" -Out target/windows-pack/voice-build
+./tools/windows/package.ps1 -VoiceBundle target/windows-pack/voice-build -Compiler 'C:\path\to\ISCC.exe'
+```
+
+Only pass trusted, freshly built executables. This variant writes to `windows-pack/voice-dist/`, signs the bundled manifest with a one-use key and embeds its public half in that build only. A later local build may require reinstalling the helper from Voice settings; installed models can be reused. Network updates always require the official key. Models are downloaded on demand. Cloud transcription is independent of release signing.
 
 ## Native desktop (Windows)
 
