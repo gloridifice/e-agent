@@ -70,7 +70,7 @@ async fn run(
         .ok_or_else(|| err("DSH CLI not found; install a compatible DSH with the ACP profile"))?;
     let mut cmd = Command::new(&executable);
     cmd.args(["--profile", "acp"]).current_dir(&cwd);
-    let mut io = Transport::spawn(cmd).map_err(|cause| {
+    let mut io = Transport::spawn(cmd, "DSH", 8 * 1024 * 1024).map_err(|cause| {
         let (stage, cause) = match cause {
             ProcessError::Spawn(cause) => ("launch", cause),
             ProcessError::Own(cause) => ("contain", cause),

@@ -8,7 +8,7 @@ mod policy;
 mod process;
 mod protocol;
 mod wire;
-pub(crate) use wire::MAX_FRAME as MAX_CONTEXT_FRAME;
+pub(crate) use wire::MAX_OUTBOUND_FRAME as MAX_CONTEXT_FRAME;
 mod worker;
 
 use std::path::{Path, PathBuf};

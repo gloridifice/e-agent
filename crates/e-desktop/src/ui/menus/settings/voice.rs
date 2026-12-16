@@ -3,7 +3,7 @@ use crate::{
     ui::dictation::size,
     voice::{
         MODELS,
-        downloads::{Action, Phase, Progress},
+        downloads::{Action, BUNDLED, Phase, Progress},
     },
 };
 
@@ -186,8 +186,11 @@ impl Desktop {
         let engine = info.version;
         let usage = info.usage;
         let ready = info.ready;
-        let note = match (ready, engine.is_some(), installed) {
+        let note = match (ready, engine.is_some() || BUNDLED, installed) {
             (true, _, _) => tr("已安装", "Installed"),
+            (_, true, true) if BUNDLED && engine.is_none() => {
+                tr("可安装随附引擎", "Bundled engine available")
+            }
             (_, true, _) => tr("需要下载模型", "Model download required"),
             (_, false, true) => tr("需要下载引擎", "Engine download required"),
             _ => tr("需要下载引擎和模型", "Engine and model download required"),
@@ -206,12 +209,12 @@ impl Desktop {
                     )))
                 }),
         );
-        if !ready {
+        if !ready && !(BUNDLED && installed && engine.is_none()) {
             let mb = if installed {
                 0
             } else {
                 m.size.div_ceil(1_000_000)
-            } + if engine.is_some() {
+            } + if engine.is_some() || BUNDLED {
                 0
             } else if m.id == "sensevoice" {
                 18
@@ -244,6 +247,8 @@ impl Desktop {
                     Action::Install,
                     if upgrade {
                         tr("更新引擎", "Update engine")
+                    } else if BUNDLED && installed && engine.is_none() {
+                        tr("安装随附引擎", "Install bundled engine")
                     } else {
                         tr("下载并安装", "Download and install")
                     },

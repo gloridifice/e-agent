@@ -89,7 +89,7 @@ pub(super) fn spawn(
     if full_access {
         cmd.arg("--dangerously-skip-permissions");
     }
-    Transport::spawn(cmd).map_err(|err| launch_error(err, "acp"))
+    Transport::spawn(cmd, "Antigravity", 64 * 1024 * 1024).map_err(|err| launch_error(err, "acp"))
 }
 
 fn launch_error(err: ProcessError, subcommand: &str) -> RuntimeError {

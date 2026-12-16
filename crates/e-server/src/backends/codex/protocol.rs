@@ -249,6 +249,15 @@ pub(crate) fn item_fact(item: &Value, turn: Option<u64>, step: u64) -> Option<Ti
     }
 }
 
+pub(crate) fn discard_image_result(item: &mut Value) {
+    let Some(fields) = item.as_object_mut() else {
+        return;
+    };
+    if fields.get("type").and_then(Value::as_str) == Some("imageGeneration") {
+        fields.remove("result");
+    }
+}
+
 pub(crate) fn tool_call(
     item: &Value,
     id: String,
@@ -278,6 +287,7 @@ pub(crate) fn tool_call(
                 hunks: vec![],
             }
         }
+        "imageGeneration" => ToolCall::Write(Targets::one(string("savedPath"))),
         "imageView" => ToolCall::Read {
             targets: Targets::one(string("path")),
             view: true,
