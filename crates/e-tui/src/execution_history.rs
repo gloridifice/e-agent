@@ -471,6 +471,7 @@ mod tests {
 
     fn tool(capability: ToolCapability, reference: ToolReference) -> ToolActivity {
         ToolActivity {
+            metadata: None,
             id: "call-1".into(),
             capability,
             label: "tool-name".into(),

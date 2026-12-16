@@ -1,5 +1,5 @@
 use e_runtime::{
-    agent::{ActivityState, TimelineFact, ToolActivity, ToolCapability},
+    agent::{ActivityState, TimelineFact, ToolCapability},
     ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope,
 };
 use serde_json::{json, Value};
@@ -144,36 +144,6 @@ fn unquote(text: &str) -> Option<&str> {
     (!inner.trim().is_empty() && !inner.contains('`')).then_some(inner)
 }
 
-pub(super) fn activity(id: String, kind: Option<&str>, state: ActivityState) -> ToolActivity {
-    let (label, capability) = match kind {
-        Some("execute") => ("Command", ToolCapability::Command),
-        Some("read") => ("Read", ToolCapability::Read),
-        Some("edit" | "delete" | "move") => ("File change", ToolCapability::Edit),
-        Some("search") => ("Search", ToolCapability::Search),
-        Some("fetch") => ("Fetch", ToolCapability::Generic),
-        _ => ("Cursor tool", ToolCapability::Generic),
-    };
-    ToolActivity {
-        id,
-        capability,
-        label: label.into(),
-        summary: String::new(),
-        state,
-        reference: None,
-        items: Vec::new(),
-        preview: None,
-    }
-}
-
 pub(super) fn result(id: String, state: ActivityState) -> TimelineFact {
-    TimelineFact::ToolResult {
-        activity_id: id,
-        output: String::new(),
-        state,
-        output_truncated: false,
-        execution_metrics: None,
-        starts_thinking: false,
-        mutation_diff: None,
-        mutation_hunks: Vec::new(),
-    }
+    e_runtime::tool_observation::ToolResult::default().project(id, state, false)
 }

@@ -601,6 +601,7 @@ mod tests {
 
     fn edit_with_hunks(paths: &[Option<&str>]) -> ToolActivity {
         ToolActivity {
+            metadata: None,
             id: "edit-1".into(),
             capability: ToolCapability::Edit,
             label: "edit".into(),
@@ -726,6 +727,7 @@ mod tests {
                 ("d", "failed.jpg"),
             ] {
                 let activity = crate::agent::tool::ToolActivity {
+                    metadata: None,
                     id: id.into(),
                     capability: ToolCapability::Read,
                     label: "Read".into(),
@@ -818,6 +820,7 @@ mod tests {
                 state: ActivityState::Success,
                 output_truncated: false,
                 execution_metrics: Some(ToolExecutionMetrics {
+                    exit_code: None,
                     duration_ms: Some(end - start),
                     output_lines: Some(1),
                     output_lines_truncated: false,

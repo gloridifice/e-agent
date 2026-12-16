@@ -879,8 +879,13 @@ impl Transcript {
         match fact {
             ToolSnapshot { fact, snapshot } => {
                 let id = match &*fact {
-                    ToolCall(tool) => Some(tool.id.clone()),
-                    ToolResult { activity_id, .. } => Some(activity_id.clone()),
+                    ToolCall(tool) | SubagentStarted { activity: tool, .. } => {
+                        Some(tool.id.clone())
+                    }
+                    ToolResult { activity_id, .. }
+                    | SubagentFinished {
+                        id: activity_id, ..
+                    } => Some(activity_id.clone()),
                     _ => None,
                 };
                 let key = id.map(Id::Activity);
@@ -1304,6 +1309,7 @@ mod tests {
         transcript.fact(prepare());
         let tool = transcript.rows[3].key.clone();
         transcript.fact(TimelineFact::ToolCall(ToolActivity {
+            metadata: None,
             id: "call".into(),
             capability: ToolCapability::Read,
             label: "read".into(),
@@ -1766,6 +1772,7 @@ mod tests {
         };
         let call = |id: &str, capability| {
             TimelineFact::ToolCall(ToolActivity {
+                metadata: None,
                 id: id.into(),
                 capability,
                 label: "Read".into(),
@@ -1832,6 +1839,7 @@ mod tests {
         transcript.source(Path::new("state").into(), "own".into());
         let edit = |conversation: &str| TimelineFact::ToolSnapshot {
             fact: Box::new(TimelineFact::ToolCall(ToolActivity {
+                metadata: None,
                 id: conversation.into(),
                 capability: ToolCapability::Edit,
                 label: "编辑".into(),

@@ -8,11 +8,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use e_runtime::{
     agent::{
         ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent,
-        ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolActivity,
-        ToolCapability, ToolItem, ToolReference,
+        ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolCapability,
     },
     delegation_guidance::{acp_prompt_with_instructions, parent_orchestration_sections},
-    tool_data::{literal_tool_path, literal_tool_text, ToolPreview, ToolPreviewPrimary},
+    tool_observation::{ToolCall, ToolInvocation, ToolResult},
     AgentEvent, AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey,
     ApprovalReview, ApprovalScope, BackendId, Capabilities, CommandEnvelope, LaunchRequest,
     NativeContinuation, OperationId, PromptInput, PromptPart, RuntimeCommand, RuntimeEndpoint,
@@ -100,7 +99,8 @@ struct Session {
     uncertain: bool,
     prompt: Option<Prompt>,
     next_turn: u32,
-    tools: HashMap<String, ToolActivity>,
+    tools: HashMap<String, (ToolInvocation, ToolResult)>,
+    settled: VecDeque<String>,
     permissions: VecDeque<PendingPermission>,
     retired_permissions: VecDeque<Value>,
     next_permission: u64,
@@ -383,6 +383,7 @@ async fn setup(
         prompt: None,
         next_turn: 0,
         tools: HashMap::new(),
+        settled: VecDeque::new(),
         permissions: VecDeque::new(),
         retired_permissions: VecDeque::new(),
         next_permission: 1,
@@ -1005,6 +1006,7 @@ impl Session {
                     err
                 }
             })?;
+        self.settled.clear();
         self.prompt = Some(Prompt {
             id,
             turn: u64::from(self.next_turn),
@@ -1470,13 +1472,22 @@ impl Session {
                 self.publish_uncertainty(endpoint, None).await?;
             }
         }
-        let status = update.get("status").and_then(Value::as_str);
+        if self.settled.iter().any(|seen| seen == id) {
+            return Ok(());
+        }
+        let status = update["status"].as_str();
         let terminal = match status {
             Some("completed") => Some(ActivityState::Success),
             Some("failed") => Some(ActivityState::Failure),
+            Some("cancelled") => Some(ActivityState::Cancelled),
             _ => None,
         };
-        if !self.tools.contains_key(id) {
+        let (previous, mut result) = self
+            .tools
+            .remove(id)
+            .map(|(call, result)| (Some(call), result))
+            .unwrap_or_default();
+        if previous.is_none() {
             if let Some(fact) = self
                 .prompt
                 .as_mut()
@@ -1484,73 +1495,85 @@ impl Session {
             {
                 timeline(endpoint, operation, fact).await?;
             }
-        }
-        if let Some(state) = terminal {
-            let previous = self.tools.remove(id);
-            let display_state = previous
-                .as_ref()
-                .map_or(ActivityState::Running, |tool| tool.state);
-            let activity = tool_activity(id, update, display_state, previous.as_ref());
-            if previous.as_ref() != Some(&activity)
-                || (self.capture_tools
-                    && update.get("rawInput").is_some_and(|value| !value.is_null()))
-            {
-                self.tool_timeline(
-                    endpoint,
-                    operation,
-                    TimelineFact::ToolCall(activity),
-                    update.get("rawInput"),
-                )
-                .await?;
-            }
-            let output = tool_output(update);
-            let truncated = output.len() > 8192;
-            self.tool_timeline(
-                endpoint,
-                operation,
-                TimelineFact::ToolResult {
-                    activity_id: id.into(),
-                    output: bounded(&output, 8192),
-                    state,
-                    output_truncated: truncated,
-                    execution_metrics: None,
-                    starts_thinking: false,
-                    mutation_diff: None,
-                    mutation_hunks: vec![],
-                },
-                update
-                    .get("rawOutput")
-                    .filter(|value| !value.is_null())
-                    .or_else(|| update.get("content")),
-            )
-            .await?;
-        } else {
-            let previous = self.tools.get(id);
-            let state = match status {
-                Some("pending") => ActivityState::Waiting,
-                None => previous.map_or(ActivityState::Running, |tool| tool.state),
-                _ => ActivityState::Running,
-            };
-            let activity = tool_activity(id, update, state, previous);
-            if previous.is_none() && self.tools.len() == MAX_OPEN_TOOLS {
+            if terminal.is_none() && self.tools.len() == MAX_OPEN_TOOLS {
                 return Err(error(
                     RuntimeErrorKind::Uncertain,
                     "Too many unresolved Antigravity tool calls to track safely",
                 ));
             }
-            if previous != Some(&activity)
-                || (self.capture_tools
-                    && update.get("rawInput").is_some_and(|value| !value.is_null()))
-            {
-                self.tools.insert(id.to_owned(), activity.clone());
-                self.tool_timeline(
-                    endpoint,
-                    operation,
-                    TimelineFact::ToolCall(activity),
-                    update.get("rawInput"),
-                )
-                .await?;
+        }
+        let state = match status {
+            Some("pending") => ActivityState::Waiting,
+            Some("in_progress") => ActivityState::Running,
+            _ => previous
+                .as_ref()
+                .map_or(ActivityState::Running, |p| p.state),
+        };
+        let mut call = crate::native_acp::tool::call(
+            update,
+            &update["rawInput"],
+            previous.as_ref().map(|c| &c.call),
+        );
+        if matches!(
+            update["title"].as_str(),
+            Some(
+                "Running start_subagent"
+                    | "Run start_subagent?"
+                    | "Running invoke_subagent"
+                    | "Run invoke_subagent"
+                    | "Run invoke_subagent?"
+            )
+        ) && matches!(call, ToolCall::Custom { name: None, .. })
+            && update.pointer("/_meta/is_mcp_tool_call") != Some(&Value::Bool(true))
+        {
+            call = ToolCall::custom(
+                Some("antigravity"),
+                Some("native-child-batch"),
+                None,
+                update["title"].as_str(),
+            );
+        }
+        let invocation = call.invoke(id, state);
+        if previous.as_ref() != Some(&invocation)
+            || (self.capture_tools && !update["rawInput"].is_null())
+        {
+            self.tool_timeline(
+                endpoint,
+                operation,
+                invocation.clone().fact(),
+                update.get("rawInput"),
+            )
+            .await?;
+        }
+        let output = tool_output(update);
+        if !output.is_empty() {
+            result.truncated |= output.len() > 8192;
+            result.output = Some(bounded(&output, 8192));
+        }
+        let raw = &update["rawOutput"];
+        result.exit_code = raw["exitCode"]
+            .as_i64()
+            .or(raw["exit_code"].as_i64())
+            .or(result.exit_code);
+        result.duration_ms = raw["durationMs"].as_u64().or(result.duration_ms);
+        result.truncated |= raw["truncated"] == true;
+        if let Some(state) = terminal {
+            if self.settled.len() == MAX_OPEN_TOOLS {
+                self.settled.pop_front();
             }
+            self.settled.push_back(id.to_owned());
+            self.tool_timeline(
+                endpoint,
+                operation,
+                result.project(id.into(), state, false),
+                update
+                    .get("rawOutput")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| update.get("content")),
+            )
+            .await?;
+        } else {
+            self.tools.insert(id.into(), (invocation, result));
         }
         self.publish_status(endpoint, operation).await
     }
@@ -1864,144 +1887,6 @@ fn capability(kind: Option<&str>) -> ToolCapability {
         Some("fetch") => ToolCapability::View,
         _ => ToolCapability::Generic,
     }
-}
-
-fn tool_activity(
-    id: &str,
-    update: &Value,
-    state: ActivityState,
-    previous: Option<&ToolActivity>,
-) -> ToolActivity {
-    let mut label = update["title"]
-        .as_str()
-        .and_then(|title| literal_tool_text(title, 512, false))
-        .or_else(|| previous.map(|tool| tool.label.clone()))
-        .unwrap_or_else(|| "Antigravity tool".into());
-    let mut capability = match update.get("kind").and_then(Value::as_str) {
-        Some(kind) => capability(Some(kind)),
-        None => previous.map_or(ToolCapability::Generic, |tool| tool.capability.clone()),
-    };
-    let name = update["name"]
-        .as_str()
-        .and_then(|name| literal_tool_text(name, 256, false));
-    let mcp = update.pointer("/_meta/is_mcp_tool_call") == Some(&Value::Bool(true))
-        || name.as_deref().is_some_and(|name| name.starts_with("mcp_"));
-    if matches!(
-        label.as_str(),
-        "Running start_subagent"
-            | "Run start_subagent?"
-            | "Running invoke_subagent"
-            | "Run invoke_subagent"
-            | "Run invoke_subagent?"
-    ) && !mcp
-        && capability == ToolCapability::Generic
-    {
-        capability = ToolCapability::Custom {
-            namespace: "antigravity".into(),
-            name: "native-child-batch".into(),
-        };
-    }
-    let input = &update["rawInput"];
-    let mut reference = None;
-    let mut items = Vec::new();
-    let primary = match capability {
-        ToolCapability::Command => command_line(input)
-            .and_then(|command| literal_tool_text(command, 8192, true))
-            .map(|command| {
-                reference = Some(ToolReference::Command {
-                    command: command.clone(),
-                });
-                ToolPreviewPrimary::Command {
-                    command,
-                    metrics: Default::default(),
-                }
-            }),
-        ToolCapability::Read | ToolCapability::View | ToolCapability::Edit => {
-            let old = previous
-                .filter(|tool| tool.capability == capability)
-                .and_then(|tool| tool.preview.as_ref());
-            let (mut paths, mut omitted) = match old.map(|preview| &preview.primary) {
-                Some(ToolPreviewPrimary::Locations { paths, omitted }) => (paths.clone(), *omitted),
-                _ => (Vec::new(), false),
-            };
-            let locations = update["locations"].as_array().into_iter().flatten();
-            let diffs = update["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|entry| entry["type"] == "diff");
-            for (index, entry) in locations.chain(diffs).take(33).enumerate() {
-                if index == 32 {
-                    omitted = true;
-                    break;
-                }
-                let Some(path) = entry["path"].as_str().and_then(literal_tool_path) else {
-                    continue;
-                };
-                if paths.contains(&path) {
-                    continue;
-                }
-                if paths.len() == 32 {
-                    omitted = true;
-                    break;
-                }
-                paths.push(path);
-            }
-            if matches!(capability, ToolCapability::Read | ToolCapability::View) {
-                reference = paths
-                    .first()
-                    .map(|path| ToolReference::Path { path: path.clone() });
-            }
-            items.extend(paths.iter().enumerate().map(|(index, path)| ToolItem {
-                id: format!("location:{index}"),
-                label: path.clone(),
-                reference: ToolReference::Path { path: path.clone() },
-            }));
-            (!paths.is_empty()).then_some(ToolPreviewPrimary::Locations { paths, omitted })
-        }
-        ToolCapability::Search => ["Query", "query", "SearchQuery", "pattern"]
-            .into_iter()
-            .filter_map(|key| input[key].as_str())
-            .find_map(|query| literal_tool_text(query, 4096, false))
-            .map(|query| ToolPreviewPrimary::Search { query, path: None }),
-        ToolCapability::Generic => name.map(|tool| {
-            label = if mcp {
-                "MCP tool call".into()
-            } else {
-                "Tool call".into()
-            };
-            ToolPreviewPrimary::Named { tool, server: None }
-        }),
-        _ => None,
-    };
-    let preview = primary.map(|primary| ToolPreview {
-        name: label.clone(),
-        primary,
-        secondary: None,
-    });
-    let mut activity = ToolActivity {
-        id: id.into(),
-        capability,
-        label,
-        summary: String::new(),
-        state,
-        reference,
-        items,
-        preview,
-    };
-    if let Some(previous) = previous.filter(|tool| tool.capability == activity.capability) {
-        if activity.preview.is_none() {
-            activity.preview.clone_from(&previous.preview);
-            activity.reference.clone_from(&previous.reference);
-            activity.items.clone_from(&previous.items);
-        }
-    }
-    activity.summary = activity
-        .preview
-        .as_ref()
-        .and_then(|preview| preview.primary.activity_operand())
-        .unwrap_or_default();
-    activity
 }
 
 fn tool_output(update: &Value) -> String {

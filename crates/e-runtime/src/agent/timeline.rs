@@ -82,6 +82,8 @@ pub fn retry_reason(message: Option<&str>) -> Option<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolExecutionMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
     pub duration_ms: Option<u64>,
     pub output_lines: Option<usize>,
     pub output_lines_truncated: bool,

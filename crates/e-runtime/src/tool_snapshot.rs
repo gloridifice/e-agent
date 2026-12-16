@@ -408,6 +408,7 @@ mod tests {
 
     fn call(id: &str) -> TimelineFact {
         TimelineFact::ToolCall(ToolActivity {
+            metadata: None,
             id: id.into(),
             capability: ToolCapability::Read,
             label: "read".into(),

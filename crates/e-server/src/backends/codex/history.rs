@@ -82,7 +82,7 @@ pub(crate) async fn snapshot(
                         output.clear();
                     }
                     if let Some(call) = protocol::tool_call(&item, scoped_id, None) {
-                        facts.extend([TimelineFact::ToolCall(call), result]);
+                        facts.extend([call.fact(), result]);
                     }
                 }
             }
