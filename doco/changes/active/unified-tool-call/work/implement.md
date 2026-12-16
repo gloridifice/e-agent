@@ -2,7 +2,7 @@
 
 ## 1. Baseline and goals
 
-Clean worktree at `ee23072`. `e-runtime/src/agent/tool.rs` has `ToolActivity`, `ToolReference` and `ToolCapability`; `tool_data.rs` has Preview seeds. They are projections, not the semantic source. Under `crates/e-server/src/backends`, Pi `adapter/tool.rs`, Codex `protocol.rs`, Antigravity `session.rs`, Claude and Cursor `tools.rs`, and DSH `bridge/adapter.rs` and `acp.rs` independently construct display records. `live_transcript/tool_activity.rs::display_operand` recovers tool kind from a preview or reference, even after `shared_session/actor/tool_preview.rs` has compacted it. `storage/context.rs` filters stored records. `doco:conversation-context-handoff` owns compaction and grants; do not redesign either. See [target contract](specs/tool-observations.md).
+Clean worktree at `ee23072`. [Runtime tool data](../../../../../crates/e-runtime/src/agent/tool.rs) has `ToolActivity`, `ToolReference` and `ToolCapability`; `tool_data.rs` has Preview seeds. They are projections, not the semantic source. In the server's backend modules, Pi `adapter::tool`, Codex `protocol`, Antigravity `session`, Claude and Cursor `tools`, and DSH `bridge::adapter` and `acp` independently construct display records. `live_transcript::tool_activity::display_operand` recovers tool kind from a preview or reference, even after `shared_session::actor::tool_preview` has compacted it. `storage::context` filters stored records. `doco:conversation-context-handoff` owns compaction and grants; do not redesign either. See [target contract](specs/tool-observations.md).
 
 ## 2. Overall approach
 

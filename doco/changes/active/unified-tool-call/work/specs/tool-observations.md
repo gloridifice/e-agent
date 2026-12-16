@@ -1,6 +1,6 @@
 # Unified tool observations
 
-Target changes to [runtime](../../../../specs/runtime-and-adapters.md), [presentation](../../../../specs/presentation.md) and [storage](../../../../specs/configuration-and-storage.md). Preserve existing backend eligibility, safe display limits and private snapshot policy.
+Target changes to [runtime](../../../../../specs/runtime-and-adapters.md), [presentation](../../../../../specs/presentation.md) and [storage](../../../../../specs/configuration-and-storage.md). Preserve existing backend eligibility, safe display limits and private snapshot policy.
 
 ## Common projection
 
