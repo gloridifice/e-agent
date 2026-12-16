@@ -171,6 +171,17 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
         *store.tracking.counts.borrow(),
         HashMap::from([(b.as_str().to_owned(), 1)])
     );
+    // No removal event: Git has reused the old registration before the add is observed.
+    git(&root, &["worktree", "remove", "../one"]);
+    git(&root, &["worktree", "add", "--detach", "../one"]);
+    git(&root, &["worktree", "move", "../one", "../new-location"]);
+    store.completed_command(&a, "git worktree add --detach ../one", &root);
+    store.completed_command(&b, "git worktree move ../one ../new-location", &root);
+    store.tracking.drain().await;
+    assert_eq!(
+        *store.tracking.counts.borrow(),
+        HashMap::from([(a.as_str().to_owned(), 1)])
+    );
     Ok(())
 }
 

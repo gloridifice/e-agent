@@ -83,26 +83,16 @@ impl Pending {
         let created = matches!(change, Change::Add(_));
         let moved = matches!(change, Change::Move(..));
         let (target, claim) = match change {
-            Change::Add(path) | Change::Adopt(path) => {
-                let target = key(&path);
-                if created {
-                    self.0.remove(&target);
-                }
-                (
-                    target,
-                    Claim {
-                        owner,
-                        task,
-                        created,
-                        observed: std::time::Instant::now(),
-                    },
-                )
-            }
-            Change::Move(from, to) => {
-                let mut claim = self.0.remove(&key(&from))?;
-                claim.created = false;
-                (key(&to), claim)
-            }
+            Change::Add(path) | Change::Adopt(path) => (
+                key(&path),
+                Claim {
+                    owner,
+                    task,
+                    created,
+                    observed: std::time::Instant::now(),
+                },
+            ),
+            Change::Move(from, to) => (key(&to), self.0.remove(&key(&from))?),
             Change::Remove(path) => {
                 self.0.remove(&key(&path));
                 return None;
@@ -110,8 +100,8 @@ impl Pending {
             Change::Refresh => return None,
         };
         let matched = snapshot.linked.iter().find(|(_, path)| **path == target.1);
-        if created || moved || matched.is_none() {
-            if self.0.len() >= 64 {
+        if created || moved || (matched.is_none() && !self.0.contains_key(&target)) {
+            if self.0.len() >= 64 && !self.0.contains_key(&target) {
                 if let Some(oldest) = self
                     .0
                     .iter()
@@ -121,7 +111,7 @@ impl Pending {
                     self.0.remove(&oldest);
                 }
             }
-            self.0.entry(target).or_insert_with(|| claim.clone());
+            self.0.insert(target, claim.clone());
         }
         matched.map(|(id, _)| (id.clone(), claim))
     }
