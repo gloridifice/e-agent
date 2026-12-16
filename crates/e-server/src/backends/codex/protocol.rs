@@ -250,11 +250,21 @@ pub(crate) fn item_fact(item: &Value, turn: Option<u64>, step: u64) -> Option<Ti
     }
 }
 
+pub(crate) fn discard_image_result(item: &mut Value) {
+    let Some(fields) = item.as_object_mut() else {
+        return;
+    };
+    if fields.get("type").and_then(Value::as_str) == Some("imageGeneration") {
+        fields.remove("result");
+    }
+}
+
 fn tool_kind(kind: &str) -> Option<(ToolCapability, &'static str)> {
     Some(match kind {
         "commandExecution" => (ToolCapability::Command, "Command execution"),
         "fileChange" => (ToolCapability::Edit, "File changes"),
         "imageView" => (ToolCapability::View, "View image"),
+        "imageGeneration" => (ToolCapability::Create, "Generate image"),
         "mcpToolCall" => (ToolCapability::Generic, "MCP tool call"),
         "dynamicToolCall" => (ToolCapability::Generic, "Dynamic tool call"),
         "collabAgentToolCall" => (
@@ -343,7 +353,13 @@ pub(crate) fn tool_call(
                 omitted,
             })
         }
-        "imageView" => string("path").and_then(literal_tool_path).map(|path| {
+        "imageView" | "imageGeneration" => string(if kind == "imageView" {
+            "path"
+        } else {
+            "savedPath"
+        })
+        .and_then(literal_tool_path)
+        .map(|path| {
             reference = Some(ToolReference::Path { path: path.clone() });
             ToolPreviewPrimary::Location { path, lines: None }
         }),

@@ -199,7 +199,7 @@ async fn setup(
 }
 
 fn spawn(cmd: Command) -> Result<Transport, RuntimeError> {
-    Transport::spawn(cmd).map_err(|failure| match failure {
+    Transport::spawn(cmd, "Cursor", 8 * 1024 * 1024).map_err(|failure| match failure {
         ProcessError::Spawn(io) if io.kind() == std::io::ErrorKind::NotFound => {
             error(RuntimeErrorKind::Transport, MISSING)
         }

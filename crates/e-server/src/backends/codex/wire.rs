@@ -12,7 +12,8 @@ use tokio::{
 
 use super::process::Process;
 
-pub(crate) const MAX_FRAME: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_OUTBOUND_FRAME: usize = 2 * 1024 * 1024;
+const MAX_INBOUND_FRAME: usize = 64 * 1024 * 1024;
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -86,14 +87,20 @@ impl Wire {
     }
 
     pub(crate) async fn read(&mut self) -> Result<Frame, RuntimeError> {
+        Self::read_record(&mut self.output, &mut self.record).await
+    }
+
+    async fn read_record(
+        output: &mut (impl tokio::io::AsyncBufRead + Unpin),
+        record: &mut Vec<u8>,
+    ) -> Result<Frame, RuntimeError> {
         loop {
-            let buf = self
-                .output
+            let buf = output
                 .fill_buf()
                 .await
                 .map_err(|_| fault("Could not read Codex stdout"))?;
             if buf.is_empty() {
-                return Err(fault(if self.record.is_empty() {
+                return Err(fault(if record.is_empty() {
                     "Codex closed its protocol stream"
                 } else {
                     "Unterminated Codex record"
@@ -101,14 +108,18 @@ impl Wire {
             }
             let newline = buf.iter().position(|b| *b == b'\n');
             let size = newline.unwrap_or(buf.len());
-            if self.record.len() + size > MAX_FRAME {
-                return Err(fault("Oversized Codex record"));
+            let observed = record.len() + size;
+            if observed > MAX_INBOUND_FRAME {
+                return Err(RuntimeError::new(Transport, format!("Codex inbound record: at least {observed} bytes (limit {MAX_INBOUND_FRAME} bytes)")));
             }
-            self.record.extend_from_slice(&buf[..size]);
-            self.output.consume(size + usize::from(newline.is_some()));
+            record.extend_from_slice(&buf[..size]);
+            output.consume(size + usize::from(newline.is_some()));
             if newline.is_some() {
-                let frame = decode(&self.record);
-                self.record.clear();
+                let frame = decode(record);
+                record.clear();
+                if record.capacity() > 1024 * 1024 {
+                    *record = Vec::new();
+                }
                 return frame;
             }
         }
@@ -200,7 +211,7 @@ struct Bounded<'a>(&'a mut Vec<u8>);
 
 impl std::io::Write for Bounded<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if buf.len() > MAX_FRAME.saturating_sub(self.0.len()) {
+        if buf.len() > MAX_OUTBOUND_FRAME.saturating_sub(self.0.len()) {
             return Err(std::io::Error::other("oversized record"));
         }
         self.0.extend_from_slice(buf);
@@ -209,6 +220,37 @@ impl std::io::Write for Bounded<'_> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::protocol;
+    use super::*;
+    use e_runtime::agent::ToolReference;
+
+    #[tokio::test]
+    async fn large_generated_image_keeps_path_and_next_notification() {
+        let mut bytes = serde_json::to_vec(&json!({"method":"item/completed","params":{"item":{
+        "type":"imageGeneration","id":"img","status":"completed","savedPath":"output.png","result":"A".repeat(2_954_688)
+    }}})).unwrap();
+        bytes.extend_from_slice(b"\n{\"method\":\"turn/completed\"}\n");
+        let mut reader = BufReader::new(bytes.as_slice());
+        let mut record = Vec::new();
+        let Frame::Notification { mut params, .. } =
+            Wire::read_record(&mut reader, &mut record).await.unwrap()
+        else {
+            panic!()
+        };
+        protocol::discard_image_result(&mut params["item"]);
+        assert!(params["item"].get("result").is_none());
+        let tool = protocol::tool_call(&params["item"], "img".into(), None).unwrap();
+        assert!(
+            matches!(tool.reference, Some(ToolReference::Path { path }) if path == "output.png")
+        );
+        assert!(
+            matches!(Wire::read_record(&mut reader, &mut record).await.unwrap(), Frame::Notification { method, .. } if method == "turn/completed")
+        );
     }
 }
 

@@ -8,7 +8,7 @@ pub const DEFAULT_MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameError {
-    Oversized { limit: usize },
+    Oversized { observed: usize, limit: usize },
     InvalidUtf8,
     InvalidJson(String),
     UnterminatedRecord,
@@ -17,7 +17,10 @@ pub enum FrameError {
 impl fmt::Display for FrameError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Oversized { limit } => write!(formatter, "Pi RPC record exceeds {limit} bytes"),
+            Self::Oversized { observed, limit } => write!(
+                formatter,
+                "Pi RPC inbound record: at least {observed} bytes (limit {limit} bytes)"
+            ),
             Self::InvalidUtf8 => formatter.write_str("Pi RPC record is not valid UTF-8"),
             Self::InvalidJson(error) => write!(formatter, "invalid Pi RPC JSON: {error}"),
             Self::UnterminatedRecord => formatter.write_str("unterminated Pi RPC JSON record"),
@@ -61,6 +64,7 @@ impl JsonlDecoder {
                 if self.buffer.len() > self.max_record_bytes {
                     self.failed = true;
                     records.push(Err(FrameError::Oversized {
+                        observed: self.buffer.len(),
                         limit: self.max_record_bytes,
                     }));
                 }
@@ -69,6 +73,7 @@ impl JsonlDecoder {
             if newline > self.max_record_bytes {
                 self.failed = true;
                 records.push(Err(FrameError::Oversized {
+                    observed: newline,
                     limit: self.max_record_bytes,
                 }));
                 break;
@@ -201,7 +206,10 @@ mod tests {
             let mut decoder = JsonlDecoder::new(4);
             assert!(matches!(
                 decoder.push(input).as_slice(),
-                [Err(FrameError::Oversized { limit: 4 })]
+                [Err(FrameError::Oversized {
+                    observed: 5,
+                    limit: 4
+                })]
             ));
             assert!(decoder.push(b"null\n").is_empty());
             assert!(decoder.finish().is_none());

@@ -16,7 +16,7 @@ use tokio::{
     time::{sleep_until, Instant},
 };
 
-use crate::native_acp::{rpc_error, Frame, RpcError, Transport, MAX_FRAME};
+use crate::native_acp::{rpc_error, Frame, RpcError, Transport, MAX_OUTBOUND_FRAME};
 
 use super::{
     catalog::Catalog, close, error, identity, setup, spawn, tools, trust, Retry, AUTH, PROVIDER,
@@ -155,7 +155,7 @@ async fn connected(
         None,
         AgentEvent::Session(SessionEvent::Attached(AttachedSession {
             protocol_version: Some(1),
-            max_frame_bytes: Some(MAX_FRAME),
+            max_frame_bytes: Some(MAX_OUTBOUND_FRAME),
             id: session.id.clone(),
             status: AgentStatus::Idle,
             provider: model.as_ref().map(|m| m.provider.clone()),

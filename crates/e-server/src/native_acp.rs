@@ -13,7 +13,7 @@ use tokio::{
 
 pub(crate) use crate::native_process::{OwnedProcess, ProcessError};
 
-pub(crate) const MAX_FRAME: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_OUTBOUND_FRAME: usize = 8 * 1024 * 1024;
 const INBOX: usize = 8;
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
 
@@ -103,7 +103,11 @@ pub(crate) struct Transport {
 }
 
 impl Transport {
-    pub(crate) fn spawn(mut cmd: Command) -> Result<Self, ProcessError> {
+    pub(crate) fn spawn(
+        mut cmd: Command,
+        source: &'static str,
+        inbound_limit: usize,
+    ) -> Result<Self, ProcessError> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -115,7 +119,7 @@ impl Transport {
         let reader = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             loop {
-                let item = read_frame(&mut reader).await;
+                let item = read_frame(&mut reader, source, inbound_limit).await;
                 let stop = item.is_err();
                 if sender.send(item).await.is_err() || stop {
                     break;
@@ -223,7 +227,7 @@ struct BoundedFrame(Vec<u8>);
 
 impl io::Write for BoundedFrame {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > MAX_FRAME - self.0.len() {
+        if bytes.len() > MAX_OUTBOUND_FRAME - self.0.len() {
             return Err(io::Error::other("frame limit"));
         }
         self.0.extend_from_slice(bytes);
@@ -235,7 +239,11 @@ impl io::Write for BoundedFrame {
     }
 }
 
-async fn read_frame(reader: &mut BufReader<ChildStdout>) -> Result<Frame, RuntimeError> {
+async fn read_frame(
+    reader: &mut BufReader<ChildStdout>,
+    source: &str,
+    limit: usize,
+) -> Result<Frame, RuntimeError> {
     let mut bytes = Vec::new();
     loop {
         let buf = reader
@@ -252,10 +260,13 @@ async fn read_frame(reader: &mut BufReader<ChildStdout>) -> Result<Frame, Runtim
         }
         let newline = buf.iter().position(|b| *b == b'\n');
         let used = newline.unwrap_or(buf.len());
-        if used > MAX_FRAME - bytes.len() {
+        let observed = bytes.len() + used;
+        if observed > limit {
             return Err(error(
                 RuntimeErrorKind::Transport,
-                "ACP inbound frame too large",
+                format!(
+                    "{source} ACP inbound frame: at least {observed} bytes (limit {limit} bytes)"
+                ),
             ));
         }
         bytes.extend_from_slice(&buf[..used]);

@@ -33,7 +33,7 @@ pub(crate) async fn snapshot(
             return Err(fault("Codex history exceeded the requested page limit"));
         }
         cursor = page.next_cursor;
-        for turn in page.data {
+        for mut turn in page.data {
             if !seen_turns.insert(turn.id.clone()) {
                 return Err(fault("Codex history repeated a native turn"));
             }
@@ -46,6 +46,9 @@ pub(crate) async fn snapshot(
                 incomplete = true;
                 continue;
             }
+            turn.items
+                .iter_mut()
+                .for_each(protocol::discard_image_result);
             let size = serde_json::to_vec(&turn.items)
                 .map_err(|_| fault("Invalid Codex history items"))?
                 .len();

@@ -23,7 +23,7 @@ use super::{
         TurnReply, TurnStatus,
     },
     same_workspace,
-    wire::{decode_value, fault, rejection, Frame, Id, Wire, MAX_FRAME, RPC_TIMEOUT},
+    wire::{decode_value, fault, rejection, Frame, Id, Wire, MAX_OUTBOUND_FRAME, RPC_TIMEOUT},
 };
 
 const MAX_ITEMS: usize = 512;
@@ -410,7 +410,7 @@ impl Actor {
         }
         self.send(
             None,
-            AgentEvent::Session(SessionEvent::Attached(reply.attached(MAX_FRAME))),
+            AgentEvent::Session(SessionEvent::Attached(reply.attached(MAX_OUTBOUND_FRAME))),
         )
         .await?;
         self.send(
@@ -718,7 +718,7 @@ impl Actor {
                 return Err(unsupported("Codex image submission is not qualified"));
             };
             bytes += text.len();
-            if bytes > MAX_FRAME / 2 {
+            if bytes > MAX_OUTBOUND_FRAME / 2 {
                 return Err(RuntimeError::new(
                     Rejected,
                     "Codex prompt exceeds its byte limit",
@@ -820,7 +820,7 @@ impl Actor {
             .filter(|text| {
                 !text.trim().is_empty()
                     && !text.trim_start().starts_with(['/', '!'])
-                    && text.len() <= MAX_FRAME / 2
+                    && text.len() <= MAX_OUTBOUND_FRAME / 2
             })
             .ok_or_else(|| unsupported("Codex steering requires bounded ordinary text"))?;
         let id = wire
@@ -1556,7 +1556,8 @@ impl Actor {
         *truncated |= dropped || remove != 0;
     }
 
-    async fn project_item(&mut self, item: Value, completed: bool) -> Result<(), RuntimeError> {
+    async fn project_item(&mut self, mut item: Value, completed: bool) -> Result<(), RuntimeError> {
+        protocol::discard_image_result(&mut item);
         let Some(active) = self.active.as_mut() else {
             return Ok(());
         };

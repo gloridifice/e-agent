@@ -21,7 +21,7 @@ use e_runtime::{
 use serde_json::{json, Value};
 use tokio::time::{sleep_until, timeout, Instant};
 
-use crate::native_acp::{rpc_error, Frame, RpcError, Transport, MAX_FRAME};
+use crate::native_acp::{rpc_error, Frame, RpcError, Transport, MAX_OUTBOUND_FRAME};
 
 use super::{
     catalog::{Catalog, Field, PROVIDER},
@@ -401,7 +401,7 @@ async fn setup(
         AgentEvent::Session(SessionEvent::Attached(AttachedSession {
             id: session.id.clone(),
             protocol_version: Some(initialized.protocol_version),
-            max_frame_bytes: Some(MAX_FRAME),
+            max_frame_bytes: Some(MAX_OUTBOUND_FRAME),
             status: session.status(),
             provider: selected.as_ref().map(|route| route.provider.clone()),
             model: selected.map(|route| route.model),
@@ -1999,7 +1999,7 @@ fn build_prompt(prompt: PromptInput, images: bool) -> Result<(Vec<Value>, String
                     ));
                 }
                 budget = budget.saturating_add(image.data.len().div_ceil(3).saturating_mul(4));
-                if image.data.is_empty() || budget > MAX_FRAME - 16 * 1024 {
+                if image.data.is_empty() || budget > MAX_OUTBOUND_FRAME - 16 * 1024 {
                     return Err(error(
                         RuntimeErrorKind::Rejected,
                         "Antigravity image payload is empty or exceeds the frame bound",
@@ -2017,7 +2017,7 @@ fn build_prompt(prompt: PromptInput, images: bool) -> Result<(Vec<Value>, String
             }
         }
     }
-    if budget > MAX_FRAME - 16 * 1024 {
+    if budget > MAX_OUTBOUND_FRAME - 16 * 1024 {
         return Err(error(
             RuntimeErrorKind::Rejected,
             "Antigravity prompt exceeds the frame bound",
