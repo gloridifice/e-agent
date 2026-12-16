@@ -61,6 +61,12 @@ For a package-boundary decision, compare normal dependency graphs first. Use a f
 
 Use the same terminal dimensions, build profile, input fixture, machine power state, and profiler attachment state when comparing runs. Record the commit, environment, command, fixture provenance, and relevant feature/environment switches with any published result.
 
+### Desktop interaction workload (Windows)
+
+Run `cargo test --locked --release -p e-desktop --bin e-desktop desktop_interaction_v1 -- --ignored --nocapture` in a separate process for each sample. This opt-in workload uses a 1200 × 800 GPUI test window with native text and bundled assets. It measures navigation hover on Appearance, cycling six Settings pages and scrolling through 2,000 restored items with wrapped read/edit groups. Check the hover, page, wrapping and scroll assertions before comparing results.
+
+Each scenario reports nearest-rank P50 and P95 milliseconds after warmup. Samples include input dispatch and one forced CPU-side scene build, not subsequent animation frames, GPU presentation or service latency. Alternate revisions on the same machine and compare paired process results over multiple rounds. Report spread; do not gate CI on timing.
+
 ## Interpretation
 
 Separate the stages before optimizing:

@@ -8,6 +8,8 @@ mod crash;
 mod demo;
 mod desktop;
 mod i18n;
+#[cfg(all(test, windows))]
+mod interaction_perf;
 mod layout;
 mod live;
 mod motion;
