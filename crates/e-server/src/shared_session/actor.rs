@@ -793,8 +793,11 @@ impl Actor {
                             | Action::CancelQueuedPrompt { .. }
                             | Action::DecideWorkspaceTrust { .. }
                     ) {
+                        let stopping_trust =
+                            matches!(action, Action::StopAll) && self.workspace_trust.is_some();
                         ensure!(
-                            !self.bindings.switching() && self.operations.route().is_none(),
+                            (!self.bindings.switching() || stopping_trust)
+                                && self.operations.route().is_none(),
                             "Wait for native route preparation"
                         );
                     }

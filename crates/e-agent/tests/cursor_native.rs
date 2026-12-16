@@ -587,6 +587,15 @@ async fn complete_conversation() -> anyhow::Result<()> {
     fs::write(cwd.join("requires-trust"), "correct")?;
     let request = reopened.submit("return to Cursor", None).await;
     reopened.ack(request, true).await;
+    let stopped = reopened.trust_review(&cwd).await;
+    let request = reopened.act(Action::StopAll).await;
+    reopened.ack(request, true).await;
+    let stale = reopened.trust(stopped.key, true).await;
+    reopened.ack(stale, false).await;
+    assert_eq!(reopened.binding, codex);
+    assert!(!cwd.join("simulated-trust").exists());
+    let request = reopened.submit("return to Cursor", None).await;
+    reopened.ack(request, true).await;
     let denied = reopened.trust_review(&cwd).await;
     let request = reopened.trust(denied.key, false).await;
     reopened.ack(request, true).await;
