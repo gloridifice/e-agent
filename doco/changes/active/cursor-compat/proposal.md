@@ -14,4 +14,6 @@ Let terminal and desktop users send ordinary work to the installed Cursor Agent,
 
 ## Result
 
-The Cursor backend, native frontend selection, shared history, model cache, delivery recovery and IPC/storage upgrades are implemented. The hermetic service checks passed. The official Windows x64 CLI negotiated ACP v1 and its missing-authentication rejection was verified both directly and through the service. The installed Cursor Agent advertised `cursor_login`, unlike the Grok Build launchers. With the signed-in profile, the native CLI required workspace trust before session creation. Authenticated Cursor inference, model selection, streaming, native approvals and cancellation remain unverified. The change remains active.
+Both frontends support Cursor Agent through the shared service, with fresh ACP sessions, model selection, application history and explicit workspace trust. Cancel is the default. Only the submitting controller can authorize Cursor to remember trust for the reviewed directory and send the pending message. Native credentials, trust storage and tool policy remain with Cursor.
+
+Windows acceptance passed with the official CLI and a signed-in profile in a dedicated empty workspace. Hosted checks covered persistent trust, streamed contextual turns, the exact advertised current model, a one-time tool review, cancellation, cleanup and read-only history reopen. Switching to a different model and failure cases were tested with a hermetic peer, not hosted inference.
