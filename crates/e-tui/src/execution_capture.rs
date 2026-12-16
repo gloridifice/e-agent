@@ -262,7 +262,7 @@ impl ExecutionCapture {
                 ..
             } => {
                 self.turn_outcome = match reason.as_deref() {
-                    Some("aborted" | "interrupted") => ExecutionOutcome::Cancelled,
+                    Some("aborted" | "interrupted" | "cancelled") => ExecutionOutcome::Cancelled,
                     Some("error" | "length" | "max-tokens" | "blocked") => {
                         ExecutionOutcome::Failure
                     }

@@ -27,7 +27,7 @@ pub fn project(event: &TimelineRecord, language: Language) -> Option<LifecyclePr
             error_code,
         } => {
             let outcome = match reason.as_deref() {
-                Some("aborted") => Some(block(
+                Some("aborted" | "cancelled") => Some(block(
                     event,
                     &crate::i18n::tr(language, "lifecycle.aborted"),
                     DisplayTone::Dim,
@@ -60,7 +60,10 @@ pub fn project(event: &TimelineRecord, language: Language) -> Option<LifecyclePr
                 _ => None,
             };
             Some(LifecycleProjection::TurnEnd {
-                cancelled: matches!(reason.as_deref(), Some("aborted" | "interrupted")),
+                cancelled: matches!(
+                    reason.as_deref(),
+                    Some("aborted" | "interrupted" | "cancelled")
+                ),
                 outcome,
             })
         }
