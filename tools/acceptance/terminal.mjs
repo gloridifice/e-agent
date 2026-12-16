@@ -47,6 +47,7 @@ export async function terminalCase({ bin, log, signal, fixture }, scenario) {
   const cleanup = [];
   const terminal = new xterm.Terminal({ cols: 120, rows: 36, scrollback: 0, allowProposedApi: true });
   let proc, server, exited, serviceError;
+  let serverDiagnostic = '';
   function screen() {
     const buffer = terminal.buffer.active;
     return Array.from({ length: terminal.rows }, (_, i) => buffer.getLine(i)?.translateToString(true) ?? '').join('\n').trimEnd();
@@ -56,7 +57,7 @@ export async function terminalCase({ bin, log, signal, fixture }, scenario) {
     do {
       signal.throwIfAborted();
       if (serviceError) throw serviceError;
-      if (server?.exitCode != null || server?.signalCode) throw Error(`e-server exited (${server.exitCode ?? server.signalCode})`);
+      if (server?.exitCode != null || server?.signalCode) throw Error(`e-server exited (${server.exitCode ?? server.signalCode})${serverDiagnostic.trim() ? `: ${serverDiagnostic.trim()}` : ''}`);
       if (exited) throw Error(`e exited (${exited.exitCode}) during ${description}`);
       if (predicate(screen())) return;
       await delay(40, undefined, { signal });
@@ -69,7 +70,9 @@ export async function terminalCase({ bin, log, signal, fixture }, scenario) {
       if (agent !== other) env[`EAGENT_${other.toUpperCase()}_EXECUTABLE`] = path.join(home, 'disabled', exe(other));
     }
     const args = ['--state-dir', state];
-    server = spawn(path.join(bin, exe('e-server')), args, { env, cwd, windowsHide: true, detached: !windows, stdio: 'ignore' });
+    server = spawn(path.join(bin, exe('e-server')), args, { env, cwd, windowsHide: true, detached: !windows, stdio: ['ignore', 'ignore', 'pipe'] });
+    server.stderr.setEncoding('utf8');
+    server.stderr.on('data', chunk => { serverDiagnostic = (serverDiagnostic + chunk).slice(-2048); });
     server.on('error', error => { serviceError = error; });
     cleanup.push(() => terminate(server));
     await until(() => existsSync(path.join(state, '.e-session-server.lock')), 'service startup');

@@ -75,10 +75,9 @@ fn inspect(location: Location, kept: &str, summary: &str) -> Option<Completion> 
         if entry["type"] == "compaction"
             && entry["firstKeptEntryId"] == kept
             && entry["summary"] == summary
+            && target.replace(id.clone()).is_some()
         {
-            if target.replace(id.clone()).is_some() {
-                return None;
-            }
+            return None;
         }
         leaf = Some(id.clone());
         if entries.insert(id, entry).is_some() {
@@ -173,7 +172,11 @@ fn qualify(
     }
     let mut prefix = Vec::new();
     for entry in branch.get(start..cut)? {
-        if metadata(entry) || entry["type"] == "compaction" {
+        // Pi excludes persisted system prompt state from its compaction inference.
+        if metadata(entry)
+            || entry["type"] == "compaction"
+            || (entry["type"] == "message" && entry["message"]["role"] == "system")
+        {
             continue;
         }
         if entry["type"] != "message" {

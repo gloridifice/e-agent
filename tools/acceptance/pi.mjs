@@ -29,6 +29,7 @@ async function startPi(ctx) {
   const requests = [];
   const titles = [];
   const summaries = [];
+  const expected = [];
   const server = http.createServer(async (req, res) => {
     try {
       assert.equal(req.url, '/v1/chat/completions');
@@ -45,6 +46,10 @@ async function startPi(ctx) {
       const title = budget === 48;
       const summary = /<conversation>/.test(text) && /summariz/i.test(messages[0].content);
       assert(!/Summarize the supplied conversation prefix/.test(messages[0].content), 'Text-only native compaction required a second inference');
+      if (role === 'user' && !title && !summary) {
+        const next = expected[requests.length];
+        assert(next && next[0] === model && next[1] === text, 'Unexpected ordinary Pi request');
+      }
       const lookup = role === 'user' && ['lookup the first turn', 'review saved tool result', 'record a tool snapshot'].includes(text);
       if (lookup || role === 'tool') {
         let name, args;
@@ -168,7 +173,6 @@ prompt_macros = [{ id = "alternate", model = "acceptance/temporary", prompt = "t
 `);
   writeFileSync(path.join(ctx.cwd, 'snapshot-fixture.txt'), 'PI_LOCAL_SNAPSHOT_MARKER\n');
   await ctx.start('pi');
-  const expected = [];
   async function send(input, model = 'baseline', body = input) {
     expected.push([model, body]);
     await ctx.submit(input);
