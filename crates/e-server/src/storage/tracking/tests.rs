@@ -58,10 +58,18 @@ async fn worktree_ownership_follows_verified_operations_not_task_lifetime() -> a
     };
     git(&root, &["worktree", "add", "-b", "other", "../other"]);
     git(&root, &["worktree", "add", "--detach", "../$WT"]);
+    git(&root, &["worktree", "add", "--detach", "../[a]"]);
+    git(&root, &["worktree", "add", "--detach", "../a"]);
+    observe("glob", "git worktree add --detach ../[a]", 0);
     observe("variable", r#"git worktree add --detach "../$WT""#, 0);
     observe("bad", "git worktree add ../other", 1);
     observe("text", "echo git worktree add ../other", 0);
     observe("skipped", "false && git worktree add ../other || true", 0);
+    store.tracking.drain().await;
+    assert!(
+        counts.borrow().is_empty(),
+        "ambiguous commands must not claim existing checkouts"
+    );
     git(
         &root,
         &["worktree", "add", "-b", "feature/auth", "../child dir"],
@@ -140,6 +148,20 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
         *store.tracking.counts.borrow(),
         HashMap::from([(a.as_str().to_owned(), 1)])
     );
+    // The list already contains the second checkout at the first one's original path.
+    git(&root, &["worktree", "add", "--detach", "../reused"]);
+    git(&root, &["worktree", "move", "../reused", "../moved"]);
+    git(&root, &["worktree", "add", "--detach", "../reused"]);
+    store.completed_command(&a, "git worktree add --detach ../reused", &root);
+    store.completed_command(&a, "git worktree move ../reused ../moved", &root);
+    store.completed_command(&b, "git worktree add --detach ../reused", &root);
+    store.tracking.drain().await;
+    assert_eq!(
+        *store.tracking.counts.borrow(),
+        HashMap::from([(a.as_str().to_owned(), 2), (b.as_str().to_owned(), 1)])
+    );
+    git(&root, &["worktree", "remove", "../moved"]);
+    git(&root, &["worktree", "remove", "../reused"]);
     git(&root, &["worktree", "remove", "../three"]);
     git(&root, &["worktree", "add", "--detach", "../one"]);
     store.completed_command(&a, "git worktree remove ../three", &root);

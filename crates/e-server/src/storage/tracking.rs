@@ -56,6 +56,7 @@ enum Change {
     Refresh,
 }
 
+#[derive(Clone)]
 struct Claim {
     owner: ConversationId,
     task: Option<TaskId>,
@@ -63,8 +64,8 @@ struct Claim {
     observed: std::time::Instant,
 }
 
-// A command result may arrive after its checkout has moved again. Carry a missing
-// claim only along explicit same-project moves, never infer it from a new path.
+// Even a matching path may already be a replacement checkout. Keep recent
+// creation evidence for explicit same-project moves until removal or reuse.
 #[derive(Default)]
 struct Pending(HashMap<(String, String), Claim>);
 
@@ -80,6 +81,7 @@ impl Pending {
             .retain(|_, claim| claim.observed.elapsed() < Duration::from_secs(30));
         let key = |path: &Path| (snapshot.project.clone(), path_key(path));
         let created = matches!(change, Change::Add(_));
+        let moved = matches!(change, Change::Move(..));
         let (target, claim) = match change {
             Change::Add(path) | Change::Adopt(path) => {
                 let target = key(&path);
@@ -96,20 +98,32 @@ impl Pending {
                     },
                 )
             }
-            Change::Move(from, to) => (key(&to), self.0.remove(&key(&from))?),
+            Change::Move(from, to) => {
+                let mut claim = self.0.remove(&key(&from))?;
+                claim.created = false;
+                (key(&to), claim)
+            }
             Change::Remove(path) => {
                 self.0.remove(&key(&path));
                 return None;
             }
             Change::Refresh => return None,
         };
-        if let Some((id, _)) = snapshot.linked.iter().find(|(_, path)| **path == target.1) {
-            return Some((id.clone(), claim));
+        let matched = snapshot.linked.iter().find(|(_, path)| **path == target.1);
+        if created || moved || matched.is_none() {
+            if self.0.len() >= 64 {
+                if let Some(oldest) = self
+                    .0
+                    .iter()
+                    .min_by_key(|(_, c)| c.observed)
+                    .map(|(key, _)| key.clone())
+                {
+                    self.0.remove(&oldest);
+                }
+            }
+            self.0.entry(target).or_insert_with(|| claim.clone());
         }
-        if self.0.len() < 64 {
-            self.0.entry(target).or_insert(claim);
-        }
-        None
+        matched.map(|(id, _)| (id.clone(), claim))
     }
 }
 
@@ -441,7 +455,7 @@ fn operation(command: &str, cwd: &Path, allow_shell: bool) -> Option<Change> {
             }
         } else if matches!(ch, '\'' | '"') {
             quote = Some(ch);
-        } else if matches!(ch, ';' | '&' | '|' | '\n' | '<' | '>' | '`' | '$' | '#') {
+        } else if ";&|\n<>#*?[]{}~()^".contains(ch) {
             return None;
         } else if ch.is_whitespace() {
             if !word.is_empty() {
