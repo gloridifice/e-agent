@@ -1,4 +1,4 @@
-pub(crate) use yummy_gpui::motion::{SlidingHighlights, Transition};
+pub(crate) use e_desktop::components::motion::{SlidingHighlights, Transition};
 
 impl yummy_gpui::motion::Blend for crate::layout::Rect {
     fn blend(self, end: Self, t: f32) -> Self {
