@@ -651,7 +651,7 @@ impl ToolResult {
         let state = self.outcome(state);
         let execution_metrics = (self.duration_ms.is_some()
             || self.exit_code.is_some()
-            || self.output.is_none())
+            || self.output.as_deref().is_none_or(str::is_empty))
         .then(|| ToolExecutionMetrics {
             exit_code: self.exit_code,
             duration_ms: self.duration_ms,

@@ -1071,6 +1071,20 @@ mod tests {
             r#"{"command":"x"}"#.into(),
         );
         assert_eq!(weird.label, "command");
+        assert_eq!(weird.metadata.unwrap().shell.as_deref(), Some("unknown"));
+        for (native, expected) in [
+            ("PowerShell.exe", "powershell"),
+            ("pwsh.exe", "pwsh"),
+            ("Elvish", "elvish"),
+            ("token-private", "unknown"),
+        ] {
+            let call = normalize_tool_call(
+                "c5".into(),
+                "run_command".into(),
+                serde_json::json!({"command":"bash -c test", "shell":native}).to_string(),
+            );
+            assert_eq!(call.metadata.unwrap().shell.as_deref(), Some(expected));
+        }
     }
 
     #[test]
