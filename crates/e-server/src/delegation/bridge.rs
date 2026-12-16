@@ -37,6 +37,8 @@ pub(super) struct Call {
 pub enum Action {
     Capabilities,
     RefreshAliases,
+    HistorySearch(crate::storage::context::Search),
+    HistoryRead(crate::storage::context::Read),
     Command {
         command: String,
         cwd: Option<String>,
@@ -139,6 +141,8 @@ pub struct Bridge {
 enum Scope {
     DefaultRunner,
     SharedMcp,
+    SharedAntigravity,
+    HistoryOnly,
     SharedCodex,
     SharedPi,
 }
@@ -162,6 +166,15 @@ impl Bridge {
         Self::open(Scope::SharedMcp).await
     }
 
+    pub(crate) async fn shared_antigravity(delegation: bool) -> io::Result<Self> {
+        Self::open(if delegation {
+            Scope::SharedAntigravity
+        } else {
+            Scope::HistoryOnly
+        })
+        .await
+    }
+
     pub(crate) async fn shared_pi() -> io::Result<Self> {
         Self::open(Scope::SharedPi).await
     }
@@ -180,7 +193,7 @@ impl Bridge {
         let auth = format!("Bearer {token}");
         let targets = match scope {
             Scope::DefaultRunner => Targets::default(),
-            Scope::SharedPi | Scope::SharedMcp | Scope::SharedCodex => Targets::shared(),
+            _ => Targets::shared(),
         };
         let server = tokio::spawn(async move {
             let mut sockets = JoinSet::new();
@@ -204,6 +217,10 @@ impl Bridge {
             targets,
             task_epoch,
         })
+    }
+
+    pub(crate) fn delegation_enabled(&self) -> bool {
+        self.scope != Scope::HistoryOnly
     }
 
     pub(crate) fn task_epoch(&self) -> u64 {
@@ -278,10 +295,16 @@ async fn serve(
     targets: Targets,
 ) {
     let response = match timeout(IO_LIMIT, parse(&mut socket, &auth)).await {
-        Ok(Ok((Route::Tasks, _))) if matches!(scope, Scope::SharedMcp | Scope::SharedCodex) => {
+        Ok(Ok((Route::Tasks, _))) if !matches!(scope, Scope::DefaultRunner | Scope::SharedPi) => {
             Response::error(403, "The companion route is available only to Pi parents")
         }
         Ok(Ok((Route::Tasks, body))) => match serde_json::from_slice::<Call>(&body) {
+            Ok(Call {
+                action: Action::HistorySearch(_) | Action::HistoryRead(_),
+                ..
+            }) if scope != Scope::SharedPi => {
+                Response::error(403, "History tools require a shared conversation binding")
+            }
             Ok(Call { session_id, action }) => {
                 match dispatch(&mut socket, &send, Caller::Pi { session_id }, action).await {
                     Some(response) => response,
@@ -294,15 +317,7 @@ async fn serve(
             Response::error(403, "MCP is not registered for shared Pi parents")
         }
         Ok(Ok((Route::Mcp, body))) => {
-            match mcp::request(
-                &mut socket,
-                &send,
-                &body,
-                targets,
-                scope == Scope::SharedCodex,
-            )
-            .await
-            {
+            match mcp::request(&mut socket, &send, &body, targets, scope).await {
                 Some(response) => response,
                 None => return,
             }

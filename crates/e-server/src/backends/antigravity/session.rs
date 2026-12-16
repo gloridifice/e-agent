@@ -32,7 +32,7 @@ use super::{
 const CONTROL_LIMIT: Duration = Duration::from_secs(12);
 const PROMPT_LIMIT: Duration = Duration::from_secs(60 * 30);
 const CANCEL_LIMIT: Duration = Duration::from_secs(15);
-const MAX_TEXT: usize = 256 * 1024;
+pub(crate) const MAX_TEXT: usize = 256 * 1024;
 const MAX_OPEN_TOOLS: usize = 256;
 const MAX_PERMISSIONS: usize = 8;
 const NO_SETTLEMENT: &str = "Antigravity ACP did not verify that detached work has settled";

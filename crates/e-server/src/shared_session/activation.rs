@@ -80,13 +80,9 @@ impl Plan {
                 Ok((Self::Pi(plan, bridge, aliases), worker))
             }
             BackendId::Antigravity => {
-                let bridge = if std::env::var_os("EAGENT_EXPERIMENTAL_AGY_DELEGATION").as_deref()
-                    == Some(std::ffi::OsStr::new("1"))
-                {
-                    Some(Bridge::shared_mcp().await?)
-                } else {
-                    None
-                };
+                let delegation = std::env::var_os("EAGENT_EXPERIMENTAL_AGY_DELEGATION").as_deref()
+                    == Some(std::ffi::OsStr::new("1"));
+                let bridge = Bridge::shared_antigravity(delegation).await?;
                 let (plan, worker) = antigravity::Plan::open(
                     lease,
                     cwd,
@@ -94,11 +90,12 @@ impl Plan {
                     route,
                     binding,
                     previous_workspace,
-                    bridge.as_ref().map(Bridge::host_mcp),
+                    bridge.host_mcp(),
+                    delegation,
                     chart_guidance,
                 )
                 .await?;
-                Ok((Self::Antigravity(plan, bridge), worker))
+                Ok((Self::Antigravity(plan, Some(bridge)), worker))
             }
             BackendId::Dsh => {
                 let options = dsh.ok_or_else(|| {
@@ -160,6 +157,7 @@ impl Plan {
         current: Option<&ModelSelection>,
         continuation: Option<NativeContinuation>,
         shared_route: Option<String>,
+        input: &str,
     ) -> anyhow::Result<(
         LiveTranscript,
         Option<String>,
@@ -169,18 +167,20 @@ impl Plan {
         match self {
             Self::Codex(plan, bridge) => {
                 let (log, notice) = plan
-                    .commit(lease, attached, current, continuation, shared_route)
+                    .commit(lease, attached, current, continuation, shared_route, input)
                     .await?;
                 Ok((log, notice, Some(bridge), None))
             }
             Self::Pi(plan, bridge, aliases) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected Pi continuation event");
-                let (log, notice) = plan.commit(lease, attached, current, shared_route).await?;
+                let (log, notice) = plan
+                    .commit(lease, attached, current, shared_route, input)
+                    .await?;
                 Ok((log, notice, Some(bridge), Some(aliases)))
             }
             Self::Antigravity(plan, bridge) => {
                 let (log, notice) = plan
-                    .commit(lease, attached, current, continuation, shared_route)
+                    .commit(lease, attached, current, continuation, shared_route, input)
                     .await?;
                 Ok((log, notice, bridge, None))
             }

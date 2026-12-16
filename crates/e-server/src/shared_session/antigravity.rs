@@ -29,7 +29,8 @@ impl Plan {
         route: Option<ModelSelection>,
         binding: Binding,
         previous_workspace: bool,
-        host_mcp: Option<HostMcpServer>,
+        host_mcp: HostMcpServer,
+        delegation: bool,
         chart_guidance: Option<&str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
@@ -38,11 +39,12 @@ impl Plan {
         if executable.is_some() {
             launch = launch.with_executable(executable);
         }
-        let mut guidance = if host_mcp.is_some() {
+        let mut guidance = if delegation {
             parent_orchestration_sections(None)
         } else {
             vec!["In user-facing replies, prefer inline Markdown links for local files and web URLs. Use the exact filename as the label and the file path alone as its destination, without line or column suffixes. Put line/column descriptions outside the link.".into()]
         };
+        guidance.push(history::context::GUIDANCE.into());
         guidance.extend(chart_guidance.map(str::to_owned));
         if previous_workspace {
             guidance.push("This conversation has switched worktrees. Its current working directory is authoritative. Verify historical file references against the current checkout before acting.".into());
@@ -51,12 +53,12 @@ impl Plan {
             binding,
             None,
             route.clone(),
-            if host_mcp.is_some() {
+            if delegation {
                 LaunchPolicy::NativeDefault
             } else {
                 LaunchPolicy::FullAccess
             },
-            host_mcp,
+            Some(host_mcp),
             guidance,
         )?;
         Ok((
@@ -76,6 +78,7 @@ impl Plan {
         current: Option<&ModelSelection>,
         continuation: Option<NativeContinuation>,
         shared_route: Option<String>,
+        input: &str,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
         ensure!(
             attached.status == AgentStatus::Idle
@@ -106,13 +109,15 @@ impl Plan {
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
             "Source history or delivery changed during startup; nothing was sent"
         );
-        let context = history::publish_handoff(lease, Watermark::default(), self.watermark)
-            .await?
-            .map(|export| ContextReference {
-                watermark: self.watermark,
-                export,
-                prepared: None,
-            });
+        let context = history::context::prepare(
+            lease,
+            BackendId::Antigravity,
+            Watermark::default(),
+            self.watermark,
+            input,
+        )
+        .await?
+        .map(ContextReference::new);
         LiveTranscript::attach_with_route(
             lease.clone(),
             BackendId::Antigravity,

@@ -2,6 +2,7 @@
 
 mod catalog;
 mod session;
+pub(crate) use session::MAX_TEXT as MAX_PROMPT_TEXT;
 mod transport;
 mod wire;
 
@@ -101,9 +102,9 @@ impl AntigravityFactory {
         self
     }
 
-    pub(crate) fn with_managed_mcp_stdio(mut self, descriptor: serde_json::Value) -> Self {
+    pub(crate) fn with_mcp_stdio(mut self, descriptor: serde_json::Value) -> Self {
         self.managed_mcp_stdio = Some(descriptor);
-        self.with_managed_authentication()
+        self
     }
 
     pub(crate) fn with_managed_authentication(mut self) -> Self {

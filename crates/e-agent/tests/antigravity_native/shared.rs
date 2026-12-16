@@ -498,6 +498,7 @@ pub(super) fn fixture(cwd: &str) {
         .append(true)
         .open("wire")
         .unwrap();
+    let mut mcp = None;
     for line in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let method = message["method"].as_str().unwrap();
@@ -516,7 +517,19 @@ pub(super) fn fixture(cwd: &str) {
                     fs::canonicalize(params["cwd"].as_str().unwrap()).unwrap(),
                     fs::canonicalize(cwd).unwrap()
                 );
-                assert_eq!(params["mcpServers"], json!([]));
+                let [descriptor] = params["mcpServers"].as_array().unwrap().as_slice() else {
+                    panic!("expected the history-only stdio MCP server");
+                };
+                let mut history = super::managed::Mcp::connect(descriptor);
+                let list = history.rpc(2, "tools/list", json!({}));
+                let tools: Vec<_> = list["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|tool| tool["name"].as_str().unwrap())
+                    .collect();
+                assert_eq!(tools, ["e_history_search", "e_history_read"]);
+                mcp = Some(history);
                 super::reply(id, json!({"sessionId":NATIVE,"cwd":cwd}));
             }
             "session/prompt" => {
@@ -527,8 +540,29 @@ pub(super) fn fixture(cwd: &str) {
                     "session/update",
                     json!({"sessionId":"foreign","update":chunk("foreign text")}),
                 );
+                let history = mcp.as_mut().unwrap();
+                let search =
+                    json!({"name":"e_history_search","arguments":{"kind":"user","keyword":INPUT}});
+                let denied = history.rpc(3, "tools/call", search.clone());
+                assert_eq!(denied["isError"], true);
                 super::update(chunk(START));
                 wait_for("joined");
+                let response = history.rpc(4, "tools/call", search);
+                assert_eq!(response["isError"], false, "{response}");
+                let payload: Value =
+                    serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+                let [record] = payload["records"].as_array().unwrap().as_slice() else {
+                    panic!("expected admitted input ID");
+                };
+                let response = history.rpc(
+                    5,
+                    "tools/call",
+                    json!({"name":"e_history_read","arguments":{"id":record["id"]}}),
+                );
+                assert_eq!(response["isError"], false, "{response}");
+                let payload: Value =
+                    serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(payload["message"]["text"], INPUT);
                 super::update(chunk(PROGRESS));
                 wait_for("release");
                 super::update(

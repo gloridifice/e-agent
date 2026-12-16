@@ -38,7 +38,11 @@ export async function runCodex(ctx) {
         body += chunk;
         if (body.length > 1024 * 1024) throw new Error('Oversized request');
       }
-      const { input, model: requested, stream } = JSON.parse(body);
+      const { input, model: requested, stream, tools } = JSON.parse(body);
+      const exposed = JSON.stringify(tools);
+      if (!exposed?.includes('e_history_search') || !exposed.includes('e_history_read')) {
+        throw new Error('Shared history tools did not reach Codex inference');
+      }
       const user = input.findLast(item => item.role === 'user');
       const turn = turns[received];
       if (req.headers.authorization || requested !== model || stream !== true || !turn ||

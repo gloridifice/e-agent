@@ -279,14 +279,14 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
     }
 }
 
-struct Mcp {
+pub(super) struct Mcp {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
 }
 
 impl Mcp {
-    fn open(descriptor: &Value) -> Self {
+    pub(super) fn connect(descriptor: &Value) -> Self {
         let mut cmd = Command::new(descriptor["command"].as_str().unwrap());
         for arg in descriptor["args"].as_array().unwrap() {
             cmd.arg(arg.as_str().unwrap());
@@ -313,6 +313,11 @@ impl Mcp {
             mcp.rpc(1, "initialize", json!({"protocolVersion":"2025-03-26"}))["protocolVersion"],
             "2025-03-26"
         );
+        mcp
+    }
+
+    fn open(descriptor: &Value) -> Self {
+        let mut mcp = Self::connect(descriptor);
         let list = mcp.rpc(2, "tools/list", json!({}));
         let delegate = list["tools"]
             .as_array()
@@ -327,7 +332,7 @@ impl Mcp {
         mcp
     }
 
-    fn rpc(&mut self, id: u64, method: &str, params: Value) -> Value {
+    pub(super) fn rpc(&mut self, id: u64, method: &str, params: Value) -> Value {
         let packet = json!({"jsonrpc":"2.0", "id":id,"method":method,"params":params});
         writeln!(self.input, "{packet}").unwrap();
         let mut line = String::new();

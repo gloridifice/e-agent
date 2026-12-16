@@ -125,9 +125,9 @@ impl NativeLaunch {
                 }
                 .with_permission_review();
                 if let Some(mcp) = &host_mcp {
-                    factory = factory.with_managed_mcp_stdio(super::mcp_stdio::descriptor(mcp)?);
-                } else if std::env::var("EAGENT_EXPERIMENTAL_AGY_DELEGATION").as_deref() == Ok("1")
-                {
+                    factory = factory.with_mcp_stdio(super::mcp_stdio::descriptor(mcp)?);
+                }
+                if std::env::var("EAGENT_EXPERIMENTAL_AGY_DELEGATION").as_deref() == Ok("1") {
                     factory = factory.with_managed_authentication();
                 }
                 Box::new(factory)
