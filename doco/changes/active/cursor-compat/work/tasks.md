@@ -17,7 +17,7 @@
 - [ ] 3.1 Verify genuine authorized Cursor work and complete semantic acceptance.
   Dependencies: 2.2, 2.3
   Acceptance: Actual authorized Cursor staged workspace and isolated native account verify authenticated new session, successive prompts with context, streaming, genuine tool/permission behavior, exact advertised model when selectable, honest stop and native cleanup. No fixture substitution.
-  Blocked: the installed Grok Build launchers advertise only `grok.com`, not the required `cursor_login` ACP method. An authenticated Cursor Agent CLI with the qualified identity is still needed.
+  Blocked: the installed Cursor Agent passes the identity check. The signed-in profile was not used because the native CLI can update or clear its login record during startup. The hosted check needs permission for that native behavior or a disposable signed-in profile.
 
 ## Verification
 
@@ -26,4 +26,4 @@
 - 2.1: `cargo test -p e-server --test architecture` passed 12 tests including cycle detection and backend isolation. `cargo test -p e-server --lib detached_catalog` and `cargo test -p e-server --lib failed_tool_upgrade_rolls_back_earlier_steps` passed one each, covering preserved catalog rows, reserved names, constraints and legacy rollback.
 - 2.2: `cargo test -p e-tui --lib model` passed 48; scoped Desktop `shared_history_takeover_and_rejection_without_native_activation` passed one, including loading a cached model and mapping selection to Cursor IPC. The CLI case covers `e cursor --help`.
 - 2.3: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets` (warnings outside this change), `git diff --check` and `doco check cursor-compat` passed. Current contracts were synchronized and reviewed against source and test evidence.
-- 3.1 preflight: the updated Windows PATH contained the identical Grok Build `agent.exe` and `grok.exe`, not `cursor-agent`. Each invocation in a disposable profile negotiated ACP v1 but returned only `grok.com` on `initialize`. No authentication, session creation or prompt was requested. This is a provider mismatch, not evidence that the user's login failed.
+- 3.1 preflight: the installed Windows Cursor Agent `2026.12.15-99da7c2` negotiated ACP v1 with `cursor_login`. The Grok Build aliases advertised only `grok.com`. With a disposable credential-free profile, the real service reported the expected sanitized Cursor authentication rejection. No `authenticate` request or prompt was sent. This does not establish whether the signed-in account works.
