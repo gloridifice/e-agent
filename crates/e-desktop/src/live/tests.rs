@@ -712,6 +712,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             generation: 7,
             controller: true,
         },
+        worktree_count: 0,
         binding: Some(binding),
         before: None,
         worktree_discovery_us: None,
@@ -953,6 +954,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             seed_draft: None,
             stream: "test".into(),
             mode: AttachMode::Resume,
+            worktree_count: 0,
             sequence: 2,
             control: Control {
                 generation: 9,
@@ -1034,6 +1036,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             generation: 8,
             controller: true,
         },
+        worktree_count: 0,
         binding: Some(binding),
         before: None,
         worktree_discovery_us: None,
@@ -1208,6 +1211,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             seed_draft: None,
             stream: cursor.stream,
             mode: AttachMode::Resume,
+            worktree_count: 0,
             sequence: 4,
             control: Control {
                 generation: 10,
@@ -1242,6 +1246,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
                 sequence,
                 update: Update::ChildTask(ChildTaskStatus {
                     command_log: None,
+                    worktree_branch: None,
                     task: task.into(),
                     label: "same label".into(),
                     backend: BackendId::Pi,

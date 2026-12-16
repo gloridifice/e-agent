@@ -70,7 +70,7 @@ See [bridge contracts](specs/dsh-bridge.md).
 
 ## State and effects
 
-Adapters translate native evidence into `e-runtime` tool observations. The shared projection produces presentation facts and compact operation metadata for both clients and the service. Native correlation, admission, permission review and settlement stay with the adapter. History consumes the metadata even when a Preview cannot be saved.
+Adapters translate native evidence into `e-runtime` tool observations. The shared projection produces presentation facts and compact operation metadata for both clients and the service. Native correlation, admission, permission review and settlement stay with the adapter. History consumes the metadata even when a Preview cannot be saved. The service also observes live command records from parent and delegated workers before Preview compaction. It reconciles worktree ownership in the background. Clients display the service's counts and task labels; neither tracking nor display controls the worker.
 
 The session service owns immutable tool preview files and the SQLite links from local conversation history. The `e-runtime` snapshot module validates opaque IDs and reads within the selected state root. Native frontends resolve previews locally on demand; the IPC stream, replay buffer and model handoff do not transport snapshot bodies. Separately, both frontends use the bounded local file reader in `e-runtime` for transcript images. Desktop owns the temporary live read gallery, its decoding, clipboard and viewer; no gallery data enters history.
 

@@ -96,6 +96,7 @@ struct Actor {
     history_access: history_access::Access,
     seed_draft: Option<String>,
     worktree_discovery_us: Option<u64>,
+    worktree_counts: watch::Receiver<crate::storage::tracking::Counts>,
     bindings: bindings::Bindings,
     workspace_trust: Option<workspace_trust::Pending>,
     native_children_unverified: bool,
@@ -118,6 +119,7 @@ enum DshCancellation {
 }
 
 enum Event {
+    Worktrees,
     Deadline,
     SwitchDeadline,
     RouteControlDeadline,
@@ -169,6 +171,9 @@ pub(super) async fn run(
     };
     let mut detached_deadline = None;
     let mut pending: tool_preview::Pending = None;
+    let mut observed = crate::storage::tracking::Commands::default();
+    let mut observed_binding = None;
+    let mut count = actor.worktree_count();
     loop {
         presence.publish(
             actor
@@ -212,6 +217,7 @@ pub(super) async fn run(
             _ = until(actor.history_access.deadline()) => Event::HistoryAccessDeadline,
             event = actor.bindings.next(pending.is_none()) => event,
             command = commands.recv() => Event::Command(command),
+            Ok(()) = actor.worktree_counts.changed() => Event::Worktrees,
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(delivery_deadline) => Event::Task(progress),
             event = tool_preview::receive(&mut pending), if pending.is_some() => Event::Published(event),
@@ -324,6 +330,13 @@ pub(super) async fn run(
                 }
             }
             Event::PiIdle => (),
+            Event::Worktrees => {
+                let next = actor.worktree_count();
+                if count != next {
+                    count = next;
+                    let _ = actor.broadcast(Update::WorktreeCount(count));
+                }
+            }
             Event::Native(Some(event))
                 if actor.binding() == Some(event.binding)
                     && actor
@@ -335,6 +348,17 @@ pub(super) async fn run(
                     && actor.binding() == Some(event.binding)
                     && actor.log.is_some() =>
             {
+                if observed_binding != Some(event.binding) {
+                    observed = Default::default();
+                    observed_binding = Some(event.binding);
+                }
+                if let RuntimeEventKind::CapturedTool { record, .. }
+                | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(
+                    record,
+                ))) = &event.kind
+                {
+                    observed.observe(&record.fact, &actor.cwd, &actor.store, &actor.id, None);
+                }
                 let root = actor.store.root.clone();
                 let conversation = actor.id.as_str().to_owned();
                 pending = Some(tokio::task::spawn_blocking(move || {
@@ -591,7 +615,10 @@ impl Actor {
         };
         let bindings = bindings::Bindings::open(backend, lease.as_ref()).await?;
         let (initial_history, initial_before) = page(lease.as_ref(), None).await?;
+        let worktree_counts = store.tracking.subscribe();
+        store.refresh_worktrees(&id);
         Ok(Self {
+            worktree_counts,
             store,
             registry,
             id,
@@ -656,6 +683,14 @@ impl Actor {
              and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \
              Provide final single-series data without transforms, aggregation, scales or URLs.",
         )
+    }
+
+    fn worktree_count(&self) -> u32 {
+        self.worktree_counts
+            .borrow()
+            .get(self.id.as_str())
+            .copied()
+            .unwrap_or(0)
     }
 
     async fn join(
@@ -760,6 +795,7 @@ impl Actor {
             binding,
             before: before.map(Watermark::sequence),
             worktree_discovery_us: self.worktree_discovery_us.take(),
+            worktree_count: self.worktree_count(),
         };
         measure(&attached)?;
         initial.insert(0, Arc::new(attached));

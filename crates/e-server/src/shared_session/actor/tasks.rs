@@ -201,9 +201,9 @@ impl Actor {
             targets.names().join("|")
         );
         let backend = targets.resolve(agent)?;
-        let cwd = self.child_workspace(None, None).await?;
+        let (cwd, _) = self.child_workspace(None, None).await?;
         let task = ChildTask::new(TaskId::random()?, None, brief)?;
-        self.admit_child(&parent, self.child_launch(backend, cwd, None)?, task)
+        self.admit_child(&parent, self.child_launch(backend, cwd, None)?, task, None)
             .await?;
         Ok(())
     }
@@ -255,7 +255,7 @@ impl Actor {
         &self,
         cwd: Option<String>,
         worktree: Option<String>,
-    ) -> anyhow::Result<PathBuf> {
+    ) -> anyhow::Result<(PathBuf, Option<String>)> {
         ensure!(
             cwd.is_none() || worktree.is_none(),
             "Specify worktree or cwd, not both"
@@ -273,17 +273,18 @@ impl Actor {
             worktree
         };
         if let Some(selector) = selector {
-            let checkout = self
-                .checkout
-                .as_ref()
-                .context("An explicit worktree requires a saved Git project")?;
-            return worktrees::resolve(&checkout.project, &selector).await;
+            let (path, branch) =
+                worktrees::delegated(&self.cwd, self.checkout.as_ref(), &selector).await?;
+            if !worktrees::same_path(&path, &self.cwd) {
+                self.store.check_ordinary_workspace(path.clone()).await?;
+            }
+            return Ok((path, branch));
         }
         ensure!(
             worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
             "Saved workspace is unavailable or changed"
         );
-        Ok(self.cwd.clone())
+        Ok((self.cwd.clone(), None))
     }
 
     async fn admit_child(
@@ -291,7 +292,9 @@ impl Actor {
         parent: &Parent,
         launch: Launch,
         task: ChildTask,
+        worktree_branch: Option<String>,
     ) -> anyhow::Result<Value> {
+        let tracked = worktree_branch.as_ref().map(|_| launch.cwd().to_owned());
         let backend = launch.backend();
         ensure!(
             launch.executable_available(),
@@ -309,7 +312,11 @@ impl Actor {
             .await?;
         if started {
             self.tasks.started = true;
+            if let Some(path) = tracked {
+                self.store.adopt_worktree(&self.id, path);
+            }
             let status = ChildTaskStatus {
+                worktree_branch,
                 command_log: None,
                 task: result["task_id"].as_str().expect("accepted task ID").into(),
                 label,
@@ -594,6 +601,7 @@ impl Actor {
                         label,
                         backend: self.backend,
                         model: None,
+                        worktree_branch: None,
                         command_log: Some(self.command_log(&id)),
                         started_unix_ms: std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -639,7 +647,7 @@ impl Actor {
                 call_id,
             } => {
                 let backend = bridge.targets.resolve(&agent)?;
-                let cwd = self.child_workspace(cwd, worktree).await?;
+                let (cwd, branch) = self.child_workspace(cwd, worktree).await?;
                 let route = child_route(
                     self.backend,
                     self.live_model.as_ref().or(self.send_model.as_ref()),
@@ -656,6 +664,7 @@ impl Actor {
                     parent,
                     self.child_launch(backend, cwd, route)?,
                     ChildTask::new(id, label, prompt)?,
+                    branch,
                 )
                 .await
             }
@@ -822,7 +831,13 @@ impl Actor {
             Progress::Child(Ok((task, backend, result))) => {
                 let epoch = self.tasks.coordinator.settled(&task);
                 let stopped = self.tasks.stopping.remove(task.as_str());
-                let outcome = result?;
+                let outcome = match result {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        self.settle_child_status(&task, false, None)?;
+                        return Err(error);
+                    }
+                };
                 self.settle_child_status(
                     &task,
                     outcome.state == TaskChildState::Completed,
@@ -856,7 +871,10 @@ impl Actor {
                 }
             }
             Progress::Child(Err(error)) => {
-                self.tasks.coordinator.lost_child(error.id());
+                if let Some(task) = self.tasks.coordinator.lost_child(error.id()) {
+                    self.tasks.stopping.remove(task.as_str());
+                    self.settle_child_status(&task, false, None)?;
+                }
                 return Err(error.into());
             }
             Progress::NativeDeliveryExpired => return self.finish_task_delivery(false).await,

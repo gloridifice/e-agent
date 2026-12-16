@@ -412,6 +412,7 @@ impl Service {
         for (_, session) in sessions {
             let _ = session.task.await;
         }
+        self.0.store.tracking.drain().await;
     }
 }
 

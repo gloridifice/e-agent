@@ -44,7 +44,7 @@ impl Launch {
         }
     }
 
-    pub(super) fn cwd(&self) -> &std::path::Path {
+    pub(crate) fn cwd(&self) -> &std::path::Path {
         match self {
             Self::Pi { options, .. } => &options.cwd,
             Self::Native(launch, _) => &launch.cwd,
@@ -463,6 +463,7 @@ async fn execute(
     let mut pi_run_finished = false;
     let mut pi_decision_ids = HashSet::new();
     let mut pi_retries = HashSet::new();
+    let mut observed = crate::storage::tracking::Commands::default();
     loop {
         tokio::select! {
             event = child.recv() => {
@@ -505,7 +506,8 @@ async fn execute(
                             return Ok(Outcome::uncertain("Could not relay the child interaction"));
                         }
                     }
-                    RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if (pi && dispatched) || event.operation == Some(PROMPT) => {
+                    RuntimeEventKind::CapturedTool { record, .. } | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if (pi && dispatched) || event.operation == Some(PROMPT) => {
+                        observed.observe(&record.fact, &workspace, lease.store(), lease.id(), Some(task));
                         if let Some(content) = history_content(&record.fact) {
                             let _ = transcript.append(content).await;
                         }

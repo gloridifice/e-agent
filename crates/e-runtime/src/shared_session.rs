@@ -406,6 +406,8 @@ pub enum ServerMessage {
         before: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree_discovery_us: Option<u64>,
+        #[serde(default)]
+        worktree_count: u32,
     },
     Update {
         sequence: u64,
@@ -497,6 +499,8 @@ pub struct Control {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChildTaskStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
     pub task: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_log: Option<PathBuf>,
@@ -522,6 +526,7 @@ pub enum Update {
         record: crate::agent::TimelineRecord,
     },
     ChildDecisions(Vec<ChildDecision>),
+    WorktreeCount(u32),
     ChildTask(ChildTaskStatus),
     ChildSettled {
         task: String,

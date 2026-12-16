@@ -9,12 +9,23 @@ use anyhow::{ensure, Context};
 use tokio::{io::AsyncReadExt, time::timeout};
 
 pub struct Worktree {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     revision: String,
-    unavailable: bool,
+    branch: Option<String>,
+    pub(crate) unavailable: bool,
 }
 
 pub async fn discover(cwd: &Path) -> anyhow::Result<Option<GitCheckout>> {
+    match discover_checked(cwd).await {
+        Ok(project) => Ok(project),
+        Err(error) => {
+            eprintln!("Git discovery unavailable: {error}");
+            Ok(None)
+        }
+    }
+}
+
+async fn discover_checked(cwd: &Path) -> anyhow::Result<Option<GitCheckout>> {
     let Some((root, common_dir)) = checkout(cwd).await? else {
         return Ok(None);
     };
@@ -37,9 +48,15 @@ pub async fn available(cwd: &Path, saved: Option<&GitCheckout>) -> anyhow::Resul
         return Ok(false);
     }
     let Some(saved) = saved else { return Ok(true) };
-    Ok(checkout(cwd).await?.is_some_and(|(root, common)| {
-        same_path(&root, &saved.root) && same_path(&common, &saved.project.common_dir)
-    }))
+    Ok(match checkout(cwd).await {
+        Ok(Some((root, common))) => {
+            same_path(&root, &saved.root) && same_path(&common, &saved.project.common_dir)
+        }
+        _ => {
+            eprintln!("Cannot verify Git identity; retaining the saved local workspace");
+            cwd.is_dir()
+        }
+    })
 }
 
 pub async fn describe(project: &GitProject, root: &Path, cwd: &Path) -> anyhow::Result<String> {
@@ -68,13 +85,82 @@ pub async fn describe(project: &GitProject, root: &Path, cwd: &Path) -> anyhow::
 }
 
 pub async fn resolve(project: &GitProject, selector: &str) -> anyhow::Result<PathBuf> {
+    Ok(resolve_child(Some(&project.common_dir), selector)
+        .await?
+        .0
+        .path)
+}
+
+pub(crate) async fn delegated(
+    cwd: &Path,
+    saved: Option<&GitCheckout>,
+    selector: &str,
+) -> anyhow::Result<(PathBuf, Option<String>)> {
+    // A long-lived conversation can predate `git init`.
+    let common = match saved {
+        Some(checkout) => Some(checkout.project.common_dir.clone()),
+        None => match checkout(cwd).await {
+            Ok(identity) => identity.map(|(_, common)| common),
+            Err(error) => {
+                eprintln!("Cannot verify parent Git identity: {error}");
+                None
+            }
+        },
+    };
+    let (entry, main) = resolve_child(common.as_deref(), selector).await?;
+    let main = main
+        .as_deref()
+        .or_else(|| saved.map(|c| c.project.main.as_path()));
+    let linked = main.is_none_or(|path| !same_path(&entry.path, path));
+    let label = linked.then(|| {
+        entry
+            .branch
+            .as_deref()
+            .unwrap_or_else(|| entry.name())
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect()
+    });
+    Ok((entry.path, label))
+}
+
+async fn resolve_child(
+    common_dir: Option<&Path>,
+    selector: &str,
+) -> anyhow::Result<(Worktree, Option<PathBuf>)> {
     ensure!(
         !selector.is_empty(),
         "Specify a worktree name or an absolute path"
     );
     let path = Path::new(selector);
-    let entries = list(&project.common_dir).await?;
-    let mut matches = entries.iter().filter(|entry| {
+    let entries = match common_dir {
+        Some(common) => list(common).await,
+        None => Err(anyhow::anyhow!("No saved Git metadata")),
+    };
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!("Cannot list Git worktrees: {error}");
+            ensure!(
+                common_dir.is_some() || path.is_absolute(),
+                "Selecting a worktree by name requires a saved Git project; specify an existing absolute directory instead"
+            );
+            ensure!(
+                path.is_absolute() && path.is_dir(),
+                "Specify an existing absolute directory when Git is unavailable"
+            );
+            if let Ok(Some((root, common))) = checkout(path).await {
+                ensure!(
+                    same_path(&root, path) && common_dir.is_some_and(|p| same_path(&common, p)),
+                    "Worktree belongs to another Git project or is not a checkout root"
+                );
+            }
+            return Ok((Worktree::local(path.to_owned()), None));
+        }
+    };
+    let main = entries.first().map(|entry| entry.path.clone());
+    let mut matches = entries.into_iter().filter(|entry| {
         if path.is_absolute() {
             path == entry.path || same_path(path, &entry.path)
         } else {
@@ -84,32 +170,47 @@ pub async fn resolve(project: &GitProject, selector: &str) -> anyhow::Result<Pat
     let entry = matches
         .next()
         .with_context(|| format!("No existing worktree in this project matches {selector:?}"))?;
-    let paths: Vec<_> = std::iter::once(entry)
-        .chain(matches)
-        .map(|entry| entry.path.display())
+    let paths: Vec<_> = std::iter::once(entry.path.display().to_string())
+        .chain(matches.map(|entry| entry.path.display().to_string()))
         .collect();
     ensure!(
         paths.len() == 1,
         "Ambiguous worktree {selector:?}; use an absolute path: {}",
-        paths
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
+        paths.join(", ")
     );
     ensure!(
-        !entry.unavailable
-            && checkout(&entry.path)
-                .await?
-                .is_some_and(|(root, common)| same_path(&root, &entry.path)
-                    && same_path(&common, &project.common_dir)),
-        "Worktree is unavailable or no longer belongs to this Git project: {}",
+        entry.path.is_dir() && entry.revision != "bare repository",
+        "Worktree directory is unavailable: {}",
         entry.path.display()
     );
-    Ok(entry.path.clone())
+    if let Ok(Some((root, common))) = checkout(&entry.path).await {
+        ensure!(
+            same_path(&root, &entry.path) && common_dir.is_some_and(|p| same_path(&common, p)),
+            "Worktree no longer belongs to this Git project: {}",
+            entry.path.display()
+        );
+        Ok((entry, main))
+    } else {
+        eprintln!("Cannot verify Git metadata; using the existing worktree directory");
+        Ok((Worktree::local(entry.path), main))
+    }
 }
 
 impl Worktree {
+    fn local(path: PathBuf) -> Self {
+        let revision = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        Self {
+            path,
+            revision,
+            branch: None,
+            unavailable: true,
+        }
+    }
+
     fn name(&self) -> &str {
         self.path
             .file_name()
@@ -156,7 +257,7 @@ async fn checkout(cwd: &Path) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
     Ok(Some((root, common)))
 }
 
-async fn list(common_dir: &Path) -> anyhow::Result<Vec<Worktree>> {
+pub(crate) async fn list(common_dir: &Path) -> anyhow::Result<Vec<Worktree>> {
     ensure!(
         common_dir.is_dir(),
         "Saved Git project is unavailable: {}",
@@ -188,10 +289,12 @@ async fn list(common_dir: &Path) -> anyhow::Result<Vec<Worktree>> {
             );
             let mut unavailable = !path.is_dir();
             let mut revision = "detached HEAD".to_owned();
+            let mut branch_name = None;
             let mut head = None;
             for field in fields {
                 if let Some(branch) = field.strip_prefix("branch refs/heads/") {
                     revision = branch.into();
+                    branch_name = Some(branch.to_owned());
                 } else if let Some(oid) = field.strip_prefix("HEAD ") {
                     head = oid.get(..8);
                 } else if field == "bare" {
@@ -208,6 +311,7 @@ async fn list(common_dir: &Path) -> anyhow::Result<Vec<Worktree>> {
             Ok(Worktree {
                 path,
                 revision,
+                branch: branch_name,
                 unavailable,
             })
         })

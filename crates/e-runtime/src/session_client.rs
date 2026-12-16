@@ -37,6 +37,7 @@ pub struct Attachment {
     pub title: String,
     pub seed_draft: Option<String>,
     pub worktree_discovery_us: Option<u64>,
+    pub worktree_count: u32,
     pub control: Control,
     pub binding: Option<Binding>,
     /// None means resume. Keep the existing projection, including its binding.
@@ -163,6 +164,7 @@ async fn preamble(
         binding,
         before,
         worktree_discovery_us,
+        worktree_count,
     } = receive(reader).await?
     else {
         return Err(invalid("expected session attachment"));
@@ -203,6 +205,7 @@ async fn preamble(
         control,
         binding,
         worktree_discovery_us,
+        worktree_count,
         page: None,
         events: Vec::new(),
         children: Vec::new(),

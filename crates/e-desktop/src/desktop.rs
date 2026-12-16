@@ -536,13 +536,18 @@ impl Desktop {
             self.projects.insert(0, self.default_dir.clone());
         }
         let mut defaults = vec![];
-        let mut known: HashSet<_> = self
+        let mut known: HashMap<_, _> = self
             .chats
-            .values()
-            .map(|c| c.session.info.id.clone())
+            .iter()
+            .map(|(&key, c)| (c.session.info.id.clone(), key))
             .collect();
         for info in rows {
-            if !known.insert(info.id.clone()) {
+            if let Some(key) = known.get(&info.id) {
+                if let Some(chat) = self.chats.get_mut(key)
+                    && !chat.session.connected
+                {
+                    chat.session.info.worktree_count = info.worktree_count;
+                }
                 continue;
             }
             let key = saved
@@ -563,6 +568,7 @@ impl Desktop {
                 .as_ref()
                 .and_then(|s| s.settled.get(&info.id))
                 .copied();
+            known.insert(info.id.clone(), key);
             self.insert(key, info, prefs);
             self.chats.get_mut(&key).unwrap().session.settled = settlement;
             defaults.push(key);
@@ -769,6 +775,7 @@ impl Desktop {
             k,
             Session {
                 temporary: false,
+                worktree_count: 0,
                 id: String::new(),
                 title: String::new(),
                 cwd,
@@ -1387,6 +1394,7 @@ impl Desktop {
                     | State(k, _)
                     | Transcript(k, ..)
                     | Children(k, _)
+                    | WorktreeCount(k, _)
                     | Decision(k, _)
                     | Route(k, _)
                     | Disconnected(k, _)
@@ -1411,6 +1419,7 @@ impl Desktop {
                 match other {
                     Control(_, b) => c.session.controller = b,
                     Children(_, rows) => c.session.children = rows,
+                    WorktreeCount(_, count) => c.session.info.worktree_count = count,
                     Directory(_, directory) => c.session.directory = directory,
                     ContextUsage(_, usage) => c.session.context = usage,
                     Responding(_, responding) => c.session.responding = responding,

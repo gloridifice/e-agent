@@ -212,6 +212,10 @@ impl Catalog {
 pub(super) async fn recent(inspection: &Inspection) -> Result<Vec<Session>> {
     let mut before = None;
     let mut sessions = Vec::new();
+    let counts = inspection.worktree_counts().await.unwrap_or_else(|err| {
+        eprintln!("Cannot load worktree counts: {err}");
+        Default::default()
+    });
     loop {
         let rows = inspection.picker_page(before).await?;
         let Some(last) = rows.last() else {
@@ -235,6 +239,7 @@ pub(super) async fn recent(inspection: &Inspection) -> Result<Vec<Session>> {
                 .unwrap_or(BackendId::Pi);
             sessions.push(Session {
                 temporary: row.temporary,
+                worktree_count: counts.get(row.id.as_str()).copied().unwrap_or(0),
                 id: row.id.as_str().into(),
                 cwd,
                 title,

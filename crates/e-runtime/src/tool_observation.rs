@@ -138,6 +138,8 @@ pub struct ToolMetadata {
     /// Consumed before capture, never a client-supplied authorization signal.
     #[serde(skip)]
     pub history_lookup: bool,
+    #[serde(skip)]
+    pub command_cwd: Option<String>,
     pub operation: Operation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
@@ -443,6 +445,7 @@ impl ToolInvocation {
         let capability = self.call.capability();
         let operation = self.call.operation();
         let mut shell = None;
+        let mut command_cwd = None;
         let mut reference = None;
         let mut items = Vec::new();
         let mut summary = None;
@@ -451,8 +454,9 @@ impl ToolInvocation {
             ToolCall::Command {
                 shell: identity,
                 command,
-                ..
+                cwd,
             } => {
+                command_cwd = cwd;
                 let key = identity.key();
                 shell = Some(key.to_owned());
                 let label = if key == "unknown" { "command" } else { key };
@@ -617,6 +621,7 @@ impl ToolInvocation {
             items,
             metadata: Some(ToolMetadata {
                 history_lookup,
+                command_cwd,
                 operation,
                 shell,
                 operand,

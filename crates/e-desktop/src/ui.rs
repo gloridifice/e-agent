@@ -61,14 +61,37 @@ const PROJECT_INSET: Pixels = px(4.);
 const PROJECT_HEADER: f32 = 33.;
 const CHEVRON: f32 = 12.;
 
+type TreeRow = (Key, Option<String>);
+
 struct ProjectFrame {
     project: effects::SlotFrame<std::path::PathBuf, usize>,
-    sessions: Vec<effects::SlotFrame<Key, ()>>,
+    sessions: Vec<effects::SlotFrame<TreeRow, ()>>,
     top: f32,
     branch_top: f32,
     height: f32,
     expanded: bool,
     reveal: f32,
+}
+
+fn worktree_label(id: String, text: String, opacity: f32, w: &mut Window, cx: &App) -> Div {
+    let t = effects::changed(id, text.clone(), 180., w, cx);
+    row()
+        .min_w_0()
+        .gap(px(4.))
+        .mr(px(5.))
+        .opacity(opacity)
+        .text_color(rgb(crate::theme::colors(cx).text_muted))
+        .text_size(type_size(11.))
+        .child(glyph(Glyph::GitBranch, 12.))
+        .child(
+            div()
+                .relative()
+                .top(px(5. * (1. - t)))
+                .opacity(t)
+                .min_w_0()
+                .truncate()
+                .child(text),
+        )
 }
 
 pub(crate) const CHAT_MIN: f32 = 360.;
@@ -520,7 +543,15 @@ impl Desktop {
                 w.with_element_namespace(scope, |w| {
                     effects::slots(
                         "session-motion",
-                        keys.into_iter().map(|key| (key, ())),
+                        keys.into_iter().flat_map(|key| {
+                            let agents = self.chats[&key]
+                                .session
+                                .children
+                                .iter()
+                                .filter(|child| child.task.command_log.is_none())
+                                .map(move |child| ((key, Some(child.task.task.clone())), ()));
+                            std::iter::once(((key, None), ())).chain(agents)
+                        }),
                         q.is_empty(),
                         w,
                         cx,
@@ -537,7 +568,7 @@ impl Desktop {
             };
             let mut height = 0.;
             for session in &sessions {
-                if follow && expanded && session.active && session.key == followed {
+                if follow && expanded && session.active && session.key == (followed, None) {
                     target_top = Some(branch_top + height);
                 }
                 height += session.extent * row_height;
@@ -737,6 +768,78 @@ impl Desktop {
             )
             .into_any_element()
     }
+    fn agent_tree_row(&self, key: Key, id: String, w: &mut Window, cx: &Cx) -> Stateful<Div> {
+        let c = &self.chats[&key].session;
+        let child = c
+            .children
+            .iter()
+            .find(|child| child.task.task == id)
+            .expect("live child row");
+        let task = &child.task;
+        let colors = crate::theme::colors(cx);
+        let (line, hover) = interactive(format!("tree-child:{key}:{id}"), w, cx);
+        let over = if c.connected && c.controller {
+            hover
+        } else {
+            0.
+        };
+        let mut action = row()
+            .relative()
+            .justify_end()
+            .min_w(px(24.))
+            .max_w(relative(0.55))
+            .h_full();
+        if let Some(branch) = &task.worktree_branch {
+            action = action.child(worktree_label(
+                format!("branch:{key}:{id}"),
+                branch.clone(),
+                1. - over,
+                w,
+                cx,
+            ));
+        }
+        if over > 0. {
+            action = action.child(
+                row().absolute().right_0().opacity(over).child(
+                    tool(
+                        w,
+                        cx,
+                        SharedString::from(format!("stop-tree-child:{key}:{id}")),
+                        Glyph::Square,
+                        tr("停止子代理", "Stop child agent"),
+                    )
+                    .on_click(click(cx, move |s, _, _| {
+                        s.dispatch(Command::CancelChild(key, id.clone()));
+                    })),
+                ),
+            );
+        }
+        line.pl(px(33.))
+            .pr(PROJECT_INSET)
+            .gap(px(8.))
+            .text_size(type_size(12.))
+            .text_color(rgb(colors.text_secondary))
+            .child(if task.retrying && !child.waiting {
+                div().child(glyph(Glyph::RefreshCw, 13.).text_color(rgb(colors.warning)))
+            } else {
+                status_icon(
+                    if child.waiting {
+                        Status::Blocked
+                    } else {
+                        Status::Working
+                    },
+                    cx,
+                )
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(task.label.clone()),
+            )
+            .child(action)
+    }
     fn project_rows(
         &mut self,
         frames: Vec<ProjectFrame>,
@@ -786,10 +889,10 @@ impl Desktop {
                 let selected = sessions
                     .iter()
                     .filter(|s| s.active)
-                    .position(|s| s.key == self.current);
+                    .position(|s| s.key == (self.current, None));
                 let mut y = 0.;
                 for effects::SlotFrame {
-                    key,
+                    key: (key, child),
                     opacity,
                     extent,
                     active,
@@ -803,6 +906,19 @@ impl Desktop {
                     }
                     if branch_top + top >= viewport.end || top >= height {
                         break;
+                    }
+                    if let Some(id) = child {
+                        if active && expanded {
+                            rows = rows.child(
+                                self.agent_tree_row(key, id, w, cx)
+                                    .absolute()
+                                    .top(px(top))
+                                    .w_full()
+                                    .opacity(opacity)
+                                    .h(px(row_height - 1.)),
+                            );
+                        }
+                        continue;
                     }
                     // Only painted rows need a title snapshot for their exit animation.
                     let title = w.with_global_id(("tree-title", key).into(), |id, w| {
@@ -844,7 +960,15 @@ impl Desktop {
                     };
                     let bg = mix(colors.panel, colors.active, a)
                         .blend(rgb(colors.hover).opacity(NAV_HOVER * over * (1. - a)));
-                    let elapsed = c.session.working_seconds();
+                    let count = c.session.info.worktree_count;
+                    let badge = effects::presence(
+                        ("worktree-count", key),
+                        (count != 0).then_some(count),
+                        150.,
+                        w,
+                        cx,
+                    );
+                    let elapsed = c.session.working_seconds().filter(|_| badge.is_none());
                     let row_action = self.row_action(key);
                     let action_opacity = if row_action.is_some() { over } else { 0. };
                     let mut action = row()
@@ -853,7 +977,15 @@ impl Desktop {
                         .justify_end()
                         .w(px(if elapsed.is_some() { 48. } else { 24. }))
                         .h_full();
-                    if let Some(seconds) = elapsed {
+                    if let Some((n, visible, _)) = badge {
+                        action = action.w_auto().min_w(px(24.)).child(worktree_label(
+                            format!("count:{key}"),
+                            n.to_string(),
+                            visible * (1. - action_opacity),
+                            w,
+                            cx,
+                        ));
+                    } else if let Some(seconds) = elapsed {
                         action = action.child(
                             div()
                                 .mr(px(5.))

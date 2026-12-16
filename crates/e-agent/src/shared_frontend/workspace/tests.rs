@@ -164,6 +164,7 @@ async fn open<'a>(
             seed_draft: None,
             stream: "S".into(),
             mode: AttachMode::Initial,
+            worktree_count: 0,
             sequence: 0,
             control: Control {
                 controller: true,
@@ -298,6 +299,7 @@ async fn pane_reconnect_after_gap_preserves_edited_draft_and_sibling_control() -
             seed_draft: None,
             stream: "S".into(),
             mode: AttachMode::Resume,
+            worktree_count: 0,
             sequence: 1,
             control: Control {
                 controller: true,

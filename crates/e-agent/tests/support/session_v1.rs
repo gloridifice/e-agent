@@ -102,6 +102,7 @@ async fn open(
         binding,
         before,
         worktree_discovery_us: None,
+        worktree_count: 0,
     })
     .await?;
     if before.is_some() {
@@ -213,6 +214,7 @@ pub async fn serve(mut listener: Listener, charts: bool) -> anyhow::Result<Conne
                 started_unix_ms: 10,
                 retrying: false,
                 command_log: None,
+                worktree_branch: None,
             }],
         })
         .await?;
