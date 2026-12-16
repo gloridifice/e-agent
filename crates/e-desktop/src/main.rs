@@ -16,8 +16,6 @@ mod pty;
 mod settings;
 mod shell;
 mod shortcuts;
-mod theme;
-mod typography;
 mod ui;
 mod voice;
 
@@ -27,85 +25,7 @@ use settings::Saved;
 use std::path::PathBuf;
 use yummy_gpui::kit::{self, component::TitleBar, *};
 
-assets::icon_assets!(
-    ExtraIcons,
-    [
-        TextCursor, Keyboard, RotateCcw, Terminal, Pencil, Hourglass, Trash
-    ]
-);
-
-macro_rules! key_icon {
-    ($name:literal, $path:literal) => {
-        (concat!("keys/", $name, ".svg"), concat!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d=""#,
-            $path, r#""/></svg>"#
-        ).as_bytes())
-    };
-}
-
-const DESKTOP_ICONS: &[(&str, &[u8])] = &[
-    key_icon!("ctrl", "M2 10.5 8 4.5 14 10.5"),
-    key_icon!("alt", "M1.5 3h4l5 10h4M10 3h4.5"),
-    key_icon!(
-        "cmd",
-        "M5.5 5.5H3.4a2.1 2.1 0 1 1 2.1-2.1v9.2a2.1 2.1 0 1 1-2.1-2.1h9.2a2.1 2.1 0 1 1-2.1 2.1V3.4a2.1 2.1 0 1 1 2.1 2.1Z"
-    ),
-    key_icon!("shift", "M8 1.5 1.5 8h3.6v5.5h5.8V8h3.6Z"),
-    key_icon!("enter", "M14 3v7H2m4-4-4 4 4 4"),
-    key_icon!("left", "M14 8H2m5-5-5 5 5 5"),
-    key_icon!("right", "M2 8h12M9 3l5 5-5 5"),
-    key_icon!("up", "M8 14V2M3 7l5-5 5 5"),
-    key_icon!("down", "M8 2v12m-5-5 5 5 5-5"),
-    (
-        "temporary-session.svg",
-        include_bytes!("../assets/temporary-session.svg"),
-    ),
-    (
-        "agents/claude.svg",
-        include_bytes!("../assets/agents/claude.svg"),
-    ),
-    // Monochrome marks from @lobehub/icons-static-svg 1.107.0 (assets/agents/LICENSE-LobeHub).
-    ("agents/pi.svg", include_bytes!("../assets/agents/pi.svg")),
-    ("agents/dsh.svg", include_bytes!("../assets/agents/dsh.svg")),
-    (
-        "agents/codex.svg",
-        include_bytes!("../assets/agents/codex.svg"),
-    ),
-    (
-        "agents/antigravity.svg",
-        include_bytes!("../assets/agents/antigravity.svg"),
-    ),
-    (
-        "agents/cursor.svg",
-        include_bytes!("../assets/agents/cursor.svg"),
-    ),
-];
-
-struct DesktopAssets;
-
-impl AssetSource for DesktopAssets {
-    fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = DESKTOP_ICONS.iter().find(|(name, _)| *name == path) {
-            return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
-        }
-        match ExtraIcons.load(path)? {
-            Some(bytes) => Ok(Some(bytes)),
-            None => assets::Assets.load(path),
-        }
-    }
-
-    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        let mut names = assets::Assets.list(path)?;
-        names.extend(ExtraIcons.list(path)?);
-        names.extend(
-            DESKTOP_ICONS
-                .iter()
-                .filter(|(name, _)| name.starts_with(path))
-                .map(|(name, _)| SharedString::from(*name)),
-        );
-        Ok(names)
-    }
-}
+use e_desktop::{DesktopAssets, theme, typography};
 
 fn main() -> anyhow::Result<()> {
     let _diagnostics =

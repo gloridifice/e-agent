@@ -101,8 +101,20 @@ impl Desktop {
         let menu = self.shortcut_menu?;
         let (scope, action) = menu.field;
         let mut options = vec![
-            PopupOption::new(tr("重置", "Reset")).icon(Icon::new(Glyph::RotateCcw)),
-            PopupOption::new(tr("禁用", "Disable")).icon(Icon::new(Glyph::Ban)),
+            menu_option(
+                tr("重置", "Reset"),
+                None,
+                MenuMark::Icon(Glyph::RotateCcw),
+                w,
+                cx,
+            ),
+            menu_option(
+                tr("禁用", "Disable"),
+                None,
+                MenuMark::Icon(Glyph::Ban),
+                w,
+                cx,
+            ),
         ];
         for key in self.shortcuts.draft.bindings(scope, action) {
             options.push(menu_option(
@@ -153,13 +165,10 @@ impl Desktop {
             let (cap, amount) = interactive(("replace", i), w, cx);
             keys = keys.child(
                 keycap(cap, key.to_string(), amount, cx)
-                    .tooltip(|w, cx| {
-                        component::tooltip::Tooltip::new(tr(
-                            "点击替换快捷键",
-                            "Click to replace shortcut",
-                        ))
-                        .build(w, cx)
-                    })
+                    .tooltip(e_desktop::components::tooltip(tr(
+                        "点击替换快捷键",
+                        "Click to replace shortcut",
+                    )))
                     .on_click(click(cx, move |s, w, cx| {
                         s.record_key(field, Some(i), w, cx)
                     })),

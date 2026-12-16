@@ -8,7 +8,48 @@ use yummy_gpui::kit::{
     *,
 };
 
-use super::row;
+use super::{glyph, row, surface::Surface};
+use yummy_gpui::kit::component::select::{SearchableVec, Select, SelectState};
+
+pub type StringPicker = SelectState<SearchableVec<String>>;
+
+pub fn searchable_select(
+    state: &Entity<StringPicker>,
+    label: &'static str,
+    search: &'static str,
+) -> Select<SearchableVec<String>> {
+    Select::new(state)
+        .accessibility_label(label)
+        .search_placeholder(search)
+        .highlight_matches(true)
+}
+
+pub fn search_field(
+    state: &Entity<InputState>,
+    label: &'static str,
+    cx: &App,
+    configure: impl FnOnce(Input) -> Input,
+) -> Div {
+    row()
+        .px(px(12.))
+        .min_h(px(36.))
+        .flex_shrink_0()
+        .raised(cx)
+        .gap(px(6.))
+        .text_color(rgb(theme::colors(cx).text_secondary))
+        .child(glyph(assets::IconName::Search, 14.))
+        .child(div().min_w_0().flex_1().child(text_input(
+            state,
+            label,
+            InputSize::Small,
+            cx,
+            |input| configure(input.appearance(false)),
+        )))
+}
+
+pub fn input(state: &Entity<InputState>) -> Input {
+    Input::new(state)
+}
 
 pub fn input_hint(label: impl Into<SharedString>, size: InputSize, cx: &App) -> Div {
     div()
@@ -34,7 +75,7 @@ pub fn text_input(
         .min_w_0()
         .input_h(size)
         .child(configure(
-            Input::new(state).with_size(size).aria_label(label.clone()),
+            input(state).with_size(size).aria_label(label.clone()),
         ))
         .when(state.read(cx).text().len() == 0, |field| {
             field.child(
@@ -47,9 +88,13 @@ pub fn text_input(
         })
 }
 
-/// A native multiline editor for a host that paints its own frame.
 pub fn textarea(state: &Entity<TextareaState>) -> Textarea {
-    Textarea::new(state).appearance(false).bordered(false)
+    Textarea::new(state)
+}
+
+/// A native multiline editor for a host that paints its own frame.
+pub fn embedded_textarea(state: &Entity<TextareaState>) -> Textarea {
+    textarea(state).appearance(false).bordered(false)
 }
 
 pub fn hinted_textarea(
@@ -72,5 +117,7 @@ pub fn hinted_textarea(
                     .right(size.input_px()),
             )
         })
-        .child(configure(textarea(state).with_size(size).aria_label(label)))
+        .child(configure(
+            embedded_textarea(state).with_size(size).aria_label(label),
+        ))
 }

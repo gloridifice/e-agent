@@ -466,9 +466,7 @@ impl Desktop {
                 .max_w(px(174.))
                 .overflow_hidden()
                 .child(div().truncate().child(label))
-                .tooltip(move |w, cx| {
-                    yummy_gpui::kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                })
+                .tooltip(e_desktop::components::tooltip(hint))
                 .on_click(click(cx, move |s, w, cx| {
                     s.popup(Menu::Settings, w, cx);
                     s.menu_index = 4;

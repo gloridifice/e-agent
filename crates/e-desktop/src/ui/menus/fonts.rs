@@ -1,9 +1,10 @@
 use super::*;
 use crate::{theme, typography::Typography};
-use component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use component::select::{SearchableVec, SelectEvent, SelectState};
 use e_desktop::components::form::{StepperIds, description, section, setting_row, stepper};
+use e_desktop::components::input::searchable_select;
 
-pub(crate) type FontPicker = SelectState<SearchableVec<String>>;
+pub(crate) type FontPicker = e_desktop::components::input::StringPicker;
 
 #[derive(Clone, Copy)]
 enum Setting {
@@ -162,12 +163,9 @@ impl Desktop {
                         .min_w(px(100.))
                         .opacity(0.65 + 0.35 * amount)
                         .child(
-                            Select::new(picker)
-                                .accessibility_label(label)
+                            searchable_select(picker, label, tr("搜索字体", "Search fonts"))
                                 .menu_width(px(320.))
-                                .menu_max_h(px(280.))
-                                .search_placeholder(tr("搜索字体", "Search fonts"))
-                                .highlight_matches(true),
+                                .menu_max_h(px(280.)),
                         ),
                 );
             }
@@ -224,13 +222,14 @@ impl Desktop {
                                 .min_w_0()
                                 .opacity(0.65 + 0.35 * amount)
                                 .child(
-                                    Select::new(&self.fonts[id + 2])
-                                        .accessibility_label(fallback)
-                                        .cleanable(true)
-                                        .placeholder(tr("系统默认", "System default"))
-                                        .menu_max_h(px(260.))
-                                        .search_placeholder(tr("搜索字体", "Search fonts"))
-                                        .highlight_matches(true),
+                                    searchable_select(
+                                        &self.fonts[id + 2],
+                                        fallback,
+                                        tr("搜索字体", "Search fonts"),
+                                    )
+                                    .cleanable(true)
+                                    .placeholder(tr("系统默认", "System default"))
+                                    .menu_max_h(px(260.)),
                                 ),
                         ),
                 );

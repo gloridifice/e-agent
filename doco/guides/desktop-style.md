@@ -1,6 +1,6 @@
 # Desktop style guide
 
-Use this guide when adding or reviewing a surface in `e-desktop`. The [workspace contract](../specs/presentation.md#native-desktop-workspace) describes how docks and conversations behave. This guide explains how to make them look and feel related.
+Use this guide when adding or reviewing a surface in `e-desktop`. Start with the [application components](../../crates/e-desktop/src/components.rs) and try shared controls in the [native gallery](development.md#native-desktop-windows). Keep domain actions and focus decisions in the host. The [workspace contract](../specs/presentation.md#native-desktop-workspace) describes how docks and conversations behave. This guide explains how to make them look and feel related.
 
 ## What should stand out?
 
@@ -53,7 +53,7 @@ A **handle** is a visible place to grab. Use a round-ended arc centered on the u
 | Hover | Peach | Unchanged |
 | Held, including outside the hit area | Peach | Thicker on both sides of the same centerline |
 
-Show an open hand over a dock arc and close it on press. Tabs keep the default arrow until dragging starts. Keep the hand closed throughout the drag, even beyond the source. Splitters and Preview dividers keep their resize cursors. On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/ui/effects.rs) for new handles. Keep geometry and timing values in the implementation.
+Show an open hand over a dock arc and close it on press. Tabs keep the default arrow until dragging starts. Keep the hand closed throughout the drag, even beyond the source. Splitters and Preview dividers keep their resize cursors. On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/components/motion.rs) for new handles. Keep geometry and timing values in the implementation.
 
 ## Motion and review
 

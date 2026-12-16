@@ -1,6 +1,6 @@
 mod chart;
 mod code;
-mod controls;
+use e_desktop::components::copy as controls;
 mod fence;
 mod graphics;
 pub(crate) mod links;
@@ -20,7 +20,7 @@ use std::{rc::Rc, sync::Arc};
 
 use yummy_gpui::kit::{
     assets::IconName,
-    component::{Icon, Sizable, h_flex, tooltip::Tooltip, v_flex},
+    component::{Icon, Sizable, h_flex, v_flex},
     prelude::FluentBuilder,
     *,
 };
@@ -30,7 +30,11 @@ use crate::port::{
     Item, Section, Snapshot, ToolDetail,
     transcript::{Index, Source},
 };
-use crate::ui::Surface;
+use e_desktop::components::{
+    feedback::{Indicator, indicator},
+    motion::entrance,
+    surface::Surface,
+};
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 use crate::typography::{mono, mono_font, text as type_size};
@@ -251,11 +255,11 @@ fn activity_row(
                 .rounded(px(radius.sm.into()))
                 .px(px(ACTIVITY_PADDING))
                 .text_color(ink(colors.activity, colors.message))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .tooltip(e_desktop::components::tooltip(tooltip))
                 .when(offset == 0, |this| {
                     if active {
                         return this.child(
-                            crate::ui::status_icon(crate::port::Status::Working, cx)
+                            indicator(Indicator::Working, cx)
                                 .w(mono(cx, MARKER_WIDTH))
                                 .mr(px(MARKER_GAP)),
                         );
@@ -312,7 +316,6 @@ pub fn transcript(
     cx: &mut Context<crate::desktop::Desktop>,
 ) -> AnyElement {
     let colors = crate::theme::colors(cx);
-    let radius = crate::theme::radius(cx);
     zone!("Content.Transcript");
     let items = &chat.transcript.items;
     let selected = (chat.panels.active == crate::desktop::PanelTab::Preview)
@@ -339,7 +342,7 @@ pub fn transcript(
             chat.motion.fold_motion.as_ref().and_then(|(changed, at)| {
                 (changed.start == i || changed.contains(&i)).then_some(*at)
             });
-        let opacity = 0.60 + 0.40 * crate::ui::entrance(local, 150., window, cx);
+        let opacity = 0.60 + 0.40 * entrance(local, 150., window, cx);
         if let Some(count) = row.fold {
             let (marker, label) = if range.is_empty() {
                 ("⌃", tr("收起", "Collapse").to_owned())
@@ -409,11 +412,7 @@ pub fn transcript(
                     .min_w_0()
                     .px(px(18.))
                     .py(px(13.))
-                    .rounded(px(radius.xxl.into()))
-                    .rounded_br(px(radius.md.into()))
-                    .bg(rgb(colors.message_user))
-                    .inset_stroke(cx)
-                    .text_color(rgb(colors.message_user_text))
+                    .bubble(cx)
                     .when_some(
                         match item {
                             Item::Skill { name, .. } => Some(name),
@@ -548,7 +547,14 @@ pub fn transcript(
                         h_flex()
                             .gap(px(4.))
                             .mt(px(4.))
-                            .child(controls::copy(key, token, body, window, cx))
+                            .child(controls::copy(
+                                || crate::i18n::tr("复制回复", "Copy reply"),
+                                key,
+                                token,
+                                body,
+                                window,
+                                cx,
+                            ))
                             .when_some(answer.completed.clone(), |row, time| {
                                 row.child(
                                     div()

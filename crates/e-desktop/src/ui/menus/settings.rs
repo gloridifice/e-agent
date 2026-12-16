@@ -540,9 +540,7 @@ impl Desktop {
         let (width, height, rail, compact) = self.settings_size(w);
         let inset = px(if compact { 14. } else { 24. });
         let content_width = width - rail - inset * 2.;
-        let highlights = crate::motion::SlidingHighlights::new("settings-nav", Some(page), w);
-        let mut nav = column()
-            .relative()
+        let nav = column()
             .flex_none()
             .w(rail)
             .h_full()
@@ -550,11 +548,6 @@ impl Desktop {
             .rounded_l(px(radius.xl.into()))
             .p(px(if compact { 8. } else { 12. }))
             .gap(px(4.))
-            .child(highlights.layer(
-                rgb(colors.hover).opacity(NAV_HOVER),
-                rgb(colors.activity),
-                px(radius.sm.into()),
-            ))
             .when(!compact, |n| {
                 n.child(
                     div()
@@ -563,45 +556,22 @@ impl Desktop {
                         .text_size(type_size(18.))
                         .child(tr("设置", "Settings")),
                 )
-            });
-        for (i, (icon, label)) in pages.iter().enumerate() {
-            let over = effects::fade(
-                ("settings-hover", i),
-                highlights.hovered() == Some(i),
-                150.,
+            })
+            .child(e_desktop::components::navigation::navigation(
+                "settings-nav",
+                pages,
+                page,
+                compact,
                 w,
                 cx,
-            );
-            let active = effects::fade(("settings-active", i), i == page, 150., w, cx);
-            let ink = mix(colors.text_secondary, colors.text, over)
-                .blend(rgb(colors.accent).opacity(active));
-            let label = *label;
-            nav = nav.child(
-                highlights
-                    .item(i, row().id(("settings-page", i)))
-                    .cursor_pointer()
-                    .flex_shrink_0()
-                    .min_h(px(36.))
-                    .px(px(9.))
-                    .gap(px(9.))
-                    .aria_label(label)
-                    .text_size(type_size(13.))
-                    .line_height(relative(1.22))
-                    .text_color(ink)
-                    .child(glyph(*icon, 16.))
-                    .when(compact, |r| {
-                        r.justify_center().tooltip(move |w, cx| {
-                            component::tooltip::Tooltip::new(label).build(w, cx)
-                        })
-                    })
-                    .when(!compact, |r| r.child(div().min_w_0().child(label)))
-                    .on_click(click(cx, move |s, w, cx| {
-                        w.focus(&s.focus, cx);
-                        s.shortcuts.capture = None;
-                        s.menu_index = i;
-                    })),
-            );
-        }
+                cx.listener(|s, i: &usize, w, cx| {
+                    cx.stop_propagation();
+                    w.focus(&s.focus, cx);
+                    s.shortcuts.capture = None;
+                    s.menu_index = *i;
+                    cx.notify();
+                }),
+            ));
         let page_fade = effects::changed("settings-page-change", page, 150., w, cx);
         let mut body = column()
             .opacity(0.65 + 0.35 * page_fade)

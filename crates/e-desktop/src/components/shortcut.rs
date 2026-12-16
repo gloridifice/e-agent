@@ -34,7 +34,7 @@ pub fn menu_label(text: impl Into<SharedString>, shortcut: &str, w: &Window, cx:
         .child(menu_keys(shortcut, w, cx).0)
 }
 
-pub(super) fn menu_keys(label: &str, w: &Window, cx: &App) -> (Div, Pixels) {
+pub fn menu_keys(label: &str, w: &Window, cx: &App) -> (Div, Pixels) {
     let theme = cx.theme();
     keys(label, theme.mono_font_size, theme.muted_foreground, w, cx)
 }

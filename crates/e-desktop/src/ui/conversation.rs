@@ -955,7 +955,7 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
         .child(
             icon_button(w, cx, ("attach", k))
                 .aria_label(attach_label)
-                .tooltip(move |w, cx| component::tooltip::Tooltip::new(attach_label).build(w, cx))
+                .tooltip(e_desktop::components::tooltip(attach_label))
                 .child(glyph(Glyph::Plus, 16.))
                 .on_click(click(cx, move |s, w, cx| s.choose(Some(k), w, cx))),
         )
@@ -1023,9 +1023,7 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
                     slot.child(
                         icon_button(w, cx, ("composer-folder", k))
                             .aria_label(label)
-                            .tooltip(move |w, cx| {
-                                component::tooltip::Tooltip::new(label).build(w, cx)
-                            })
+                            .tooltip(e_desktop::components::tooltip(label))
                             .child(glyph(Glyph::FolderOpen, 16.))
                             .on_click(click(cx, move |s, _, cx| {
                                 open_workspace(&s.chats[&k].session.info.cwd, cx)

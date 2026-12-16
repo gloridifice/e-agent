@@ -17,10 +17,7 @@ use yummy_gpui::{
     IconButton, chrome,
     kit::{
         assets::IconName as Glyph,
-        component::{
-            Disableable, Icon, Size as InputSize, StyleSized,
-            input::{Input, Textarea},
-        },
+        component::{Disableable, Size as InputSize},
         prelude::FluentBuilder,
         *,
     },
@@ -51,7 +48,7 @@ mod navigation;
 mod paging;
 mod terminal;
 use crate::i18n::tr;
-pub(crate) use effects::{TabMotion, entrance};
+pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
 pub use menus::Menu;
 pub(crate) use menus::{FontPicker, ModelPicker, ShortcutMenu};
@@ -61,7 +58,7 @@ use paging::PageTarget;
 pub(crate) use paging::Paging;
 pub(crate) use terminal::TerminalTab;
 
-const NAV_HOVER: f32 = 0.6;
+use e_desktop::components::motion::NAV_HOVER;
 const WORKSPACE_INSET: f32 = 8.;
 const PROJECT_INSET: Pixels = px(4.);
 const PROJECT_HEADER: f32 = 33.;
@@ -151,50 +148,18 @@ fn draft_icon(cx: &App) -> Div {
         .flex_shrink_0()
         .child(glyph(Glyph::Pencil, 12.).text_color(rgb(crate::theme::colors(cx).text_muted)))
 }
-pub(crate) fn status_icon(state: Status, cx: &App) -> Div {
-    let colors = crate::theme::colors(cx);
-    row()
-        .size(px(14.))
-        .justify_center()
-        .flex_shrink_0()
-        .child(match state {
-            Status::Idle => div()
-                .size(px(4.))
-                .rounded_full()
-                .bg(rgb(colors.text_muted))
-                .into_any_element(),
-            Status::ChildrenOnly => svg()
-                .path(Glyph::Hourglass.path())
-                .size(px(13.))
-                .text_color(rgb(colors.activity_detail))
-                .when(!cx.reduce_motion(), |icon| {
-                    icon.with_timed_transformation(
-                        TimedTransformation::new(Duration::from_millis(2800))
-                            .to(Transformation::rotate(radians(std::f32::consts::PI)))
-                            .with_rotation_easing(Easing::EaseOutQuint)
-                            .with_max_fps(30.),
-                    )
-                })
-                .into_any_element(),
-            Status::Working => svg()
-                .path(Glyph::LoaderCircle.path())
-                .size(px(13.))
-                .with_timed_transformation(
-                    TimedTransformation::rotation(
-                        Duration::from_millis(1257),
-                        Transformation::default(),
-                    )
-                    .with_max_fps(60.),
-                )
-                .text_color(rgb(colors.warning))
-                .into_any_element(),
-            Status::Blocked => glyph(Glyph::CircleAlert, 13.)
-                .text_color(rgb(colors.error))
-                .into_any_element(),
-            Status::Unread => glyph(Glyph::CircleCheck, 13.)
-                .text_color(rgb(colors.success))
-                .into_any_element(),
-        })
+fn status_icon(state: Status, cx: &App) -> Div {
+    use e_desktop::components::feedback::{Indicator, indicator};
+    indicator(
+        match state {
+            Status::Idle => Indicator::Idle,
+            Status::ChildrenOnly => Indicator::Background,
+            Status::Working => Indicator::Working,
+            Status::Blocked => Indicator::Blocked,
+            Status::Unread => Indicator::Complete,
+        },
+        cx,
+    )
 }
 impl Desktop {
     fn animated_title(&self, key: Key, title: SharedString, w: &Window) -> Div {
@@ -291,54 +256,41 @@ impl Desktop {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let q = self.search.read(cx).value();
-        let input = row()
-            .mx(px(12.))
-            .mt(px(4.))
-            .mb(px(12.))
-            .px(px(12.))
-            .min_h(px(36.))
-            .flex_shrink_0()
-            .raised(cx)
-            .gap(px(6.))
-            .text_color(rgb(colors.text_secondary))
-            .child(glyph(Glyph::Search, 14.))
-            .child(div().min_w_0().flex_1().child(text_input(
-                &self.search,
-                tr("搜索会话", "Search conversations"),
-                InputSize::Small,
-                cx,
-                |input| {
-                    input
-                        .context_menu(menus::text_context(cx))
-                        .appearance(false)
-                },
-            )))
-            .when(!q.is_empty(), |el| {
-                el.child(
-                    tool(
-                        w,
-                        cx,
-                        "clear-search",
-                        Glyph::Close,
-                        tr("清空搜索", "Clear search"),
-                    )
-                    .on_click(click(cx, |s, w, cx| {
-                        s.search.update(cx, |input, cx| {
-                            input.set_value("", w, cx);
-                            input.focus(w, cx);
-                        });
-                    })),
+        let input = e_desktop::components::input::search_field(
+            &self.search,
+            tr("搜索会话", "Search conversations"),
+            cx,
+            |input| input.context_menu(menus::text_context(cx)),
+        )
+        .mx(px(12.))
+        .mt(px(4.))
+        .mb(px(12.))
+        .when(!q.is_empty(), |el| {
+            el.child(
+                tool(
+                    w,
+                    cx,
+                    "clear-search",
+                    Glyph::Close,
+                    tr("清空搜索", "Clear search"),
                 )
-            })
-            .when(q.is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_size(mono(cx, 10.))
-                        .text_color(rgb(colors.text_muted))
-                        .font(mono_font(cx))
-                        .child(self.shortcuts.hint(e_frontend::key_mapping::Action::Search)),
-                )
-            });
+                .on_click(click(cx, |s, w, cx| {
+                    s.search.update(cx, |input, cx| {
+                        input.set_value("", w, cx);
+                        input.focus(w, cx);
+                    });
+                })),
+            )
+        })
+        .when(q.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_size(mono(cx, 10.))
+                    .text_color(rgb(colors.text_muted))
+                    .font(mono_font(cx))
+                    .child(self.shortcuts.hint(e_frontend::key_mapping::Action::Search)),
+            )
+        });
         let head = row()
             .pl(px(20.))
             .pr(action_inset(radius))

@@ -137,7 +137,7 @@ impl ChoiceGroup {
     pub fn container(&self, base: Div, cx: &App) -> Div {
         let c = theme::colors(cx);
         base.relative().child(self.highlights.layer(
-            rgb(c.hover).opacity(0.6),
+            super::motion::navigation_hover(cx),
             rgb(c.activity),
             px(theme::radius(cx).sm.into()),
         ))

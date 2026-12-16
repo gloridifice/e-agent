@@ -2,7 +2,7 @@ use super::*;
 use crate::desktop::QueueEdit;
 use e_desktop::components::{
     action::{Variant, button_with},
-    input::textarea,
+    input::embedded_textarea,
 };
 use e_runtime::prompt_queue::PromptDelivery;
 use yummy_gpui::kit::component::input::TextareaState;
@@ -149,7 +149,7 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         .gap(px(6.))
         .raised(cx)
         .text_color(rgb(colors.text))
-        .child(textarea(&edit.editor).context_menu(menus::text_context(cx)));
+        .child(embedded_textarea(&edit.editor).context_menu(menus::text_context(cx)));
     if let Some(error) = &edit.error {
         panel = panel.child(div().text_color(rgb(colors.error)).child(error.clone()));
     } else if !current && !edit.saving {

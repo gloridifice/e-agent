@@ -1,8 +1,8 @@
 use super::*;
 pub(crate) use e_desktop::components::motion::entrance;
 pub(super) use e_desktop::components::motion::{
-    Handle, SlotFrame, changed, fade, hover, hover_state, interactive, mix, presence, scalar,
-    slots, timed_slots,
+    Handle, SlotFrame, changed, fade, hover_state, interactive, mix, presence, scalar, slots,
+    timed_slots,
 };
 use e_desktop::components::motion::{scalar_when, switch};
 
