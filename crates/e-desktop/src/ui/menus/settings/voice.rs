@@ -6,6 +6,7 @@ use crate::{
         downloads::{Action, Phase, Progress},
     },
 };
+use e_desktop::components::form::field;
 
 impl Desktop {
     fn engine_tabs(&self, w: &mut Window, cx: &Cx) -> Div {
@@ -16,30 +17,25 @@ impl Desktop {
         } else {
             usize::from(config.sensevoice)
         };
-        let highlight = crate::motion::SlidingHighlights::new("voice-engine", Some(selected), w);
-        let mut tabs = row()
-            .relative()
-            .bg(rgb(c.panel))
-            .rounded(px(6.))
-            .p(px(3.))
-            .child(highlight.layer(
-                rgb(c.hover).opacity(NAV_HOVER),
-                rgb(c.activity),
-                px(theme::radius(cx).sm.into()),
-            ));
+        let choices = ChoiceGroup::new("voice-engine", Some(selected), w);
+        let mut tabs = choices.container(row().bg(rgb(c.panel)).rounded(px(6.)).p(px(3.)), cx);
         for (i, label) in ["Whisper", "SenseVoice", tr("云端 API", "Cloud API")]
             .into_iter()
             .enumerate()
         {
             tabs = tabs.child(
-                highlight
-                    .item(i, row().id(("voice-mode", i)))
-                    .flex_1()
-                    .justify_center()
-                    .min_h(px(30.))
-                    .cursor_pointer()
-                    .when(i == selected, |el| el.text_color(rgb(c.accent)))
-                    .child(label)
+                choices
+                    .item(
+                        i,
+                        row()
+                            .id(("voice-mode", i))
+                            .flex_1()
+                            .justify_center()
+                            .min_h(px(30.)),
+                        label,
+                        ChoiceIndicator::None,
+                        cx,
+                    )
                     .on_click(click(cx, move |s, _, _| {
                         s.voice.config.cloud = i == 2;
                         s.voice.config.sensevoice = i == 1;
@@ -60,7 +56,7 @@ impl Desktop {
         | Phase::CleanupFailed(ref msg)
         | Phase::Available(ref msg) = p.phase
         {
-            body = body.child(div().text_color(rgb(c.text_secondary)).child(msg.clone()));
+            body = body.child(secondary_label(msg.clone(), cx));
         }
         if !p.pending() {
             return body;
@@ -98,10 +94,13 @@ impl Desktop {
             body = body.child(size(p.bytes));
         }
         if p.running() {
-            body = body.child(div().text_color(rgb(c.text_secondary)).child(tr(
-                "关闭设置后仍会在后台下载。退出应用将暂停下载。",
-                "Downloads continue when you close Settings and pause on exit.",
-            )));
+            body = body.child(secondary_label(
+                tr(
+                    "关闭设置后仍会在后台下载。退出应用将暂停下载。",
+                    "Downloads continue when you close Settings and pause on exit.",
+                ),
+                cx,
+            ));
         }
         let mut controls = row().flex_wrap().gap(px(6.));
         let model = p.model;
@@ -140,9 +139,7 @@ impl Desktop {
         let c = theme::colors(cx);
         let m = self.voice.config.selected();
         let info = self.voice.downloads.resource(m);
-        let mut body = column()
-            .gap(px(9.))
-            .child(div().text_color(rgb(c.text_secondary)).child(
+        let mut body = column().gap(px(9.)).child(secondary_label(
             if self.voice.config.sensevoice {
                 tr(
                     "中文、粤语、英语、日语和韩语 · 本地 CPU · 不支持自定义词典",
@@ -154,6 +151,7 @@ impl Desktop {
                     "Multilingual · CPU · Supports vocabulary hints",
                 )
             },
+            cx,
         ));
         let mut models = row().flex_wrap().gap(px(4.));
         for item in MODELS.iter().filter(|x| x.engine() == m.engine()) {
@@ -199,11 +197,10 @@ impl Desktop {
                 .child(note)
                 .when_some(engine.clone(), |el, v| el.child(format!("v{v}")))
                 .when(usage > 0, |el| {
-                    el.child(div().text_color(rgb(c.text_secondary)).child(format!(
-                        "{} {}",
-                        tr("已占用", "On disk"),
-                        size(usage)
-                    )))
+                    el.child(secondary_label(
+                        format!("{} {}", tr("已占用", "On disk"), size(usage)),
+                        cx,
+                    ))
                 }),
         );
         if !ready {
@@ -218,10 +215,10 @@ impl Desktop {
             } else {
                 3
             };
-            body = body.child(div().text_color(rgb(c.text_secondary)).child(format!(
-                "{} {mb} MB",
-                tr("预计下载约", "Estimated download:")
-            )));
+            body = body.child(secondary_label(
+                format!("{} {mb} MB", tr("预计下载约", "Estimated download:")),
+                cx,
+            ));
         }
         let mut busy = false;
         let mut upgrade = false;
@@ -319,10 +316,16 @@ impl Desktop {
                 );
             }
         }
-        body.child(div().text_color(rgb(c.text_secondary)).child(tr("HTTPS 镜像前缀（可选，留空使用官方源，后接完整原始 URL）","HTTPS mirror prefix (optional; full source URL appended). Leave blank for official sources."))).child(Input::new(&self.voice.fields[4]))
+        body.child(secondary_label(
+            tr(
+                "HTTPS 镜像前缀（可选，留空使用官方源，后接完整原始 URL）",
+                "HTTPS mirror prefix (optional; full source URL appended). Leave blank for official sources.",
+            ),
+            cx,
+        ))
+        .child(input(&self.voice.fields[4]))
     }
     pub(super) fn voice_settings(&self, w: &mut Window, cx: &Cx) -> Div {
-        let c = theme::colors(cx);
         let config = &self.voice.config;
         let mut body = column()
             .gap(px(12.))
@@ -330,7 +333,13 @@ impl Desktop {
             .child(section(tr("识别引擎", "Speech engine"), cx))
             .child(self.engine_tabs(w, cx));
         if config.cloud {
-            body=body.child(div().text_color(rgb(c.text_secondary)).child(tr("停止录音后，音频和词典将发送到以下地址。填写环境变量名，不要粘贴密钥。","Audio and vocabulary go to this endpoint after recording. Enter an environment variable name, not a secret.")));
+            body = body.child(secondary_label(
+                tr(
+                    "停止录音后，音频和词典将发送到以下地址。填写环境变量名，不要粘贴密钥。",
+                    "Audio and vocabulary go to this endpoint after recording. Enter an environment variable name, not a secret.",
+                ),
+                cx,
+            ));
             for (i, label) in [
                 tr("转录接口完整地址", "Full transcription URL"),
                 tr("模型", "Model"),
@@ -339,12 +348,7 @@ impl Desktop {
             .into_iter()
             .enumerate()
             {
-                body = body.child(
-                    column()
-                        .gap(px(4.))
-                        .child(label)
-                        .child(Input::new(&self.voice.fields[i])),
-                );
+                body = body.child(field(label).child(input(&self.voice.fields[i])));
             }
         } else {
             body = body.child(self.local_settings(w, cx));
@@ -367,36 +371,29 @@ impl Desktop {
                 w.focus(&s.focus, cx);
             }));
         body.when_some(self.voice.message.clone(), |el, m| {
-            el.child(div().text_color(rgb(c.text_secondary)).child(m))
+            el.child(secondary_label(m, cx))
         })
         .child(section(tr("听写", "Dictation"), cx))
-        .child(row().justify_between().child(hold).child(
+        .child(setting_row(hold).child(
             toggle("voice-space", hold, config.hold_space, w, cx).on_click(click(cx, |s, _, _| {
                 s.voice.config.hold_space = !s.voice.config.hold_space;
             })),
         ))
-        .child(
-            row()
-                .justify_between()
-                .child(tr("开始或停止听写", "Toggle dictation"))
-                .child(edit),
-        )
+        .child(setting_row(tr("开始或停止听写", "Toggle dictation")).child(edit))
         .when(config.cloud || !config.sensevoice, |el| {
             el.child(
-                column()
-                    .gap(px(4.))
-                    .child(tr(
-                        "自定义词典（用逗号分隔）",
-                        "Vocabulary (comma-separated)",
-                    ))
-                    .child(Input::new(&self.voice.fields[3])),
+                field(tr(
+                    "自定义词典（用逗号分隔）",
+                    "Vocabulary (comma-separated)",
+                ))
+                .child(input(&self.voice.fields[3])),
             )
         })
-        .child(row().justify_between().child(refine).child(
+        .child(setting_row(refine).child(
             toggle("voice-refine", refine, config.refine, w, cx).on_click(click(cx, |s, _, _| {
                 s.voice.config.refine = !s.voice.config.refine;
             })),
         ))
-        .child(div().text_color(rgb(c.text_secondary)).child(notice))
+        .child(secondary_label(notice, cx))
     }
 }

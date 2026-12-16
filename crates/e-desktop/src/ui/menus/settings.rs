@@ -1,5 +1,12 @@
 use super::*;
 use crate::{i18n::Language, theme};
+use e_desktop::components::{
+    form::{
+        ChoiceGroup, ChoiceIndicator, choice_button, description, dialog, dialog_backdrop,
+        dialog_stroke, secondary_label, section, setting_row, toggle,
+    },
+    input::{input, textarea},
+};
 mod shortcuts;
 mod voice;
 pub(crate) use shortcuts::ShortcutMenu;
@@ -16,70 +23,6 @@ pub(super) fn pages() -> [(Glyph, &'static str); 7] {
         (Glyph::Terminal, tr("终端", "Terminal")),
         (Glyph::PanelLeft, tr("Agent 管理", "Agents")),
     ]
-}
-
-pub(super) fn section(label: &'static str, cx: &App) -> Div {
-    row()
-        .flex_none()
-        .min_h(px(24.))
-        .gap(px(12.))
-        .text_size(type_size(13.))
-        .text_color(rgb(theme::colors(cx).text_secondary))
-        .child(label)
-        .child(
-            div()
-                .flex_1()
-                .h(px(1.))
-                .bg(rgb(theme::colors(cx).border).opacity(0.65)),
-        )
-}
-
-fn toggle(
-    id: &'static str,
-    label: &'static str,
-    enabled: bool,
-    w: &mut Window,
-    cx: &App,
-) -> Stateful<Div> {
-    let c = theme::colors(cx);
-    let t = w.with_element_namespace("settings-toggle", |w| {
-        effects::fade(id, enabled, 150., w, cx)
-    });
-    row()
-        .id(id)
-        .aria_label(label)
-        .cursor_pointer()
-        .flex_none()
-        .w(px(34.))
-        .h(px(20.))
-        .px(px(3.))
-        .rounded_full()
-        .bg(mix(c.border, c.accent, t))
-        .child(div().ml(px(14. * t)).size(px(14.)).rounded_full().bg(mix(
-            c.text_secondary,
-            c.panel,
-            t,
-        )))
-}
-
-fn dialog_stroke(cx: &App) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .rounded(px(theme::radius(cx).xl.into()))
-        .inset_stroke(cx)
-}
-
-fn dialog(width: Pixels, height: Pixels, t: f32, cx: &App) -> Div {
-    row()
-        .relative()
-        .top(px(7. * (1. - t)))
-        .w(width)
-        .h(height)
-        .rounded(px(theme::radius(cx).xl.into()))
-        .shadow_lg()
-        .overflow_hidden()
-        .bg(rgb(theme::colors(cx).surface))
 }
 
 impl Desktop {
@@ -109,13 +52,7 @@ impl Desktop {
             .inset_0()
             .pb(self.key_hint_height(w))
             .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bottom(self.key_hint_height(w))
-                    .bg(rgb(0x000000).opacity(0.5 * t)),
-            )
+            .child(dialog_backdrop(t).bottom(self.key_hint_height(w)))
             .child(
                 dialog(width, height, t, cx)
                     .items_start()
@@ -246,12 +183,13 @@ impl Desktop {
 
     fn agent_settings(&self, w: &mut Window, cx: &Cx) -> Div {
         let colors = theme::colors(cx);
-        let mut body = column().flex_none().gap(px(14.)).child(
-            div().text_color(rgb(colors.text_secondary)).child(tr(
+        let mut body = column().flex_none().gap(px(14.)).child(secondary_label(
+            tr(
                 "桌面端与终端共用。停用后不再自动检查模型，不影响已有会话。",
                 "Shared with the terminal. Disabled agents skip model discovery. Existing conversations stay available.",
-            )),
-        );
+            ),
+            cx,
+        ));
         for id in BackendId::ALL {
             let enabled = self.models.iter().any(|route| route.backend == id);
             let label = match id {
@@ -307,7 +245,7 @@ impl Desktop {
             .gap(px(14.))
             .child(self.theme_picker(w, cx))
             .child(
-                row().justify_between().min_h(px(28.)).child(hints).child(
+                setting_row(hints).min_h(px(28.)).child(
                     toggle("settings-key-hints", hints, self.show_key_hints, w, cx)
                         .on_click(click(cx, |s, _, _| s.show_key_hints = !s.show_key_hints)),
                 ),
@@ -319,7 +257,7 @@ impl Desktop {
                     .gap(px(6.))
                     .child(section(tr("附件", "Attachments"), cx))
                     .child(
-                        row().justify_between().min_h(px(28.)).child(rotate).child(
+                        setting_row(rotate).min_h(px(28.)).child(
                             toggle(
                                 "settings-rotate-attachments",
                                 rotate,
@@ -334,7 +272,7 @@ impl Desktop {
                         ),
                     )
                     .child(
-                        row().justify_between().min_h(px(28.)).child(align).child(
+                        setting_row(align).min_h(px(28.)).child(
                             toggle(
                                 "settings-align-badges",
                                 align,
@@ -355,7 +293,7 @@ impl Desktop {
                     .gap(px(6.))
                     .child(section(tr("其他", "Other"), cx))
                     .child(
-                        row().justify_between().min_h(px(28.)).child(label).child(
+                        setting_row(label).min_h(px(28.)).child(
                             row()
                                 .gap(px(8.))
                                 .when(self.system_reduced, |r| {
@@ -366,15 +304,12 @@ impl Desktop {
                         ),
                     )
                     .child(
-                        row()
-                            .justify_between()
-                            .child(tr("工作区布局", "Workspace layout"))
-                            .child(
-                                button(w, cx, "settings-reset")
-                                    .child(glyph(Glyph::RotateCcw, 14.))
-                                    .child(tr("恢复默认布局", "Reset layout"))
-                                    .on_click(click(cx, |s, w, cx| s.execute(Op::Reset, w, cx))),
-                            ),
+                        setting_row(tr("工作区布局", "Workspace layout")).child(
+                            button(w, cx, "settings-reset")
+                                .child(glyph(Glyph::RotateCcw, 14.))
+                                .child(tr("恢复默认布局", "Reset layout"))
+                                .on_click(click(cx, |s, w, cx| s.execute(Op::Reset, w, cx))),
+                        ),
                     ),
             )
     }
@@ -392,38 +327,25 @@ impl Desktop {
                 "Local e-server, model settings shared with the terminal",
             )
         };
-        let highlight = crate::motion::SlidingHighlights::new(
+        let choices = ChoiceGroup::new(
             "settings-languages",
             Some(usize::from(self.language == Language::English)),
             w,
         );
-        let mut languages = row()
-            .relative()
-            .flex_wrap()
-            .gap(px(6.))
-            .child(highlight.layer(
-                rgb(c.hover).opacity(NAV_HOVER),
-                rgb(c.activity),
-                px(theme::radius(cx).sm.into()),
-            ));
+        let mut languages = choices.container(row().flex_wrap().gap(px(6.)), cx);
         for (lang, label) in [
             (Language::Chinese, "简体中文"),
             (Language::English, "English"),
         ] {
             languages = languages.child(
-                highlight
-                    .item(usize::from(lang == Language::English), row().id(label))
-                    .min_h(px(32.))
-                    .px(px(8.))
-                    .cursor_pointer()
-                    .gap(px(8.))
-                    .when(lang == self.language, |b| b.text_color(rgb(c.accent)))
-                    .child(
-                        div()
-                            .size(px(14.))
-                            .when(lang == self.language, |b| b.child(glyph(Glyph::Check, 14.))),
+                choices
+                    .item(
+                        usize::from(lang == Language::English),
+                        row().id(label).min_h(px(32.)).px(px(8.)).gap(px(8.)),
+                        label,
+                        ChoiceIndicator::Check,
+                        cx,
                     )
-                    .child(label)
                     .on_click(click(cx, move |s, w, cx| s.change_language(lang, w, cx))),
             );
         }
@@ -432,33 +354,27 @@ impl Desktop {
             .gap(px(10.))
             .child(section(tr("界面语言", "Display language"), cx))
             .child(languages)
-            .child(
-                div()
-                    .text_size(type_size(13.))
-                    .text_color(rgb(c.text_secondary))
-                    .child(tr(
-                        "仅影响桌面端，不改变终端语言。",
-                        "Applies to the desktop only, not the terminal.",
-                    )),
-            )
+            .child(description(
+                tr(
+                    "仅影响桌面端，不改变终端语言。",
+                    "Applies to the desktop only, not the terminal.",
+                ),
+                cx,
+            ))
             .child(section(tr("临时会话目录", "Temporary session directory"), cx).mt(px(10.)))
-            .child(
-                div()
-                    .text_size(type_size(13.))
-                    .text_color(rgb(c.text_secondary))
-                    .child(
-                        self.temporary_root
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| {
-                                tr(
-                                    "默认：e 缓存目录 / temporary-sessions",
-                                    "Default: e cache / temporary-sessions",
-                                )
-                                .into()
-                            }),
-                    ),
-            )
+            .child(description(
+                self.temporary_root
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| {
+                        tr(
+                            "默认：e 缓存目录 / temporary-sessions",
+                            "Default: e cache / temporary-sessions",
+                        )
+                        .into()
+                    }),
+                cx,
+            ))
             .child(
                 row()
                     .flex_wrap()
@@ -500,15 +416,13 @@ impl Desktop {
                             .on_click(click(cx, |s, _, _| s.temporary_root = None)),
                     ),
             )
-            .child(
-                div()
-                    .text_size(type_size(13.))
-                    .text_color(rgb(c.text_secondary))
-                    .child(tr(
-                        "仅影响以后新建的临时会话。",
-                        "Applies only to new temporary sessions.",
-                    )),
-            )
+            .child(description(
+                tr(
+                    "仅影响以后新建的临时会话。",
+                    "Applies only to new temporary sessions.",
+                ),
+                cx,
+            ))
             .child(section(tr("服务", "Service"), cx).mt(px(10.)))
             .child(service)
     }
@@ -524,52 +438,94 @@ impl Desktop {
             "显示图片缩略图（仅桌面端）",
             "Image thumbnails (desktop only)",
         );
-        column().flex_none().gap(px(10.))
-            .child(section(tr("粘贴", "Paste"),cx))
-            .child(row().flex_wrap().justify_between().gap(px(8.)).child(tr("转为文本文件的阈值（字节）", "Text file threshold (bytes)"))
-                .child(row().gap(px(8.)).child(div().w(px(140.)).child(Input::new(&self.paste_limit).context_menu(text_context(cx))))
-                    .child(button(w,cx,"settings-paste-apply").bg(rgb(c.panel)).child(tr("应用", "Apply")).on_click(click(cx, |s,_,cx| s.apply_paste_limit(cx))))))
-            .child(column().gap(px(4.)).text_size(type_size(13.)).text_color(rgb(c.text_secondary))
-                .child(tr("超过此 UTF-8 字节数的粘贴内容会保存为临时文本文件。0 表示关闭。", "Pastes above this UTF-8 byte count become temporary text files. Set to 0 to disable."))
-                .child(format!("{current}: {}", self.paste_file_bytes)))
-            .when_some(self.error.clone(), |r, error| r.child(div().text_color(rgb(c.error)).child(error)))
-            .child(section(tr("图片", "Images"),cx).mt(px(10.)))
-            .child(row().justify_between().gap(px(8.)).child(div().flex_1().child(label))
-                .child(toggle("settings-thumbnails",label,self.attachment_style.thumbnails,w,cx).on_click(click(cx, |s,_,_| s.attachment_style.thumbnails = !s.attachment_style.thumbnails))))
+        let threshold = tr("转为文本文件的阈值（字节）", "Text file threshold (bytes)");
+        let help = tr(
+            "超过此 UTF-8 字节数的粘贴内容会保存为临时文本文件。0 表示关闭。",
+            "Pastes above this UTF-8 byte count become temporary text files. Set to 0 to disable.",
+        );
+        column()
+            .flex_none()
+            .gap(px(10.))
+            .child(section(tr("粘贴", "Paste"), cx))
+            .child(
+                setting_row(threshold).flex_wrap().gap(px(8.)).child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(140.))
+                                .child(input(&self.paste_limit).context_menu(text_context(cx))),
+                        )
+                        .child(
+                            button(w, cx, "settings-paste-apply")
+                                .bg(rgb(c.panel))
+                                .child(tr("应用", "Apply"))
+                                .on_click(click(cx, |s, _, cx| s.apply_paste_limit(cx))),
+                        ),
+                ),
+            )
+            .child(
+                column()
+                    .gap(px(4.))
+                    .text_size(type_size(13.))
+                    .text_color(rgb(c.text_secondary))
+                    .child(help)
+                    .child(format!("{current}: {}", self.paste_file_bytes)),
+            )
+            .when_some(self.error.clone(), |r, error| {
+                r.child(div().text_color(rgb(c.error)).child(error))
+            })
+            .child(section(tr("图片", "Images"), cx).mt(px(10.)))
+            .child(
+                setting_row(div().flex_1().child(label)).gap(px(8.)).child(
+                    toggle(
+                        "settings-thumbnails",
+                        label,
+                        self.attachment_style.thumbnails,
+                        w,
+                        cx,
+                    )
+                    .on_click(click(cx, |s, _, _| {
+                        s.attachment_style.thumbnails = !s.attachment_style.thumbnails;
+                    })),
+                ),
+            )
     }
 
     fn terminal_settings(&self, w: &mut Window, cx: &Cx) -> Div {
         use crate::shell::ShellKind;
-        let c = theme::colors(cx);
         let mut choices = row().flex_wrap().gap(px(8.));
         for shell in ShellKind::ALL {
-            let selected = self.shell.shell == shell;
+            let label = shell.label();
             choices = choices.child(
-                button(w, cx, shell.label())
-                    .gap(px(6.))
-                    .bg(rgb(c.panel))
-                    .when(selected, |b| b.text_color(rgb(c.accent)))
-                    .child(
-                        div()
-                            .size(px(14.))
-                            .when(selected, |b| b.child(glyph(Glyph::Check, 14.))),
-                    )
-                    .child(shell.label())
-                    .on_click(click(cx, move |s, w, cx| {
+                choice_button(label, label, self.shell.shell == shell, w, cx).on_click(click(
+                    cx,
+                    move |s, w, cx| {
                         s.shell.shell = shell;
                         w.focus(&s.focus, cx);
-                    })),
+                    },
+                )),
             );
         }
-        column().flex_none().gap(px(12.))
+        let help = tr(
+            "仅对新终端生效。自动检测依次尝试 PowerShell 7、Windows PowerShell 和 CMD。",
+            "Applies to new terminals only. Auto tries PowerShell 7, Windows PowerShell, then CMD.",
+        );
+        column()
+            .flex_none()
+            .gap(px(12.))
             .child(section(tr("默认 Shell", "Default shell"), cx))
             .child(choices)
-            .child(div().text_color(rgb(c.text_secondary)).child(tr("仅对新终端生效。自动检测依次尝试 PowerShell 7、Windows PowerShell 和 CMD。", "Applies to new terminals only. Auto tries PowerShell 7, Windows PowerShell, then CMD.")))
-            .when(self.shell.shell == ShellKind::Custom, |body| body
-                .child(section(tr("可执行文件路径", "Executable path"), cx))
-                .child(Input::new(&self.shell.executable))
-                .child(section(tr("启动参数（每行一个）", "Arguments (one per line)"), cx))
-                .child(Textarea::new(&self.shell.args)))
+            .child(secondary_label(help, cx))
+            .when(self.shell.shell == ShellKind::Custom, |body| {
+                body.child(section(tr("可执行文件路径", "Executable path"), cx))
+                    .child(input(&self.shell.executable))
+                    .child(section(
+                        tr("启动参数（每行一个）", "Arguments (one per line)"),
+                        cx,
+                    ))
+                    .child(textarea(&self.shell.args))
+            })
     }
 
     pub(super) fn settings_modal(&self, progress: f32, w: &mut Window, cx: &Cx) -> Div {
@@ -697,11 +653,8 @@ impl Desktop {
             .pb(self.key_hint_height(w))
             .justify_center()
             .child(
-                div()
-                    .absolute()
-                    .inset_0()
+                dialog_backdrop(progress)
                     .bottom(self.key_hint_height(w))
-                    .bg(rgb(0x000000).opacity(0.5 * progress))
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,

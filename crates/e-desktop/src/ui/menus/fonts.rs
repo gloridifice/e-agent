@@ -1,6 +1,7 @@
 use super::*;
 use crate::{theme, typography::Typography};
 use component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use e_desktop::components::form::{StepperIds, description, section, setting_row, stepper};
 
 pub(crate) type FontPicker = SelectState<SearchableVec<String>>;
 
@@ -138,18 +139,15 @@ impl Desktop {
         {
             let unit = if id < 2 { " px" } else { "%" };
             let value = *setting.value(&mut t);
-            let t_value = effects::changed(("font-setting-value", id), value, 130., w, cx);
-            let mut field = row()
-                .gap(px(8.))
-                .justify_between()
-                .flex_none()
-                .when(stack, |r| r.flex_wrap())
-                .child(
-                    div()
-                        .when(id < 2, |r| r.w(label_width))
-                        .min_w_0()
-                        .child(label),
-                );
+            let mut field = setting_row(
+                div()
+                    .when(id < 2, |r| r.w(label_width))
+                    .min_w_0()
+                    .child(label),
+            )
+            .gap(px(8.))
+            .flex_none()
+            .when(stack, |r| r.flex_wrap());
             if id < 2 {
                 let picker = &self.fonts[id];
                 let family = if id == 0 {
@@ -173,39 +171,26 @@ impl Desktop {
                         ),
                 );
             }
-            let adjust = |delta, w: &mut Window| {
-                let (name, icon) = if delta < 0 {
-                    ("decrease", Glyph::Minus)
-                } else {
-                    ("increase", Glyph::Plus)
-                };
-                button(w, cx, (name, id))
-                    .px(px(6.))
-                    .aria_label(format!("{label} {}", if delta < 0 { "−" } else { "+" }))
-                    .child(glyph(icon, 14.))
-                    .on_click(click(cx, move |s, _, cx| {
-                        let mut t = typography::current(cx).clone();
-                        setting.step(delta, &mut t);
-                        s.set_typography(t, cx);
-                    }))
-            };
             let field = field.child(
-                row()
-                    .flex_none()
-                    .w(step_width)
-                    .justify_between()
-                    .bg(rgb(colors.panel))
-                    .rounded(px(theme::radius(cx).sm.into()))
-                    .inset_stroke(cx)
-                    .child(adjust(-1, w))
-                    .child(
-                        div()
-                            .text_size(type_size(13.))
-                            .text_center()
-                            .opacity(0.65 + 0.35 * t_value)
-                            .child(format!("{value}{unit}")),
-                    )
-                    .child(adjust(1, w)),
+                stepper(
+                    StepperIds {
+                        value: ("font-setting-value", id).into(),
+                        decrease: ("decrease", id).into(),
+                        increase: ("increase", id).into(),
+                    },
+                    label,
+                    format!("{value}{unit}"),
+                    w,
+                    cx,
+                    |delta| {
+                        click(cx, move |s, _, cx| {
+                            let mut t = typography::current(cx).clone();
+                            setting.step(delta, &mut t);
+                            s.set_typography(t, cx);
+                        })
+                    },
+                )
+                .w(step_width),
             );
             if id >= 2 {
                 zoom = zoom.child(
@@ -232,13 +217,7 @@ impl Desktop {
                         .gap(px(8.))
                         .flex_none()
                         .when(!stack, |r| r.pr(step_width + px(8.)))
-                        .child(
-                            div()
-                                .w(label_width)
-                                .text_size(type_size(13.))
-                                .text_color(rgb(colors.text_secondary))
-                                .child(fallback),
-                        )
+                        .child(description(fallback, cx).w(label_width))
                         .child(
                             div()
                                 .flex_1()
@@ -282,7 +261,7 @@ impl Desktop {
             .flex_none()
             .gap(px(7.))
             .child(
-                settings::section(tr("字体", "Fonts"), cx).child(
+                section(tr("字体", "Fonts"), cx).child(
                     button(w, cx, "reset-fonts")
                         .child(glyph(Glyph::RotateCcw, 14.))
                         .child(tr("恢复默认字体和缩放", "Reset fonts and zoom"))
@@ -302,7 +281,7 @@ impl Desktop {
             )
             .child(fields)
             .child(preview)
-            .child(settings::section(tr("缩放", "Zoom"), cx).mt(px(7.)))
+            .child(section(tr("缩放", "Zoom"), cx).mt(px(7.)))
             .child(zoom)
     }
 }
