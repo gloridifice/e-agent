@@ -5,6 +5,7 @@ use crate::{
     i18n::{action_name, scope_name},
     shortcuts::{Capture, Field},
 };
+use e_desktop::components::{form::section, popup::OptionsPopup, shortcut::keycap};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ShortcutMenu {
@@ -104,17 +105,17 @@ impl Desktop {
             PopupOption::new(tr("禁用", "Disable")).icon(Icon::new(Glyph::Ban)),
         ];
         for key in self.shortcuts.draft.bindings(scope, action) {
-            options.push(
-                PopupOption::new(tr("移除快捷键", "Remove shortcut"))
-                    .with_keys(key.to_string(), w, cx)
-                    .icon(Icon::new(Glyph::Close)),
-            );
+            options.push(menu_option(
+                tr("移除快捷键", "Remove shortcut"),
+                Some(&key.to_string()),
+                MenuMark::Icon(Glyph::Close),
+                w,
+                cx,
+            ));
         }
         Some(
-            OptionsPopup::new("shortcut-options", options)
-                .opened_at(menu.opened)
+            options_popup("shortcut-options", options, menu.opened, Some(menu.index))
                 .at(menu.anchor)
-                .highlighted(menu.index)
                 .on_select(cx.listener(|s, i: &usize, _, cx| {
                     s.apply_shortcut_option(*i);
                     cx.notify();
@@ -151,17 +152,7 @@ impl Desktop {
         for (i, key) in bindings.iter().enumerate() {
             let (cap, amount) = interactive(("replace", i), w, cx);
             keys = keys.child(
-                cap.min_h(px(23.))
-                    .px(px(7.))
-                    .cursor_pointer()
-                    .rounded(px(theme::radius(cx).xs.into()))
-                    .bg(mix(c.panel, c.active, amount))
-                    .border_1()
-                    .border_color(mix(c.border, c.accent, amount))
-                    .font(mono_font(cx))
-                    .text_size(mono(cx, 12.))
-                    .text_color(rgb(c.text))
-                    .child(key.to_string())
+                keycap(cap, key.to_string(), amount, cx)
                     .tooltip(|w, cx| {
                         component::tooltip::Tooltip::new(tr(
                             "点击替换快捷键",

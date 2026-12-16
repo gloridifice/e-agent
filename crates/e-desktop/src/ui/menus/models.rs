@@ -492,8 +492,7 @@ impl Desktop {
                     .child(tr("Shift+D 设置或取消默认", "Shift+D toggle default")),
             );
         self.picker.highlights.replace(Some(highlight));
-        let list = OptionsPopup::new("effort-picker", vec![])
-            .opened_at(self.opened_menu)
+        let list = options_popup("effort-picker", Vec::new(), self.opened_menu, None)
             .above(anchor, px(PICKER_HEIGHT))
             .header(
                 content,
@@ -790,8 +789,7 @@ impl Desktop {
             .max(w.viewport_size().height - anchor.y - px(PICKER_HEIGHT))
             - px(24.))
         .clamp(px(110.), px(360.));
-        let list = OptionsPopup::new("model-picker", vec![])
-            .opened_at(self.opened_menu)
+        let list = options_popup("model-picker", Vec::new(), self.opened_menu, None)
             .above(anchor, px(PICKER_HEIGHT))
             .header(content, size(px(570.), height));
         let mut root = div()
@@ -809,10 +807,8 @@ impl Desktop {
                 ))
             }));
             root = root.child(
-                OptionsPopup::new("agent-actions", rows)
-                    .opened_at(menu.opened)
+                options_popup("agent-actions", rows, menu.opened, Some(menu.index))
                     .at(menu.pos)
-                    .highlighted(menu.index)
                     .on_select(cx.listener(move |s, i, w, cx| {
                         s.agent_action(k, *i, w, cx);
                         cx.notify();
@@ -829,12 +825,17 @@ impl Desktop {
             let default = self.startup.as_ref().is_some_and(|s| same_model(s, r));
             let marked = self.mark_for(r).is_some();
             let mut rows = vec![
-                PopupOption::new(if default {
-                    tr("取消默认", "Clear default")
-                } else {
-                    tr("设置为默认", "Set as default")
-                })
-                .with_keys("Shift+D".into(), w, cx),
+                menu_option(
+                    if default {
+                        tr("取消默认", "Clear default")
+                    } else {
+                        tr("设置为默认", "Set as default")
+                    },
+                    Some("Shift+D"),
+                    MenuMark::Plain,
+                    w,
+                    cx,
+                ),
                 PopupOption::new(if marked {
                     tr("修改标记", "Change mark")
                 } else {
@@ -845,10 +846,8 @@ impl Desktop {
                 rows.push(PopupOption::new(tr("清除标记", "Clear mark")));
             }
             root = root.child(
-                OptionsPopup::new("model-actions", rows)
-                    .opened_at(opened)
+                options_popup("model-actions", rows, opened, Some(i))
                     .at(pos)
-                    .highlighted(i)
                     .on_select(cx.listener(|s, i, _, cx| {
                         s.model_action(*i);
                         cx.notify();
