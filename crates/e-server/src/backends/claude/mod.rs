@@ -9,6 +9,7 @@ mod session;
 mod tools;
 mod transport;
 
+pub(crate) use session::discover_models;
 pub(crate) use transport::MAX_FRAME as MAX_CONTEXT_FRAME;
 
 const VERSION: &str = "2.1.185";
@@ -43,24 +44,28 @@ impl RuntimeFactory for ClaudeFactory {
         {
             return Err(route_error());
         }
-        let explicit = self
-            .executable
-            .clone()
-            .or_else(|| std::env::var_os("EAGENT_CLAUDE_EXECUTABLE").map(PathBuf::from));
-        if explicit.as_ref().is_some_and(|path| {
-            !path.is_absolute()
-                || (cfg!(windows)
-                    && !path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
-        }) {
-            return Err(error(RuntimeErrorKind::Rejected,
-                "Claude Code executable must be an absolute native executable path (.exe on Windows)"));
-        }
+        let explicit = executable(self.executable.clone())?;
         Ok(spawn_runtime(launch.binding, |endpoint| {
             session::run(endpoint, launch, explicit)
         }))
     }
+}
+
+fn executable(path: Option<PathBuf>) -> Result<Option<PathBuf>, RuntimeError> {
+    let explicit = path.or_else(|| std::env::var_os("EAGENT_CLAUDE_EXECUTABLE").map(PathBuf::from));
+    if explicit.as_ref().is_some_and(|path| {
+        !path.is_absolute()
+            || (cfg!(windows)
+                && !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+    }) {
+        return Err(error(
+            RuntimeErrorKind::Rejected,
+            "Claude Code executable must be an absolute native executable path (.exe on Windows)",
+        ));
+    }
+    Ok(explicit)
 }
 
 fn error(kind: RuntimeErrorKind, message: &'static str) -> RuntimeError {

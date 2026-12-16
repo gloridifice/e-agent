@@ -4,13 +4,17 @@ use std::{collections::HashMap, path::PathBuf};
 use e_runtime::{agent::ModelProvider, AgentLifecycle, AgentRegistry, BackendId, RuntimeError};
 use tokio::task::{AbortHandle, JoinSet};
 
-use crate::{backends::pi, delegation::NativeLaunch};
+use crate::{
+    backends::{claude, cursor, pi},
+    delegation::NativeLaunch,
+};
 
 type Directory = Result<Vec<ModelProvider>, RuntimeError>;
 
 pub struct ModelProbes {
     cwd: PathBuf,
     executable: Option<(BackendId, PathBuf)>,
+    desktop: bool,
     active: HashMap<BackendId, AbortHandle>,
     jobs: JoinSet<(BackendId, Directory)>,
 }
@@ -21,7 +25,21 @@ impl ModelProbes {
         cwd: PathBuf,
         executable: Option<(BackendId, PathBuf)>,
     ) -> Self {
+        Self::start(agents, cwd, executable, false)
+    }
+
+    pub fn for_desktop(agents: &AgentRegistry, cwd: PathBuf) -> Self {
+        Self::start(agents, cwd, None, true)
+    }
+
+    fn start(
+        agents: &AgentRegistry,
+        cwd: PathBuf,
+        executable: Option<(BackendId, PathBuf)>,
+        desktop: bool,
+    ) -> Self {
         let mut probes = Self {
+            desktop,
             cwd,
             executable,
             active: HashMap::new(),
@@ -29,6 +47,10 @@ impl ModelProbes {
         };
         agents.apply(None, &mut probes);
         probes
+    }
+
+    pub fn pending(&self, id: BackendId) -> bool {
+        self.active.contains_key(&id)
     }
 
     pub fn supported(id: BackendId) -> bool {
@@ -59,7 +81,10 @@ impl ModelProbes {
 
 impl AgentLifecycle for ModelProbes {
     fn register(&mut self, id: BackendId) {
-        if !Self::supported(id) || self.active.contains_key(&id) {
+        let desktop = self.desktop;
+        let supported =
+            Self::supported(id) || desktop && matches!(id, BackendId::Claude | BackendId::Cursor);
+        if !supported || self.pending(id) {
             return;
         }
         let cwd = self.cwd.clone();
@@ -69,20 +94,17 @@ impl AgentLifecycle for ModelProbes {
             .filter(|(owner, _)| *owner == id)
             .map(|(_, path)| path.clone());
         let handle = self.jobs.spawn(async move {
-            let result = if id == BackendId::Pi {
-                let mut options = pi::process::PiLaunchOptions::for_cwd(cwd);
-                if let Some(path) = executable {
-                    options.executable = path.to_string_lossy().into_owned();
-                }
-                pi::discover_models(&options).await
-            } else {
-                let mut launch = NativeLaunch::defaults(id, cwd);
-                if executable.is_some() {
-                    launch = launch.with_executable(executable);
-                }
-                launch.discover_models().await
-            };
-            (id, result)
+            let mut delays = [1, 3, 8].into_iter();
+            loop {
+                let result = discover(id, cwd.clone(), executable.clone()).await;
+                let retryable = result
+                    .as_ref()
+                    .is_err_and(|e| e.kind == e_runtime::RuntimeErrorKind::Transport);
+                let Some(delay) = delays.next().filter(|_| desktop && retryable) else {
+                    return (id, result);
+                };
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            }
         });
         self.active.insert(id, handle);
     }
@@ -90,6 +112,27 @@ impl AgentLifecycle for ModelProbes {
     fn unregister(&mut self, backend: BackendId) {
         if let Some(handle) = self.active.remove(&backend) {
             handle.abort();
+        }
+    }
+}
+
+async fn discover(id: BackendId, cwd: PathBuf, executable: Option<PathBuf>) -> Directory {
+    match id {
+        BackendId::Claude => claude::discover_models(&cwd).await,
+        BackendId::Cursor => cursor::discover_models(&cwd).await,
+        BackendId::Pi => {
+            let mut options = pi::process::PiLaunchOptions::for_cwd(cwd);
+            if let Some(path) = executable {
+                options.executable = path.to_string_lossy().into_owned();
+            }
+            pi::discover_models(&options).await
+        }
+        _ => {
+            let mut launch = NativeLaunch::defaults(id, cwd);
+            if executable.is_some() {
+                launch = launch.with_executable(executable);
+            }
+            launch.discover_models().await
         }
     }
 }

@@ -56,6 +56,7 @@ pub struct Desktop {
     pub demo: bool,
     pub commands: Commands,
     pub models: Vec<Route>,
+    pub discovery: HashMap<e_runtime::BackendId, crate::port::Discovery>,
     pub picker: crate::ui::ModelPicker,
     pub picker_buttons: Vec<(Menu, Bounds<Pixels>)>,
     pub startup: Option<Route>,
@@ -271,6 +272,7 @@ impl Desktop {
             demo,
             commands,
             models: vec![],
+            discovery: HashMap::new(),
             picker: Default::default(),
             picker_buttons: Vec::new(),
             startup: None,
@@ -1343,7 +1345,12 @@ impl Desktop {
                 }
             }
             ProjectDeleted(path, result) => self.project_deleted(path, result),
+            Discovery(id, status) => {
+                self.discovery.insert(id, status);
+            }
             Models(m) => {
+                self.discovery
+                    .retain(|id, _| m.iter().any(|r| r.backend == *id));
                 for chat in self.chats.values_mut() {
                     if chat.composer.selection.as_ref().is_some_and(|sel| {
                         sel.backend != chat.session.info.route.backend

@@ -306,6 +306,7 @@ impl Demo {
                 }
                 batch.push(Event::PasteLimit(bytes));
             }
+            Command::RetryDiscovery(_) => {}
             Command::List | Command::Preference(..) | Command::SetAgent(..) => {
                 if let Command::SetAgent(id, enabled) = command {
                     self.prefs.agents.set(id, enabled);
