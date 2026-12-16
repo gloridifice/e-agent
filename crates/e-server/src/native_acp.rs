@@ -1,3 +1,5 @@
+pub(crate) mod tool;
+
 use std::{io, process::Stdio, time::Duration};
 
 use e_runtime::{RuntimeError, RuntimeErrorKind};

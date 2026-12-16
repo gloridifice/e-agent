@@ -15,7 +15,7 @@ pub(super) type Pending = Option<JoinHandle<RuntimeEvent>>;
 pub(super) fn needs_write(event: &RuntimeEvent) -> bool {
     matches!(&event.kind, RuntimeEventKind::CapturedTool { .. })
         || matches!(&event.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
-            if matches!(record.fact, TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. }))
+            if matches!(record.fact, TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. } | TimelineFact::SubagentStarted{..} | TimelineFact::SubagentFinished{..}))
 }
 
 pub(super) async fn receive(pending: &mut Pending) -> Option<RuntimeEvent> {
@@ -44,16 +44,57 @@ pub(super) fn publish(
     if let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
         &mut event.kind
     {
-        let call = matches!(record.fact, TimelineFact::ToolCall(_));
-        let raw_call = call && payload.is_some();
-        let saved = RecordId::random().ok().and_then(|id| {
-            tool_snapshot::write_capture(&root, &conversation, id.as_str(), &record.fact, payload)
+        let save = |fact: &TimelineFact, payload| {
+            let id = RecordId::random().ok()?;
+            tool_snapshot::write_capture(&root, &conversation, id.as_str(), fact, payload)
                 .map_err(|error| eprintln!("Cannot save tool preview: {error}"))
-                .ok()
-                .map(|()| id.as_str().to_owned())
-        });
+                .ok()?;
+            Some(id.as_str().to_owned())
+        };
+        let raw_call = matches!(record.fact, TimelineFact::ToolCall(_)) && payload.is_some();
+        let (call, result) = match &record.fact {
+            TimelineFact::ToolCall(_) => (save(&record.fact, payload), None),
+            TimelineFact::ToolResult { .. } => (None, save(&record.fact, payload)),
+            TimelineFact::SubagentStarted { activity, .. } => {
+                (save(&TimelineFact::ToolCall(activity.clone()), None), None)
+            }
+            TimelineFact::SubagentFinished {
+                id,
+                failed,
+                output,
+                output_truncated,
+                update,
+            } => {
+                use e_runtime::{agent::ActivityState, tool_observation::ToolResult};
+                let state = if *failed {
+                    ActivityState::Failure
+                } else {
+                    ActivityState::Success
+                };
+                let fact = ToolResult {
+                    output: Some(output.clone()),
+                    truncated: *output_truncated,
+                    ..Default::default()
+                }
+                .project(id.clone(), state, false);
+                let call = update
+                    .as_deref()
+                    .filter(|a| a.reference.is_some() || a.preview.is_some())
+                    .and_then(|a| save(&TimelineFact::ToolCall(a.clone()), None));
+                (call, save(&fact, None))
+            }
+            _ => return event,
+        };
         match &mut record.fact {
-            TimelineFact::ToolCall(tool) => compact(tool),
+            TimelineFact::ToolCall(tool) | TimelineFact::SubagentStarted { activity: tool, .. } => {
+                compact(tool)
+            }
+            TimelineFact::SubagentFinished { output, update, .. } => {
+                *output = String::new();
+                if let Some(tool) = update {
+                    compact(tool);
+                }
+            }
             TimelineFact::ToolResult {
                 output,
                 output_truncated,
@@ -63,6 +104,7 @@ pub(super) fn publish(
                 ..
             } => {
                 execution_metrics.get_or_insert_with(|| e_runtime::agent::ToolExecutionMetrics {
+                    exit_code: None,
                     duration_ms: None,
                     output_lines: Some(output.lines().count()),
                     output_lines_truncated: *output_truncated,
@@ -75,12 +117,7 @@ pub(super) fn publish(
             }
             _ => return event,
         }
-        if let Some(id) = saved {
-            let (call, result) = if call {
-                (Some(id), None)
-            } else {
-                (None, Some(id))
-            };
+        if call.is_some() || result.is_some() {
             record.fact = TimelineFact::ToolSnapshot {
                 fact: Box::new(record.fact.clone()),
                 snapshot: ToolSnapshot {
@@ -96,6 +133,37 @@ pub(super) fn publish(
 }
 
 fn compact(tool: &mut ToolActivity) {
+    use e_runtime::{agent::ToolCapability, tool_observation::sensitive};
+    let private = sensitive(&tool.summary)
+        || sensitive(&tool.label)
+        || tool.preview.as_ref().is_some_and(|p| match &p.primary {
+            ToolPreviewPrimary::Locations { paths, .. } => paths.iter().any(|s| sensitive(s)),
+            ToolPreviewPrimary::Location { path, .. } => sensitive(path),
+            ToolPreviewPrimary::Search { query, path } => {
+                sensitive(query) || path.as_deref().is_some_and(sensitive)
+            }
+            ToolPreviewPrimary::Command { command, .. } => sensitive(command),
+            ToolPreviewPrimary::Named { tool, server } => {
+                sensitive(tool) || server.as_deref().is_some_and(sensitive)
+            }
+            ToolPreviewPrimary::Json { .. } => false,
+        });
+    if private {
+        if sensitive(&tool.label) {
+            tool.label = "tool".into();
+        }
+        if matches!(&tool.capability,ToolCapability::Custom{name,..} if sensitive(name)) {
+            tool.capability = ToolCapability::Generic;
+        }
+        tool.summary.clear();
+        tool.items.clear();
+        tool.reference = None;
+        tool.preview = None;
+        if let Some(meta) = &mut tool.metadata {
+            meta.operand = None;
+        }
+        return;
+    }
     tool.label = literal_tool_text(&tool.label, 256, false).unwrap_or_else(|| "tool".into());
     tool.summary = literal_tool_text(&tool.summary, 512, false).unwrap_or_default();
     tool.reference = tool.reference.as_ref().and_then(reference).or_else(|| {
@@ -155,6 +223,69 @@ mod tests {
         local_ipc::MAX_FRAME_BYTES,
         Binding,
     };
+
+    #[test]
+    fn sensitive_command_is_local_even_if_publication_fails() {
+        use e_runtime::tool_observation::{Operation, Shell, ToolCall};
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = "b".repeat(32);
+        let command = "echo first\necho token=private-marker";
+        for writable in [true, false] {
+            let fact = ToolCall::command(Shell::Bash, Some(command), None)
+                .invoke("command", ActivityState::Running)
+                .fact();
+            let event = RuntimeEvent {
+                binding: Binding {
+                    instance: 1,
+                    epoch: 1,
+                },
+                operation: None,
+                kind: RuntimeEventKind::CapturedTool {
+                    record: TimelineRecord {
+                        sequence: None,
+                        time_ms: None,
+                        surface: None,
+                        source_sequences: vec![],
+                        fact,
+                    },
+                    payload: serde_json::json!({"command":command}),
+                },
+            };
+            let root = if writable {
+                dir.path().to_owned()
+            } else {
+                let blocked = dir.path().join("not-a-directory");
+                std::fs::write(&blocked, []).unwrap();
+                blocked
+            };
+            let event = publish(root, conversation.clone(), event);
+            let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
+                event.kind
+            else {
+                panic!()
+            };
+            assert!(!serde_json::to_string(&record)
+                .unwrap()
+                .contains("private-marker"));
+            let fact = match record.fact {
+                TimelineFact::ToolSnapshot { fact, snapshot } if writable => {
+                    assert!(
+                        matches!(snapshot.load(dir.path(), &conversation).unwrap().as_slice(), [TimelineFact::ToolCall(call)] if matches!(&call.reference, Some(ToolReference::Command { command: original }) if original == command))
+                    );
+                    *fact
+                }
+                fact if !writable => fact,
+                _ => panic!("expected an immutable local call"),
+            };
+            let TimelineFact::ToolCall(call) = fact else {
+                panic!()
+            };
+            let meta = call.metadata.unwrap();
+            assert_eq!(meta.operation, Operation::Command);
+            assert_eq!(meta.shell.as_deref(), Some("bash"));
+            assert!(meta.operand.is_none() && call.summary.is_empty() && call.reference.is_none());
+        }
+    }
 
     #[test]
     fn output_larger_than_an_ipc_frame_stays_on_disk() {

@@ -43,6 +43,8 @@ pub struct Search {
     keyword: Option<String>,
     kind: Option<Kind>,
     tool: Option<String>,
+    operation: Option<e_runtime::tool_observation::Operation>,
+    shell: Option<String>,
     status: Option<String>,
     agent: Option<String>,
     before: Option<u64>,
@@ -107,6 +109,10 @@ pub(crate) struct Entry {
     tool: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<e_runtime::tool_observation::Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shell: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -127,6 +133,8 @@ const SOURCE: &str = "WITH history AS NOT MATERIALIZED (
                     WHEN json_extract(r.body, '$.summary') = 'Cancelled' OR json_extract(r.body, '$.summary') GLOB '* · Cancelled' THEN 'cancelled'
                     WHEN json_extract(r.body, '$.summary') = 'Started' THEN 'started' END
            END AS status,
+           CASE WHEN json_valid(r.tool_facts) THEN json_extract(r.tool_facts, '$.operation') END AS operation,
+           CASE WHEN json_valid(r.tool_facts) THEN json_extract(r.tool_facts, '$.shell') END AS shell,
            coalesce(r.context_text, json_extract(r.body, '$.text'), json_extract(r.body, '$.summary')) AS text,
            r.tool_preview AS preview
       FROM records AS r JOIN bindings AS b ON b.conversation = r.conversation AND b.id = r.binding
@@ -134,7 +142,18 @@ const SOURCE: &str = "WITH history AS NOT MATERIALIZED (
 )";
 
 fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
+    use e_runtime::tool_observation::{safe_shell, Operation};
+    let operation = row
+        .get::<_, String>("operation")
+        .ok()
+        .and_then(|op| serde_json::from_value(Value::String(op)).ok());
+    let shell = row
+        .get::<_, String>("shell")
+        .ok()
+        .filter(|s| operation == Some(Operation::Command) && safe_shell(s));
     Ok(Entry {
+        operation,
+        shell,
         sequence: row.get::<_, i64>(0)?.cast_unsigned(),
         id: row.get(1)?,
         agent: row.get(2)?,
@@ -160,7 +179,7 @@ impl Conversation {
         self.request(move |db, id| {
             let mut query = db.sql.prepare(&format!(
                 "{SOURCE}
-                SELECT seq,id,agent,kind,tool,status,text FROM history
+                SELECT seq,id,agent,kind,tool,status,text,operation,shell FROM history
                 WHERE seq > ?2 AND seq <= ?3 ORDER BY seq LIMIT ?4"
             ))?;
             let records = query
@@ -188,6 +207,7 @@ impl Conversation {
             let before = sequence(search.before)?;
             let limit = search.limit.unwrap_or(20);
             if through > current.0 || !(1..=PAGE).contains(&limit)
+                || search.shell.as_deref().is_some_and(|s| !e_runtime::tool_observation::safe_shell(s))
                 || [&search.keyword, &search.tool, &search.status, &search.agent].into_iter()
                     .flatten().any(|text| text.is_empty() || text.len() > 512)
             {
@@ -197,13 +217,14 @@ impl Conversation {
             let order = if descending { "DESC" } else { "ASC" };
             let kind = search.kind.map(|k| match k { Kind::User => "user", Kind::Assistant => "assistant", Kind::ToolSummary => "tool_summary" });
             let mut query = db.sql.prepare(&format!("{SOURCE}
-                SELECT seq,id,agent,kind,tool,status FROM history
+                SELECT seq,id,agent,kind,tool,status,operation,shell FROM history
                  WHERE seq > ?2 AND seq <= ?3 AND (?4 IS NULL OR seq < ?4)
                    AND (?5 IS NULL OR kind = ?5) AND (?6 IS NULL OR tool = ?6 COLLATE NOCASE)
                    AND (?7 IS NULL OR status = ?7 COLLATE NOCASE) AND (?8 IS NULL OR agent = ?8 COLLATE NOCASE)
                    AND (?9 IS NULL OR instr(lower(text), lower(?9)) > 0)
-                 ORDER BY seq {order} LIMIT ?10"))?;
-            let mut results = query.query_map(params![id, after, through, before, kind, search.tool, search.status, search.agent, search.keyword, limit + 1], entry)?
+                   AND (?10 IS NULL OR operation = ?10) AND (?11 IS NULL OR shell = ?11)
+                 ORDER BY seq {order} LIMIT ?12"))?;
+            let mut results = query.query_map(params![id, after, through, before, kind, search.tool, search.status, search.agent, search.keyword, search.operation.map(|op|op.key()), search.shell, limit + 1], entry)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let next = if results.len() > limit as usize {
                 results.pop();
@@ -223,7 +244,7 @@ impl Conversation {
     ) -> Result<Option<SnapshotField>> {
         self.request(move |db, id| {
             current_history(&db.sql, id, &binding)?;
-            let mut query = db.sql.prepare(&format!("{SOURCE} SELECT seq,id,agent,kind,tool,status,preview FROM history WHERE id = ?2 AND kind = 'tool_summary'"))?;
+            let mut query = db.sql.prepare(&format!("{SOURCE} SELECT seq,id,agent,kind,tool,status,preview,operation,shell FROM history WHERE id = ?2 AND kind = 'tool_summary'"))?;
             let (record, preview) = query.query_row(params![id, record], |row| Ok((entry(row)?, row.get::<_, Option<String>>(6)?)))
                 .optional()?.ok_or(Error::Missing("Tool history record unavailable in this conversation"))?;
             let Some(mut snapshot) = snapshot(preview.as_deref(), id) else { return Ok(None) };
@@ -244,7 +265,7 @@ impl Conversation {
             current_history(&db.sql, id, &binding)?;
             let mut query = db.sql.prepare(&format!(
                 "{SOURCE}
-                SELECT seq,id,agent,kind,tool,status,text,preview FROM history WHERE id = ?2"
+                SELECT seq,id,agent,kind,tool,status,text,preview,operation,shell FROM history WHERE id = ?2"
             ))?;
             let (entry, text, preview) = query
                 .query_row(params![id, read.id], |row| {

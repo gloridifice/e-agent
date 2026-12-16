@@ -618,12 +618,18 @@ impl RuntimeState {
     /// Replace the row's inline Preview with a lazy reference to the
     /// server-owned snapshot; no original tool payload is retained.
     pub(super) fn attach_tool_snapshot(&mut self, fact: &TimelineFact, snapshot: &ToolSnapshot) {
-        let activity_id = match fact {
-            TimelineFact::ToolCall(activity) => &activity.id,
-            TimelineFact::ToolResult { activity_id, .. } => activity_id,
+        let row = match fact {
+            TimelineFact::ToolCall(activity) => self.projector.tool_calls.get(&activity.id),
+            TimelineFact::ToolResult { activity_id, .. } => {
+                self.projector.tool_calls.get(activity_id)
+            }
+            TimelineFact::SubagentStarted { activity, .. } => {
+                self.projector.nested_calls.get(&activity.id)
+            }
+            TimelineFact::SubagentFinished { id, .. } => self.projector.nested_calls.get(id),
             _ => return,
         };
-        let Some(row_id) = self.projector.tool_calls.get(activity_id).cloned() else {
+        let Some(row_id) = row.cloned() else {
             return;
         };
         let Some(node) = self.transcript.get(&row_id) else {
@@ -1349,6 +1355,7 @@ mod tests {
 
     fn edit_call() -> ToolActivity {
         ToolActivity {
+            metadata: None,
             id: "edit-1".into(),
             capability: ToolCapability::Edit,
             label: "edit".into(),
@@ -1703,6 +1710,7 @@ mod tests {
                 state: AgentActivityState::Success,
                 output_truncated: false,
                 execution_metrics: Some(crate::agent::timeline::ToolExecutionMetrics {
+                    exit_code: None,
                     duration_ms: Some(777),
                     output_lines: Some(9),
                     output_lines_truncated: true,
@@ -1738,6 +1746,7 @@ mod tests {
                 state: AgentActivityState::Success,
                 output_truncated: false,
                 execution_metrics: Some(crate::agent::timeline::ToolExecutionMetrics {
+                    exit_code: None,
                     duration_ms: None,
                     output_lines: Some(2),
                     output_lines_truncated: false,
@@ -1771,6 +1780,7 @@ mod tests {
                 state: AgentActivityState::Success,
                 output_truncated: false,
                 execution_metrics: Some(crate::agent::timeline::ToolExecutionMetrics {
+                    exit_code: None,
                     duration_ms: Some(333),
                     output_lines: Some(4),
                     output_lines_truncated: false,

@@ -545,6 +545,7 @@ pub fn trace_tool_metrics(
             Some((
                 call.operation.call_id,
                 crate::agent::timeline::ToolExecutionMetrics {
+                    exit_code: None,
                     duration_ms,
                     output_lines: output.map(|lines| lines.count),
                     output_lines_truncated: output.is_some_and(|lines| lines.truncated),
@@ -595,6 +596,7 @@ pub fn enrich_historical_tool_metrics(
         let observed = ObservedOutputLines::from_output(output, *output_truncated);
         *execution_metrics = Some(trace_metrics.get(activity_id).copied().unwrap_or(
             crate::agent::timeline::ToolExecutionMetrics {
+                exit_code: None,
                 duration_ms: None,
                 output_lines: Some(observed.count),
                 output_lines_truncated: observed.truncated,

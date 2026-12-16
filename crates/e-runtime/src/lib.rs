@@ -20,6 +20,7 @@ pub mod shared_session;
 pub mod side;
 pub mod temp_paste;
 pub mod tool_data;
+pub mod tool_observation;
 pub mod tool_snapshot;
 pub mod transcript_image;
 pub mod transcript_key;

@@ -1545,6 +1545,7 @@ mod tests {
             });
         };
         let mut shell = ToolActivity {
+            metadata: None,
             id: "shell".into(),
             capability: ToolCapability::Command,
             label: "Command execution".into(),

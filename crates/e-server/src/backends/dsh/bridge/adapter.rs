@@ -8,13 +8,14 @@ use e_runtime::{
             retry_reason, ContentBlock, LifecycleOutcome, MessageSource, RetryStep,
             SurfaceOperation, TimelineFact, TimelineRecord, TokenUsage,
         },
-        tool::{ActivityState, ToolActivity, ToolCapability, ToolItem, ToolReference},
+        tool::{ActivityState, ToolActivity, ToolCapability},
         AgentEvent, AgentStatus, AttachedSession, CatalogEvent, CommandDescriptor,
         InteractionEvent, ModelDescriptor, ModelProvider, ModelReasoning, ModelSelection, Preset,
         Question, QuestionOption, ReasoningEffort, SessionEvent, SessionSummary, Skill,
         TimelineEvent,
     },
-    tool_data::{LineSelection, MutationHunk, ToolMetrics, ToolPreview, ToolPreviewPrimary},
+    tool_data::{LineSelection, MutationHunk},
+    tool_observation::{EditMode, Shell, Targets, ToolCall, ToolInvocation, ToolResult},
 };
 use serde_json::Value;
 
@@ -388,23 +389,24 @@ fn normalize_host_fact(kind: HostEventKind) -> TimelineFact {
             is_error,
             output_truncated,
             mutation_hunks,
-        } => TimelineFact::ToolResult {
-            activity_id: call_id,
-            state: if is_error || exit_code(&output).is_some_and(|code| code != 0) {
+        } => ToolResult {
+            output: Some(output),
+            truncated: output_truncated,
+            hunks: mutation_hunks
+                .into_iter()
+                .map(normalize_mutation_hunk)
+                .collect(),
+            ..Default::default()
+        }
+        .project(
+            call_id,
+            if is_error {
                 ActivityState::Failure
             } else {
                 ActivityState::Success
             },
-            output,
-            output_truncated,
-            execution_metrics: None,
-            starts_thinking: true,
-            mutation_diff: None,
-            mutation_hunks: mutation_hunks
-                .into_iter()
-                .map(normalize_mutation_hunk)
-                .collect(),
-        },
+            true,
+        ),
         HostEventKind::TurnStart => TimelineFact::TurnStart,
         HostEventKind::StepStart { turn, step } => TimelineFact::StepStart { turn, step },
         HostEventKind::StepEnd { turn, step } => TimelineFact::StepEnd { turn, step },
@@ -475,11 +477,11 @@ fn normalize_host_fact(kind: HostEventKind) -> TimelineFact {
             sub_call_id,
             name,
             arguments,
-        } => TimelineFact::SubagentStarted {
-            root_id: root_call_id,
-            parent_id: parent_call_id,
-            activity: normalize_tool_call(sub_call_id, name, arguments),
-        },
+        } => {
+            let mut call = invocation(sub_call_id, name, arguments);
+            call.parent = Some((root_call_id, parent_call_id));
+            call.fact()
+        }
         HostEventKind::CodeDispatchEnd {
             sub_call_id,
             is_error,
@@ -487,14 +489,23 @@ fn normalize_host_fact(kind: HostEventKind) -> TimelineFact {
             arguments,
             output,
             output_truncated,
-        } => TimelineFact::SubagentFinished {
-            update: name
-                .map(|name| Box::new(normalize_tool_call(sub_call_id.clone(), name, arguments))),
-            id: sub_call_id,
-            failed: is_error,
-            output,
-            output_truncated,
-        },
+        } => {
+            let update = name.map(|name| invocation(sub_call_id.clone(), name, arguments));
+            ToolResult {
+                output: Some(output),
+                truncated: output_truncated,
+                ..Default::default()
+            }
+            .nested(
+                sub_call_id,
+                if is_error {
+                    ActivityState::Failure
+                } else {
+                    ActivityState::Success
+                },
+                update,
+            )
+        }
         HostEventKind::WorkflowRunStart { run_id, name } => {
             TimelineFact::WorkflowStarted { id: run_id, name }
         }
@@ -562,56 +573,106 @@ fn normalize_host_fact(kind: HostEventKind) -> TimelineFact {
 }
 
 fn normalize_tool_call(call_id: String, name: String, arguments: String) -> ToolActivity {
-    let parsed = serde_json::from_str::<Value>(&arguments).ok();
-    let name =
-        e_runtime::tool_data::literal_tool_text(&name, 256, false).unwrap_or_else(|| "tool".into());
-    let capability = normalize_capability(&name, parsed.as_ref());
-    let path = parsed.as_ref().and_then(tool_path);
-    let label = capability_label(&capability, &name).to_owned();
-    let reference = normalize_tool_reference(&capability, parsed.as_ref(), path.clone());
-    let preview = normalize_tool_preview(&capability, &name, parsed.as_ref(), path.clone());
-    let summary = match (
-        &capability,
-        preview.as_ref().map(|preview| &preview.primary),
-    ) {
-        (
-            ToolCapability::Search,
-            Some(ToolPreviewPrimary::Search {
-                query,
-                path: Some(path),
-            }),
-        ) if name == "grep" && !query.is_empty() => format!("{query:?} at {path:?}"),
-        (ToolCapability::Generic, _) => String::new(),
-        (_, Some(primary)) => primary.activity_operand().or(path).unwrap_or_default(),
-        _ => path.unwrap_or_default(),
-    };
-    let items = reference
-        .clone()
-        .map(|reference| {
-            vec![ToolItem {
-                id: format!("{call_id}:primary"),
-                label: label.clone(),
-                reference,
-            }]
-        })
-        .unwrap_or_default();
-    ToolActivity {
-        id: call_id,
-        capability,
-        label,
-        summary,
-        state: ActivityState::Running,
-        reference,
-        items,
-        preview,
-    }
+    invocation(call_id, name, arguments).project()
 }
-
-fn shell_operand(arguments: Option<&Value>) -> Option<String> {
-    let arguments = arguments?;
-    ["command", "cmd", "script"].into_iter().find_map(|key| {
-        e_runtime::tool_data::literal_tool_text(arguments[key].as_str()?, 8192, true)
-    })
+fn invocation(id: String, name: String, arguments: String) -> ToolInvocation {
+    let args = serde_json::from_str::<Value>(&arguments).unwrap_or(Value::Null);
+    native_call(&name, &args).invoke(id, ActivityState::Running)
+}
+fn native_call(name: &str, args: &Value) -> ToolCall {
+    let path = tool_path(args);
+    let mut targets = Targets::one(path.as_deref());
+    let string = |keys: &[&str]| keys.iter().find_map(|key| args[*key].as_str());
+    let kind = name.to_ascii_lowercase();
+    let kind = if kind == "str_replace_editor" {
+        match args["command"].as_str() {
+            Some("view") => "view",
+            Some("create") => "create",
+            Some("str_replace") => "replace",
+            Some("insert") => "insert",
+            _ => "edit",
+        }
+    } else {
+        &kind
+    };
+    match kind {
+        "read" | "read_image" | "read_text" | "view" | "view_image" => {
+            let view = matches!(kind, "view" | "view_image");
+            let range = &args["view_range"];
+            let start = if view {
+                range[0].as_u64()
+            } else {
+                args["offset"].as_u64()
+            }
+            .or_else(|| args["line_start"].as_u64())
+            .or_else(|| args["start"].as_u64());
+            targets.lines = start.filter(|s| *s > 0).map(|start| {
+                let end = if view {
+                    range[1].as_u64().filter(|n| *n >= start)
+                } else {
+                    args["limit"]
+                        .as_u64()
+                        .filter(|n| *n > 0)
+                        .map(|n| start.saturating_add(n - 1))
+                };
+                LineSelection {
+                    start: start as usize,
+                    end: end.map(|n| n as usize),
+                }
+            });
+            ToolCall::Read { targets, view }
+        }
+        "create" | "write" => ToolCall::Write(targets),
+        "edit" | "insert" | "replace" => {
+            let mode = match kind {
+                "insert" => EditMode::Insert,
+                "replace" => EditMode::Replace,
+                _ => EditMode::Edit,
+            };
+            let old = if mode == EditMode::Insert {
+                None
+            } else {
+                string(&["old_str", "old_string", "old", "before"]).map(str::to_owned)
+            };
+            let new = string(&["new_str", "new_string", "new", "after"]).map(str::to_owned);
+            let anchor_line = args["insert_line"].as_u64().map(|n| n as usize);
+            let hunks = (old.is_some() || new.is_some() || anchor_line.is_some())
+                .then_some(MutationHunk {
+                    path,
+                    old,
+                    new,
+                    anchor_line,
+                })
+                .into_iter()
+                .collect();
+            ToolCall::Edit {
+                targets,
+                hunks,
+                mode,
+            }
+        }
+        "grep" | "search" | "web_search" | "glob" => {
+            ToolCall::search(search_operand(Some(args)).as_deref(), path.as_deref())
+        }
+        "ls" | "list_directory" => ToolCall::List { path },
+        "bash" | "pwsh" | "powershell" | "sh" | "cmd" | "fish" | "zsh" | "nu" | "nushell"
+        | "shell" | "command" | "run_command" => {
+            let identity = if matches!(kind, "command" | "run_command" | "shell") {
+                args["shell"].as_str()
+            } else {
+                Some(kind)
+            };
+            ToolCall::command(
+                Shell::explicit(identity),
+                string(&["command", "cmd", "script"]),
+                args["cwd"].as_str(),
+            )
+        }
+        "ask_user_question" => {
+            ToolCall::custom(Some("interaction"), Some("question"), None, Some(name))
+        }
+        _ => ToolCall::custom(None, Some(name), None, None),
+    }
 }
 
 fn search_operand(arguments: Option<&Value>) -> Option<String> {
@@ -632,199 +693,6 @@ fn search_operand(arguments: Option<&Value>) -> Option<String> {
         })
 }
 
-fn normalize_tool_reference(
-    capability: &ToolCapability,
-    arguments: Option<&Value>,
-    path: Option<String>,
-) -> Option<ToolReference> {
-    let string = |keys: &[&str]| {
-        keys.iter().find_map(|key| {
-            arguments
-                .and_then(|value| value.get(*key))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-    };
-    match capability {
-        ToolCapability::Edit | ToolCapability::Replace => {
-            let old = string(&["old_str", "old_string", "old", "before"]);
-            let new = string(&["new_str", "new_string", "new", "after"]);
-            if old.is_some() || new.is_some() {
-                Some(ToolReference::Hunks(vec![MutationHunk {
-                    path,
-                    old,
-                    new,
-                    anchor_line: None,
-                }]))
-            } else {
-                path.map(|path| ToolReference::Path { path })
-            }
-        }
-        ToolCapability::Insert => {
-            let new = string(&["new_str", "new_string", "new", "after"]);
-            let anchor_line = arguments
-                .and_then(|value| value.get("insert_line"))
-                .and_then(Value::as_u64)
-                .map(|value| value as usize);
-            if new.is_some() || anchor_line.is_some() {
-                Some(ToolReference::Hunks(vec![MutationHunk {
-                    path,
-                    old: None,
-                    new,
-                    anchor_line,
-                }]))
-            } else {
-                path.map(|path| ToolReference::Path { path })
-            }
-        }
-        ToolCapability::Read | ToolCapability::View => path.map(|path| ToolReference::Lines {
-            path,
-            start: arguments
-                .and_then(|value| value.get("line_start").or_else(|| value.get("start")))
-                .and_then(Value::as_u64)
-                .unwrap_or(1) as usize,
-            lines: Vec::new(),
-        }),
-        ToolCapability::Search => {
-            search_operand(arguments).map(|query| ToolReference::SearchResult {
-                query,
-                matches: Vec::new(),
-            })
-        }
-        ToolCapability::Command => {
-            shell_operand(arguments).map(|command| ToolReference::Command { command })
-        }
-        ToolCapability::Create => path.map(|path| ToolReference::Path { path }),
-        _ => None,
-    }
-}
-
-/// Build the structured preview seed for common-format tools. Mutation tools
-/// (Edit/Replace/Insert) return `None` because their preview rides in
-/// `reference`; interaction tools (Custom) also return `None`.
-fn normalize_tool_preview(
-    capability: &ToolCapability,
-    name: &str,
-    arguments: Option<&Value>,
-    path: Option<String>,
-) -> Option<ToolPreview> {
-    match capability {
-        ToolCapability::Read | ToolCapability::View => {
-            let path = path?;
-            let lines = if matches!(capability, ToolCapability::View) {
-                // `str_replace_editor` view: `view_range: [start, end]`, where
-                // `end` may be -1 for "to EOF".
-                let range = arguments
-                    .and_then(|value| value.get("view_range"))
-                    .and_then(Value::as_array);
-                range.and_then(|range| {
-                    let start = range.first().and_then(Value::as_i64)?;
-                    if start < 1 {
-                        return None;
-                    }
-                    let end = range
-                        .get(1)
-                        .and_then(Value::as_i64)
-                        .filter(|end| *end >= start);
-                    Some(LineSelection {
-                        start: start as usize,
-                        end: end.map(|end| end as usize),
-                    })
-                })
-            } else {
-                // `read`: `offset` (1-based first line) + `limit` (count).
-                let offset = arguments
-                    .and_then(|value| value.get("offset"))
-                    .and_then(Value::as_u64)
-                    .map(|value| value as usize);
-                offset.map(|start| {
-                    let end = arguments
-                        .and_then(|value| value.get("limit"))
-                        .and_then(Value::as_u64)
-                        .filter(|limit| *limit > 0)
-                        .map(|limit| start.saturating_add(limit as usize).saturating_sub(1));
-                    LineSelection { start, end }
-                })
-            };
-            Some(ToolPreview {
-                name: preview_tool_name(capability, name).to_owned(),
-                primary: ToolPreviewPrimary::Location { path, lines },
-                secondary: None,
-            })
-        }
-        ToolCapability::Create => Some(ToolPreview {
-            name: "create".to_owned(),
-            primary: ToolPreviewPrimary::Location {
-                path: path?,
-                lines: None,
-            },
-            secondary: None,
-        }),
-        ToolCapability::Search => {
-            let query = search_operand(arguments);
-            if query.is_none() && path.is_none() {
-                return None;
-            }
-            Some(ToolPreview {
-                name: "search".to_owned(),
-                primary: ToolPreviewPrimary::Search {
-                    query: query.unwrap_or_default(),
-                    path,
-                },
-                secondary: None,
-            })
-        }
-        ToolCapability::Command => {
-            let command = shell_operand(arguments)?;
-            Some(ToolPreview {
-                name: preview_tool_name(capability, name).to_owned(),
-                primary: ToolPreviewPrimary::Command {
-                    command,
-                    metrics: ToolMetrics::default(),
-                },
-                secondary: None,
-            })
-        }
-        ToolCapability::Generic => Some(ToolPreview {
-            name: if name.starts_with("mcp__") {
-                "MCP tool call".into()
-            } else {
-                "Tool call".into()
-            },
-            primary: ToolPreviewPrimary::Named {
-                tool: name.into(),
-                server: None,
-            },
-            secondary: None,
-        }),
-        _ => None,
-    }
-}
-
-/// Display name for a Command-capability tool: the original tool name for
-/// recognized shells (`bash`/`pwsh`/`cmd`/…), with `command` as the fallback.
-/// Shared by the transcript label and the Preview header so both surfaces
-/// preserve the real tool identity instead of collapsing into `command`.
-fn shell_display_name(name: &str) -> &str {
-    match name.to_ascii_lowercase().as_str() {
-        "bash" | "pwsh" | "powershell" | "cmd" | "sh" | "shell" => name,
-        _ => "command",
-    }
-}
-
-/// Preview-only display name: keeps command identity distinct while transcript
-/// labels stay unchanged.
-fn preview_tool_name<'a>(capability: &ToolCapability, name: &'a str) -> &'a str {
-    match capability {
-        ToolCapability::Read => "read",
-        ToolCapability::View => "view",
-        ToolCapability::Create => "create",
-        ToolCapability::Search => "search",
-        ToolCapability::Command => shell_display_name(name),
-        _ => name,
-    }
-}
-
 fn normalize_mutation_hunk(hunk: HostMutationHunk) -> MutationHunk {
     MutationHunk {
         path: hunk.path,
@@ -835,49 +703,7 @@ fn normalize_mutation_hunk(hunk: HostMutationHunk) -> MutationHunk {
 }
 
 pub fn normalize_capability(name: &str, arguments: Option<&Value>) -> ToolCapability {
-    match name.to_ascii_lowercase().as_str() {
-        "str_replace_editor" => match arguments.and_then(editor_command) {
-            Some("create") => ToolCapability::Create,
-            Some("str_replace") => ToolCapability::Replace,
-            Some("insert") => ToolCapability::Insert,
-            Some("view") => ToolCapability::View,
-            _ => ToolCapability::Edit,
-        },
-        "grep" | "search" | "web_search" | "glob" => ToolCapability::Search,
-        "bash" | "powershell" | "pwsh" | "cmd" | "sh" | "shell" | "command" | "run_command" => {
-            ToolCapability::Command
-        }
-        "create" | "write" => ToolCapability::Create,
-        "replace" => ToolCapability::Replace,
-        "edit" => ToolCapability::Edit,
-        "view" | "view_image" => ToolCapability::View,
-        "read" | "read_text" | "read_image" => ToolCapability::Read,
-        "ask_user_question" => ToolCapability::Custom {
-            namespace: "interaction".into(),
-            name: "question".into(),
-        },
-        _ => ToolCapability::Generic,
-    }
-}
-
-fn capability_label<'a>(capability: &ToolCapability, fallback: &'a str) -> &'a str {
-    match capability {
-        ToolCapability::Read => "read",
-        ToolCapability::View => "view",
-        ToolCapability::Edit => "edit",
-        ToolCapability::Insert => "insert",
-        ToolCapability::Replace => "replace",
-        ToolCapability::Search => "search",
-        ToolCapability::Command => shell_display_name(fallback),
-        ToolCapability::Create => "create",
-        ToolCapability::SkillRead | ToolCapability::Generic | ToolCapability::Custom { .. } => {
-            fallback
-        }
-    }
-}
-
-fn editor_command(arguments: &Value) -> Option<&str> {
-    arguments.get("command").and_then(Value::as_str)
+    native_call(name, arguments.unwrap_or(&Value::Null)).capability()
 }
 
 fn tool_path(arguments: &Value) -> Option<String> {
@@ -891,15 +717,6 @@ fn tool_path(arguments: &Value) -> Option<String> {
                 .filter(|target| target.contains('/') || target.contains('\\'))
         })
         .and_then(e_runtime::tool_data::literal_tool_path)
-}
-
-fn exit_code(output: &str) -> Option<i32> {
-    output.lines().rev().find_map(|line| {
-        line.trim()
-            .strip_prefix("[exit code: ")
-            .and_then(|value| value.strip_suffix(']'))
-            .and_then(|value| value.parse().ok())
-    })
 }
 
 fn normalize_status(status: String) -> AgentStatus {
@@ -1026,6 +843,10 @@ fn question_answer_to_wire(answer: UiQuestionAnswer) -> QuestionAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use e_runtime::{
+        agent::{ToolItem, ToolReference},
+        tool_data::{ToolMetrics, ToolPreview, ToolPreviewPrimary},
+    };
 
     #[test]
     fn compaction_model_metadata_matches_the_wire_contract() {
@@ -1250,6 +1071,20 @@ mod tests {
             r#"{"command":"x"}"#.into(),
         );
         assert_eq!(weird.label, "command");
+        assert_eq!(weird.metadata.unwrap().shell.as_deref(), Some("unknown"));
+        for (native, expected) in [
+            ("PowerShell.exe", "powershell"),
+            ("pwsh.exe", "pwsh"),
+            ("Elvish", "elvish"),
+            ("token-private", "unknown"),
+        ] {
+            let call = normalize_tool_call(
+                "c5".into(),
+                "run_command".into(),
+                serde_json::json!({"command":"bash -c test", "shell":native}).to_string(),
+            );
+            assert_eq!(call.metadata.unwrap().shell.as_deref(), Some(expected));
+        }
     }
 
     #[test]
@@ -1392,16 +1227,26 @@ mod tests {
     #[test]
     fn tool_result_meta_diffs_narrow_to_mutation_hunks() {
         let wire = ServerMessage::from_wire(
-            r#"{"type":"event","event":{"seq":8,"type":"tool/result","data":{"message":{"content":[{"toolCallId":"c1","content":[{"type":"text","text":"ok"}]}]},"meta":{"diffs":[{"path":"/repo/a.rs","oldText":"hello","newText":"hi"}]}}}}"#,
+            r#"{"type":"event","event":{"seq":8,"type":"tool/result","data":{"message":{"content":[{"toolCallId":"c1","isError":false,"content":[{"type":"text","text":"[exit code: 7]"}]}]},"meta":{"diffs":[{"path":"/repo/a.rs","oldText":"hello","newText":"hi"}]}}}}"#,
         )
         .expect("tool result parses");
         let event = normalize_server_message(wire).unwrap();
         let AgentEvent::Timeline(TimelineEvent::Append(record)) = event else {
             panic!("expected normalized timeline event");
         };
-        let TimelineFact::ToolResult { mutation_hunks, .. } = record.fact else {
+        let TimelineFact::ToolResult {
+            mutation_hunks,
+            state,
+            ..
+        } = record.fact
+        else {
             panic!("expected tool result");
         };
+        assert_eq!(
+            state,
+            ActivityState::Success,
+            "file contents are not shell status"
+        );
         assert_eq!(mutation_hunks.len(), 1);
         assert_eq!(mutation_hunks[0].old.as_deref(), Some("hello"));
         assert_eq!(mutation_hunks[0].new.as_deref(), Some("hi"));

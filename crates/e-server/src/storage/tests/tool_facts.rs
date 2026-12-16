@@ -139,6 +139,7 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
         kind: ToolKind::Command,
         operand: Some("local · operand".into()),
         status: Failed,
+        ..Default::default()
     };
     chat.append(record("Completed", typed.clone())?).await?;
     let last = chat.append(record("Completed", typed.clone())?).await?;

@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use e_runtime::{
-    agent::{ActivityState, ToolActivity, ToolCapability, ToolReference},
+    agent::{ActivityState, ToolActivity},
+    tool_observation::{Targets, ToolCall},
     ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope,
 };
 use serde_json::Value;
@@ -12,26 +13,36 @@ pub(super) fn fingerprint(value: &Value) -> Option<[u8; 32]> {
 }
 
 pub(super) fn activity(id: String, tool: &str, input: &Value) -> Option<ToolActivity> {
-    let (capability, path) = match tool {
-        "Read" => (ToolCapability::Read, text(input, "file_path")),
-        "Edit" => (ToolCapability::Edit, text(input, "file_path")),
-        "Write" => (ToolCapability::Create, text(input, "file_path")),
-        "Glob" | "Grep" => (ToolCapability::Search, text(input, "path")),
+    let path = |key| {
+        text(input, key).filter(|path| path.len() <= 1024 && !path.chars().any(char::is_control))
+    };
+    let mut targets = Targets::one(path("file_path"));
+    let call = match tool {
+        "Read" => {
+            targets.lines = input["offset"].as_u64().filter(|n| *n > 0).map(|start| {
+                e_runtime::tool_data::LineSelection {
+                    start: start as usize,
+                    end: input["limit"]
+                        .as_u64()
+                        .filter(|n| *n > 0)
+                        .map(|n| start.saturating_add(n - 1) as usize),
+                }
+            });
+            ToolCall::Read {
+                targets,
+                view: false,
+            }
+        }
+        "Write" => ToolCall::Write(targets),
+        "Edit" => ToolCall::Edit {
+            targets,
+            mode: Default::default(),
+            hunks: vec![],
+        },
+        "Glob" | "Grep" => ToolCall::search(None, path("path")),
         _ => return None,
     };
-    let reference = path
-        .filter(|path| path.len() <= 1024 && !path.chars().any(char::is_control))
-        .map(|path| ToolReference::Path { path: path.into() });
-    Some(ToolActivity {
-        id,
-        capability,
-        label: tool.into(),
-        summary: tool.into(),
-        state: ActivityState::Running,
-        reference,
-        items: Vec::new(),
-        preview: None,
-    })
+    Some(call.invoke(id, ActivityState::Running).project())
 }
 
 pub(super) async fn review(

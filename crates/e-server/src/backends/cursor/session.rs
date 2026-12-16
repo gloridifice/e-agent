@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 use e_runtime::{
     agent::{
         ActivityState, AgentStatus, AttachedSession, InteractionEvent, MessageSource,
-        ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolActivity,
+        ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
     },
     delegation_guidance::acp_prompt_with_instructions,
     AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, Capabilities, LaunchRequest,
@@ -241,7 +241,7 @@ struct Prompt {
     text: String,
     retained: usize,
     segment: u64,
-    tools: HashMap<String, ToolActivity>,
+    tools: HashMap<String, e_runtime::tool_observation::ToolInvocation>,
 }
 
 impl Session {
@@ -798,6 +798,19 @@ impl Prompt {
         };
         let in_flight = |state| matches!(state, ActivityState::Running | ActivityState::Waiting);
         if let Some(tool) = self.tools.get_mut(native_id) {
+            if in_flight(tool.state)
+                && matches!(
+                    tool.call,
+                    e_runtime::tool_observation::ToolCall::Custom { .. }
+                )
+                && update["kind"].is_string()
+            {
+                let next = crate::native_acp::tool::kind_only(update["kind"].as_str());
+                if tool.call != next {
+                    tool.call = next;
+                    timeline(out, self.operation, tool.clone().fact()).await?;
+                }
+            }
             if tool.state == state {
                 return Ok(());
             }
@@ -809,7 +822,7 @@ impl Prompt {
             }
             tool.state = state;
             let fact = if in_flight(state) {
-                TimelineFact::ToolCall(tool.clone())
+                tool.clone().fact()
             } else {
                 tools::result(tool.id.clone(), state)
             };
@@ -822,13 +835,14 @@ impl Prompt {
             ));
         }
         let id = format!("cursor-{}-tool-{}", self.id, self.tools.len() + 1);
-        let mut tool = tools::activity(id.clone(), update["kind"].as_str(), state);
+        let mut tool =
+            crate::native_acp::tool::kind_only(update["kind"].as_str()).invoke(id.clone(), state);
         self.tools.insert(native_id.into(), tool.clone());
         self.finish_segment(out).await?;
         if !in_flight(state) {
             tool.state = ActivityState::Running;
         }
-        timeline(out, self.operation, TimelineFact::ToolCall(tool)).await?;
+        timeline(out, self.operation, tool.fact()).await?;
         if !in_flight(state) {
             timeline(out, self.operation, tools::result(id, state)).await?;
         }

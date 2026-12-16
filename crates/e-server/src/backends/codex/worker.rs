@@ -118,7 +118,7 @@ struct RetryState {
 struct Item {
     step: u64,
     state: ItemState,
-    tool: Option<ToolActivity>,
+    tool: Option<e_runtime::tool_observation::ToolInvocation>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1590,7 +1590,7 @@ impl Actor {
                 active.file_reviews.insert(id.into(), fields);
             }
         }
-        let call = tool.filter(|_| changed).map(TimelineFact::ToolCall);
+        let call = tool.filter(|_| changed).map(|call| call.fact());
         let resumed = call.is_some()
             || matches!(
                 item["type"].as_str(),

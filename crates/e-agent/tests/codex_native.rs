@@ -971,7 +971,11 @@ async fn lifecycle() {
     until(&mut runtime, |e| e.operation == Some(OperationId(2)) && matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(&r.fact, TimelineFact::AssistantChunk { text, .. } if text == "Codex fixture stream"))).await;
 
     let shell = activity(&mut runtime, "turn:cmd").await;
-    assert_eq!(shell.label, "Command execution");
+    assert_eq!(shell.label, "command");
+    assert_eq!(
+        shell.metadata.as_ref().unwrap().shell.as_deref(),
+        Some("unknown")
+    );
     assert!(shell.summary.is_empty() && shell.preview.is_none());
     let command = approval(&mut runtime, ApprovalAction::Command, "tail-sentinel").await;
     let mut stale = command.clone();

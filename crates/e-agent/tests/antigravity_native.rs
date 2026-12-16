@@ -183,7 +183,11 @@ async fn lifecycle() {
         assert_eq!(call.id, id);
         assert_eq!(call.summary, summary);
         if summary.is_empty() {
-            assert_eq!(call.label, "Running shell");
+            assert_eq!(call.label, "command");
+            assert_eq!(
+                call.metadata.as_ref().unwrap().shell.as_deref(),
+                Some("unknown")
+            );
             assert!(call.preview.is_none());
         } else if id == "mcp" {
             assert!(matches!(call.preview.unwrap().primary,

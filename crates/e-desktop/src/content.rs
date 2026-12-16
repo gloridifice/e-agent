@@ -609,10 +609,16 @@ pub fn restored_read(item: &Item, cwd: &std::path::Path) -> Option<String> {
             .trim()
             .split_once(char::is_whitespace)
             .unwrap_or((label, ""));
-        if !matches!(
-            verb.to_ascii_lowercase().as_str(),
-            "read" | "读取" | "read_file" | "readfile" | "view" | "view_file"
-        ) {
+        let read = detail.facts.operation.map_or_else(
+            || {
+                matches!(
+                    verb.to_ascii_lowercase().as_str(),
+                    "read" | "读取" | "read_file" | "readfile" | "view" | "view_file"
+                )
+            },
+            |op| op == e_runtime::tool_observation::Operation::Read,
+        );
+        if !read {
             return None;
         }
         let operand = operand.trim_start();

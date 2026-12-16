@@ -145,6 +145,8 @@ function registerApplicationDelegation(pi) {
     const sequence = { type: "integer", minimum: 0 };
     tool("e_history_search", "history_search", "Find this conversation's records by keyword or metadata. Returns IDs, not message bodies. Reuse next bounds with the same filters and order.", {
       keyword: text, kind: { type: "string", enum: ["user", "assistant", "tool_summary"] }, tool: text, status: text, agent: text,
+      operation: { type: "string", enum: ["read", "write", "edit", "command", "search", "list", "custom"] },
+      shell: { type: "string", description: "Lowercase shell name, e.g. bash, pwsh, powershell, or unknown" },
       before: sequence, after: sequence, through: sequence, order: { type: "string", enum: ["asc", "desc"] }, limit: { type: "integer", minimum: 1, maximum: 32 },
     }, []);
     tool("e_history_read", "history_read", "Page a historical record by ID. To request a one-time controller review, select exactly one raw field at offset zero. On approval use the returned grant and next_offset for the same field.", {

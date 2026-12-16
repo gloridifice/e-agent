@@ -4,11 +4,10 @@ use super::super::protocol::RpcRecord;
 use e_runtime::{
     agent::{
         timeline::TimelineFact,
-        tool::{ActivityState, ToolActivity, ToolCapability, ToolReference},
+        tool::{ActivityState, ToolActivity},
     },
-    tool_data::{
-        LineSelection, MutationDiff, MutationHunk, ToolMetrics, ToolPreview, ToolPreviewPrimary,
-    },
+    tool_data::{literal_tool_path, LineSelection, MutationDiff, MutationHunk},
+    tool_observation::{Shell, Targets, ToolCall, ToolResult},
 };
 use serde_json::Value;
 
@@ -111,35 +110,32 @@ fn tool_preparation(adapter: &mut PiAdapter, delta: &Value, kind: &str) -> Adapt
 }
 
 pub(super) fn tool_result_fact(message: &Value) -> TimelineFact {
-    let is_error = message
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    TimelineFact::ToolResult {
-        activity_id: message
-            .get("toolCallId")
-            .and_then(Value::as_str)
-            .unwrap_or("pi-tool")
-            .to_owned(),
-        output: content_text(message.get("content").unwrap_or(&Value::Null)),
-        state: if is_error {
-            ActivityState::Failure
-        } else {
-            ActivityState::Success
-        },
-        output_truncated: message
-            .get("details")
-            .and_then(|details| details.get("truncation"))
-            .is_some_and(|value| !value.is_null()),
-        execution_metrics: None,
-        starts_thinking: false,
-        mutation_diff: pi_edit_mutation_diff(
-            message.get("toolName").and_then(Value::as_str),
-            message,
-            is_error,
-        ),
-        mutation_hunks: Vec::new(),
+    result_fact(
+        message["toolCallId"].as_str().unwrap_or("pi-tool"),
+        message["toolName"].as_str(),
+        message,
+        message["isError"].as_bool(),
+    )
+}
+fn result_fact(id: &str, name: Option<&str>, result: &Value, error: Option<bool>) -> TimelineFact {
+    let state = match error {
+        Some(true) => ActivityState::Failure,
+        Some(false) => ActivityState::Success,
+        None => ActivityState::Running,
+    };
+    let details = &result["details"];
+    ToolResult {
+        output: result
+            .get("content")
+            .filter(|v| !v.is_null())
+            .map(content_text),
+        truncated: !details["truncation"].is_null(),
+        diff: pi_edit_mutation_diff(name, result, state != ActivityState::Success),
+        exit_code: details["exitCode"].as_i64(),
+        duration_ms: details["durationMs"].as_u64(),
+        ..Default::default()
     }
+    .project(id.into(), state, false)
 }
 pub(super) fn pi_edit_mutation_diff(
     tool_name: Option<&str>,
@@ -169,133 +165,70 @@ pub(super) fn tool_activity_with_state(
     arguments: Value,
     state: ActivityState,
 ) -> ToolActivity {
-    let mut capability = match name.to_ascii_lowercase().as_str() {
-        "read" | "read_image" => ToolCapability::Read,
-        "view_image" => ToolCapability::View,
-        "edit" => ToolCapability::Edit,
-        "write" => ToolCapability::Create,
-        "grep" | "find" | "ls" => ToolCapability::Search,
-        "bash" | "powershell" | "command" | "shell" | "sh" | "pwsh" => ToolCapability::Command,
-        _ => ToolCapability::Custom {
-            namespace: "pi".into(),
-            name: name.into(),
-        },
-    };
-    let string = |keys: &[&str]| {
-        keys.iter().find_map(|key| {
-            arguments
-                .get(*key)
-                .and_then(Value::as_str)
-                .map(str::to_owned)
+    let string = |keys: &[&str]| keys.iter().find_map(|key| arguments[*key].as_str());
+    let kind = name.to_ascii_lowercase();
+    let path = string(&["path", "file_path", "filePath"])
+        .or_else(|| {
+            matches!(kind.as_str(), "read" | "read_image" | "view_image")
+                .then(|| string(&["image_path"]))
+                .flatten()
         })
-    };
-    let path = match capability {
-        ToolCapability::Read | ToolCapability::View => {
-            string(&["path", "file_path", "filePath", "image_path"])
+        .and_then(literal_tool_path);
+    let mut targets = Targets::one(path.as_deref());
+    let mut json = false;
+    let call = match kind.as_str() {
+        "read" | "read_image" | "view_image" | "write" => {
+            targets.lines = arguments["offset"]
+                .as_u64()
+                .filter(|start| *start > 0)
+                .map(|start| LineSelection {
+                    start: start as usize,
+                    end: arguments["limit"]
+                        .as_u64()
+                        .filter(|n| *n > 0)
+                        .map(|n| start.saturating_add(n - 1) as usize),
+                });
+            if kind == "write" {
+                ToolCall::Write(targets)
+            } else {
+                ToolCall::Read {
+                    targets,
+                    view: kind == "view_image",
+                }
+            }
         }
-        _ => string(&["path", "file_path", "filePath"]),
-    };
-    let command = string(&["command", "cmd"]);
-    let query = string(&["pattern", "query"]);
-    let skill_name = path
-        .as_deref()
-        .filter(|path| {
-            capability == ToolCapability::Read
-                && path.rsplit(['/', '\\']).next() == Some("SKILL.md")
-        })
-        .map(|path| {
-            path.rsplit(['/', '\\'])
-                .nth(1)
-                .filter(|part| !part.is_empty() && *part != "." && *part != "..")
-                .unwrap_or_default()
-                .to_owned()
-        });
-    if skill_name.is_some() {
-        capability = ToolCapability::SkillRead;
-    }
-    let summary = skill_name
-        .or_else(|| command.clone())
-        .or_else(|| path.clone())
-        .or_else(|| query.clone())
-        .unwrap_or_else(|| bounded_json(&arguments).0);
-    let reference = match capability {
-        ToolCapability::Read
-        | ToolCapability::View
-        | ToolCapability::SkillRead
-        | ToolCapability::Create => path.clone().map(|path| ToolReference::Path { path }),
-        ToolCapability::Edit => edit_mutation_hunks(&arguments, path.as_deref())
-            .map(ToolReference::Hunks)
-            .or_else(|| path.clone().map(|path| ToolReference::Path { path })),
-        ToolCapability::Command => command
-            .clone()
-            .map(|command| ToolReference::Command { command }),
-        ToolCapability::Search => Some(ToolReference::SearchResult {
-            query: query.clone().unwrap_or_default(),
-            matches: Vec::new(),
-        }),
-        _ => None,
-    };
-    let preview = match capability {
-        ToolCapability::Read
-        | ToolCapability::View
-        | ToolCapability::SkillRead
-        | ToolCapability::Create => path.map(|path| ToolPreview {
-            name: name.into(),
-            primary: ToolPreviewPrimary::Location {
-                path,
-                lines: arguments
-                    .get("offset")
-                    .and_then(Value::as_u64)
-                    .map(|start| LineSelection {
-                        start: start as usize,
-                        end: arguments
-                            .get("limit")
-                            .and_then(Value::as_u64)
-                            .map(|limit| start.saturating_add(limit).saturating_sub(1) as usize),
-                    }),
-            },
-            secondary: None,
-        }),
-        ToolCapability::Command => command.map(|command| ToolPreview {
-            name: name.into(),
-            primary: ToolPreviewPrimary::Command {
-                command,
-                metrics: ToolMetrics::default(),
-            },
-            secondary: None,
-        }),
-        ToolCapability::Search => Some(ToolPreview {
-            name: name.into(),
-            primary: ToolPreviewPrimary::Search {
-                query: query.unwrap_or_default(),
-                path,
-            },
-            secondary: None,
-        }),
-        ToolCapability::Edit if reference.is_some() => None,
-        ToolCapability::Edit
-        | ToolCapability::Insert
-        | ToolCapability::Replace
-        | ToolCapability::Generic
-        | ToolCapability::Custom { .. } => {
-            let (source, truncated) = bounded_json(&arguments);
-            Some(ToolPreview {
-                name: name.into(),
-                primary: ToolPreviewPrimary::Json { source, truncated },
-                secondary: None,
-            })
+        "edit" => {
+            let hunks = edit_mutation_hunks(&arguments, path.as_deref()).unwrap_or_default();
+            json = hunks.is_empty() && path.is_none();
+            ToolCall::Edit {
+                targets,
+                hunks,
+                mode: Default::default(),
+            }
+        }
+        "grep" | "find" => ToolCall::search(string(&["pattern", "query"]), path.as_deref()),
+        "ls" => ToolCall::List { path },
+        "bash" | "powershell" | "pwsh" | "sh" | "cmd" | "fish" | "zsh" | "nu" | "nushell"
+        | "command" | "shell" => {
+            let shell = if matches!(kind.as_str(), "command" | "shell") {
+                string(&["shell"])
+            } else {
+                Some(name)
+            };
+            ToolCall::command(
+                Shell::explicit(shell),
+                string(&["command", "cmd"]),
+                string(&["cwd"]),
+            )
+        }
+        _ => {
+            json = true;
+            ToolCall::custom(Some("pi"), Some(name), None, None)
         }
     };
-    ToolActivity {
-        id: id.into(),
-        capability,
-        label: name.into(),
-        summary,
-        state,
-        reference,
-        items: Vec::new(),
-        preview,
-    }
+    let mut invocation = call.invoke(id, state);
+    invocation.arguments = json.then(|| bounded_json(&arguments));
+    invocation.project()
 }
 pub(super) fn edit_mutation_hunks(
     arguments: &Value,
@@ -371,27 +304,11 @@ pub(super) fn tool_start(adapter: &mut PiAdapter, record: &RpcRecord) -> Adapter
 }
 
 pub(super) fn tool_end(adapter: &mut PiAdapter, record: &RpcRecord) -> AdapterOutput {
-    let result = record.field("result").cloned().unwrap_or(Value::Null);
-    let is_error = record.bool("isError").unwrap_or(false);
-    let activity_id = record.string("toolCallId").unwrap_or("pi-tool").to_owned();
-    adapter
-        .pending_tool_result_messages
-        .insert(activity_id.clone());
-    adapter.timeline(TimelineFact::ToolResult {
-        activity_id,
-        output: content_text(result.get("content").unwrap_or(&Value::Null)),
-        state: if is_error {
-            ActivityState::Failure
-        } else {
-            ActivityState::Success
-        },
-        output_truncated: result
-            .get("details")
-            .and_then(|details| details.get("truncation"))
-            .is_some_and(|value| !value.is_null()),
-        execution_metrics: None,
-        starts_thinking: false,
-        mutation_diff: pi_edit_mutation_diff(record.string("toolName"), &result, is_error),
-        mutation_hunks: Vec::new(),
-    })
+    let result = record.field("result").unwrap_or(&Value::Null);
+    let id = record.string("toolCallId").unwrap_or("pi-tool");
+    let error = record.bool("isError");
+    if error.is_some() {
+        adapter.pending_tool_result_messages.insert(id.into());
+    }
+    adapter.timeline(result_fact(id, record.string("toolName"), result, error))
 }
