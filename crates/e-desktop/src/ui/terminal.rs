@@ -103,6 +103,14 @@ impl TerminalTab {
         self.view.read(cx).focus.clone()
     }
 
+    pub(super) fn hint_state(&self, cx: &App) -> (bool, bool) {
+        let term = &self.view.read(cx).term;
+        (
+            term.selection.as_ref().is_some_and(|s| !s.is_empty()),
+            term.mode().intersects(TermMode::MOUSE_MODE),
+        )
+    }
+
     pub(crate) fn composing(&self, cx: &App) -> bool {
         !self.view.read(cx).preedit.is_empty()
     }

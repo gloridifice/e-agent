@@ -490,6 +490,7 @@ pub enum Event {
     Responding(Key, bool),
     Route(Key, Route),
     State(Key, Status),
+    Compacting(Key, bool),
     Transcript(Key, transcript::Batch),
     Children(Key, Vec<ChildRow>),
     Decision(Key, Option<(u64, String)>),

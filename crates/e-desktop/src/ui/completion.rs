@@ -171,6 +171,17 @@ impl Desktop {
         .then(|| editor.clone())
     }
 
+    pub(super) fn completion_hint(&self, w: &Window, cx: &Cx) -> Option<(&'static str, bool)> {
+        self.completion_editor(w, cx)?;
+        let session = self.completion.active.as_ref()?;
+        let name = match session.query.kind {
+            Kind::Path => tr("文件补全", "Files"),
+            Kind::Skill => tr("技能补全", "Skills"),
+            Kind::Command => tr("命令补全", "Commands"),
+        };
+        Some((name, !session.rows.is_empty()))
+    }
+
     pub(super) fn completion_key(
         &mut self,
         event: &KeystrokeEvent,

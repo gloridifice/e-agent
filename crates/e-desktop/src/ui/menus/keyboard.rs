@@ -254,7 +254,7 @@ impl Desktop {
             }
             _ => self.navigation = None,
         }
-        if chat.is_some_and(|c| c.session.decision.is_some() || c.session.status == Status::Blocked)
+        if chat.is_some_and(|c| c.blocks_shortcuts())
             && !matches!(action, PrintHelp | PageUp | PageDown | MoveStart | MoveEnd)
         {
             return false;
@@ -308,15 +308,7 @@ impl Desktop {
             NewLine if let Some(editor) = editor => {
                 editor.update(cx, |e, cx| e.replace("\n", w, cx))
             }
-            CancelOrInterrupt
-                if terminal.is_none()
-                    && chat.is_some_and(|c| {
-                        working
-                            && c.session.connected
-                            && c.session.controller
-                            && c.composer.pending.is_none()
-                    }) =>
-            {
+            CancelOrInterrupt if terminal.is_none() && chat.is_some_and(|c| c.can_interrupt()) => {
                 self.dispatch(Command::Interrupt(k));
             }
             PageUp | PageDown | MoveStart | MoveEnd if terminal.is_none() => {
@@ -335,12 +327,7 @@ impl Desktop {
                 let target = if k == 0 {
                     PageTarget::Projects
                 } else if let Some(chat) = self.chats.get(&k) {
-                    if chat.panels.active == PanelTab::Preview
-                        && (chat.panels.full
-                            || (!chat.panels_collapsed()
-                                && (chat.panels_full()
-                                    || (editor.is_none() && self.preview_focus == Some(k)))))
-                    {
+                    if chat.pages_preview(editor.is_none() && self.preview_focus == Some(k)) {
                         PageTarget::Preview(k, chat.preview.selected)
                     } else {
                         PageTarget::Transcript(k)

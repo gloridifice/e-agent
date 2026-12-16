@@ -124,6 +124,87 @@ impl ModelPicker {
 }
 
 impl Desktop {
+    fn startup_target(&self, w: &Window) -> Option<&Route> {
+        let p = &self.picker;
+        let index = p.hovered(w).or(p.in_models.then_some(p.model))?;
+        let route = self.models.get(*p.groups.get(p.provider)?.get(index)?)?;
+        route.model.as_ref().map(|_| route)
+    }
+
+    fn effort_target(&self, k: Key, w: &Window) -> Option<(&Route, &String)> {
+        let index = self
+            .picker
+            .hovered(w)
+            .unwrap_or(self.menu_index)
+            .checked_sub(1)?;
+        let chat = self.chats.get(&k)?;
+        let (route, levels) = self
+            .efforts
+            .iter()
+            .find(|(r, _)| same_model(r, chat.route()))?;
+        Some((route, levels.get(index)?))
+    }
+
+    pub(in crate::ui) fn picker_hints(&self, menu: Menu, w: &Window, hints: &mut hints::Hints) {
+        let p = &self.picker;
+        let default = |set| {
+            if set {
+                tr("取消默认", "Clear default")
+            } else {
+                tr("设为默认", "Set default")
+            }
+        };
+        if let Menu::Effort(k) = menu {
+            hints.menu(tr("思考强度", "Effort"));
+            if let Some((route, level)) = self.effort_target(k, w) {
+                hints.key(
+                    "Shift+D",
+                    default(
+                        route
+                            .model
+                            .as_ref()
+                            .and_then(|m| m.reasoning_effort.as_ref())
+                            == Some(level),
+                    ),
+                );
+            }
+        } else if p.capture {
+            hints.name = tr("模型标记", "Model mark");
+            hints.key("a–z", tr("设置标记", "Assign"));
+            hints.cancel();
+        } else if p.actions.is_some() {
+            hints.menu(tr("模型操作", "Model actions"));
+        } else if p.groups.is_empty() {
+            hints.close();
+        } else {
+            hints.name = if p.in_models {
+                tr("模型", "Model")
+            } else {
+                tr("提供商", "Provider")
+            };
+            hints.key("↑↓", tr("选择", "Select"));
+            if p.in_models {
+                hints.key("Enter", tr("确认", "Confirm"));
+                hints.key("←", tr("返回", "Back"));
+            } else {
+                hints.key("→ / Enter", tr("模型列表", "Models"));
+            }
+            hints.close();
+            if let Some(route) = self.startup_target(w) {
+                hints.key(
+                    "Shift+D",
+                    default(self.startup.as_ref().is_some_and(|s| same_model(s, route))),
+                );
+            }
+            if p.in_models && p.focused.as_ref().is_some_and(|r| r.model.is_some()) {
+                hints.key("A–C/E–Z", tr("标记", "Mark"));
+            }
+            if !self.marks.is_empty() {
+                hints.key("a–z", tr("快速选择", "Quick pick"));
+            }
+        }
+    }
+
     fn mark_for(&self, route: &Route) -> Option<char> {
         self.marks
             .iter()
@@ -202,15 +283,8 @@ impl Desktop {
                     }
                 }
             } else if mods.shift && letter == 'd' {
-                let p = &self.picker;
-                if let Some(j) = p.hovered(w).or(p.in_models.then_some(p.model))
-                    && let Some(&idx) = p.groups[p.provider].get(j)
-                    && self.models[idx].model.is_some()
-                {
-                    self.dispatch(Command::Preference(
-                        self.models[idx].clone(),
-                        ModelPreference::Startup,
-                    ));
+                if let Some(route) = self.startup_target(w) {
+                    self.dispatch(Command::Preference(route.clone(), ModelPreference::Startup));
                 }
             } else if upper {
                 if self.picker.in_models {
@@ -254,16 +328,7 @@ impl Desktop {
     }
 
     pub(super) fn toggle_effort_default(&mut self, k: Key, w: &Window) {
-        let index = self.picker.hovered(w).unwrap_or(self.menu_index);
-        let Some(chat) = self.chats.get(&k) else {
-            return;
-        };
-        if let Some((route, levels)) = self
-            .efforts
-            .iter()
-            .find(|(r, _)| same_model(r, chat.route()))
-            && let Some(level) = index.checked_sub(1).and_then(|i| levels.get(i))
-        {
+        if let Some((route, level)) = self.effort_target(k, w) {
             self.dispatch(Command::Preference(
                 route.clone(),
                 ModelPreference::Effort(level.clone()),
@@ -669,7 +734,7 @@ impl Desktop {
                 } else {
                     tr("设置为默认", "Set as default")
                 })
-                .shortcut("Shift+D"),
+                .with_keys("Shift+D".into(), w, cx),
                 PopupOption::new(if marked {
                     tr("修改标记", "Change mark")
                 } else {

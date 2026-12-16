@@ -110,6 +110,7 @@ pub struct Desktop {
     pub opened_menu: Instant,
     pub system_reduced: bool,
     pub reduced: bool,
+    pub show_key_hints: bool,
     pub focus: FocusHandle,
     default_dir: PathBuf,
     next: Key,
@@ -344,6 +345,7 @@ impl Desktop {
             opened_menu: Instant::now(),
             system_reduced,
             reduced,
+            show_key_hints: initial.as_ref().is_none_or(|s| s.show_key_hints),
             focus,
             default_dir: cwd,
             next: 1,
@@ -444,6 +446,7 @@ impl Desktop {
             terminal: self.shell.config(cx),
             aliases: self.aliases.clone(),
             reduced: self.reduced,
+            show_key_hints: self.show_key_hints,
             language: self.language,
             theme: crate::theme::selected(cx),
             typography: crate::typography::current(cx).clone(),
@@ -1296,6 +1299,7 @@ impl Desktop {
                     | Directory(k, _)
                     | ContextUsage(k, _)
                     | Responding(k, _)
+                    | Compacting(k, _)
                     | State(k, _)
                     | Transcript(k, ..)
                     | Children(k, _)
@@ -1325,6 +1329,7 @@ impl Desktop {
                     Directory(_, directory) => c.session.directory = directory,
                     ContextUsage(_, usage) => c.session.context = usage,
                     Responding(_, responding) => c.session.responding = responding,
+                    Compacting(_, active) => c.session.compacting = active,
                     Route(_, route) => {
                         if c.composer.selection.as_ref() == Some(&route) {
                             c.composer.selection = None;

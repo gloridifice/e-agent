@@ -10,6 +10,8 @@ Desktop live and fixture drivers deliver ordered, revision-checked changes. Only
 
 ## Native desktop workspace
 
+The optional shortcut row reserves one scaled line below the dock tree. It takes no focus or input. The left group follows the current keyboard owner and operation state; the quieter right group shows available global shortcuts. Local input layers replace underlying hints. At narrow widths drop whole hints rather than splitting chords or wrapping. Disabling the row returns its space to the docks. Menus and the row display effective bindings using SVG modifiers, arrows and Return, without changing how keys are dispatched.
+
 The GPUI workspace has one project tab, at most one open tab per conversation and independent local terminal tabs. A dock displays one selected tab from its top strip. Dragging a dock tab moves that tab; dragging the handle at the dock’s top-right corner moves its group in order. Dropping on a tab strip inserts, the center merges, an edge splits, and a workspace edge wraps the root. Empty docks disappear. Only exposed docks can fold, with at least one remaining visible. Maximizing a dock does not discard the split tree.
 
 Opening a [dock terminal](interaction-and-sessions.md#desktop-terminals) focuses the new tab in the current dock if it contains a terminal, otherwise in an existing terminal dock. If none exists, split the focused dock, not the entire window. At 1000 logical pixels or wider put the terminal on the right with 45% of the available width. Otherwise put it below with 35% of the available height. Normal minimum sizes and narrow-window single-dock presentation still apply. The grid follows the desktop theme, monospace font and zoom.

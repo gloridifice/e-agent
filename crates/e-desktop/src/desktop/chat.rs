@@ -15,6 +15,7 @@ pub struct Chat {
 pub struct SessionState {
     pub info: Session,
     pub status: Status,
+    pub compacting: bool,
     pub settled: Option<Settlement>,
     work_since: Instant,
     work_elapsed: Duration,
@@ -86,6 +87,7 @@ impl Chat {
             session: SessionState {
                 info,
                 status,
+                compacting: false,
                 settled: None,
                 work_since: Instant::now(),
                 work_elapsed: Duration::ZERO,
@@ -189,6 +191,7 @@ impl SessionState {
     }
 
     pub(super) fn disconnected(&mut self, error: String) {
+        self.compacting = false;
         self.children.clear();
         self.waiting.clear();
         self.error = Some(error);
@@ -408,6 +411,19 @@ impl Chat {
         if reveal {
             self.reveal_panels();
         }
+    }
+    pub(crate) fn blocks_shortcuts(&self) -> bool {
+        self.session.decision.is_some() || self.session.status == Status::Blocked
+    }
+    pub(crate) fn can_interrupt(&self) -> bool {
+        self.session.status == Status::Working
+            && self.session.connected
+            && self.session.controller
+            && self.composer.pending.is_none()
+    }
+    pub(crate) fn pages_preview(&self, focused: bool) -> bool {
+        self.panels.active == PanelTab::Preview
+            && (self.panels_full() || (focused && !self.panels_collapsed()))
     }
     pub(crate) fn panels_collapsed(&self) -> bool {
         self.preview.prefs.hidden

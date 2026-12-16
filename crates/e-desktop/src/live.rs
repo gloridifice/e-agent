@@ -550,6 +550,7 @@ struct Client {
     tasks: Vec<ChildTaskStatus>,
     tasks_changed: bool,
     status: Option<Status>,
+    compacting: bool,
     agent: AgentStatus,
     barrier: bool,
 }
@@ -618,6 +619,7 @@ impl Client {
             tasks: Vec::new(),
             tasks_changed: previous.is_some(),
             status: None,
+            compacting: false,
             agent: AgentStatus::Idle,
             barrier: false,
         };
@@ -769,6 +771,12 @@ impl Client {
         } else {
             Status::Idle
         };
+        if self.compacting != self.transcript.compacting() {
+            self.compacting = self.transcript.compacting();
+            self.out
+                .send(Event::Compacting(self.key, self.compacting))
+                .await?;
+        }
         if self.status.replace(status) != Some(status) {
             self.out.send(Event::State(self.key, status)).await?;
         }

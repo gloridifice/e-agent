@@ -25,6 +25,8 @@ Use `activity_detail` (Bark in Ferra) for placeholder text in empty text inputs 
 
 Reserve status colors for meaning. Pair each with a distinct shape: a yellow ring for work in progress, a red alert for blocked work, a green check for an unseen result and a muted dot for idle or viewed sessions. Keep blocking instructions readable in the conversation even if the project tree is hidden.
 
+Keep the bottom shortcut row on the workspace background without a border or keycaps. At default scale use a 24 px row, 12 px labels and 10 px symbols. For local hints use `link_hover` at 75% opacity for keys and `activity_detail` for text. For global hints use `activity_detail` for keys and `activity` for text. Menu chords keep their existing muted foreground.
+
 ## Alignment and density
 
 Use a common inset for related controls. Leave more space between projects than between sessions in one project. Center the branch guide under the disclosure chevron. Anchor the selection marker to the session row instead: the guide shows ancestry, while the marker shows the current location.

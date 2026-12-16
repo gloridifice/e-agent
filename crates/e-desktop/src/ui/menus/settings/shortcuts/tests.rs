@@ -112,6 +112,28 @@ fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
 }
 
 #[gpui::test]
+fn hiding_hints_reclaims_one_line_without_changing_docks(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let area = |cx: &mut TestAppContext| cx.update(|cx| app.view.read(cx).viewport);
+    let initial = area(cx);
+    let toggle = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            app.view.update(cx, |s, cx| {
+                s.show_key_hints = !s.show_key_hints;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    toggle(cx);
+    let expanded = area(cx);
+    assert_eq!(expanded.h - initial.h, 24.);
+    assert_eq!(expanded.w, initial.w);
+    toggle(cx);
+    assert_eq!(area(cx), initial);
+}
+
+#[gpui::test]
 fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
     let advance = |cx: &mut TestAppContext, ms| {
         cx.background_executor

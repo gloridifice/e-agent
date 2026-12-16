@@ -39,6 +39,7 @@ mod effects;
 use effects::{hover, interactive, marker, mix, status};
 mod gestures;
 mod grab;
+mod hints;
 mod menus;
 mod navigation;
 mod paging;
@@ -55,6 +56,7 @@ pub(crate) use paging::Paging;
 pub(crate) use terminal::TerminalTab;
 
 const NAV_HOVER: f32 = 0.6;
+const WORKSPACE_INSET: f32 = 8.;
 const PROJECT_INSET: Pixels = px(4.);
 const PROJECT_HEADER: f32 = 33.;
 const CHEVRON: f32 = 12.;
@@ -1168,11 +1170,13 @@ impl Render for Desktop {
         zone!("Desktop.Render");
         self.tick_paging(w, cx);
         let size = w.viewport_size();
+        let hint_height = self.key_hint_height(w);
+        let top = 36.;
         let area = Rect {
-            x: 8.,
-            y: 36.,
-            w: (f32::from(size.width) - 16.).max(1.),
-            h: (f32::from(size.height) - 44.).max(1.),
+            x: WORKSPACE_INSET,
+            y: top,
+            w: (f32::from(size.width) - WORKSPACE_INSET * 2.).max(1.),
+            h: (f32::from(size.height - hint_height) - top - WORKSPACE_INSET).max(1.),
         };
         let animate = !cx.reduce_motion() && self.drag.is_none() && area == self.viewport;
         self.viewport = area;
@@ -1380,6 +1384,9 @@ impl Render for Desktop {
         // The arc overlaps the splitter by a few pixels and owns that hit area.
         for (id, rect) in corners {
             root = root.child(self.corner_handle(id, rect, w, cx));
+        }
+        if self.show_key_hints {
+            root = root.child(self.key_hints(hint_height, w, cx));
         }
         root = self.paint_drag(root, w, !cx.reduce_motion(), cx);
         if let Some((msg, t, active)) =
