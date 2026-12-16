@@ -53,8 +53,9 @@ fn save_to(path: &std::path::Path, config: &Config) -> Result<(), String> {
 }
 
 fn save_shared(path: &Path, config: &Config, preserve_mode: bool) -> Result<(), String> {
+    let edit = e_agent::storage::ConfigEdit::begin(path).map_err(|e| e.to_string())?;
     let persisted = match std::fs::read_to_string(path) {
-        Ok(text) => Config::user_toml_or_default(&text),
+        Ok(text) => Config::from_user_toml(&text)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(error) => return Err(error.to_string()),
     };
@@ -64,11 +65,9 @@ fn save_shared(path: &Path, config: &Config, preserve_mode: bool) -> Result<(), 
         config.default_mode = persisted.default_mode;
     }
     config.file_opener = persisted.file_opener;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    }
+    config.agents = persisted.agents;
     let text = toml::to_string_pretty(&config).map_err(|error| error.to_string())?;
-    std::fs::write(path, text).map_err(|error| error.to_string())
+    edit.persist(&text).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -108,10 +107,18 @@ mod tests {
         assert_eq!(saved.default_mode, Config::default().default_mode);
         assert_eq!(saved.theme, config.theme);
 
-        std::fs::write(&path, "default_mode = 'minimal'\n").unwrap();
+        std::fs::write(
+            &path,
+            "default_mode = 'minimal'\n[agents]\ndisabled = ['pi']\n",
+        )
+        .unwrap();
+        let concurrent_edit = e_agent::storage::ConfigEdit::begin(&path).unwrap();
+        assert!(save_to(&path, &config).is_err());
+        drop(concurrent_edit);
         save_to(&path, &config).unwrap();
         let saved = Config::user_toml_or_default(&std::fs::read_to_string(&path).unwrap());
         assert_eq!(saved.default_mode, "minimal");
+        assert!(!saved.agents.contains(e_runtime::BackendId::Pi));
         assert_eq!(saved.theme, config.theme);
         assert_eq!(saved.model_default_efforts.get("p", "m"), Some("high"));
     }

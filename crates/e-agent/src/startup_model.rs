@@ -7,8 +7,11 @@ pub(crate) async fn choose(
     config: &Config,
     required_backend: Option<BackendId>,
 ) -> anyhow::Result<Option<UsedModel>> {
-    let accepts =
-        |backend| backend != BackendId::Dsh && required_backend.is_none_or(|id| id == backend);
+    let accepts = |backend| {
+        config.agents.contains(backend)
+            && backend != BackendId::Dsh
+            && required_backend.is_none_or(|id| id == backend)
+    };
     if let Some((backend, provider, model)) = config
         .startup_model
         .route()

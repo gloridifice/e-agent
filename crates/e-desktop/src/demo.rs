@@ -305,7 +305,10 @@ impl Demo {
                 }
                 batch.push(Event::PasteLimit(bytes));
             }
-            Command::List | Command::Preference(..) => {
+            Command::List | Command::Preference(..) | Command::SetAgent(..) => {
+                if let Command::SetAgent(id, enabled) = command {
+                    self.prefs.agents.set(id, enabled);
+                }
                 let list = matches!(command, Command::List);
                 if let Command::Preference(route, edit) = command
                     && let Err(error) = self.prefs.toggle(&route, &edit)
@@ -313,13 +316,7 @@ impl Demo {
                     return vec![Event::Error(None, error.to_string())];
                 }
                 let mut models = Vec::new();
-                let defaults = [
-                    BackendId::Pi,
-                    BackendId::Codex,
-                    BackendId::Antigravity,
-                    BackendId::Dsh,
-                ]
-                .map(|backend| Route {
+                let defaults = self.prefs.agents.iter().map(|backend| Route {
                     backend,
                     model: None,
                 });
@@ -345,7 +342,9 @@ impl Demo {
                     .chain(defaults)
                     .chain(examples)
                 {
-                    if route.backend == BackendId::Dsh && route.model.is_some() {
+                    if !self.prefs.agents.contains(route.backend)
+                        || (route.backend == BackendId::Dsh && route.model.is_some())
+                    {
                         continue;
                     }
                     if !models.iter().any(|r| same_model(r, &route)) {

@@ -7,7 +7,6 @@ use crossterm::event::{MouseButton, MouseEventKind};
 use e_runtime::session_diagnostics::{self as timing, Phase as Diagnostic, Span, Work};
 use e_tui::{
     event::PointerEvent,
-    model_picker::ModelDiscovery,
     runtime::sessions::SideSessionCommand,
     ui::screen::{self, ScreenLayout},
     viewport::{ConversationSplit, ConversationViewport},
@@ -47,7 +46,7 @@ enum PaneEvent {
     Reopened(anyhow::Result<Attachment>),
     Shell(EffectResult),
     File(Result<(), String>),
-    Models(Option<(BackendId, ModelDiscovery)>),
+    Models(Option<models::Update>),
     Picker(u64, crate::resume_picker::Update),
 }
 
@@ -165,6 +164,7 @@ impl<'a> Pane<'a> {
             endpoint.state_dir().to_owned(),
             self.client.cwd.clone(),
             executable,
+            self.client.config.agents.clone(),
         ));
     }
 
@@ -317,7 +317,23 @@ impl<'a> Pane<'a> {
             PaneEvent::File(Err(error)) => client.error(error),
             PaneEvent::File(Ok(())) => {}
             PaneEvent::Models(None) => self.models = None,
-            PaneEvent::Models(Some((backend, result))) => client
+            PaneEvent::Models(Some(models::Update::Agents(agents))) => {
+                client.config.agents = agents.clone();
+                let mut state = client.state.lock().unwrap();
+                if client
+                    .selection
+                    .as_ref()
+                    .is_some_and(|s| s.backend != client.backend && !agents.contains(s.backend))
+                {
+                    client.selection = None;
+                    state.set_pending_model_route(Some(route_intent(
+                        client.backend,
+                        client.route.clone(),
+                    )));
+                }
+                state.update_agents(agents);
+            }
+            PaneEvent::Models(Some(models::Update::Models(backend, result))) => client
                 .state
                 .lock()
                 .unwrap()
@@ -909,6 +925,10 @@ impl<'a> Workspace<'a> {
         anyhow::ensure!(
             client.control.controller && client.subscription.is_some() && !client.switching,
             "Opening a side pane requires the current controller"
+        );
+        anyhow::ensure!(
+            client.config.agents.contains(client.backend),
+            "This agent is disabled in config.toml [agents]"
         );
         let choose = matches!(operation, OpenSide::ChooseFork);
         anyhow::ensure!(

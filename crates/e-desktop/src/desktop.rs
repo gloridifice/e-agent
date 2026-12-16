@@ -637,8 +637,8 @@ impl Desktop {
         let Some(route) = self.models.first().cloned() else {
             self.error = Some(
                 tr(
-                    "模型目录尚未就绪，请刷新会话",
-                    "Model catalog not ready. Refresh conversations.",
+                    "没有可用的 Agent，请在设置中启用",
+                    "No agents available. Enable an agent in Settings.",
                 )
                 .into(),
             );
@@ -663,6 +663,22 @@ impl Desktop {
         let chat = &self.chats[&k];
         let cwd = chat.session.info.cwd.clone();
         let target = self.startup.as_ref().unwrap_or_else(|| chat.route());
+        let Some(target) = self
+            .models
+            .iter()
+            .any(|r| r.backend == target.backend)
+            .then_some(target)
+            .or_else(|| self.models.first())
+        else {
+            self.error = Some(
+                tr(
+                    "请先在设置中启用 Agent",
+                    "Enable an agent in Settings first",
+                )
+                .into(),
+            );
+            return false;
+        };
         let route = self
             .models
             .iter()
@@ -715,6 +731,16 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.models.iter().any(|r| r.backend == route.backend) {
+            self.error = Some(
+                tr(
+                    "请先在设置中启用 Agent",
+                    "Enable the agent in Settings first",
+                )
+                .into(),
+            );
+            return false;
+        }
         if self.project_busy(&cwd) || !self.can_open(cx) {
             return false;
         }
@@ -1311,6 +1337,14 @@ impl Desktop {
             }
             ProjectDeleted(path, result) => self.project_deleted(path, result),
             Models(m) => {
+                for chat in self.chats.values_mut() {
+                    if chat.composer.selection.as_ref().is_some_and(|sel| {
+                        sel.backend != chat.session.info.route.backend
+                            && !m.iter().any(|r| r.backend == sel.backend)
+                    }) {
+                        chat.composer.selection = None;
+                    }
+                }
                 self.models = m;
                 if matches!(self.menu, Some((Menu::Models(_), _))) {
                     self.picker.refresh(&self.models);

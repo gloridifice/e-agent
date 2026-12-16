@@ -47,9 +47,17 @@ pub fn load() -> Config {
 
 pub fn save(config: &Config) -> Result<(), String> {
     let path = config_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let edit = e_server::storage::ConfigEdit::begin(&path).map_err(|e| e.to_string())?;
+    let mut config = config.clone();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            config.agents = toml::from_str::<e_runtime::AgentSettings>(&text)
+                .map_err(|e| e.to_string())?
+                .agents
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.to_string()),
     }
-    let text = toml::to_string_pretty(config).map_err(|error| error.to_string())?;
-    std::fs::write(path, text).map_err(|error| error.to_string())
+    let text = toml::to_string_pretty(&config).map_err(|error| error.to_string())?;
+    edit.persist(&text).map_err(|error| error.to_string())
 }

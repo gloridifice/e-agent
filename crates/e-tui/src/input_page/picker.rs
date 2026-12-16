@@ -5,8 +5,6 @@ use e_runtime::BackendId;
 use super::*;
 use crate::model_picker::{ModelDiscovery, ModelRouteIntent, ModelRouteTarget};
 
-pub(crate) const BACKENDS: [BackendId; BackendId::ALL.len()] = BackendId::ALL;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Column {
     Agent,
@@ -15,6 +13,7 @@ pub(crate) enum Column {
 }
 
 pub struct ModelPicker {
+    pub(crate) backends: Vec<BackendId>,
     discovery: HashMap<BackendId, ModelDiscovery>,
     live_backend: Option<BackendId>,
     live_providers: Vec<ModelProvider>,
@@ -31,14 +30,21 @@ pub struct ModelPicker {
 
 impl ModelPicker {
     pub(crate) fn new(
+        agents: &e_runtime::AgentRegistry,
         discovery: HashMap<BackendId, ModelDiscovery>,
         current_backend: BackendId,
         current_target: Option<ModelRouteTarget>,
         live_backend: Option<BackendId>,
         live_providers: Vec<ModelProvider>,
     ) -> Self {
+        let backends: Vec<_> = agents.iter().collect();
+        let backend = if agents.contains(current_backend) {
+            current_backend
+        } else {
+            backends.first().copied().unwrap_or(current_backend)
+        };
         let (provider, model) = match &current_target {
-            Some(ModelRouteTarget::Exact(route)) => {
+            Some(ModelRouteTarget::Exact(route)) if agents.contains(current_backend) => {
                 (Some(route.provider.clone()), Some(route.model.clone()))
             }
             _ => (None, None),
@@ -47,18 +53,19 @@ impl ModelPicker {
             discovery,
             live_backend,
             live_providers,
-            list_rows: BACKENDS.len(),
+            list_rows: backends.len().max(1),
+            backends,
             initial_focus_pending: provider.is_some(),
             current_backend,
             current_target,
-            backend: current_backend,
+            backend,
             column: Column::Agent,
             providers: Vec::new(),
             provider,
             model,
         };
         page.refresh();
-        for backend in BACKENDS {
+        for backend in agents.iter() {
             let providers = page.providers_for(backend);
             let mut rows = providers
                 .iter()
@@ -98,6 +105,9 @@ impl ModelPicker {
     }
 
     fn providers_for(&self, backend: BackendId) -> Vec<ModelProvider> {
+        if !self.backends.contains(&backend) {
+            return Vec::new();
+        }
         let mut providers = self.status(backend).providers().to_vec();
         if self.live_backend == Some(backend) {
             for live in &self.live_providers {
@@ -226,9 +236,10 @@ impl ModelPicker {
     }
 
     pub(crate) fn has_backend_default(&self) -> bool {
-        matches!(self.backend, BackendId::Claude | BackendId::Cursor)
-            || (self.providers.is_empty()
-                && matches!(self.status(self.backend), ModelDiscovery::Available { .. }))
+        !self.backends.is_empty()
+            && (matches!(self.backend, BackendId::Claude | BackendId::Cursor)
+                || (self.providers.is_empty()
+                    && matches!(self.status(self.backend), ModelDiscovery::Available { .. })))
     }
 
     pub(crate) fn backend_default(&self) -> bool {
@@ -254,11 +265,14 @@ impl ModelPicker {
         self.initial_focus_pending = false;
         match self.column {
             Column::Agent => {
-                let index = BACKENDS
+                let Some(index) = self
+                    .backends
                     .iter()
                     .position(|backend| *backend == self.backend)
-                    .expect("registered backend");
-                let backend = BACKENDS[step(index, BACKENDS.len(), down)];
+                else {
+                    return;
+                };
+                let backend = self.backends[step(index, self.backends.len(), down)];
                 if self.backend != backend {
                     self.backend = backend;
                     (self.provider, self.model) = match &self.current_target {
@@ -436,7 +450,10 @@ mod tests {
     #[test]
     fn detached_picker_selects_claude_without_a_model_directory() {
         let backend = BackendId::from_name("claude").unwrap();
+        let mut agents = e_runtime::AgentRegistry::default();
+        agents.set(BackendId::Pi, false);
         let mut picker = ModelPicker::new(
+            &agents,
             HashMap::from([(
                 backend,
                 ModelDiscovery::Available {
@@ -449,7 +466,8 @@ mod tests {
             None,
             Vec::new(),
         );
-        for _ in 0..BACKENDS.len() {
+        for _ in 0..BackendId::ALL.len() {
+            assert_ne!(picker.backend, BackendId::Pi);
             if picker.backend == backend {
                 break;
             }

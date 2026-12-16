@@ -26,6 +26,8 @@ pub mod transcript_key;
 
 pub use action::{AgentRequest, PromptImage, PromptInput, PromptPart, QuestionAnswer};
 pub use agent::AgentEvent;
+mod agent_registry;
+pub use agent_registry::{AgentLifecycle, AgentRegistry, AgentSettings};
 mod approval;
 #[doc(hidden)]
 pub mod background_process;

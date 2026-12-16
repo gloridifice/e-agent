@@ -333,12 +333,25 @@ async fn fresh_target(
     });
     let inspection = Inspection::new(state_dir);
     let config = config::load();
+    if let Some(id) = required.filter(|&id| !config.agents.contains(id)) {
+        bail!("{} is disabled in config.toml [agents]", id.display_name());
+    }
     let preferred = crate::startup_model::choose(&inspection, &config, required).await?;
     let backend = preferred
         .as_ref()
         .map(|m| m.backend)
-        .or(requested)
-        .unwrap_or(fallback_backend);
+        .or(required)
+        .or_else(|| {
+            config
+                .agents
+                .contains(fallback_backend)
+                .then_some(fallback_backend)
+        })
+        .or_else(|| config.agents.iter().find(|id| *id != BackendId::Dsh))
+        .or_else(|| config.agents.iter().next())
+        .context(
+            "No agents enabled. Enable an agent in desktop settings or config.toml [agents]",
+        )?;
     let route = if let Some(model) = preferred {
         let effort = if config.has_route_effort(backend, &model.provider, &model.model) {
             inspection

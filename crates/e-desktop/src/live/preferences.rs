@@ -1,6 +1,5 @@
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -13,6 +12,7 @@ use e_runtime::{
     },
     shared_session::Route,
 };
+use e_server::storage::ConfigEdit;
 use serde::Deserialize;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, value};
 
@@ -24,6 +24,7 @@ use crate::{
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Preferences {
+    pub(crate) agents: e_runtime::AgentRegistry,
     startup_model: Option<Startup>,
     #[serde(deserialize_with = "scopes")]
     runtime_models: Vec<Scope>,
@@ -100,8 +101,23 @@ fn read(path: &Path) -> Result<String> {
 }
 
 impl Preferences {
-    pub(super) fn load() -> Result<Self> {
-        Ok(toml::from_str(&read(&path()?)?)?)
+    pub(super) fn load(report: impl FnOnce(anyhow::Error)) -> Self {
+        let source = match path().and_then(|path| read(&path)) {
+            Ok(source) => source,
+            Err(error) => {
+                report(error);
+                return Self::default();
+            }
+        };
+        toml::from_str(&source).unwrap_or_else(|error| {
+            report(error.into());
+            Self {
+                agents: toml::from_str::<e_runtime::AgentSettings>(&source)
+                    .map(|s| s.agents)
+                    .unwrap_or_default(),
+                ..Self::default()
+            }
+        })
     }
 
     pub(crate) fn paste_limit(&self) -> usize {
@@ -117,14 +133,41 @@ impl Preferences {
         Ok(())
     }
 
+    pub(super) fn save_agent(backend: BackendId, enabled: bool) -> Result<Self> {
+        Self::save_agent_at(&path()?, backend, enabled)
+    }
+
+    fn save_agent_at(path: &Path, backend: BackendId, enabled: bool) -> Result<Self> {
+        let edit = ConfigEdit::begin(path)?;
+        let source = read(path)?;
+        let mut prefs: Self = toml::from_str(&source)?;
+        let mut doc: DocumentMut = source.parse()?;
+        prefs.agents.set(backend, enabled);
+        let disabled: Array = prefs
+            .agents
+            .disabled_names()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if !doc.contains_key("agents") {
+            doc["agents"] = Item::Table(Table::new());
+        }
+        doc["agents"]
+            .as_table_like_mut()
+            .context("Expected an [agents] table")?
+            .insert("disabled", value(disabled));
+        Self::persist(edit, doc)
+    }
+
     pub(super) fn save_paste_limit(bytes: usize) -> Result<usize> {
         Self::save_limit_at(&path()?, bytes)
     }
 
     fn save_limit_at(path: &Path, bytes: usize) -> Result<usize> {
+        let edit = ConfigEdit::begin(path)?;
         let mut doc: DocumentMut = read(path)?.parse()?;
         doc["paste_file_bytes"] = value(i64::try_from(bytes)?);
-        Ok(Self::persist(path, doc)?.paste_limit())
+        Ok(Self::persist(edit, doc)?.paste_limit())
     }
 
     pub(super) fn save(route: &Route, edit: ModelPreference) -> Result<Self> {
@@ -132,6 +175,7 @@ impl Preferences {
     }
 
     fn save_at(path: &Path, route: &Route, edit: ModelPreference) -> Result<Self> {
+        let transaction = ConfigEdit::begin(path)?;
         let source = read(path)?;
         let mut prefs: Self = toml::from_str(&source)?;
         let mut doc: DocumentMut = source.parse()?;
@@ -184,18 +228,13 @@ impl Preferences {
             }
             scopes[index]["model_marks"] = value(marks);
         }
-        Self::persist(path, doc)
+        Self::persist(transaction, doc)
     }
 
-    fn persist(path: &Path, doc: DocumentMut) -> Result<Self> {
+    fn persist(edit: ConfigEdit<'_>, doc: DocumentMut) -> Result<Self> {
         let output = doc.to_string();
         let confirmed = toml::from_str(&output)?;
-        let dir = path.parent().context("config.toml")?;
-        fs::create_dir_all(dir)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(output.as_bytes())?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(path)?;
+        edit.persist(&output)?;
         Ok(confirmed)
     }
 
@@ -236,8 +275,11 @@ impl Preferences {
                 Some((letter, available[find(&route)?].clone()))
             })
             .collect();
-        let startup = self.startup();
-        if let Some(first) = startup.clone().or(fallback) {
+        let startup = self.startup().filter(|r| self.agents.contains(r.backend));
+        if let Some(first) = startup
+            .clone()
+            .or_else(|| fallback.filter(|r| self.agents.contains(r.backend)))
+        {
             let first = find(&first).map(|i| available.remove(i)).unwrap_or(first);
             available.insert(0, first);
         }
@@ -340,6 +382,32 @@ mod tests {
             matches!(prefs.project(&mut routes, Some(codex.clone())), Event::Preferences(Some(route), marks) if route == pi && marks.is_empty())
         );
         assert_eq!(routes, [pi, codex]);
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_startup_and_last_used_stay_saved_but_cannot_reenter_the_catalog() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "agents = { disabled = ['future'] }\nstartup_model = { agent = 'pi', provider = 'p', model = 'm' }\n",
+        )?;
+        let concurrent_edit = ConfigEdit::begin(&path)?;
+        assert!(Preferences::save_agent_at(&path, BackendId::Pi, false).is_err());
+        drop(concurrent_edit);
+        Preferences::save_agent_at(&path, BackendId::Pi, false)?;
+        let saved: Preferences = toml::from_str(&read(&path)?)?;
+        let mut routes = Vec::new();
+        assert!(matches!(
+            saved.project(&mut routes, saved.startup()),
+            Event::Preferences(None, _)
+        ));
+        assert!(routes.is_empty());
+        let restored = Preferences::save_agent_at(&path, BackendId::Pi, true)?;
+        assert_eq!(restored.agents.disabled_names(), &["future"]);
+        restored.project(&mut routes, None);
+        assert_eq!(routes, [exact(BackendId::Pi, "p", "m")]);
         Ok(())
     }
 

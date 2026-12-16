@@ -386,6 +386,7 @@ pub struct Config {
     pub prompt_macros: crate::prompt_macros::PromptMacros,
     pub runtime_models: Vec<RuntimeModelPreferences>,
     pub startup_model: StartupModelPreference,
+    pub agents: e_runtime::AgentRegistry,
     pub file_opener: crate::file_opener::FileOpenerConfig,
     #[serde(skip)]
     pub model_scope: Option<RuntimeModelPreferences>,
@@ -741,7 +742,11 @@ impl Config {
     pub fn user_toml_or_default(source: &str) -> Self {
         Self::from_user_toml(source).unwrap_or_else(|error| {
             eprintln!("[dshe] config parse failed ({error}); using embedded defaults");
-            Self::default()
+            let mut config = Self::default();
+            if let Ok(settings) = toml::from_str::<e_runtime::AgentSettings>(source) {
+                config.agents = settings.agents;
+            }
+            config
         })
     }
 
@@ -919,7 +924,10 @@ mod tests {
     fn known_invalid_types_and_malformed_toml_take_the_safe_full_fallback() {
         assert!(Config::from_user_toml("spinner_frame_ms = \"fast\"").is_err());
         assert!(Config::from_user_toml("theme = [").is_err());
-        let fallback = Config::user_toml_or_default("history_limit = \"many\"");
+        let fallback = Config::user_toml_or_default(
+            "history_limit = \"many\"\n[agents]\ndisabled = ['codex']",
+        );
+        assert!(!fallback.agents.contains(e_runtime::BackendId::Codex));
         assert_eq!(fallback.history_limit, Config::default().history_limit);
         assert_eq!(fallback.theme, Config::default().theme);
     }
