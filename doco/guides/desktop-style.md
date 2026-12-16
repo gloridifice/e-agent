@@ -1,6 +1,6 @@
 # Desktop style guide
 
-Use this guide when adding or reviewing a surface in `e-desktop`. The [workspace contract](../specs/presentation.md#native-desktop-workspace) describes how docks and conversations behave. This guide explains how to make them look and feel related.
+Use this guide when adding or reviewing a surface in `e-desktop`. Start with the [application components](../../crates/e-desktop/src/components.rs) and try shared controls in the [native gallery](development.md#native-desktop-windows). Keep domain actions and focus decisions in the host. The [workspace contract](../specs/presentation.md#native-desktop-workspace) describes how docks and conversations behave. This guide explains how to make them look and feel related.
 
 ## What should stand out?
 
@@ -21,7 +21,7 @@ Let spacing separate surfaces. Give the composer, search field and menus a raise
 | Bark / Umber | `#6F5D63` / `#4D424B` | Quiet controls, tool details and structural marks |
 | Peach | `#FFBC96` | Selection markers, primary actions and direct manipulation |
 
-Use `activity_detail` (Bark in Ferra) for placeholder text in empty text inputs by default, including search fields and the composer. Keep entered text in the normal foreground. Icons and shortcut labels beside a field retain their own colors.
+Keep empty text hints between muted and secondary text in contrast, closer to secondary. This includes search fields and the composer. Use the normal foreground for entered text, secondary for explanations and muted for unavailable actions. Do not change tool activity colors, icons or shortcut labels to tune placeholders.
 
 Reserve status colors for meaning. Pair each with a distinct shape: a yellow ring for work in progress, a red alert for blocked work, a green check for an unseen result and a muted dot for idle or viewed sessions. Keep blocking instructions readable in the conversation even if the project tree is hidden.
 
@@ -31,13 +31,21 @@ Keep the bottom shortcut row on the workspace background without a border or key
 
 Use a common inset for related controls. Leave more space between projects than between sessions in one project. Center the branch guide under the disclosure chevron. Anchor the selection marker to the session row instead: the guide shows ancestry, while the marker shows the current location.
 
-Use the interface font for labels and prose. Use the configured monospace font for code, terminal output, key names and the entire tool or thinking row. Keep consecutive thinking rows, tool calls and fold controls in one compact activity group. Add extra space only above and below the group, even for a single row. Show elapsed time in `activity_detail` (Bark) at the same size as the tool label. At rest use `activity_detail` for the verb and `activity` (Umber) for operands and separators. Increase contrast on hover and selection. Keep each semicolon flush against the preceding call inside its symmetrically padded target. Slide and resize a shared hover fill between targets, including across wrapped rows, independently of the persistent Preview selection. Fade it in on entry and out in place on exit. Tool Preview uses the monospace base size with 1.25 line spacing. Apply [desktop zoom](../specs/configuration-and-storage.md#desktop-theme) to text and line metrics together. Keep project names at regular weight and use a quiet rounded fill for atomic composer labels.
+Use the interface font for labels and prose. Use the configured monospace font for code, terminal output, key names and the entire tool or thinking row. Keep consecutive thinking rows, tool calls and fold controls in one compact activity group. Add extra space only above and below the group, even for a single row. Show elapsed time in `activity_detail` (Bark) at the same size as the tool label. At rest use `activity_detail` for the verb and `activity` (Umber) for operands and separators. Increase contrast on hover and selection. Keep each semicolon flush against the preceding call inside its symmetrically padded target. When a group wraps, align every continuation with the first verb, leaving the marker in the first line’s gutter. Slide and resize a shared hover fill between targets, including across wrapped rows, independently of the persistent Preview selection. Fade it in on entry and out in place on exit. Tool Preview uses the monospace base size with 1.25 line spacing. Apply [desktop zoom](../specs/configuration-and-storage.md#desktop-theme) to text and line metrics together. Keep project names at regular weight and use a quiet rounded fill for atomic composer labels.
 
 Use the shared `OptionsPopup` for menus, pickers and completion. Align icons, left-aligned names and right-aligned monospace shortcuts across the entire list. Omit a column when no item uses it. Reserve icons for prominent actions, checked choices and destructive items. Mark destructive choices in red. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
 
 Keep the composer in the reading flow. In a narrow split, let the side panel yield space before squeezing the conversation. Judge the result at the width of the dock, not just the width of the window.
 
 ## Settings
+
+Use a filled [default button](../../crates/e-desktop/src/components/action.rs) for property actions such as choosing a directory or restoring defaults. Give the main action a solid accent fill. Tint destructive actions and reserve solid danger fills for the final confirmation. Keep toolbar actions and navigation transparent at rest. Do not override action backgrounds at the call site: this hides hover feedback.
+
+Match single-line fields, select triggers, adjacent actions and stepper frames with the standard [control size](../../crates/e-desktop/src/components/surface.rs). Use the same faint 2 px inset stroke as the surrounding surfaces. The fill distinguishes an action from its surroundings; the stroke only traces the edge. Keep the bounds steady on hover, press, focus and disablement. Use the multiline editor’s raised fill for single-line text inputs and keep the inset unchanged on focus. Select triggers keep their control fill and tint the inset on focus instead of drawing an outer ring that a scrolling parent can clip.
+
+Keep a short property label and its control on one row when they fit. Wrap controls below long labels and stack full-width editors under their labels. Put help text immediately below the property. A switch has one target spanning the row, including the label but not separate help text. Disabled rows and unavailable stepper directions have no pointer action. Keep the value centered between equal step targets.
+
+For contiguous segments, slide the hover and selection highlights independently. For separate choice buttons, fade each background in place over 120 ms; never slide across gaps. Crossfade a muted 5 px dot and an accent check in the same slot so labels stay still. Let choices wrap rather than clipping long labels. Keep the select popup aligned to its trigger and use the native search and option list.
 
 Keep the page title and navigation steady as the content scrolls. Use icons with labels in the sidebar, switching to labeled icon buttons with tooltips when space is tight. Separate groups with a quiet heading and a thin rule rather than nesting cards.
 
@@ -53,7 +61,7 @@ A **handle** is a visible place to grab. Use a round-ended arc centered on the u
 | Hover | Peach | Unchanged |
 | Held, including outside the hit area | Peach | Thicker on both sides of the same centerline |
 
-Show an open hand over a dock arc and close it on press. Tabs keep the default arrow until dragging starts. Keep the hand closed throughout the drag, even beyond the source. Splitters and Preview dividers keep their resize cursors. On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/ui/effects.rs) for new handles. Keep geometry and timing values in the implementation.
+Show an open hand over a dock arc and close it on press. Tabs keep the default arrow until dragging starts. Keep the hand closed throughout the drag, even beyond the source. Splitters and Preview dividers keep their resize cursors. On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/components/motion.rs) for new handles. Keep geometry and timing values in the implementation.
 
 ## Motion and review
 

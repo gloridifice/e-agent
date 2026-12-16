@@ -1,6 +1,6 @@
-use super::*;
-use crate::motion::Transition;
+use super::{glyph, motion::Transition, tooltip};
 use std::time::Duration;
+use yummy_gpui::kit::{assets::IconName, prelude::FluentBuilder, *};
 
 // Keep frame notifications on the control, not on the transcript's owning view.
 fn local_view<T: Render>(
@@ -32,20 +32,19 @@ struct CopyButton {
     progress: Transition<f32>,
 }
 
-pub(super) fn copy(
+pub fn copy(
+    label: fn() -> &'static str,
     key: u64,
     index: usize,
     body: SharedString,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let view = local_view(key, index, window, cx, || {
-        CopyButton::new(|| crate::i18n::tr("复制回复", "Copy reply"), false)
-    });
+    let view = local_view(key, index, window, cx, || CopyButton::new(label, false));
     CopyButton::bind(view, body, cx)
 }
 
-pub(super) fn block_copy(
+pub fn block_copy(
     id: impl Into<ElementId>,
     label: fn() -> &'static str,
     body: SharedString,
@@ -144,7 +143,7 @@ impl Render for CopyButton {
             .size(px(24.))
             .cursor_pointer()
             .accessibility_label(label)
-            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .tooltip(tooltip(label))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hovered = *hovered;
                 cx.notify();
@@ -165,8 +164,7 @@ impl Render for CopyButton {
             }))
             .when(t < 1., |button| {
                 button.child(
-                    Icon::new(IconName::Copy)
-                        .with_size(px(14.))
+                    glyph(IconName::Copy, 14.)
                         .text_color(
                             rgb(color).blend(rgb(colors.message_secondary).opacity(highlight)),
                         )
@@ -175,9 +173,8 @@ impl Render for CopyButton {
             })
             .when(t > 0., |button| {
                 button.child(
-                    Icon::new(IconName::Check)
+                    glyph(IconName::Check, 11. + 5. * t)
                         .absolute()
-                        .with_size(px(11. + 5. * t))
                         .text_color(rgb(colors.success))
                         .opacity(t),
                 )

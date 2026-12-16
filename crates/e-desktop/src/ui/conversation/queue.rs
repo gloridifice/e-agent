@@ -1,5 +1,9 @@
 use super::*;
 use crate::desktop::QueueEdit;
+use e_desktop::components::{
+    action::{Variant, button_with},
+    input::embedded_textarea,
+};
 use e_runtime::prompt_queue::PromptDelivery;
 use yummy_gpui::kit::component::input::TextareaState;
 
@@ -143,16 +147,9 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     let mut panel = column()
         .p(px(10.))
         .gap(px(6.))
-        .rounded(px(radius.lg.into()))
-        .bg(rgb(colors.surface))
-        .inset_stroke(cx)
+        .raised(cx)
         .text_color(rgb(colors.text))
-        .child(
-            Textarea::new(&edit.editor)
-                .context_menu(menus::text_context(cx))
-                .appearance(false)
-                .bordered(false),
-        );
+        .child(embedded_textarea(&edit.editor).context_menu(menus::text_context(cx)));
     if let Some(error) = &edit.error {
         panel = panel.child(div().text_color(rgb(colors.error)).child(error.clone()));
     } else if !current && !edit.saving {
@@ -178,8 +175,7 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         );
         if current {
             actions = actions.child(
-                button(w, cx, ("save-edit", k))
-                    .text_color(rgb(colors.accent))
+                button_with(w, cx, ("save-edit", k), Variant::Primary)
                     .child(tr("保存", "Save"))
                     .on_click(click(cx, move |s, _, cx| {
                         let Some(edit) = s

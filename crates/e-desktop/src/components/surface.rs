@@ -1,0 +1,96 @@
+use crate::{theme, typography::text};
+use yummy_gpui::kit::{App, BoxShadow, Pixels, Rems, Rgba, Styled, px, rgb};
+
+#[derive(Clone, Copy, Default)]
+pub enum ControlSize {
+    Compact,
+    #[default]
+    Default,
+    Large,
+}
+
+impl ControlSize {
+    pub fn radius(self, cx: &App) -> Pixels {
+        let r = theme::radius(cx);
+        let [sm, md, lg] = [r.sm, r.md, r.lg].map(f32::from);
+        px(match self {
+            Self::Compact => sm,
+            Self::Default => (sm + 2. * md) / 3.,
+            Self::Large => (md + lg) / 2.,
+        })
+    }
+
+    pub fn height(self) -> Rems {
+        text(match self {
+            Self::Compact => 26.,
+            Self::Default => 32.,
+            Self::Large => 38.,
+        })
+    }
+
+    pub fn apply<T: Styled>(self, element: T, cx: &App) -> T {
+        let (padding, font) = match self {
+            Self::Compact => (8., 12.),
+            Self::Default => (10., 13.),
+            Self::Large => (12., 14.),
+        };
+        element
+            .min_h(self.height())
+            .px(px(padding))
+            .rounded(self.radius(cx))
+            .text_size(text(font))
+            .line_height(yummy_gpui::kit::relative(1.22))
+    }
+}
+
+pub fn control_fill(cx: &App, hover: f32) -> Rgba {
+    let c = theme::colors(cx);
+    super::motion::mix(c.panel, c.text, 0.12 + hover * 0.05)
+}
+
+pub(super) fn inset(ink: Rgba) -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), ink.into())
+        .spread_radius(px(2.))
+        .inset()
+}
+
+pub trait Surface: Styled + Sized {
+    fn inset_stroke(mut self, cx: &App) -> Self {
+        let ink = rgb(theme::colors(cx).text).opacity(0.04);
+        self.style()
+            .box_shadow
+            .get_or_insert_default()
+            .push(inset(ink));
+        self
+    }
+
+    fn dock(self, cx: &App) -> Self {
+        self.rounded(px(theme::radius(cx).xl.into()))
+            .bg(rgb(theme::colors(cx).panel))
+            .inset_stroke(cx)
+    }
+
+    fn raised(self, cx: &App) -> Self {
+        self.rounded(px(theme::radius(cx).lg.into()))
+            .bg(rgb(theme::colors(cx).surface))
+            .inset_stroke(cx)
+    }
+
+    fn composer(self, cx: &App) -> Self {
+        self.rounded(px(theme::radius(cx).xxl.into()))
+            .bg(rgb(theme::colors(cx).surface))
+            .inset_stroke(cx)
+    }
+
+    fn bubble(self, cx: &App) -> Self {
+        let colors = theme::colors(cx);
+        let radius = theme::radius(cx);
+        self.rounded(px(radius.xxl.into()))
+            .rounded_br(px(radius.md.into()))
+            .bg(rgb(colors.message_user))
+            .inset_stroke(cx)
+            .text_color(rgb(colors.message_user_text))
+    }
+}
+
+impl<T: Styled> Surface for T {}

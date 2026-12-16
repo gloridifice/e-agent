@@ -1,10 +1,7 @@
 use super::*;
 use crate::i18n::action_name;
+use e_desktop::components::shortcut::{Hint, hint_strip};
 use e_frontend::key_mapping::{Action as KeyAction, Scope};
-mod keys;
-pub(super) use keys::{ShortcutView, menu_keys};
-
-type Hint = (String, &'static str);
 
 #[derive(Default)]
 pub(super) struct Hints {
@@ -17,7 +14,7 @@ impl Hints {
     pub(super) fn key(&mut self, label: impl Into<String>, text: &'static str) {
         let label = label.into();
         if !label.is_empty() && label != "—" {
-            self.local.push((label, text));
+            self.local.push((label, text.into()));
         }
     }
     pub(super) fn close(&mut self) {
@@ -31,79 +28,6 @@ impl Hints {
         self.key("↑↓", tr("选择", "Select"));
         self.key("Enter", tr("确认", "Confirm"));
         self.close();
-    }
-
-    fn render(self, height: Pixels, w: &Window, cx: &App) -> Div {
-        let c = crate::theme::colors(cx);
-        let unit = height * (1. / 24.);
-        let inset = unit * 14.;
-        let gap = unit * 19.;
-        let size = unit * 12.;
-        let font = typography::regular_font(cx);
-        let text_width = |s: &str| keys::measure(s, font.clone(), size, w);
-        let group = |(key, text): Hint, global: bool| {
-            let (color, label) = if global {
-                (rgb(c.activity_detail), c.activity)
-            } else {
-                (rgb(c.link_hover).opacity(0.75), c.activity_detail)
-            };
-            let (chord, width) = keys::keys(&key, size, color.into(), w, cx);
-            let inner = unit * 5.;
-            let item = row()
-                .flex_none()
-                .gap(inner)
-                .text_color(rgb(label))
-                .child(chord)
-                .child(text);
-            (item, width + inner + text_width(text) + gap)
-        };
-        let mut local: Vec<_> = self.local.into_iter().map(|h| group(h, false)).collect();
-        let mut global: Vec<_> = self.global.into_iter().map(|h| group(h, true)).collect();
-        let name = (!self.name.is_empty()).then(|| {
-            (
-                div().flex_none().child(self.name),
-                text_width(self.name) + gap,
-            )
-        });
-        let mut available = w.viewport_size().width - inset * 2. + gap;
-        let mut name = name;
-        for (_, width) in local.iter().chain(&global).chain(&name) {
-            available -= *width;
-        }
-        while available < px(0.) {
-            let removed = if global.len() > 1 {
-                global.pop()
-            } else if local.len() > 2 {
-                local.pop()
-            } else {
-                global.pop().or_else(|| name.take()).or_else(|| local.pop())
-            };
-            let Some((_, width)) = removed else { break };
-            available += width;
-        }
-        row()
-            .absolute()
-            .bottom(px(WORKSPACE_INSET * 0.5))
-            .left_0()
-            .right_0()
-            .h(height)
-            .px(inset)
-            .gap(gap)
-            .text_size(size)
-            .line_height(height)
-            .text_color(rgb(c.activity_detail))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .children(name.into_iter().chain(local).map(|(view, _)| view))
-            .when(!global.is_empty(), |bar| {
-                bar.child(
-                    row()
-                        .ml_auto()
-                        .gap(gap)
-                        .flex_none()
-                        .children(global.into_iter().map(|(view, _)| view)),
-                )
-            })
     }
 }
 
@@ -119,7 +43,19 @@ impl Desktop {
     pub(super) fn key_hints(&self, height: Pixels, w: &mut Window, cx: &mut Cx) -> Div {
         let mut hints = Hints::default();
         self.collect_hints(&mut hints, w, cx);
-        hints.render(height, w, cx)
+        hint_strip(
+            hints.name,
+            hints.local,
+            hints.global,
+            height,
+            w.viewport_size().width,
+            w,
+            cx,
+        )
+        .absolute()
+        .bottom(px(WORKSPACE_INSET * 0.5))
+        .left_0()
+        .right_0()
     }
 
     fn menu_hints(&self, menu: Menu, h: &mut Hints, w: &Window) {
@@ -240,7 +176,7 @@ impl Desktop {
                         .bindings(Scope::Global, action)
                         .is_empty()
                 {
-                    h.global.push((key(action), text));
+                    h.global.push((key(action), text.into()));
                 }
             }
         }

@@ -1,4 +1,3 @@
-use super::hints::ShortcutView;
 use super::*;
 use crate::{
     desktop::{ChatClose, PanelPlace, PanelTab},
@@ -8,15 +7,16 @@ mod fonts;
 mod keyboard;
 mod models;
 mod settings;
+use e_desktop::components::{
+    popup::{MenuMark, PopupOption, menu_option, options_popup},
+    shortcut::menu_label,
+};
 use e_runtime::{BackendId, shared_session::Route};
 pub(crate) use fonts::FontPicker;
 pub(crate) use models::ModelPicker;
 pub(crate) use settings::ShortcutMenu;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
-use yummy_gpui::{
-    OptionsPopup, PopupOption,
-    kit::{base::ElementExt, component::native_menu::NativeMenu},
-};
+use yummy_gpui::kit::{base::ElementExt, component::native_menu::NativeMenu};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
@@ -101,29 +101,26 @@ impl Op {
         }
     }
     fn row(&self, label: String, s: &Desktop, w: &Window, cx: &App) -> PopupOption {
-        let colors = crate::theme::colors(cx);
-        let mut item = PopupOption::new(label);
-        if let Some(keys) = self.shortcut(s) {
-            item = item.with_keys(keys, w, cx);
-        }
-        if self.checked(s) {
-            return item.icon(glyph(Glyph::Check, 15.).text_color(rgb(colors.accent)));
-        }
-        match self {
-            Self::Add => item.icon(Icon::new(Glyph::Folder)),
-            Self::New => item.icon(Icon::new(Glyph::Plus)),
-            Self::Terminal(_) | Self::SelectPanel(_, PanelTab::Instance(_)) => {
-                item.icon(Icon::new(Glyph::Terminal))
+        let mark = if self.checked(s) {
+            MenuMark::Checked
+        } else {
+            match self {
+                Self::Add => MenuMark::Icon(Glyph::Folder),
+                Self::New => MenuMark::Icon(Glyph::Plus),
+                Self::Terminal(_) | Self::SelectPanel(_, PanelTab::Instance(_)) => {
+                    MenuMark::Icon(Glyph::Terminal)
+                }
+                Self::Search => MenuMark::Icon(Glyph::Search),
+                Self::Side => MenuMark::Icon(Glyph::PanelLeft),
+                Self::Hide => MenuMark::Icon(Glyph::EyeOff),
+                Self::ConfirmDelete
+                | Self::Delete
+                | Self::StopTerminal(_)
+                | Self::StopChatPanels(..) => MenuMark::Destructive,
+                _ => MenuMark::Plain,
             }
-            Self::Search => item.icon(Icon::new(Glyph::Search)),
-            Self::Side => item.icon(Icon::new(Glyph::PanelLeft)),
-            Self::Hide => item.icon(Icon::new(Glyph::EyeOff)),
-            Self::ConfirmDelete
-            | Self::Delete
-            | Self::StopTerminal(_)
-            | Self::StopChatPanels(..) => item.icon(Icon::new(Glyph::TriangleAlert)).danger(),
-            _ => item,
-        }
+        };
+        menu_option(label, self.shortcut(s).as_deref(), mark, w, cx)
     }
     fn shortcut(&self, s: &Desktop) -> Option<String> {
         use e_frontend::key_mapping::Action as A;
@@ -164,15 +161,6 @@ pub(super) fn text_context(
         }
         empty
     }
-}
-
-fn menu_label(text: String, shortcut: String, w: &Window, cx: &App) -> Div {
-    row()
-        .flex_1()
-        .min_w_0()
-        .gap(px(12.))
-        .child(div().flex_1().min_w_0().truncate().child(text))
-        .child(hints::menu_keys(&shortcut, w, cx).0)
 }
 
 use super::conversation::TOOL_HEIGHT as PICKER_HEIGHT;
@@ -966,8 +954,8 @@ impl Desktop {
         } else {
             "options"
         };
-        let mut list = OptionsPopup::new(id, rows)
-            .opened_at(opened)
+        let highlighted = count.checked_sub(1).map(|last| self.menu_index.min(last));
+        let mut list = options_popup(id, rows, opened, highlighted)
             .on_select(cx.listener(move |s, i: &usize, w, cx| {
                 if s.opened_menu == opened && s.active_menu() == Some(m) {
                     s.execute(actions[*i].clone(), w, cx);
@@ -979,9 +967,6 @@ impl Desktop {
                     s.dismiss_menu(w, cx);
                 }
             }));
-        if count > 0 {
-            list = list.highlighted(self.menu_index.min(count - 1));
-        }
         list = match m {
             Menu::ConfirmDelete(_) | Menu::ConfirmTerminal(_) | Menu::ConfirmChatPanels(..) => list,
             Menu::SessionPanels(_) => list.above(p, px(18.)),
@@ -1006,8 +991,30 @@ impl Desktop {
                     (tr("接受补全", "Accept completion"), "Tab / Enter".into()),
                 ]);
             let height = (w.rem_size() * 29.).min(w.viewport_size().height * 0.75);
-            list = list.header(column().id("shortcut-help").h(height).overflow_y_scroll().text_size(type_size(13.)).p(px(10.)).line_height(type_size(25.)).child(div().flex_none().child(tr("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。\n单击链接复制目标，Ctrl+单击或双击打开安全链接。", "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand.\nClick a link to copy its target. Ctrl-click or double-click to open supported links.")))
-                .children(keys.map(|(label, shortcut)|row().h(type_size(25.)).flex_shrink_0().child(menu_label(label.into(),shortcut,w,cx)))), size((w.rem_size()*32.).min(w.viewport_size().width*0.9),height));
+            let help = column()
+                .id("shortcut-help")
+                .h(height)
+                .overflow_y_scroll()
+                .text_size(type_size(13.))
+                .p(px(10.))
+                .line_height(type_size(25.))
+                .child(div().flex_none().child(tr(
+                    "e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。\n单击链接复制目标，Ctrl+单击或双击打开安全链接。",
+                    "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand.\nClick a link to copy its target. Ctrl-click or double-click to open supported links.",
+                )))
+                .children(keys.map(|(label, shortcut)| {
+                    row()
+                        .h(type_size(25.))
+                        .flex_shrink_0()
+                        .child(menu_label(label, &shortcut, w, cx))
+                }));
+            list = list.header(
+                help,
+                size(
+                    (w.rem_size() * 32.).min(w.viewport_size().width * 0.9),
+                    height,
+                ),
+            );
         }
         if matches!(m, Menu::Rename(_)) {
             list = list.header(

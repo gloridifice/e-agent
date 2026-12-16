@@ -1,10 +1,8 @@
 use super::*;
 use crate::port::{Directory, Suggestion};
+use e_desktop::components::popup::{OptionsPopup, completion_option, options_popup};
 use std::{path::PathBuf, sync::Arc};
-use yummy_gpui::{
-    OptionsPopup, PopupOption,
-    kit::component::input::{InlineToken, TextareaState},
-};
+use yummy_gpui::kit::component::input::{InlineToken, TextareaState};
 
 mod paths;
 mod query;
@@ -283,30 +281,32 @@ impl Desktop {
                 } else {
                     &row.value
                 };
-                PopupOption::new(label.to_owned())
-                    .shortcut(row.description.chars().take(52).collect::<String>())
+                completion_option(label.to_owned(), &row.description)
             })
             .collect();
         let id = self.completion.serial;
         Some(
-            OptionsPopup::new("completion", options)
-                .above(
-                    bounds.origin - point(px(15.), px(12.)),
-                    bounds.size.height + px(24.),
-                )
-                .opened_at(session.opened)
-                .highlighted(session.selected)
-                .on_select(cx.listener(move |s, i: &usize, w, cx| {
-                    if id == s.completion.serial {
-                        s.accept_completion(*i, w, cx);
-                    }
-                }))
-                .on_dismiss(cx.listener(move |s, _, _, cx| {
-                    if id == s.completion.serial {
-                        s.completion.active = None;
-                        cx.notify();
-                    }
-                })),
+            options_popup(
+                "completion",
+                options,
+                session.opened,
+                Some(session.selected),
+            )
+            .above(
+                bounds.origin - point(px(15.), px(12.)),
+                bounds.size.height + px(24.),
+            )
+            .on_select(cx.listener(move |s, i: &usize, w, cx| {
+                if id == s.completion.serial {
+                    s.accept_completion(*i, w, cx);
+                }
+            }))
+            .on_dismiss(cx.listener(move |s, _, _, cx| {
+                if id == s.completion.serial {
+                    s.completion.active = None;
+                    cx.notify();
+                }
+            })),
         )
     }
 }

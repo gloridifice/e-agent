@@ -74,7 +74,7 @@ Only pass trusted, freshly built executables. This variant writes to `windows-pa
 
 ## Native desktop (Windows)
 
-For UI changes, follow the [desktop style guide](desktop-style.md) and check the result with the fixtures below.
+For UI changes, follow the [desktop style guide](desktop-style.md) and check the result with the fixtures below. Run `cargo run --locked -p e-desktop --example components` to explore the [native gallery](../../crates/e-desktop/examples/components.rs). It uses the application's controls and bundled presets without starting the service or saving settings. Try the light and dark presets, zoom, language and reduced motion, then check the same controls in the desktop mock for focus and layout interactions.
 
 On Windows, run binaries directly from Cargo's output directory for an [isolated development environment](../specs/configuration-and-storage.md#windows-environment-selection). This applies to `cargo run` and `target/release` as well as `target/debug`. Despite its name, `cargo dev` installs into Cargo's bin directory and uses production data. Copying executables out of a Cargo profile directory also loses development detection.
 

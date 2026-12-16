@@ -5,16 +5,19 @@ use crate::{
     port::{Command, Key, Status},
     typography::{self, mono, mono_font, text as type_size},
 };
+pub(crate) use e_desktop::components::surface::Surface;
+use e_desktop::components::{
+    action::{button, ghost_button, tool, tool_with_hover},
+    column, glyph,
+    input::text_input,
+    row,
+};
 use std::time::{Duration, Instant};
 use yummy_gpui::{
     IconButton, chrome,
     kit::{
         assets::IconName as Glyph,
-        component::{
-            Disableable, Icon, Sizable, Size as InputSize, StyleSized,
-            button::{ButtonCustomVariant, ButtonVariants},
-            input::{Input, InputState, Textarea},
-        },
+        component::{Disableable, Size as InputSize},
         prelude::FluentBuilder,
         *,
     },
@@ -36,7 +39,7 @@ mod conversation;
 mod dictation;
 pub(crate) use dictation::Dictation;
 mod effects;
-use effects::{hover, interactive, marker, mix, status};
+use effects::{interactive, marker, mix, status};
 mod gestures;
 mod grab;
 mod hints;
@@ -45,7 +48,7 @@ mod navigation;
 mod paging;
 mod terminal;
 use crate::i18n::tr;
-pub(crate) use effects::{TabMotion, entrance};
+pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
 pub use menus::Menu;
 pub(crate) use menus::{FontPicker, ModelPicker, ShortcutMenu};
@@ -55,7 +58,7 @@ use paging::PageTarget;
 pub(crate) use paging::Paging;
 pub(crate) use terminal::TerminalTab;
 
-const NAV_HOVER: f32 = 0.6;
+use e_desktop::components::motion::NAV_HOVER;
 const WORKSPACE_INSET: f32 = 8.;
 const PROJECT_INSET: Pixels = px(4.);
 const PROJECT_HEADER: f32 = 33.;
@@ -96,64 +99,10 @@ fn worktree_label(id: String, text: String, opacity: f32, w: &mut Window, cx: &A
 
 pub(crate) const CHAT_MIN: f32 = 360.;
 pub(crate) const PREVIEW_MIN: f32 = 160.;
-pub(crate) trait Surface: Styled + Sized {
-    fn inset_stroke(mut self, cx: &App) -> Self {
-        let ink = rgb(crate::theme::colors(cx).text).opacity(0.04);
-        self.style().box_shadow.get_or_insert_default().push(
-            BoxShadow::new(px(0.), px(0.), ink.into())
-                .spread_radius(px(2.))
-                .inset(),
-        );
-        self
-    }
-}
-impl<T: Styled> Surface for T {}
-
 fn action_inset(radius: crate::theme::Radius) -> Pixels {
     px(16.).max(px(radius.xl.into()))
 }
 type Cx<'a> = Context<'a, Desktop>;
-fn row() -> Div {
-    div().flex().items_center()
-}
-fn column() -> Div {
-    div().flex().flex_col().min_h_0().min_w_0()
-}
-fn input_hint(label: impl Into<SharedString>, size: InputSize, cx: &App) -> Div {
-    div()
-        .input_text_size(size)
-        .line_height(rems(1.25))
-        .text_color(rgb(crate::theme::colors(cx).activity_detail))
-        .truncate()
-        .child(label.into())
-}
-
-fn text_input(
-    state: &Entity<InputState>,
-    label: &'static str,
-    size: InputSize,
-    cx: &App,
-    configure: impl FnOnce(Input) -> Input,
-) -> Div {
-    // Native placeholders share the muted color with unrelated labels and chart axes.
-    div()
-        .relative()
-        .w_full()
-        .min_w_0()
-        .input_h(size)
-        .child(configure(
-            Input::new(state).with_size(size).aria_label(label),
-        ))
-        .when(state.read(cx).text().len() == 0, |field| {
-            field.child(
-                row()
-                    .absolute()
-                    .inset_0()
-                    .px(size.input_px())
-                    .child(input_hint(label, size, cx)),
-            )
-        })
-}
 
 fn place(r: Rect) -> Div {
     div()
@@ -167,62 +116,6 @@ fn agent_mark(backend: e_runtime::BackendId) -> Svg {
     svg()
         .path(format!("agents/{}.svg", backend.name()))
         .flex_shrink_0()
-}
-fn glyph(g: Glyph, s: f32) -> Icon {
-    Icon::new(g).with_size(px(s))
-}
-fn tool(
-    w: &mut Window,
-    cx: &App,
-    id: impl Into<ElementId>,
-    g: Glyph,
-    name: impl Into<SharedString>,
-) -> IconButton {
-    tool_with_hover(w, cx, id, g, name, crate::theme::colors(cx).text)
-}
-fn tool_with_hover(
-    w: &mut Window,
-    cx: &App,
-    id: impl Into<ElementId>,
-    g: Glyph,
-    name: impl Into<SharedString>,
-    hover_ink: u32,
-) -> IconButton {
-    let colors = crate::theme::colors(cx);
-    let id = id.into();
-    let (t, change) = hover(&id, w, cx);
-    let bg = rgb(colors.hover).opacity(t);
-    let style = ButtonCustomVariant::new(cx)
-        .color(rgb(colors.text).opacity(t * 0.31).into())
-        .hover(bg.into())
-        .active(rgb(colors.active).into())
-        .foreground(mix(colors.text_secondary, hover_ink, t).into());
-    let name = name.into();
-    IconButton::new(id, g, name.clone())
-        .icon_only(true)
-        .motion(yummy_gpui::IconMotion::None)
-        .map_button(|b| {
-            b.custom(style)
-                .tooltip(name)
-                .child(div().id("tool-hover").absolute().inset_0().on_hover(change))
-        })
-}
-fn button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
-    let colors = crate::theme::colors(cx);
-    let radius = crate::theme::radius(cx);
-    let (button, t) = interactive(id, w, cx);
-    button
-        .cursor_pointer()
-        .flex_shrink_0()
-        .min_h(px(28.))
-        .px(px(8.))
-        .gap(px(6.))
-        .text_size(type_size(13.))
-        .line_height(relative(1.22))
-        .rounded(px(radius.sm.into()))
-        .text_color(mix(colors.text_secondary, colors.text, t))
-        .bg(rgb(colors.hover).opacity(t))
-        .active(|s| s.bg(rgb(colors.active)))
 }
 fn click(
     cx: &Cx,
@@ -278,50 +171,18 @@ fn draft_icon(cx: &App) -> Div {
         .flex_shrink_0()
         .child(glyph(Glyph::Pencil, 12.).text_color(rgb(crate::theme::colors(cx).text_muted)))
 }
-pub(crate) fn status_icon(state: Status, cx: &App) -> Div {
-    let colors = crate::theme::colors(cx);
-    row()
-        .size(px(14.))
-        .justify_center()
-        .flex_shrink_0()
-        .child(match state {
-            Status::Idle => div()
-                .size(px(4.))
-                .rounded_full()
-                .bg(rgb(colors.text_muted))
-                .into_any_element(),
-            Status::ChildrenOnly => svg()
-                .path(Glyph::Hourglass.path())
-                .size(px(13.))
-                .text_color(rgb(colors.activity_detail))
-                .when(!cx.reduce_motion(), |icon| {
-                    icon.with_timed_transformation(
-                        TimedTransformation::new(Duration::from_millis(2800))
-                            .to(Transformation::rotate(radians(std::f32::consts::PI)))
-                            .with_rotation_easing(Easing::EaseOutQuint)
-                            .with_max_fps(30.),
-                    )
-                })
-                .into_any_element(),
-            Status::Working => svg()
-                .path(Glyph::LoaderCircle.path())
-                .size(px(13.))
-                .with_timed_transformation(
-                    TimedTransformation::rotation(
-                        Duration::from_millis(1257),
-                        Transformation::default(),
-                    )
-                    .with_max_fps(60.),
-                )
-                .text_color(rgb(colors.warning))
-                .into_any_element(),
-            Status::Blocked => glyph(Glyph::CircleAlert, 13.)
-                .text_color(rgb(colors.error))
-                .into_any_element(),
-            Status::Unread => glyph(Glyph::CircleCheck, 13.)
-                .text_color(rgb(colors.success))
-                .into_any_element(),
-        })
+fn status_icon(state: Status, cx: &App) -> Div {
+    use e_desktop::components::feedback::{Indicator, indicator};
+    indicator(
+        match state {
+            Status::Idle => Indicator::Idle,
+            Status::ChildrenOnly => Indicator::Background,
+            Status::Working => Indicator::Working,
+            Status::Blocked => Indicator::Blocked,
+            Status::Unread => Indicator::Complete,
+        },
+        cx,
+    )
 }
 impl Desktop {
     fn animated_title(&self, key: Key, title: SharedString, w: &Window) -> Div {
@@ -373,7 +234,7 @@ impl Desktop {
             .child(
                 self.title_button(
                     Menu::Settings,
-                    button(w, cx, "settings")
+                    ghost_button(w, cx, "settings")
                         .w(px(24.))
                         .px_0()
                         .justify_center()
@@ -393,7 +254,7 @@ impl Desktop {
         .into_iter()
         .enumerate()
         {
-            let trigger = button(w, cx, ("main-menu", i)).child(text);
+            let trigger = ghost_button(w, cx, ("main-menu", i)).child(text);
             bar = bar.child(self.title_button(menu, trigger, i + 1, w, cx));
         }
         if self.demo {
@@ -418,56 +279,41 @@ impl Desktop {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let q = self.search.read(cx).value();
-        let input = row()
-            .mx(px(12.))
-            .mt(px(4.))
-            .mb(px(12.))
-            .px(px(12.))
-            .min_h(px(36.))
-            .flex_shrink_0()
-            .rounded(px(radius.lg.into()))
-            .bg(rgb(colors.surface))
-            .inset_stroke(cx)
-            .gap(px(6.))
-            .text_color(rgb(colors.text_secondary))
-            .child(glyph(Glyph::Search, 14.))
-            .child(div().min_w_0().flex_1().child(text_input(
-                &self.search,
-                tr("搜索会话", "Search conversations"),
-                InputSize::Small,
-                cx,
-                |input| {
-                    input
-                        .context_menu(menus::text_context(cx))
-                        .appearance(false)
-                },
-            )))
-            .when(!q.is_empty(), |el| {
-                el.child(
-                    tool(
-                        w,
-                        cx,
-                        "clear-search",
-                        Glyph::Close,
-                        tr("清空搜索", "Clear search"),
-                    )
-                    .on_click(click(cx, |s, w, cx| {
-                        s.search.update(cx, |input, cx| {
-                            input.set_value("", w, cx);
-                            input.focus(w, cx);
-                        });
-                    })),
+        let input = e_desktop::components::input::search_field(
+            &self.search,
+            tr("搜索会话", "Search conversations"),
+            cx,
+            |input| input.context_menu(menus::text_context(cx)),
+        )
+        .mx(px(12.))
+        .mt(px(4.))
+        .mb(px(12.))
+        .when(!q.is_empty(), |el| {
+            el.child(
+                tool(
+                    w,
+                    cx,
+                    "clear-search",
+                    Glyph::Close,
+                    tr("清空搜索", "Clear search"),
                 )
-            })
-            .when(q.is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_size(mono(cx, 10.))
-                        .text_color(rgb(colors.text_muted))
-                        .font(mono_font(cx))
-                        .child(self.shortcuts.hint(e_frontend::key_mapping::Action::Search)),
-                )
-            });
+                .on_click(click(cx, |s, w, cx| {
+                    s.search.update(cx, |input, cx| {
+                        input.set_value("", w, cx);
+                        input.focus(w, cx);
+                    });
+                })),
+            )
+        })
+        .when(q.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_size(mono(cx, 10.))
+                    .text_color(rgb(colors.text_muted))
+                    .font(mono_font(cx))
+                    .child(self.shortcuts.hint(e_frontend::key_mapping::Action::Search)),
+            )
+        });
         let head = row()
             .pl(px(20.))
             .pr(action_inset(radius))
@@ -1532,9 +1378,7 @@ impl Render for Desktop {
                     .id(("dock", id))
                     .flex()
                     .flex_col()
-                    .rounded(px(radius.xl.into()))
-                    .bg(rgb(colors.panel))
-                    .inset_stroke(cx)
+                    .dock(cx)
                     .overflow_hidden()
                     .child(head)
                     .child(body)
@@ -1577,7 +1421,7 @@ impl Render for Desktop {
                     .inset_stroke(cx)
                     .child(div().flex_1().child(msg))
                     .child(div().w(px(52.)).children(active.then(|| {
-                        button(w, cx, "dismiss")
+                        ghost_button(w, cx, "dismiss")
                             .child(tr("关闭", "Close"))
                             .on_click(click(cx, |s, _, _| s.error = None))
                     }))),

@@ -131,7 +131,7 @@ pub(crate) fn invalidate_markdown_style(cx: &mut App) {
     }
 }
 
-pub(crate) fn markdown_style(cx: &App) -> &base::TextViewStyle {
+pub fn markdown_style(cx: &App) -> &base::TextViewStyle {
     cx.global::<Themes>().markdown.get_or_init(|| {
         let colors = colors(cx);
         let radius = radius(cx);

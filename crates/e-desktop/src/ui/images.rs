@@ -221,7 +221,7 @@ impl Desktop {
             if active {
                 bar = bar
                     .child(
-                        button(w, cx, "image-out")
+                        ghost_button(w, cx, "image-out")
                             .aria_label(tr("缩小", "Zoom out"))
                             .child(glyph(Glyph::Minus, 15.))
                             .on_click(set_zoom(Some((zoom / 1.25).max(fit.min(0.05))))),
@@ -234,18 +234,18 @@ impl Desktop {
                             .child(format!("{:.0}%", zoom * 100.)),
                     )
                     .child(
-                        button(w, cx, "image-in")
+                        ghost_button(w, cx, "image-in")
                             .aria_label(tr("放大", "Zoom in"))
                             .child(glyph(Glyph::Plus, 15.))
                             .on_click(set_zoom(Some((zoom * 1.25).min(8.)))),
                     )
                     .child(
-                        button(w, cx, "image-fit")
+                        ghost_button(w, cx, "image-fit")
                             .child(tr("适应窗口", "Fit"))
                             .on_click(set_zoom(None)),
                     )
                     .child(
-                        button(w, cx, "image-actual")
+                        ghost_button(w, cx, "image-actual")
                             .child(tr("实际大小", "Actual size"))
                             .on_click(set_zoom(Some(1.))),
                     );
@@ -277,7 +277,7 @@ impl Desktop {
         };
         if active {
             bar = bar.child(
-                button(w, cx, "image-close")
+                ghost_button(w, cx, "image-close")
                     .child(tr("关闭", "Close"))
                     .on_click(click(cx, Self::close_image)),
             );

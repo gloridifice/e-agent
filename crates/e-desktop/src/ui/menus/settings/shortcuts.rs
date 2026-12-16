@@ -5,6 +5,9 @@ use crate::{
     i18n::{action_name, scope_name},
     shortcuts::{Capture, Field},
 };
+use e_desktop::components::{
+    action::disabled_button, form::section, popup::OptionsPopup, shortcut::keycap,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ShortcutMenu {
@@ -100,21 +103,33 @@ impl Desktop {
         let menu = self.shortcut_menu?;
         let (scope, action) = menu.field;
         let mut options = vec![
-            PopupOption::new(tr("重置", "Reset")).icon(Icon::new(Glyph::RotateCcw)),
-            PopupOption::new(tr("禁用", "Disable")).icon(Icon::new(Glyph::Ban)),
+            menu_option(
+                tr("重置", "Reset"),
+                None,
+                MenuMark::Icon(Glyph::RotateCcw),
+                w,
+                cx,
+            ),
+            menu_option(
+                tr("禁用", "Disable"),
+                None,
+                MenuMark::Icon(Glyph::Ban),
+                w,
+                cx,
+            ),
         ];
         for key in self.shortcuts.draft.bindings(scope, action) {
-            options.push(
-                PopupOption::new(tr("移除快捷键", "Remove shortcut"))
-                    .with_keys(key.to_string(), w, cx)
-                    .icon(Icon::new(Glyph::Close)),
-            );
+            options.push(menu_option(
+                tr("移除快捷键", "Remove shortcut"),
+                Some(&key.to_string()),
+                MenuMark::Icon(Glyph::Close),
+                w,
+                cx,
+            ));
         }
         Some(
-            OptionsPopup::new("shortcut-options", options)
-                .opened_at(menu.opened)
+            options_popup("shortcut-options", options, menu.opened, Some(menu.index))
                 .at(menu.anchor)
-                .highlighted(menu.index)
                 .on_select(cx.listener(|s, i: &usize, _, cx| {
                     s.apply_shortcut_option(*i);
                     cx.notify();
@@ -151,24 +166,11 @@ impl Desktop {
         for (i, key) in bindings.iter().enumerate() {
             let (cap, amount) = interactive(("replace", i), w, cx);
             keys = keys.child(
-                cap.min_h(px(23.))
-                    .px(px(7.))
-                    .cursor_pointer()
-                    .rounded(px(theme::radius(cx).xs.into()))
-                    .bg(mix(c.panel, c.active, amount))
-                    .border_1()
-                    .border_color(mix(c.border, c.accent, amount))
-                    .font(mono_font(cx))
-                    .text_size(mono(cx, 12.))
-                    .text_color(rgb(c.text))
-                    .child(key.to_string())
-                    .tooltip(|w, cx| {
-                        component::tooltip::Tooltip::new(tr(
-                            "点击替换快捷键",
-                            "Click to replace shortcut",
-                        ))
-                        .build(w, cx)
-                    })
+                keycap(cap, key.to_string(), amount, cx)
+                    .tooltip(e_desktop::components::tooltip(tr(
+                        "点击替换快捷键",
+                        "Click to replace shortcut",
+                    )))
                     .on_click(click(cx, move |s, w, cx| {
                         s.record_key(field, Some(i), w, cx)
                     })),
@@ -278,9 +280,8 @@ impl Desktop {
                         "请按下组合键。Esc 也会被录入。",
                         "Press a shortcut. Esc is recorded too.",
                     )))
-                    .child(div().h(px(28.)).children(active.then(|| {
+                    .child(div().h(type_size(32.)).children(active.then(|| {
                         button(w, cx, "cancel-capture")
-                            .bg(rgb(c.surface))
                             .child(tr("取消录入", "Cancel recording"))
                             .on_click(click(cx, |s, _, _| s.shortcuts.capture = None))
                     }))),
@@ -402,22 +403,14 @@ impl Desktop {
                             .on_click(click(cx, |s, _, _| s.shortcuts.discard())),
                     )
                 })
-                .child(
-                    button(w, cx, "save-keys")
-                        .min_h(px(31.))
-                        .px(px(12.))
+                .child(if dirty && !self.shortcuts.busy {
+                    button_with(w, cx, "save-keys", Variant::Primary)
                         .child(tr("保存更改", "Save changes"))
-                        .when(dirty, |b| {
-                            b.bg(rgb(c.accent))
-                                .text_color(rgb(c.panel))
-                                .on_click(click(cx, Self::save_shortcuts))
-                        })
-                        .when(!dirty, |b| {
-                            b.cursor_default()
-                                .bg(rgb(c.panel))
-                                .text_color(rgb(c.text_muted))
-                        }),
-                ),
+                        .on_click(click(cx, Self::save_shortcuts))
+                        .into_any_element()
+                } else {
+                    disabled_button(cx, tr("保存更改", "Save changes")).into_any_element()
+                }),
         );
         if let Some((capture, t, active)) =
             effects::presence("shortcut-recorder", self.shortcuts.capture, 150., w, cx)

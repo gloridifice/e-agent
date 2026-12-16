@@ -216,19 +216,6 @@ fn name(file: &File) -> String {
         .into_owned()
 }
 
-fn badge(id: u64, cx: &Cx) -> Div {
-    let colors = crate::theme::colors(cx);
-    let radius = crate::theme::radius(cx);
-    div()
-        .px(px(5.))
-        .rounded(px(radius.sm.into()))
-        .bg(rgb(colors.panel).opacity(0.88))
-        .text_size(type_size(12.))
-        .line_height(type_size(19.))
-        .text_color(rgb(colors.accent))
-        .child(format!("#{id}"))
-}
-
 const CARD_MOTION_MS: f32 = 225.;
 pub(super) const HOVER_MS: f32 = 130.;
 const BADGE_ABOVE_EDGE: f32 = 66.;
@@ -494,9 +481,7 @@ impl Deck {
                 let tip = format!("{title} · {summary}");
                 card = card
                     .when(active, |card| {
-                        card.tooltip(move |w, cx| {
-                            component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-                        })
+                        card.tooltip(e_desktop::components::tooltip(tip))
                     })
                     .child(
                         column()
@@ -561,7 +546,7 @@ impl Deck {
                         .on_click(click(cx, move |s, w, cx| s.remove_attachment(k, id, w, cx))),
                 );
             }
-            let tag = badge(id, cx)
+            let tag = e_desktop::components::feedback::badge(format!("#{id}"), cx)
                 .absolute()
                 .top(unit(badge_top))
                 .left(unit(8.))
