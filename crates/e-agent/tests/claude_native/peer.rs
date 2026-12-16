@@ -65,6 +65,7 @@ pub(super) fn run(args: &[String]) {
     };
     let mut turn = 0;
     let mut checks = 0;
+    let mut delayed_echo = None;
     let mut model = if args.iter().any(|a| a == "--model=claude-fixture-2") {
         "claude-fixture-2".to_owned()
     } else {
@@ -88,6 +89,11 @@ pub(super) fn run(args: &[String]) {
             }
             ("control_request", Some("interrupt")) => {
                 response(&msg["request_id"], json!({}));
+                if let Some(echo) = delayed_echo.take() {
+                    emit(echo);
+                    result(false, "aborted_streaming");
+                    continue;
+                }
                 fs::write("interrupt-ack", "acknowledged").unwrap();
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
                 while !cwd.join("finish-interrupt").exists() {
@@ -176,10 +182,13 @@ pub(super) fn run(args: &[String]) {
                         json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":super::PRIVATE_THINKING}}),
                     );
                 }
-                emit(
-                    json!({"type":"user", "isReplay":true, "parent_tool_use_id":null,
-                    "uuid":if scenario == "wrong-echo" {json!("other")} else {msg["uuid"].clone()}, "message":msg["message"]}),
-                );
+                let echo = json!({"type":"user", "isReplay":true, "parent_tool_use_id":null,
+                    "uuid":if scenario == "wrong-echo" {json!("other")} else {msg["uuid"].clone()}, "message":msg["message"]});
+                if input == "stop before echo" {
+                    delayed_echo = Some(echo);
+                    continue;
+                }
+                emit(echo);
                 if scenario == "auth" {
                     emit(
                         json!({"type":"assistant", "error":"authentication_failed","message":{"content":[{"type":"text","text":"foreign provider payload"}]}}),

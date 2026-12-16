@@ -965,6 +965,12 @@ impl Actor {
         self.backend == BackendId::Antigravity && self.live.settlement_unconfirmed()
     }
 
+    fn can_interrupt_before_echo(&self) -> bool {
+        self.backend == BackendId::Claude
+            && self.status != AgentStatus::Idle
+            && self.scheduler.only_dispatched_prompt()
+    }
+
     async fn stop_all(&mut self) -> anyhow::Result<()> {
         ensure!(
             eligibility::implements(self.backend, self.uses_dsh_acp(), &Action::StopAll),
@@ -977,7 +983,7 @@ impl Actor {
         if let Some(head) = self
             .scheduler
             .head()
-            .filter(|_| self.operations.record().is_none())
+            .filter(|_| self.operations.record().is_none() && !self.can_interrupt_before_echo())
         {
             if head.phase != SubmissionPhase::CancellingSteer {
                 self.cancel_submission(head.id).await?;
@@ -1083,9 +1089,7 @@ impl Actor {
                     return Ok(Some(operation));
                 }
                 ensure!(
-                    self.scheduler.is_empty()
-                        || (self.backend == BackendId::Claude
-                            && self.scheduler.only_dispatched_prompt()),
+                    self.scheduler.is_empty() || self.can_interrupt_before_echo(),
                     "Cancel queued prompts before interrupting"
                 );
                 if self.antigravity_work_unconfirmed() {

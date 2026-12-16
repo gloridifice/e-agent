@@ -624,6 +624,15 @@ async fn owned_turns() {
     client.send("reopened").await;
     client.bind().await;
     client.turn(Some("progress 1 and final"), false).await;
+    client.send("stop before echo").await;
+    find(&mut client.connection, |m| match agent(m) {
+        Some(AgentEvent::Session(SessionEvent::Status(AgentStatus::Running))) => Some(()),
+        _ => None,
+    })
+    .await;
+    let id = client.action(Action::StopAll).await;
+    assert_eq!(client.reply(id).await, None);
+    client.turn(None, true).await;
     let before_handoff = child_address(&cwd).await;
     let id = client
         .action(Action::Submit {
