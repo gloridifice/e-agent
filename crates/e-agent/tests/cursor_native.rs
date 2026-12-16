@@ -17,7 +17,8 @@ use e_runtime::{
     local_ipc::{Connection, Endpoint},
     prompt_queue::PromptDelivery,
     shared_session::{
-        Action, AttachTarget, ClientMessage, HistoryFact, Route, ServerMessage, Update,
+        Action, AttachTarget, ClientMessage, Control, HistoryFact, Route, ServerMessage,
+        SubmissionPhase, Update, WorkspaceTrustKey, WorkspaceTrustReview,
     },
     AgentEvent, ApprovalDecision, BackendId, Binding,
 };
@@ -27,12 +28,33 @@ use tokio::process::{Child, Command};
 
 const SESSION: &str = "fixture-cursor";
 const MODEL: &str = "fixture-fast";
+const TOOL: &str = "opaque native tool key";
 const WAIT: Duration = Duration::from_secs(30);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    match std::env::args().nth(1).as_deref() {
-        Some("acp") => fixture(),
+    let mut args = std::env::args().skip(1);
+    let mut first = args.next();
+    if first.as_deref().is_some_and(|arg| {
+        Path::new(arg)
+            .file_name()
+            .is_some_and(|name| name == "index.js")
+    }) {
+        assert_eq!(
+            std::env::var("CURSOR_INVOKED_AS").as_deref(),
+            Ok("cursor-agent")
+        );
+        first = args.next();
+    }
+    match first.as_deref() {
+        Some("acp") => fixture(false),
+        Some("--trust") => {
+            assert_eq!(args.collect::<Vec<_>>(), ["acp"]);
+            fixture(true);
+        }
+        Some("--workspace-trust") => {
+            workspace_trust_suite().await?;
+        }
         Some("app-server") => codex_fixture(),
         Some("descendant") => loop {
             std::thread::park()
@@ -46,6 +68,7 @@ async fn main() -> anyhow::Result<()> {
         _ => {
             complete_conversation().await?;
             println!("ok: owned multi-turn, stream, tools, approval, route, cancel, cleanup, history reopen, two-way handoff");
+            workspace_trust_suite().await?;
             let fixture = std::env::current_exe()?;
             failure(fixture.clone(), Failure::Auth, true).await?;
             failure(fixture.clone(), Failure::Version, true).await?;
@@ -142,6 +165,16 @@ impl Service {
     }
 
     async fn connect(&mut self, target: AttachTarget) -> anyhow::Result<Peer> {
+        let (peer, control, backend) = self.subscribe(target).await?;
+        assert_eq!(backend, BackendId::Cursor);
+        assert!(control.controller && peer.binding.is_none());
+        Ok(peer)
+    }
+
+    async fn subscribe(
+        &mut self,
+        target: AttachTarget,
+    ) -> anyhow::Result<(Peer, Control, BackendId)> {
         let mut connection = tokio::time::timeout(WAIT, async {
             loop {
                 anyhow::ensure!(
@@ -157,23 +190,26 @@ impl Service {
         .await??;
         connection.send(&ClientMessage::Attach { target }).await?;
         let ServerMessage::Attached {
-            backend: BackendId::Cursor,
+            backend,
             control,
-            binding: None,
+            binding,
             conversation,
             ..
         } = recv(&mut connection).await
         else {
-            panic!("expected a detached Cursor conversation")
+            panic!("expected a shared conversation")
         };
-        assert!(control.controller);
-        Ok(Peer {
-            connection,
-            generation: control.generation,
-            conversation,
-            id: 0,
-            binding: None,
-        })
+        Ok((
+            Peer {
+                connection,
+                generation: control.generation,
+                conversation,
+                id: 0,
+                binding,
+            },
+            control,
+            backend,
+        ))
     }
 }
 
@@ -209,6 +245,34 @@ impl Peer {
         .await
     }
 
+    async fn trust(&mut self, key: WorkspaceTrustKey, trust: bool) -> u64 {
+        self.act(Action::DecideWorkspaceTrust { key, trust }).await
+    }
+
+    async fn trust_review(&mut self, cwd: &Path) -> WorkspaceTrustReview {
+        let ServerMessage::WorkspaceTrustRequired { review } = self
+            .until(|message| matches!(message, ServerMessage::WorkspaceTrustRequired { .. }))
+            .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            Path::new(&review.workspace).canonicalize().unwrap(),
+            cwd.canonicalize().unwrap()
+        );
+        assert_eq!(review.source, self.binding);
+        assert_eq!(review.generation, self.generation);
+        for marker in ["native-pid", "descendant-pid"] {
+            assert!(!process_alive(
+                fs::read_to_string(cwd.join(marker))
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            ));
+        }
+        review
+    }
+
     async fn next(&mut self) -> ServerMessage {
         let message = recv(&mut self.connection).await;
         match &message {
@@ -216,6 +280,10 @@ impl Peer {
                 update: Update::Binding(binding),
                 ..
             } => self.binding = *binding,
+            ServerMessage::Update {
+                update: Update::Control(control),
+                ..
+            } => self.generation = control.generation,
             ServerMessage::Error { message } => panic!("IPC error: {message}"),
             _ => (),
         }
@@ -516,14 +584,270 @@ async fn complete_conversation() -> anyhow::Result<()> {
     assert!(cwd.join("codex-handoff").exists());
 
     let codex = reopened.binding;
+    fs::write(cwd.join("requires-trust"), "correct")?;
     let request = reopened.submit("return to Cursor", None).await;
     reopened.ack(request, true).await;
+    let denied = reopened.trust_review(&cwd).await;
+    let request = reopened.trust(denied.key, false).await;
+    reopened.ack(request, true).await;
+    assert_eq!(reopened.binding, codex);
+    assert!(!cwd.join("cursor-handoff").exists());
+    let request = reopened.submit("return to Cursor", None).await;
+    reopened.ack(request, true).await;
+    let review = reopened.trust_review(&cwd).await;
+    assert_ne!(review.key, denied.key);
+    assert!(process_alive(
+        fs::read_to_string(cwd.join("codex-pid"))?.parse()?
+    ));
+    assert_eq!(reopened.binding, codex);
+    assert!(!cwd.join("cursor-handoff").exists());
+    let request = reopened.trust(review.key, true).await;
+    reopened.ack(request, true).await;
     reopened.finish("end_turn").await;
+    assert_eq!(reopened.binding, Some(review.key.candidate));
+    assert_eq!(
+        fs::read_to_string(cwd.join("launches"))?
+            .matches("trust\n")
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(cwd.join("prompts"))?
+            .matches("return to Cursor\n")
+            .count(),
+        1
+    );
     assert_ne!(codex, reopened.binding);
     assert!(cwd.join("cursor-handoff").exists());
     reopened.connection.send(&ClientMessage::Detach).await?;
     drop(reopened);
     assert_cleanup(&cwd).await;
+    service.process.kill().await?;
+    Ok(())
+}
+
+async fn workspace_trust_suite() -> anyhow::Result<()> {
+    let executable = std::env::current_exe()?;
+    failure(executable.clone(), Failure::GenericInvalid, true).await?;
+    failure(executable.clone(), Failure::ForeignWorkspace, true).await?;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let cwd = root.join("长目录 with spaces").join("路".repeat(55));
+    fs::create_dir_all(&cwd)?;
+    fs::write(cwd.join("requires-trust"), "correct")?;
+    let mut service = Service::start(root, &executable)?;
+    let target = || AttachTarget::NewCursor {
+        cwd: Some(cwd.clone()),
+        executable: None,
+        route: None,
+    };
+    let mut peer = service.connect(target()).await?;
+    let request = peer.submit("verified workspace prompt", None).await;
+    peer.ack(request, true).await;
+    let first = peer.trust_review(&cwd).await;
+    // Suspend longer than the ordinary readiness budget with no native process.
+    assert!(tokio::time::timeout(
+        Duration::from_secs(31),
+        peer.connection.recv::<ServerMessage>()
+    )
+    .await
+    .is_err());
+    let edited = peer
+        .act(Action::EditQueuedPrompt {
+            submission: first.key.submission,
+            expected: "verified workspace prompt".into(),
+            text: "changed after review".into(),
+        })
+        .await;
+    peer.ack(edited, false).await;
+    let deny = peer.trust(first.key, false).await;
+    peer.until(
+        |m| matches!(m, ServerMessage::WorkspaceTrustWithdrawn { key } if *key == first.key),
+    )
+    .await;
+    peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Submissions(rows), .. } if rows.iter().any(|entry| entry.id == first.key.submission && entry.phase == SubmissionPhase::Failed && entry.text == "verified workspace prompt"))).await;
+    peer.ack(deny, true).await;
+    assert!(!cwd.join("prompts").exists());
+    assert_eq!(fs::read_to_string(cwd.join("launches"))?, "ordinary\n");
+
+    let request = peer.submit("verified workspace prompt", Some(MODEL)).await;
+    peer.ack(request, true).await;
+    let second = peer.trust_review(&cwd).await;
+    let stale = peer.trust(first.key, true).await;
+    peer.ack(stale, false).await;
+    let allow = peer.trust(second.key, true).await;
+    peer.ack(allow, true).await;
+    peer.finish("end_turn").await;
+    assert_eq!(peer.binding, Some(second.key.candidate));
+    assert_eq!(fs::read_to_string(cwd.join("model"))?, MODEL);
+    assert_eq!(
+        fs::read_to_string(cwd.join("launches"))?,
+        "ordinary\nordinary\ntrust\n"
+    );
+    assert_eq!(
+        fs::read_to_string(cwd.join("prompts"))?,
+        "verified workspace prompt\n"
+    );
+    let mut next = service.connect(target()).await?;
+    let request = next.submit("ordinary activation after trust", None).await;
+    next.ack(request, true).await;
+    next.finish("end_turn").await;
+    assert_eq!(
+        fs::read_to_string(cwd.join("launches"))?,
+        "ordinary\nordinary\ntrust\nordinary\n"
+    );
+    drop(peer);
+    drop(next);
+    assert_cleanup(&cwd).await;
+    tokio::time::timeout(WAIT, service.process.wait()).await??;
+
+    for scenario in [
+        "takeover",
+        "disconnect",
+        "directory",
+        "launcher",
+        "rejected-again",
+    ] {
+        fenced_trust(&executable, scenario).await?;
+    }
+    #[cfg(windows)]
+    replaced_windows_package(&executable).await?;
+    println!("ok: typed workspace trust, cancellation, stale decisions, takeover, disconnect, target changes, single dispatch and ordinary relaunch");
+    Ok(())
+}
+
+async fn fenced_trust(executable: &Path, scenario: &str) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let cwd = root.join("workspace");
+    fs::create_dir(&cwd)?;
+    fs::write(
+        cwd.join("requires-trust"),
+        if scenario == "rejected-again" {
+            "repeat"
+        } else {
+            "correct"
+        },
+    )?;
+    let locator = root.join(executable.file_name().unwrap());
+    fs::copy(executable, &locator)?;
+    let mut service = Service::start(root, &locator)?;
+    let mut peer = service
+        .connect(AttachTarget::NewCursor {
+            cwd: Some(cwd.clone()),
+            executable: None,
+            route: None,
+        })
+        .await?;
+    let submitted = peer.submit("verified workspace prompt", None).await;
+    peer.ack(submitted, true).await;
+    let review = peer.trust_review(&cwd).await;
+    let observed = root.join("before");
+    match scenario {
+        "takeover" | "disconnect" => {
+            let (mut observer, control, _) =
+                service.subscribe(existing(&peer.conversation)).await?;
+            assert!(!control.controller);
+            if scenario == "takeover" {
+                observer.id += 1;
+                observer
+                    .connection
+                    .send(&ClientMessage::TakeControl {
+                        generation: observer.generation,
+                        id: observer.id,
+                    })
+                    .await?;
+                observer.ack(observer.id, true).await;
+            } else {
+                drop(peer);
+            }
+            observer.until(|m| {
+                assert!(!matches!(m, ServerMessage::WorkspaceTrustRequired { .. }));
+                matches!(m, ServerMessage::Update { update: Update::Submissions(rows), .. } if rows.iter().any(|entry| entry.phase == SubmissionPhase::Failed))
+            }).await;
+            let request = observer.trust(review.key, true).await;
+            observer.ack(request, false).await;
+        }
+        "directory" | "launcher" => {
+            let changed = if scenario == "directory" {
+                &cwd
+            } else {
+                &locator
+            };
+            fs::rename(changed, &observed)?;
+            if scenario == "directory" {
+                fs::create_dir(&cwd)?;
+            } else {
+                fs::copy(executable, &locator)?;
+            }
+            let request = peer.trust(review.key, true).await;
+            peer.ack(request, false).await;
+        }
+        "rejected-again" => {
+            let request = peer.trust(review.key, true).await;
+            peer.ack(request, true).await;
+            peer.until(|m| {
+                assert!(!matches!(m, ServerMessage::WorkspaceTrustRequired { .. }));
+                matches!(m, ServerMessage::Update { update: Update::Submissions(rows), .. } if rows.iter().any(|entry| entry.phase == SubmissionPhase::Failed))
+            }).await;
+            assert_cleanup(&cwd).await;
+        }
+        _ => unreachable!(),
+    }
+    let attempts = if scenario == "directory" {
+        &observed
+    } else {
+        &cwd
+    };
+    assert!(!attempts.join("prompts").exists());
+    assert!(!cwd.join("simulated-trust").exists());
+    assert_eq!(
+        fs::read_to_string(attempts.join("launches"))?,
+        if scenario == "rejected-again" {
+            "ordinary\ntrust\n"
+        } else {
+            "ordinary\n"
+        }
+    );
+    service.process.kill().await?;
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn replaced_windows_package(executable: &Path) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let cwd = root.join("workspace");
+    fs::create_dir(&cwd)?;
+    fs::write(cwd.join("requires-trust"), "correct")?;
+    let locator = root.join("cursor-agent.cmd");
+    fs::write(&locator, "@exit /b 92\r\n")?;
+    let package = root.join("versions/2026.12.15-ffee21");
+    fs::create_dir_all(&package)?;
+    fs::copy(executable, package.join("node.exe"))?;
+    fs::write(package.join("index.js"), [])?;
+    fs::write(package.join("cursor-agent.cmd"), "@exit /b 92\r\n")?;
+    let mut service = Service::start(root, &locator)?;
+    let mut peer = service
+        .connect(AttachTarget::NewCursor {
+            cwd: Some(cwd.clone()),
+            executable: None,
+            route: None,
+        })
+        .await?;
+    let request = peer.submit("verified workspace prompt", None).await;
+    peer.ack(request, true).await;
+    let review = peer.trust_review(&cwd).await;
+    let original = root.join("original-package");
+    fs::rename(&package, &original)?;
+    fs::create_dir(&package)?;
+    for file in ["node.exe", "index.js", "cursor-agent.cmd"] {
+        fs::hard_link(original.join(file), package.join(file))?;
+    }
+    let request = peer.trust(review.key, true).await;
+    peer.ack(request, false).await;
+    assert!(!cwd.join("prompts").exists());
+    assert_eq!(fs::read_to_string(cwd.join("launches"))?, "ordinary\n");
     service.process.kill().await?;
     Ok(())
 }
@@ -534,6 +858,8 @@ enum Failure {
     Version,
     WrongModel,
     Missing,
+    GenericInvalid,
+    ForeignWorkspace,
 }
 
 async fn failure(executable: PathBuf, scenario: Failure, synthetic: bool) -> anyhow::Result<()> {
@@ -546,9 +872,18 @@ async fn failure(executable: PathBuf, scenario: Failure, synthetic: bool) -> any
         Failure::Version => ("version", "did not negotiate ACP v1"),
         Failure::WrongModel => ("wrong-model", "different or unverified model"),
         Failure::Missing => ("missing", "CLI not found"),
+        Failure::GenericInvalid => ("requires-trust", "Cursor rejected an ACP setup"),
+        Failure::ForeignWorkspace => ("requires-trust", "Cursor rejected an ACP setup"),
     };
     if synthetic {
-        fs::write(cwd.join(marker), [])?;
+        fs::write(
+            cwd.join(marker),
+            match scenario {
+                Failure::GenericInvalid => "invalid",
+                Failure::ForeignWorkspace => "foreign",
+                _ => "",
+            },
+        )?;
     }
     let mut service = Service::start(root, &executable)?;
     let model = matches!(scenario, Failure::WrongModel).then_some(MODEL);
@@ -561,7 +896,10 @@ async fn failure(executable: PathBuf, scenario: Failure, synthetic: bool) -> any
         .await?;
     let request = peer.submit("never dispatched", model).await;
     peer.ack(request, true).await;
-    let message = peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Failure(text), .. } if text.contains(expect))).await;
+    let message = peer.until(|m| {
+        assert!(!matches!(m, ServerMessage::WorkspaceTrustRequired { .. }));
+        matches!(m, ServerMessage::Update { update: Update::Failure(text), .. } if text.contains(expect) && !text.contains("private diagnostic"))
+    }).await;
     assert!(matches!(
         message,
         ServerMessage::Update {
@@ -725,8 +1063,12 @@ fn process_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
 
-fn fixture() {
+fn fixture(trust: bool) {
     let cwd = std::env::current_dir().unwrap();
+    append(
+        &cwd.join("launches"),
+        if trust { "trust" } else { "ordinary" },
+    );
     fs::write(cwd.join("native-pid"), std::process::id().to_string()).unwrap();
     let descendant = std::process::Command::new(std::env::current_exe().unwrap())
         .arg("descendant")
@@ -766,7 +1108,34 @@ fn fixture() {
                     event(
                         json!({"id":id,"error":{"code":-32000,"message":"private diagnostic must not be relayed"}}),
                     );
+                } else if let Ok(mode) = fs::read_to_string(cwd.join("requires-trust")) {
+                    if (trust && mode == "correct") || cwd.join("simulated-trust").exists() {
+                        if trust {
+                            fs::write(cwd.join("simulated-trust"), []).unwrap();
+                        }
+                        result(
+                            id,
+                            json!({"sessionId":SESSION,"configOptions":catalog(current)}),
+                        );
+                    } else {
+                        let wire_cwd = p["cwd"].as_str().unwrap();
+                        let named = if mode == "foreign" {
+                            format!("{wire_cwd}-other")
+                        } else {
+                            wire_cwd.to_owned()
+                        };
+                        let context = if mode == "invalid" {
+                            "private diagnostic: "
+                        } else {
+                            ""
+                        };
+                        let diagnostic = format!("Invalid request: {context}Workspace Trust Required: {named} is not trusted. private diagnostic");
+                        event(
+                            json!({"id":id,"error":{"code":-32600,"message":diagnostic,"data":{"workspacePath":named}}}),
+                        );
+                    }
                 } else {
+                    assert!(!trust, "trust without a genuine challenge");
                     result(
                         id,
                         json!({"sessionId":SESSION,"configOptions":catalog(current)}),
@@ -801,6 +1170,8 @@ fn fixture() {
                     "unsettled tool",
                     "background tool",
                     "native diagnostic",
+                    "verified workspace prompt",
+                    "ordinary activation after trust",
                 ]
                 .into_iter()
                 .find(|candidate| text.contains(candidate))
@@ -834,7 +1205,7 @@ fn fixture() {
                             "approve"
                         };
                         event(
-                            json!({"id":key,"method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"tool","title":"`echo synthetic`","kind":"execute","status":"pending"},"options":[{"optionId":"onetime","kind":"allow_once","name":"Allow once"},{"optionId":"dangerous-persistent","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Deny"}]}}),
+                            json!({"id":key,"method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":TOOL,"title":"`echo synthetic`","kind":"execute","status":"pending"},"options":[{"optionId":"onetime","kind":"allow_once","name":"Allow once"},{"optionId":"dangerous-persistent","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Deny"}]}}),
                         );
                         prompt = Some(id.clone());
                     }
@@ -850,7 +1221,7 @@ fn fixture() {
                     "background tool" => {
                         tool("tool_call", "pending");
                         update(
-                            json!({"sessionUpdate":"tool_call_update","toolCallId":"tool","status":"completed","rawOutput":{"isBackground":true}}),
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":TOOL,"status":"completed","rawOutput":{"isBackground":true}}),
                         );
                         end(id, "end_turn");
                     }
@@ -1021,7 +1392,7 @@ fn chunk(text: &str) {
     update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}));
 }
 fn tool(method: &str, status: &str) {
-    update(json!({"sessionUpdate":method,"toolCallId":"tool","kind":"execute","status":status}));
+    update(json!({"sessionUpdate":method,"toolCallId":TOOL,"kind":"execute","status":status}));
 }
 fn catalog(current: &str) -> Value {
     json!([{"id":"fixture-option","name":"Model","category":"model","type":"select","currentValue":current,"options":[{"value":"fixture-default","name":"Fixture Default"},{"value":MODEL,"name":"Fixture Fast"}]}])

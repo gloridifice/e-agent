@@ -107,6 +107,80 @@ async fn takeover_precedes_its_reply_and_recovery_cannot_cross_owners() -> io::R
 }
 
 #[tokio::test]
+async fn workspace_trust_intent_requires_the_current_private_review() -> io::Result<()> {
+    use crate::shared_session::{WorkspaceTrustKey, WorkspaceTrustReview};
+
+    let (mut client, mut peer) = session().await?;
+    let key = |epoch| WorkspaceTrustKey {
+        candidate: Binding { instance: 1, epoch },
+        submission: epoch,
+    };
+    let decide = |key| Intent::Act(Action::DecideWorkspaceTrust { key, trust: true });
+    let review = |key, generation| ServerMessage::WorkspaceTrustRequired {
+        review: WorkspaceTrustReview {
+            key,
+            generation,
+            source: None,
+            workspace: std::env::temp_dir()
+                .join("workspace")
+                .to_string_lossy()
+                .into_owned(),
+        },
+    };
+    assert!(matches!(
+        client.request(decide(key(1))).await,
+        Err(SendError::Unsent(_))
+    ));
+    deliver(&mut client, &mut peer, review(key(1), 7)).await?;
+    deliver(
+        &mut client,
+        &mut peer,
+        ServerMessage::WorkspaceTrustWithdrawn { key: key(1) },
+    )
+    .await?;
+    assert!(matches!(
+        client.request(decide(key(1))).await,
+        Err(SendError::Unsent(_))
+    ));
+    deliver(&mut client, &mut peer, review(key(2), 7)).await?;
+    deliver(
+        &mut client,
+        &mut peer,
+        ServerMessage::Update {
+            sequence: 1,
+            update: Update::Control(Control {
+                generation: 8,
+                controller: true,
+            }),
+        },
+    )
+    .await?;
+    assert!(matches!(
+        client.request(decide(key(2))).await,
+        Err(SendError::Unsent(_))
+    ));
+    deliver(&mut client, &mut peer, review(key(3), 8)).await?;
+    let response = client.request(decide(key(3))).await.unwrap();
+    assert!(
+        matches!(peer.recv().await?, Some(ClientMessage::Act { generation: 8, action: Action::DecideWorkspaceTrust { key: received, trust: true }, .. }) if received == key(3))
+    );
+    deliver(
+        &mut client,
+        &mut peer,
+        ServerMessage::Reply {
+            id: response.id(),
+            error: None,
+        },
+    )
+    .await?;
+    assert!(matches!(
+        client.request(decide(key(3))).await,
+        Err(SendError::Unsent(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn reused_wire_id_cannot_confirm_or_release_a_new_owners_request() -> io::Result<()> {
     let (mut first, mut old) = session().await?;
     let original = first.request(submit()).await.unwrap();

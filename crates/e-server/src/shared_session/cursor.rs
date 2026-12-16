@@ -3,11 +3,13 @@ use std::path::{Path, PathBuf};
 use anyhow::ensure;
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, ModelSelection},
-    BackendId, Binding, LaunchPolicy, LaunchRequest, RuntimeFactory, RuntimeHandle,
+    BackendId, Binding, LaunchPolicy, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
 };
 
+pub(super) use crate::backends::cursor::TrustProof;
+
 use crate::{
-    backends::cursor::Factory,
+    backends::cursor::{self, Retry},
     history,
     live_transcript::{ContextReference, LiveTranscript},
     storage::{Conversation, Watermark},
@@ -17,6 +19,8 @@ pub(super) struct Plan {
     cwd: PathBuf,
     route: Option<ModelSelection>,
     watermark: Watermark,
+    review: tokio::sync::oneshot::Receiver<Retry>,
+    retry: Option<Retry>,
 }
 
 impl Plan {
@@ -36,24 +40,49 @@ impl Plan {
         if previous_workspace {
             guidance.push("This conversation has switched worktrees. Its current working directory is authoritative. Verify historical file references against the current checkout before acting.".into());
         }
-        let worker = Factory(executable).open(LaunchRequest {
-            binding,
-            cwd: cwd.clone(),
-            continuation: None,
-            initial_route: route.clone(),
-            policy: LaunchPolicy::NativeDefault,
-            host_tools: Vec::new(),
-            host_mcp: None,
-            system_guidance: guidance,
-        })?;
+        let (worker, review) = cursor::open(
+            executable,
+            LaunchRequest {
+                binding,
+                cwd: cwd.clone(),
+                continuation: None,
+                initial_route: route.clone(),
+                policy: LaunchPolicy::NativeDefault,
+                host_tools: Vec::new(),
+                host_mcp: None,
+                system_guidance: guidance,
+            },
+        )?;
         Ok((
             Self {
                 cwd,
                 route,
                 watermark,
+                review,
+                retry: None,
             },
             worker,
         ))
+    }
+
+    pub fn review_trust(&mut self) -> anyhow::Result<String> {
+        let retry = self
+            .review
+            .try_recv()
+            .map_err(|_| anyhow::anyhow!("Cursor workspace trust evidence is unavailable"))?;
+        let workspace = retry.workspace();
+        self.retry = Some(retry);
+        Ok(workspace)
+    }
+
+    pub async fn trust(&mut self, cwd: &Path) -> Result<TrustProof, RuntimeError> {
+        let retry = self.retry.take().ok_or_else(|| {
+            RuntimeError::new(
+                RuntimeErrorKind::Rejected,
+                "Cursor workspace trust is no longer pending",
+            )
+        })?;
+        retry.start(cwd).await
     }
 
     pub async fn commit(

@@ -40,6 +40,8 @@ pub mod region;
 pub mod screen;
 pub(crate) mod selection;
 mod status;
+mod workspace_trust;
+pub use workspace_trust::WorkspaceTrustView;
 mod transcript;
 use pages::trim_to_width;
 

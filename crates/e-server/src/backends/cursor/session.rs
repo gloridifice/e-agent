@@ -11,11 +11,16 @@ use e_runtime::{
     RuntimeEventKind, RuntimeEventSender, Support,
 };
 use serde_json::{json, Value};
-use tokio::time::{sleep_until, Instant};
+use tokio::{
+    sync::oneshot,
+    time::{sleep_until, Instant},
+};
 
-use crate::native_acp::{rpc_error, Frame, ProcessError, RpcError, Transport, MAX_FRAME};
+use crate::native_acp::{rpc_error, Frame, RpcError, Transport, MAX_FRAME};
 
-use super::{catalog::Catalog, command, error, identity, tools, AUTH, MISSING, PROVIDER};
+use super::{
+    catalog::Catalog, close, error, identity, setup, spawn, tools, trust, Retry, AUTH, PROVIDER,
+};
 
 const CONTROL: Duration = Duration::from_secs(20);
 const TURN: Duration = Duration::from_secs(30 * 60);
@@ -26,45 +31,70 @@ const TOOL_LIMIT: usize = 256;
 pub(super) async fn run(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
+    review: oneshot::Sender<Retry>,
     mut endpoint: RuntimeEndpoint,
 ) -> Result<(), RuntimeError> {
-    let cmd = tokio::select! {
-        _ = endpoint.shutdown.wait_for(|stop| *stop) => return Ok(()),
-        cmd = command(executable, &launch.cwd) => cmd?,
-    };
-    let mut transport = Transport::spawn(cmd).map_err(|failure| match failure {
-        ProcessError::Spawn(io) if io.kind() == std::io::ErrorKind::NotFound => {
-            error(Kind::Transport, MISSING)
-        }
-        ProcessError::Spawn(_) => error(
-            Kind::Transport,
-            "Cannot start Cursor Agent; verify the installed launcher and local execution policy",
-        ),
-        ProcessError::Own(_) => error(
-            Kind::CleanupUnconfirmed,
-            "Could not establish ownership of the Cursor Agent process tree",
-        ),
-    })?;
     let mut shutdown = endpoint.shutdown.clone();
+    let (launcher, target) = tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+        setup = setup(executable.clone(), launch.cwd.clone()) => setup?,
+    };
+    let mut transport = spawn(launcher.command(&launch.cwd, false))?;
+    let workspace = launch.cwd.to_str().expect("validated workspace");
+    let wire_workspace = trust::native_path(workspace);
     let result = tokio::select! {
         biased;
-        _ = shutdown.wait_for(|stop| *stop) => Ok(()),
-        result = connected(&mut transport, &launch, &mut endpoint) => result,
+        _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
+        result = create_session(&mut transport, &wire_workspace) => result,
     };
-    transport.close().await.map_err(|_| {
-        error(
-            Kind::CleanupUnconfirmed,
-            "Cursor Agent process cleanup could not be verified",
-        )
-    })?;
+    let mut guards = None;
+    let result = match (result, target) {
+        (Ok(Err(rpc)), Some(target)) if target.qualifies(&rpc) => {
+            close(transport).await?;
+            let (retry, start) = target.wait(executable);
+            if review.send(retry).is_err() {
+                return Ok(());
+            }
+            endpoint
+                .events
+                .send(None, RuntimeEventKind::WorkspaceTrustRequired)
+                .await?;
+            // No process or handshake deadline runs while the controller reviews.
+            let Ok(start) = (tokio::select! {
+                biased;
+                start = start => start,
+                _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+            }) else {
+                return Ok(());
+            };
+            transport = start.transport;
+            guards = Some(start.guards);
+            tokio::select! {
+                biased;
+                _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
+                result = create_session(&mut transport, &wire_workspace) => result,
+            }
+        }
+        (result, _) => result,
+    };
+    drop(guards);
+    let result = match result.and_then(|result| result.map_err(setup_error)) {
+        Ok(result) => tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|stop| *stop) => Ok(()),
+            result = connected(&mut transport, &launch, &mut endpoint, workspace, result) => result,
+        },
+        Err(error) => Err(error),
+    };
+    close(transport).await?;
     result
 }
 
-async fn connected(
+async fn create_session(
     transport: &mut Transport,
-    launch: &LaunchRequest,
-    endpoint: &mut RuntimeEndpoint,
-) -> Result<(), RuntimeError> {
+    wire_workspace: &str,
+) -> Result<Result<Value, RpcError>, RuntimeError> {
     let result = exchange(transport, "initialize", json!({
         "protocolVersion":1, "clientCapabilities":{}, "clientInfo":{"name":"e-agent", "version":env!("CARGO_PKG_VERSION")},
     })).await?;
@@ -80,23 +110,24 @@ async fn connected(
     {
         return Err(error(Kind::Unsupported, "ACP launcher did not identify itself as the supported Cursor Agent CLI; do not use Cursor IDE or Grok CLI"));
     }
-    let workspace = launch.cwd.to_str().expect("validated workspace");
-    // Win32 Node does not accept Rust's verbatim path prefix in all path APIs.
-    let wire_workspace = workspace
-        .strip_prefix(r"\\?\UNC\")
-        .map(|rest| format!(r"\\{rest}"))
-        .unwrap_or_else(|| {
-            workspace
-                .strip_prefix(r"\\?\")
-                .unwrap_or(workspace)
-                .to_owned()
-        });
-    let result = exchange(
-        transport,
-        "session/new",
-        json!({"cwd":wire_workspace,"mcpServers":[]}),
-    )
-    .await?;
+    transport
+        .exchange(
+            "session/new",
+            json!({"cwd":wire_workspace,"mcpServers":[]}),
+            CONTROL,
+            |_, _| Ok(()),
+            refuse,
+        )
+        .await
+}
+
+async fn connected(
+    transport: &mut Transport,
+    launch: &LaunchRequest,
+    endpoint: &mut RuntimeEndpoint,
+    workspace: &str,
+    result: Value,
+) -> Result<(), RuntimeError> {
     let id = result["sessionId"]
         .as_str()
         .filter(|s| identity(s))
@@ -161,10 +192,18 @@ async fn exchange(
     method: &str,
     params: Value,
 ) -> Result<Value, RuntimeError> {
-    transport.exchange(method, params, CONTROL, |_, _| Ok(()), refuse).await?
-        .map_err(|rpc| if rpc.code == -32000 { error(Kind::Rejected, AUTH) } else {
-            error(Kind::Rejected, "Cursor rejected an ACP setup or model control request; verify CLI compatibility and native account access")
-        })
+    transport
+        .exchange(method, params, CONTROL, |_, _| Ok(()), refuse)
+        .await?
+        .map_err(setup_error)
+}
+
+fn setup_error(rpc: RpcError) -> RuntimeError {
+    if rpc.code == -32000 {
+        error(Kind::Rejected, AUTH)
+    } else {
+        error(Kind::Rejected, "Cursor rejected an ACP setup or model control request; verify CLI compatibility and native account access")
+    }
 }
 
 fn refuse(id: Value, method: &str, _: Value) -> Value {
@@ -723,15 +762,12 @@ impl Prompt {
     }
 
     async fn tool(&mut self, out: &RuntimeEventSender, update: &Value) -> Result<(), RuntimeError> {
-        let native_id = update["toolCallId"]
-            .as_str()
-            .filter(|s| identity(s))
-            .ok_or_else(|| {
-                error(
-                    Kind::Uncertain,
-                    "Cursor returned an invalid tool call identity",
-                )
-            })?;
+        let native_id = tools::call_id(&update["toolCallId"]).ok_or_else(|| {
+            error(
+                Kind::Uncertain,
+                "Cursor returned an invalid tool call identity",
+            )
+        })?;
         if update["rawOutput"]["isBackground"] == true || update["status"] == "disconnected" {
             return Err(error(
                 Kind::Uncertain,
@@ -785,7 +821,7 @@ impl Prompt {
                 "Cursor exceeded the bounded tool call ledger",
             ));
         }
-        let id = format!("cursor-{}-{native_id}", self.id);
+        let id = format!("cursor-{}-tool-{}", self.id, self.tools.len() + 1);
         let mut tool = tools::activity(id.clone(), update["kind"].as_str(), state);
         self.tools.insert(native_id.into(), tool.clone());
         self.finish_segment(out).await?;

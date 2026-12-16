@@ -25,7 +25,7 @@ pub struct SessionState {
     pub connected: bool,
     pub controller: bool,
     pub error: Option<String>,
-    pub decision: Option<(u64, String)>,
+    pub decision: Option<(u64, crate::port::DecisionReview)>,
     pub children: Vec<crate::port::ChildRow>,
 }
 

@@ -269,6 +269,8 @@ pub struct RuntimeEvent {
 pub enum RuntimeEventKind {
     Agent(AgentEvent),
     Ready(Capabilities),
+    /// A qualified fresh session cannot start without explicit workspace trust.
+    WorkspaceTrustRequired,
     Continuation(NativeContinuation),
     HistoryExport(crate::HistoryExport),
     CapabilitiesChanged(Capabilities),

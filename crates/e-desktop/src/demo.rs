@@ -444,11 +444,13 @@ impl Demo {
                         key,
                         Some((
                             1,
-                            tr(
-                                "模拟确认：保留键盘焦点所在面板的滚动位置吗？",
-                                "Demo confirmation: Keep the focused panel's scroll position?",
-                            )
-                            .into(),
+                            DecisionReview::Standard(
+                                tr(
+                                    "模拟确认：保留键盘焦点所在面板的滚动位置吗？",
+                                    "Demo confirmation: Keep the focused panel's scroll position?",
+                                )
+                                .into(),
+                            ),
                         )),
                     ));
                 }

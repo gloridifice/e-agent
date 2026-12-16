@@ -35,7 +35,8 @@ use crate::{
 };
 
 use super::{
-    activation, codex, dsh, lifecycle, measure, pi, presence, BranchLaunch, Command, Registry, Wire,
+    activation, codex, cursor, dsh, lifecycle, measure, pi, presence, BranchLaunch, Command,
+    Registry, Wire,
 };
 
 mod bindings;
@@ -53,6 +54,7 @@ mod subscriptions;
 mod tasks;
 mod text;
 mod tool_preview;
+mod workspace_trust;
 use eligibility::{Evidence, Operation};
 use operations::{Barrier, Operations};
 use scheduler::Scheduler;
@@ -91,6 +93,7 @@ struct Actor {
     seed_draft: Option<String>,
     worktree_discovery_us: Option<u64>,
     bindings: bindings::Bindings,
+    workspace_trust: Option<workspace_trust::Pending>,
     native_children_unverified: bool,
     log: Option<LiveTranscript>,
     status: AgentStatus,
@@ -212,6 +215,11 @@ pub(super) async fn run(
         }
         match event {
             Event::Deadline if detached_deadline.is_some() => break,
+            Event::Deadline | Event::SwitchDeadline if actor.workspace_trust.is_some() => {
+                actor
+                    .fail_workspace_trust("Cursor startup timed out; the message was not sent")
+                    .await;
+            }
             Event::Deadline => {
                 actor
                     .retire("Timed out waiting for native readiness; nothing was sent")
@@ -265,7 +273,7 @@ pub(super) async fn run(
                         actor.rename(title).await?;
                     }
                     actor
-                        .submit_ordinary(0, prompt, route, PromptDelivery::AfterTurn)
+                        .submit_ordinary(0, None, prompt, route, PromptDelivery::AfterTurn)
                         .await?;
                     Ok::<_, anyhow::Error>(())
                 }
@@ -323,14 +331,30 @@ pub(super) async fn run(
             }
             Event::Native(Some(event)) | Event::Published(Some(event)) => {
                 if let Err(error) = actor.native(event).await {
-                    actor.retire(&error.to_string()).await;
+                    if actor.bindings.starting() && actor.workspace_trust.is_some() {
+                        actor.fail_workspace_trust(&error.to_string()).await;
+                    } else {
+                        actor.retire(&error.to_string()).await;
+                    }
                 }
+            }
+            Event::Native(None) if actor.bindings.starting() && actor.workspace_trust.is_some() => {
+                actor
+                    .fail_workspace_trust(
+                        "Cursor disconnected during startup; the message was not sent",
+                    )
+                    .await;
             }
             Event::Native(None) | Event::Published(None) => {
                 actor
                     .retire("Native worker disconnected; unsettled input will not be replayed")
                     .await
             }
+        }
+        if !actor.owns_workspace_trust() {
+            actor
+                .fail_workspace_trust("Cursor workspace trust expired; the message was not sent")
+                .await;
         }
         if actor.bindings.switching() && !actor.owns_switch() {
             actor
@@ -571,6 +595,7 @@ impl Actor {
             seed_draft,
             worktree_discovery_us,
             bindings,
+            workspace_trust: None,
             native_children_unverified: false,
             log: None,
             status: AgentStatus::Idle,
@@ -758,6 +783,7 @@ impl Actor {
                             | Action::SubmitRecord { .. }
                             | Action::EditQueuedPrompt { .. }
                             | Action::CancelQueuedPrompt { .. }
+                            | Action::DecideWorkspaceTrust { .. }
                     ) {
                         ensure!(
                             !self.bindings.switching() && self.operations.route().is_none(),
@@ -775,14 +801,27 @@ impl Actor {
                             route,
                             delivery,
                         } => {
-                            private_reply = self.submit_ordinary(id, text, route, delivery).await?;
+                            private_reply = self
+                                .submit_ordinary(
+                                    id,
+                                    Some((client, generation)),
+                                    text,
+                                    route,
+                                    delivery,
+                                )
+                                .await?;
                             if self.backend == BackendId::Dsh {
                                 self.scheduler.defer_reply(client, id);
                             }
                             Ok(())
                         }
                         Action::ConfirmRecovery { request, proceed } => {
-                            self.confirm_recovery(request, proceed).await
+                            self.confirm_recovery(request, proceed, (client, generation))
+                                .await
+                        }
+                        Action::DecideWorkspaceTrust { key, trust } => {
+                            self.decide_workspace_trust((client, generation), key, trust)
+                                .await
                         }
                         Action::SubmitRecord {
                             text,
@@ -972,6 +1011,7 @@ impl Actor {
             | Action::Submit { .. }
             | Action::SubmitRecord { .. }
             | Action::ConfirmRecovery { .. }
+            | Action::DecideWorkspaceTrust { .. }
             | Action::EditQueuedPrompt { .. }
             | Action::CancelQueuedPrompt { .. }
             | Action::SwitchWorkspace { .. } => {
@@ -1250,6 +1290,11 @@ impl Actor {
             !self.bindings.cleanup_unconfirmed(),
             "Native process cleanup could not be verified"
         );
+        let is_input = matches!(request, AgentRequest::Input { .. });
+        let trust_send = is_input && self.workspace_trust.is_some();
+        if trust_send {
+            self.verify_workspace_trust()?;
+        }
         let log = self
             .log
             .as_mut()
@@ -1264,7 +1309,6 @@ impl Actor {
             .checked_add(1)
             .context("Native operation IDs exhausted")?;
         let operation = OperationId(self.operation);
-        let is_input = matches!(request, AgentRequest::Input { .. });
         if is_input {
             ensure!(log.switch_ready(), "Previous native input is not settled");
         }
@@ -1281,16 +1325,27 @@ impl Actor {
         } else {
             log.before_send(operation, &mut request, Vec::new()).await?;
         }
-        if sender
-            .try_send(CommandEnvelope {
-                operation,
-                command: RuntimeCommand::Agent(request),
-            })
-            .is_err()
-        {
-            log.rejection(Some(operation), RuntimeErrorKind::Rejected)
+        let sent = (|| {
+            if trust_send {
+                self.verify_workspace_trust()?;
+            }
+            sender
+                .try_send(CommandEnvelope {
+                    operation,
+                    command: RuntimeCommand::Agent(request),
+                })
+                .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))
+        })();
+        if let Err(error) = sent {
+            self.log
+                .as_mut()
+                .expect("owned dispatch")
+                .rejection(Some(operation), RuntimeErrorKind::Rejected)
                 .await?;
-            anyhow::bail!("Native request queue is unavailable");
+            return Err(error);
+        }
+        if trust_send {
+            self.clear_workspace_trust();
         }
         Ok(operation)
     }
@@ -1321,7 +1376,15 @@ impl Actor {
             _ => {}
         }
         if self.bindings.starting() {
+            if matches!(event.kind, RuntimeEventKind::WorkspaceTrustRequired) {
+                return self.review_workspace_trust(event);
+            }
+            ensure!(
+                self.owns_workspace_trust(),
+                "Cursor workspace trust expired; the message was not sent"
+            );
             if let Some(capabilities) = self.bindings.observe(event)? {
+                self.verify_workspace_trust()?;
                 let ready = self
                     .bindings
                     .commit_preparation(self.lease.as_ref().expect("startup lease"))
@@ -1788,6 +1851,7 @@ impl Actor {
     }
 
     async fn stop_worker(&mut self) {
+        self.clear_workspace_trust();
         self.text.reset_binding();
         self.tasks.bridge = None;
         self.evidence = Evidence::default();

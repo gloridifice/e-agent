@@ -3,11 +3,13 @@ use e_runtime::{
     ApprovalAction, ApprovalDecision, ApprovalKey, ApprovalReview, ApprovalScope, BackendId,
     Binding,
     agent::{InteractionEvent, Question},
-    shared_session::{Action, ChildDecision, ChildResponse, ChildReview},
+    shared_session::{
+        Action, ChildDecision, ChildResponse, ChildReview, WorkspaceTrustKey, WorkspaceTrustReview,
+    },
 };
 
 use crate::i18n::tr;
-use crate::port::Item;
+use crate::port::{DecisionReview, Item};
 
 struct Approval {
     key: ApprovalKey,
@@ -23,6 +25,7 @@ pub(super) struct Decisions {
     question: Option<(String, String)>,
     children: Vec<ChildDecision>,
     recovery: Option<(u64, String)>,
+    workspace_trust: Option<WorkspaceTrustReview>,
     nonce: u64,
     shown: Option<u64>,
 }
@@ -93,6 +96,7 @@ impl Decisions {
 
     pub fn control_changed(&mut self) {
         self.recovery = None;
+        self.workspace_trust = None;
         self.changed = true;
     }
 
@@ -108,6 +112,22 @@ impl Decisions {
             ),
         ));
         self.changed = true;
+    }
+
+    pub fn workspace_trust(&mut self, review: WorkspaceTrustReview) {
+        self.workspace_trust = Some(review);
+        self.changed = true;
+    }
+
+    pub fn withdraw_workspace_trust(&mut self, key: WorkspaceTrustKey) {
+        if self
+            .workspace_trust
+            .as_ref()
+            .is_some_and(|review| review.key == key)
+        {
+            self.workspace_trust = None;
+            self.changed = true;
+        }
     }
 
     pub fn waiting_for(&self, task: &str) -> bool {
@@ -201,6 +221,7 @@ impl Decisions {
 
     pub fn blocked(&self) -> bool {
         self.recovery.is_some()
+            || self.workspace_trust.is_some()
             || self.approval.is_some()
             || self.question.is_some()
             || !self.children.is_empty()
@@ -231,16 +252,20 @@ impl Decisions {
             .position(|child| matches!(child.review, ChildReview::Approval { .. }))
     }
 
-    pub fn publish(&mut self, controller: bool) -> Option<(u64, String)> {
+    pub fn publish(&mut self, controller: bool) -> Option<(u64, DecisionReview)> {
         self.changed = false;
         self.shown = None;
         if !controller {
             return None;
         }
-        let text = if let Some((_, text)) = &self.recovery {
-            text.clone()
+        let review = if let Some(review) = &self.workspace_trust {
+            DecisionReview::WorkspaceTrust {
+                workspace: review.workspace.clone(),
+            }
+        } else if let Some((_, text)) = &self.recovery {
+            DecisionReview::Standard(text.clone())
         } else if let Some(approval) = &self.approval {
-            approval.text.clone()
+            DecisionReview::Standard(approval.text.clone())
         } else {
             let child = &self.children[self.child()?];
             let ChildReview::Approval {
@@ -254,16 +279,16 @@ impl Decisions {
             if !review.is_reviewable(label) {
                 return None;
             }
-            format!(
+            DecisionReview::Standard(format!(
                 "{} {}\n{}",
                 tr("子任务", "Subtask"),
                 child.task,
                 details(label, reason, review)
-            )
+            ))
         };
         self.nonce = self.nonce.checked_add(1)?;
         self.shown = Some(self.nonce);
-        Some((self.nonce, text))
+        Some((self.nonce, review))
     }
 
     pub fn answer(&mut self, nonce: u64, allow: bool) -> Option<Action> {
@@ -277,7 +302,12 @@ impl Decisions {
         } else {
             ApprovalDecision::Deny
         };
-        Some(if let Some((request, _)) = self.recovery.take() {
+        Some(if let Some(review) = self.workspace_trust.take() {
+            Action::DecideWorkspaceTrust {
+                key: review.key,
+                trust: allow,
+            }
+        } else if let Some((request, _)) = self.recovery.take() {
             Action::ConfirmRecovery {
                 request,
                 proceed: allow,
