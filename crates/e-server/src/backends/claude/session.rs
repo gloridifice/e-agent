@@ -361,6 +361,7 @@ impl Session {
                     record_id: None, request_id: id.clone(), session_id: self.session.clone(),
                 })).await?;
                 self.status(AgentStatus::Running).await?;
+                timeline(&self.events, op, TimelineFact::RunStarted).await?;
                 timeline(&self.events, op, TimelineFact::TurnStart).await?;
                 pipe.send(&json!({"type":"user", "uuid":id, "session_id":self.session,
                     "parent_tool_use_id":null, "message":{"role":"user","content":input}})).await?;
@@ -696,6 +697,7 @@ impl Session {
             },
         )
         .await?;
+        timeline(&self.events, active.op, TimelineFact::RunFinished).await?;
         self.emit(
             Some(active.op),
             AgentEvent::Interaction(InteractionEvent::PromptSettlement {

@@ -22,7 +22,7 @@ use e_runtime::{
     },
     AgentEvent, ApprovalDecision, ApprovalReview, BackendId, Binding,
 };
-use e_server::storage::{ConversationId, Inspection};
+use e_server::storage::{ConversationId, Inspection, RecordContent, RunOutcome};
 use tokio::{
     net::TcpStream,
     process::{Child, Command},
@@ -521,6 +521,33 @@ async fn owned_turns() {
         "Claude Code child process survived service shutdown"
     );
     let inspection = Inspection::new(Some(endpoint.state_dir().into()));
+    let page = inspection
+        .history(ConversationId::parse(&conversation).unwrap())
+        .await
+        .unwrap()
+        .page(Default::default())
+        .await
+        .unwrap();
+    let outcomes: Vec<_> = page
+        .records
+        .into_iter()
+        .filter_map(|(_, record)| match record.content {
+            RecordContent::RunOutcome { outcome } => Some(outcome),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [
+                RunOutcome::Completed,
+                RunOutcome::Completed,
+                RunOutcome::Interrupted,
+                RunOutcome::Completed
+            ]
+        ),
+        "unexpected saved Claude run outcomes: {outcomes:?}"
+    );
     assert_eq!(
         inspection.last_used_model().await.unwrap().unwrap().model,
         "claude-fixture-1"
