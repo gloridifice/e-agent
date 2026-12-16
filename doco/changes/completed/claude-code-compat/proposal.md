@@ -1,3 +1,4 @@
+<!-- doco:lifecycle v=1 created-at=- completed-at=2026-12-16T02:10:18Z archived-at=- -->
 # Claude Code compatibility
 
 ## Purpose
@@ -22,4 +23,4 @@ No installer, login/account UI, implicit fallback, native history resume/import,
 
 ## Result
 
-The shared Claude Code backend is implemented for the terminal and desktop. Native CLI 2.1.185 passed the isolated Windows loopback gate for context, streaming, exact model changes, tool consent and interruption. Deterministic service tests passed for fresh and cross-agent handoffs, persistence, refusal, recovery and cleanup. The change remains active: genuine authenticated hosted inference was not run because no isolated test credential and endpoint were explicitly authorized.
+The terminal and desktop can select Claude Code through the shared service. Claude Code 2.1.185 passed a two-turn authenticated terminal test through DeepSeek’s Anthropic-compatible gateway. The second answer correctly recalled information from the first turn. Windows loopback tests verified streaming, exact model changes, one-time file approval and interruption. Service tests covered handoffs, durable outcomes, recovery and process cleanup. Authentication and gateway configuration remain external to e.
