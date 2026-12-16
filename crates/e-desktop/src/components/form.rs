@@ -1,14 +1,14 @@
 use crate::{
     components::{
-        action::button,
         column, glyph,
-        motion::{SlidingHighlights, changed, fade, mix},
+        motion::{SlidingHighlights, changed, fade, hover_state, interactive, mix},
         row,
-        surface::Surface,
+        surface::{ControlSize, Surface, control_fill},
     },
     theme,
     typography::text as type_size,
 };
+use std::ops::RangeInclusive;
 use yummy_gpui::kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
 
 pub fn section(label: impl Into<SharedString>, cx: &App) -> Div {
@@ -33,41 +33,100 @@ pub fn description(label: impl Into<SharedString>, cx: &App) -> Div {
     secondary_label(label, cx).text_size(type_size(13.))
 }
 
+fn property_row() -> Div {
+    row()
+        .flex_none()
+        .min_h(ControlSize::Default.height())
+        .gap(px(8.))
+        .justify_between()
+}
+
 pub fn setting_row(label: impl IntoElement) -> Div {
-    row().justify_between().child(label)
+    property_row()
+        .flex_wrap()
+        .child(div().max_w_full().child(label))
 }
 
 pub fn field(label: impl IntoElement) -> Div {
-    column().gap(px(4.)).child(label)
+    column().flex_none().min_w_0().gap(px(4.)).child(label)
 }
 
-pub fn toggle(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    enabled: bool,
-    w: &mut Window,
-    cx: &App,
-) -> Stateful<Div> {
-    let c = theme::colors(cx);
-    let id = id.into();
-    let t = w.with_element_namespace("settings-toggle", |w| {
-        fade(id.clone(), enabled, 150., w, cx)
-    });
-    row()
-        .id(id)
-        .aria_label(label)
-        .cursor_pointer()
-        .flex_none()
-        .w(px(34.))
-        .h(px(20.))
-        .px(px(3.))
-        .rounded_full()
-        .bg(mix(c.border, c.accent, t))
-        .child(div().ml(px(14. * t)).size(px(14.)).rounded_full().bg(mix(
-            c.text_secondary,
-            c.panel,
-            t,
-        )))
+pub struct Toggle {
+    id: ElementId,
+    label: SharedString,
+    content: Option<AnyElement>,
+    checked: bool,
+    disabled: bool,
+}
+
+impl Toggle {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            content: None,
+            checked,
+            disabled: false,
+        }
+    }
+
+    pub fn content(mut self, label: impl IntoElement) -> Self {
+        self.content = Some(label.into_any_element());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_toggle(
+        self,
+        w: &mut Window,
+        cx: &App,
+        change: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let c = theme::colors(cx);
+        let t = w.with_element_namespace("settings-toggle", |w| {
+            fade(self.id.clone(), self.checked, 150., w, cx)
+        });
+        let base = property_row()
+            .id(self.id.clone())
+            .aria_label(self.label.clone())
+            .rounded(ControlSize::Default.radius(cx));
+        let (base, over) = if self.disabled {
+            (base.opacity(0.55).cursor_default(), 0.)
+        } else {
+            let (over, listen) = super::motion::hover(&self.id, w, cx);
+            (
+                base.cursor_pointer()
+                    .on_hover(listen)
+                    .on_click(change)
+                    .bg(rgb(c.text).opacity(0.035 * over))
+                    .active(|s| s.bg(rgb(c.text).opacity(0.08))),
+                over,
+            )
+        };
+        let track = row()
+            .flex_none()
+            .w(px(34.))
+            .h(px(20.))
+            .px(px(3.))
+            .rounded_full()
+            .bg(mix(c.border, c.accent, t).blend(rgb(c.text).opacity(0.12 * over)))
+            .child(div().ml(px(14. * t)).size(px(14.)).rounded_full().bg(mix(
+                c.text_secondary,
+                c.panel,
+                t,
+            )));
+        base.child(
+            div().min_w_0().flex_1().child(
+                self.content
+                    .unwrap_or_else(|| self.label.into_any_element()),
+            ),
+        )
+        .child(track)
+    }
 }
 
 pub fn dialog(width: Pixels, height: Pixels, progress: f32, cx: &App) -> Div {
@@ -97,68 +156,61 @@ pub fn dialog_backdrop(progress: f32) -> Div {
         .bg(rgb(0x000000).opacity(0.5 * progress))
 }
 
-#[derive(Clone, Copy)]
-pub enum ChoiceIndicator {
-    None,
-    Check,
-}
-
-fn choice(
-    item: Stateful<Div>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    indicator: ChoiceIndicator,
-    cx: &App,
-) -> Stateful<Div> {
-    item.when(selected, |el| el.text_color(rgb(theme::colors(cx).accent)))
-        .when(matches!(indicator, ChoiceIndicator::Check), |el| {
-            el.child(
-                div()
-                    .size(px(14.))
-                    .when(selected, |mark| mark.child(glyph(Glyph::Check, 14.))),
-            )
-        })
-        .child(label.into())
-}
-
-pub struct ChoiceGroup {
+pub struct Segments {
     highlights: SlidingHighlights<usize>,
-    selected: Option<usize>,
+    selected: usize,
 }
 
-impl ChoiceGroup {
-    pub fn new(id: impl Into<ElementId>, selected: Option<usize>, w: &mut Window) -> Self {
+impl Segments {
+    pub fn new(id: impl Into<ElementId>, selected: usize, w: &mut Window) -> Self {
         Self {
-            highlights: SlidingHighlights::new(id, selected, w),
+            highlights: SlidingHighlights::new(id, Some(selected), w),
             selected,
         }
     }
 
-    pub fn container(&self, base: Div, cx: &App) -> Div {
+    pub fn container(&self, cx: &App) -> Div {
         let c = theme::colors(cx);
-        base.relative().child(self.highlights.layer(
-            super::motion::navigation_hover(cx),
-            rgb(c.activity),
-            px(theme::radius(cx).sm.into()),
-        ))
+        row()
+            .flex_none()
+            .relative()
+            .flex_wrap()
+            .p(px(3.))
+            .gap(px(2.))
+            .bg(rgb(c.background))
+            .rounded(ControlSize::Default.radius(cx))
+            .inset_stroke(cx)
+            .child(self.highlights.layer(
+                rgb(c.text).opacity(0.07),
+                rgb(c.activity),
+                ControlSize::Compact.radius(cx),
+            ))
     }
 
     pub fn item(
         &self,
         index: usize,
-        item: Stateful<Div>,
+        id: impl Into<ElementId>,
         label: impl Into<SharedString>,
-        indicator: ChoiceIndicator,
         cx: &App,
     ) -> Stateful<Div> {
-        choice(
-            self.highlights.item(index, item).cursor_pointer(),
-            label,
-            self.selected == Some(index),
-            indicator,
-            cx,
-        )
+        let c = theme::colors(cx);
+        let item = ControlSize::Compact
+            .apply(row().id(id), cx)
+            .cursor_pointer()
+            .justify_center()
+            .max_w_full()
+            .text_size(type_size(13.))
+            .flex_1()
+            .min_w(type_size(88.))
+            .when(self.selected == index, |el| el.text_color(rgb(c.accent)))
+            .active(|s| s.bg(rgb(c.text).opacity(0.12)));
+        self.highlights.item(index, item).child(label.into())
     }
+}
+
+pub fn choice_buttons() -> Div {
+    row().flex_none().flex_wrap().gap(px(8.))
 }
 
 pub fn choice_button(
@@ -168,15 +220,58 @@ pub fn choice_button(
     w: &mut Window,
     cx: &App,
 ) -> Stateful<Div> {
-    choice(
-        button(w, cx, id)
-            .gap(px(6.))
-            .bg(rgb(theme::colors(cx).panel)),
-        label,
-        selected,
-        ChoiceIndicator::Check,
-        cx,
-    )
+    let c = theme::colors(cx);
+    let id = id.into();
+    let (hovered, listen) = hover_state(&id, w);
+    let over = w.with_element_namespace("choice-hover", |w| fade(id.clone(), hovered, 120., w, cx));
+    let t = w.with_element_namespace("choice-selected", |w| {
+        fade(id.clone(), selected, 120., w, cx)
+    });
+    let mark = row()
+        .flex_none()
+        .relative()
+        .size(px(14.))
+        .justify_center()
+        .when(t < 1., |slot| {
+            slot.child(
+                div()
+                    .size(px(5.))
+                    .rounded_full()
+                    .bg(mix(c.text_muted, c.text_secondary, over).opacity(1. - t)),
+            )
+        })
+        .when(t > 0., |slot| {
+            slot.child(
+                row()
+                    .absolute()
+                    .inset_0()
+                    .justify_center()
+                    .opacity(t)
+                    .text_color(rgb(c.accent))
+                    .child(glyph(Glyph::Check, 14.)),
+            )
+        });
+    ControlSize::Default
+        .apply(row().id(id), cx)
+        .relative()
+        .cursor_pointer()
+        .on_hover(listen)
+        .justify_center()
+        .max_w_full()
+        .gap(px(6.))
+        .text_color(mix(c.text, c.accent, t))
+        .bg(rgb(c.activity).opacity(t))
+        .active(|s| s.bg(rgb(c.active)))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(ControlSize::Default.radius(cx))
+                .bg(rgb(c.text).opacity(0.07 + 0.06 * over))
+                .inset_stroke(cx),
+        )
+        .child(mark)
+        .child(label.into())
 }
 
 pub struct StepperIds {
@@ -185,36 +280,73 @@ pub struct StepperIds {
     pub increase: ElementId,
 }
 
+pub struct StepValue {
+    pub value: u16,
+    pub range: RangeInclusive<u16>,
+    pub unit: &'static str,
+}
+
 pub fn stepper<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
     ids: StepperIds,
     label: &str,
-    value: impl Into<SharedString>,
+    value: StepValue,
     w: &mut Window,
     cx: &App,
     on_step: impl Fn(i16) -> F,
 ) -> Div {
-    let value = value.into();
-    let t = changed(ids.value, value.clone(), 130., w, cx);
-    let adjust = |id, symbol, icon, delta, w: &mut Window| {
-        button(w, cx, id)
-            .px(px(6.))
+    let c = theme::colors(cx);
+    let t = changed(ids.value, value.value, 130., w, cx);
+    let adjust = |id, symbol, icon, delta, enabled, w: &mut Window| {
+        let button = if enabled {
+            let (button, over) = interactive(id, w, cx);
+            button
+                .cursor_pointer()
+                .on_click(on_step(delta))
+                .text_color(mix(c.text_secondary, c.text, over))
+                .bg(rgb(c.text).opacity(0.09 * over))
+                .active(|s| s.bg(rgb(c.text).opacity(0.16)))
+        } else {
+            row()
+                .id(id)
+                .cursor_default()
+                .text_color(rgb(c.text_muted).opacity(0.55))
+        };
+        button
+            .flex_none()
+            .w(px(28.))
+            .min_h(ControlSize::Default.height())
+            .justify_center()
+            .rounded(ControlSize::Default.radius(cx))
             .aria_label(format!("{label} {symbol}"))
             .child(glyph(icon, 14.))
-            .on_click(on_step(delta))
     };
-    row()
+    ControlSize::Default
+        .apply(row(), cx)
         .flex_none()
-        .justify_between()
-        .bg(rgb(theme::colors(cx).panel))
-        .rounded(px(theme::radius(cx).sm.into()))
+        .px_0()
+        .bg(control_fill(cx, 0.))
         .inset_stroke(cx)
-        .child(adjust(ids.decrease, "−", Glyph::Minus, -1, w))
+        .child(adjust(
+            ids.decrease,
+            "−",
+            Glyph::Minus,
+            -1,
+            value.value > *value.range.start(),
+            w,
+        ))
         .child(
             div()
-                .text_size(type_size(13.))
+                .flex_1()
                 .text_center()
                 .opacity(0.65 + 0.35 * t)
-                .child(value),
+                .child(format!("{}{}", value.value, value.unit)),
         )
-        .child(adjust(ids.increase, "+", Glyph::Plus, 1, w))
+        .child(adjust(
+            ids.increase,
+            "+",
+            Glyph::Plus,
+            1,
+            value.value < *value.range.end(),
+            w,
+        ))
 }

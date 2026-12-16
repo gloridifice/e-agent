@@ -1,14 +1,66 @@
-use crate::theme;
-use yummy_gpui::kit::{App, BoxShadow, Styled, px, rgb};
+use crate::{theme, typography::text};
+use yummy_gpui::kit::{App, BoxShadow, Pixels, Rems, Rgba, Styled, px, rgb};
+
+#[derive(Clone, Copy, Default)]
+pub enum ControlSize {
+    Compact,
+    #[default]
+    Default,
+    Large,
+}
+
+impl ControlSize {
+    pub fn radius(self, cx: &App) -> Pixels {
+        let r = theme::radius(cx);
+        let [sm, md, lg] = [r.sm, r.md, r.lg].map(f32::from);
+        px(match self {
+            Self::Compact => sm,
+            Self::Default => (sm + 2. * md) / 3.,
+            Self::Large => (md + lg) / 2.,
+        })
+    }
+
+    pub fn height(self) -> Rems {
+        text(match self {
+            Self::Compact => 26.,
+            Self::Default => 32.,
+            Self::Large => 38.,
+        })
+    }
+
+    pub fn apply<T: Styled>(self, element: T, cx: &App) -> T {
+        let (padding, font) = match self {
+            Self::Compact => (8., 12.),
+            Self::Default => (10., 13.),
+            Self::Large => (12., 14.),
+        };
+        element
+            .min_h(self.height())
+            .px(px(padding))
+            .rounded(self.radius(cx))
+            .text_size(text(font))
+            .line_height(yummy_gpui::kit::relative(1.22))
+    }
+}
+
+pub fn control_fill(cx: &App, hover: f32) -> Rgba {
+    let c = theme::colors(cx);
+    super::motion::mix(c.panel, c.text, 0.12 + hover * 0.05)
+}
+
+pub(super) fn inset(ink: Rgba) -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), ink.into())
+        .spread_radius(px(2.))
+        .inset()
+}
 
 pub trait Surface: Styled + Sized {
     fn inset_stroke(mut self, cx: &App) -> Self {
         let ink = rgb(theme::colors(cx).text).opacity(0.04);
-        self.style().box_shadow.get_or_insert_default().push(
-            BoxShadow::new(px(0.), px(0.), ink.into())
-                .spread_radius(px(2.))
-                .inset(),
-        );
+        self.style()
+            .box_shadow
+            .get_or_insert_default()
+            .push(inset(ink));
         self
     }
 

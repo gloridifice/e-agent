@@ -74,6 +74,9 @@ fn resolve(primary: &str, fallback: &Option<String>) -> Font {
 }
 
 impl Typography {
+    pub const FONT_SIZE: std::ops::RangeInclusive<u16> = 10..=24;
+    pub const ZOOM: std::ops::RangeInclusive<u16> = 75..=200;
+
     pub fn install(mut self, fonts: &[String], cx: &mut App) {
         let defaults = Self::default();
         if !fonts.contains(&self.regular) {
@@ -89,7 +92,7 @@ impl Typography {
 
     pub fn apply(mut self, cx: &mut App) {
         for size in [&mut self.regular_px, &mut self.mono_px] {
-            *size = (*size).clamp(10, 24);
+            *size = (*size).clamp(*Self::FONT_SIZE.start(), *Self::FONT_SIZE.end());
         }
         for zoom in [
             &mut self.global,
@@ -97,7 +100,7 @@ impl Typography {
             &mut self.preview,
             &mut self.code_block,
         ] {
-            *zoom = (*zoom).clamp(75, 200);
+            *zoom = (*zoom).clamp(*Self::ZOOM.start(), *Self::ZOOM.end());
         }
         Theme::update(cx, |t| self.set_theme(t));
         cx.set_global(Resolved {

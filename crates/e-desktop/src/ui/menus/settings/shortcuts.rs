@@ -5,7 +5,9 @@ use crate::{
     i18n::{action_name, scope_name},
     shortcuts::{Capture, Field},
 };
-use e_desktop::components::{form::section, popup::OptionsPopup, shortcut::keycap};
+use e_desktop::components::{
+    action::disabled_button, form::section, popup::OptionsPopup, shortcut::keycap,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ShortcutMenu {
@@ -278,9 +280,8 @@ impl Desktop {
                         "请按下组合键。Esc 也会被录入。",
                         "Press a shortcut. Esc is recorded too.",
                     )))
-                    .child(div().h(px(28.)).children(active.then(|| {
+                    .child(div().h(type_size(32.)).children(active.then(|| {
                         button(w, cx, "cancel-capture")
-                            .bg(rgb(c.surface))
                             .child(tr("取消录入", "Cancel recording"))
                             .on_click(click(cx, |s, _, _| s.shortcuts.capture = None))
                     }))),
@@ -402,22 +403,14 @@ impl Desktop {
                             .on_click(click(cx, |s, _, _| s.shortcuts.discard())),
                     )
                 })
-                .child(
-                    button(w, cx, "save-keys")
-                        .min_h(px(31.))
-                        .px(px(12.))
+                .child(if dirty && !self.shortcuts.busy {
+                    button_with(w, cx, "save-keys", Variant::Primary)
                         .child(tr("保存更改", "Save changes"))
-                        .when(dirty, |b| {
-                            b.bg(rgb(c.accent))
-                                .text_color(rgb(c.panel))
-                                .on_click(click(cx, Self::save_shortcuts))
-                        })
-                        .when(!dirty, |b| {
-                            b.cursor_default()
-                                .bg(rgb(c.panel))
-                                .text_color(rgb(c.text_muted))
-                        }),
-                ),
+                        .on_click(click(cx, Self::save_shortcuts))
+                        .into_any_element()
+                } else {
+                    disabled_button(cx, tr("保存更改", "Save changes")).into_any_element()
+                }),
         );
         if let Some((capture, t, active)) =
             effects::presence("shortcut-recorder", self.shortcuts.capture, 150., w, cx)

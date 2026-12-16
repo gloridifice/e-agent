@@ -3,13 +3,18 @@ use yummy_gpui::kit::{
     component::{
         Sizable, Size as InputSize, StyleSized,
         input::{Input, InputState, Textarea, TextareaState},
+        select::{SearchableVec, Select, SelectState},
     },
     prelude::FluentBuilder,
     *,
 };
 
-use super::{glyph, row, surface::Surface};
-use yummy_gpui::kit::component::select::{SearchableVec, Select, SelectState};
+use super::{
+    glyph,
+    motion::mix,
+    row,
+    surface::{ControlSize, Surface, control_fill, inset},
+};
 
 pub type StringPicker = SelectState<SearchableVec<String>>;
 
@@ -17,11 +22,24 @@ pub fn searchable_select(
     state: &Entity<StringPicker>,
     label: &'static str,
     search: &'static str,
+    w: &Window,
+    cx: &App,
 ) -> Select<SearchableVec<String>> {
-    Select::new(state)
+    let select = Select::new(state)
+        .with_size(InputSize::default())
+        .menu_max_h(rems(17.5))
+        .appearance(false)
+        .border_0()
+        .rounded(ControlSize::Default.radius(cx))
+        .bg(control_fill(cx, 0.))
         .accessibility_label(label)
         .search_placeholder(search)
-        .highlight_matches(true)
+        .highlight_matches(true);
+    if state.focus_handle(cx).contains_focused(w, cx) {
+        select.shadow(vec![inset(rgb(theme::colors(cx).accent).opacity(0.65))])
+    } else {
+        select.inset_stroke(cx)
+    }
 }
 
 pub fn search_field(
@@ -38,30 +56,46 @@ pub fn search_field(
         .gap(px(6.))
         .text_color(rgb(theme::colors(cx).text_secondary))
         .child(glyph(assets::IconName::Search, 14.))
-        .child(div().min_w_0().flex_1().child(text_input(
+        .child(div().min_w_0().flex_1().child(hinted_input(
             state,
+            Input::new(state).appearance(false),
             label,
             InputSize::Small,
             cx,
-            |input| configure(input.appearance(false)),
+            configure,
         )))
 }
 
-pub fn input(state: &Entity<InputState>) -> Input {
+pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
     Input::new(state)
+        .appearance(false)
+        .raised(cx)
+        .rounded(ControlSize::Default.radius(cx))
 }
 
 pub fn input_hint(label: impl Into<SharedString>, size: InputSize, cx: &App) -> Div {
+    let c = theme::colors(cx);
     div()
         .input_text_size(size)
         .line_height(rems(1.25))
-        .text_color(rgb(theme::colors(cx).activity_detail))
+        .text_color(mix(c.text_muted, c.text_secondary, 0.65))
         .truncate()
         .child(label.into())
 }
 
 pub fn text_input(
     state: &Entity<InputState>,
+    label: impl Into<SharedString>,
+    size: InputSize,
+    cx: &App,
+    configure: impl FnOnce(Input) -> Input,
+) -> Div {
+    hinted_input(state, input(state, cx), label, size, cx, configure)
+}
+
+fn hinted_input(
+    state: &Entity<InputState>,
+    field: Input,
     label: impl Into<SharedString>,
     size: InputSize,
     cx: &App,
@@ -74,9 +108,7 @@ pub fn text_input(
         .w_full()
         .min_w_0()
         .input_h(size)
-        .child(configure(
-            input(state).with_size(size).aria_label(label.clone()),
-        ))
+        .child(configure(field.with_size(size).aria_label(label.clone())))
         .when(state.read(cx).text().len() == 0, |field| {
             field.child(
                 row()

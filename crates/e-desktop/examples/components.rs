@@ -2,13 +2,13 @@
 use e_desktop::{
     DesktopAssets,
     components::{
-        action::{Variant, button, button_with, tool},
+        action::{Variant, button, button_with, disabled_button, ghost_button, sized_button, tool},
         column, copy,
         feedback::{self, Indicator},
         form, glyph, input, motion,
         navigation::navigation,
         popup, row, shortcut,
-        surface::Surface,
+        surface::{ControlSize, Surface},
     },
     theme::{self, Preset},
     typography::{self, Typography, text},
@@ -60,7 +60,7 @@ struct Gallery {
     english: bool,
     enabled: bool,
     mode: usize,
-    count: usize,
+    count: u16,
     focus: FocusHandle,
     query: Entity<InputState>,
     name: Entity<InputState>,
@@ -84,6 +84,8 @@ fn click(
 }
 
 impl Gallery {
+    const MAX_COUNT: u16 = 6;
+
     fn new(w: &mut Window, cx: &mut Cx) -> Self {
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
@@ -144,7 +146,7 @@ impl Gallery {
         let mut bar = row().flex_wrap().flex_none().gap(px(6.)).py(px(4.));
         for preset in Preset::ALL {
             bar = bar.child(
-                button(w, cx, preset.label())
+                ghost_button(w, cx, preset.label())
                     .when(theme::selected(cx) == preset, |b| {
                         b.bg(rgb(c.activity)).text_color(rgb(c.accent))
                     })
@@ -176,7 +178,7 @@ impl Gallery {
                 .on_click(scale(-5)),
             )
             .child(
-                button(w, cx, "zoom")
+                ghost_button(w, cx, "zoom")
                     .child(format!("{zoom}%"))
                     .on_click(scale(0)),
             )
@@ -184,7 +186,7 @@ impl Gallery {
                 tool(w, cx, "larger", Icon::Plus, self.label("放大", "Zoom in")).on_click(scale(5)),
             )
             .child(
-                button(w, cx, "language")
+                ghost_button(w, cx, "language")
                     .child(self.label("English", "简体中文"))
                     .on_click(click(cx, |s, _, _| s.english = !s.english)),
             )
@@ -194,15 +196,36 @@ impl Gallery {
         let c = theme::colors(cx);
         let mut actions = row().flex_wrap().gap(px(12.));
         for (i, (label, kind)) in [
-            (self.label("普通按钮", "Quiet"), Variant::Quiet),
+            (self.label("普通按钮", "Default"), Variant::Default),
             (self.label("主要操作", "Primary"), Variant::Primary),
             (self.label("危险操作", "Danger"), Variant::Danger),
+            (
+                self.label("确认删除", "Confirm delete"),
+                Variant::DangerPrimary,
+            ),
+            (self.label("透明按钮", "Ghost"), Variant::Ghost),
         ]
         .into_iter()
         .enumerate()
         {
             actions = actions.child(
                 button_with(w, cx, ("action", i), kind)
+                    .child(label)
+                    .on_click(click(cx, move |s, _, _| s.last_action = Some(label))),
+            );
+        }
+        actions = actions.child(disabled_button(cx, self.label("不可用", "Disabled")));
+        let mut sizes = row().flex_wrap().gap(px(12.));
+        for (i, (label, size)) in [
+            (self.label("紧凑", "Compact"), ControlSize::Compact),
+            (self.label("标准", "Default"), ControlSize::Default),
+            (self.label("大号", "Large"), ControlSize::Large),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sizes = sizes.child(
+                sized_button(w, cx, ("size", i), Variant::Default, size)
                     .child(label)
                     .on_click(click(cx, move |s, _, _| s.last_action = Some(label))),
             );
@@ -239,6 +262,8 @@ impl Gallery {
                         ),
                     ),
             )
+            .child(form::section(self.label("尺寸", "Sizes"), cx))
+            .child(sizes)
             .child(form::section(self.label("工具栏", "Toolbar"), cx))
             .child(
                 row()
@@ -251,7 +276,10 @@ impl Gallery {
                     .child(feedback::badge(format!("#{}", self.count), cx))
                     .child(
                         tool(w, cx, "more", Icon::Plus, self.label("添加", "Add"))
-                            .on_click(click(cx, |s, _, _| s.count += 1)),
+                            .disabled(self.count >= Self::MAX_COUNT)
+                            .on_click(click(cx, |s, _, _| {
+                                s.count = (s.count + 1).min(Self::MAX_COUNT)
+                            })),
                     )
                     .child(
                         tool(w, cx, "reset", Icon::RotateCcw, self.label("重置", "Reset"))
@@ -283,29 +311,29 @@ impl Gallery {
             )
             .child(form::section(self.label("开关", "Switch"), cx))
             .child(
-                row()
-                    .justify_between()
-                    .child(self.label("显示状态指示器", "Show status indicators"))
-                    .child(
-                        form::toggle(
-                            "show-status",
-                            self.label("显示状态指示器", "Show status indicators"),
-                            self.enabled,
-                            w,
-                            cx,
-                        )
-                        .on_click(click(cx, |s, _, _| s.enabled = !s.enabled)),
-                    ),
+                form::Toggle::new(
+                    "show-status",
+                    self.label("显示状态指示器", "Show status indicators"),
+                    self.enabled,
+                )
+                .on_toggle(w, cx, click(cx, |s, _, _| s.enabled = !s.enabled)),
+            )
+            .child(
+                form::Toggle::new(
+                    "disabled-switch",
+                    self.label("不可用开关", "Disabled switch"),
+                    false,
+                )
+                .disabled(true)
+                .on_toggle(w, cx, click(cx, |s, _, _| s.enabled = !s.enabled)),
             )
             .when(self.enabled, |el| el.child(statuses))
     }
 
     fn fields(&self, w: &mut Window, cx: &Cx) -> Div {
-        let c = theme::colors(cx);
-        let group = form::ChoiceGroup::new("mode", Some(self.mode), w);
-        let mut options =
-            group.container(row().p(px(3.)).rounded(px(6.)).bg(rgb(c.background)), cx);
-        let mut checks = row().flex_wrap().gap(px(8.));
+        let group = form::Segments::new("mode", self.mode, w);
+        let mut options = group.container(cx);
+        let mut checks = form::choice_buttons();
         for (i, label) in [
             self.label("自动", "Auto"),
             self.label("本地", "Local"),
@@ -317,17 +345,7 @@ impl Gallery {
             let select = move |s: &mut Gallery, _: &mut Window, _: &mut Cx| s.mode = i;
             options = options.child(
                 group
-                    .item(
-                        i,
-                        row()
-                            .id(("mode-tab", i))
-                            .flex_1()
-                            .justify_center()
-                            .min_h(px(32.)),
-                        label,
-                        form::ChoiceIndicator::None,
-                        cx,
-                    )
+                    .item(i, ("mode-tab", i), label, cx)
                     .on_click(click(cx, select)),
             );
             checks = checks.child(
@@ -343,12 +361,16 @@ impl Gallery {
                 increase: "increase".into(),
             },
             name,
-            self.count.to_string(),
+            form::StepValue {
+                value: self.count,
+                range: 0..=Self::MAX_COUNT,
+                unit: "",
+            },
             w,
             cx,
             |delta| {
                 click(cx, move |s, _, _| {
-                    s.count = s.count.saturating_add_signed(delta as isize)
+                    s.count = s.count.saturating_add_signed(delta).min(Self::MAX_COUNT)
                 })
             },
         );
@@ -391,6 +413,8 @@ impl Gallery {
                         &self.picker,
                         self.label("字体", "Font"),
                         self.label("搜索字体", "Search fonts"),
+                        w,
+                        cx,
                     )
                     .placeholder(self.label("选择字体", "Choose a font"))
                     .cleanable(true),
@@ -467,7 +491,6 @@ impl Gallery {
             .child(
                 button(w, cx, "show-dialog")
                     .self_start()
-                    .bg(rgb(c.surface))
                     .child(self.label("打开对话框", "Open dialog"))
                     .on_click(click(cx, |s, _, _| s.dialog = true)),
             )
@@ -503,7 +526,6 @@ impl Gallery {
                     .gap(px(12.))
                     .child(
                         button(w, cx, "open-menu")
-                            .bg(rgb(c.surface))
                             .child(self.label("打开菜单", "Open menu"))
                             .child(glyph(Icon::ChevronDown, 14.))
                             .on_click(cx.listener(|s, e: &ClickEvent, _, cx| {
@@ -731,26 +753,22 @@ impl Render for Gallery {
             .child(nav)
             .child(div().flex_1())
             .child(
-                row()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .justify_between()
-                    .when(!compact, |r| {
-                        r.child(self.label("减少动态效果", "Reduce motion"))
-                    })
-                    .child(
-                        form::toggle(
-                            "motion",
-                            self.label("减少动态效果", "Reduce motion"),
-                            cx.reduce_motion(),
-                            w,
-                            cx,
-                        )
-                        .on_click(click(cx, |_, _, cx| {
-                            let reduced = !cx.reduce_motion();
-                            cx.set_reduce_motion(reduced);
-                        })),
-                    ),
+                form::Toggle::new(
+                    "motion",
+                    self.label("减少动态效果", "Reduce motion"),
+                    cx.reduce_motion(),
+                )
+                .content(div().when(!compact, |r| {
+                    r.child(self.label("减少动态效果", "Reduce motion"))
+                }))
+                .on_toggle(
+                    w,
+                    cx,
+                    click(cx, |_, _, cx| {
+                        let reduced = !cx.reduce_motion();
+                        cx.set_reduce_motion(reduced);
+                    }),
+                ),
             );
         let page = w.with_element_namespace(("gallery", self.page), |w| match self.page {
             0 => self.controls(w, cx),

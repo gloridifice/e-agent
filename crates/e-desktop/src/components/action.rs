@@ -1,4 +1,4 @@
-use crate::{theme, typography};
+use crate::theme;
 use yummy_gpui::{
     IconButton, IconMotion,
     kit::{
@@ -8,21 +8,48 @@ use yummy_gpui::{
     },
 };
 
-use super::motion::{hover, interactive, mix};
+use super::{
+    motion::{hover, interactive, mix},
+    row,
+    surface::{ControlSize, Surface, control_fill, inset},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Variant {
     #[default]
-    Quiet,
+    Default,
+    Ghost,
     Primary,
     Danger,
+    DangerPrimary,
 }
 
 pub const TOOL_INSET: f32 = 12.;
 pub const TOOL_HEIGHT: f32 = 32.;
 
 pub fn button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
-    button_with(w, cx, id, Variant::Quiet)
+    button_with(w, cx, id, Variant::Default)
+}
+
+/// Compact workspace chrome keeps its original hit area, including at pane zoom.
+pub fn ghost_button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
+    button_with(w, cx, id, Variant::Ghost)
+        .min_h(px(28.))
+        .px(px(8.))
+        .rounded(ControlSize::Compact.radius(cx))
+}
+
+pub fn disabled_button(cx: &App, label: impl Into<SharedString>) -> Div {
+    let c = theme::colors(cx);
+    ControlSize::Default
+        .apply(row(), cx)
+        .flex_none()
+        .justify_center()
+        .cursor_default()
+        .bg(mix(c.panel, c.text, 0.06))
+        .inset_stroke(cx)
+        .text_color(rgb(c.text_muted))
+        .child(label.into())
 }
 
 pub fn button_with(
@@ -31,26 +58,61 @@ pub fn button_with(
     id: impl Into<ElementId>,
     variant: Variant,
 ) -> Stateful<Div> {
-    let colors = theme::colors(cx);
-    let radius = theme::radius(cx);
+    sized_button(w, cx, id, variant, ControlSize::Default)
+}
+
+pub fn sized_button(
+    w: &mut Window,
+    cx: &App,
+    id: impl Into<ElementId>,
+    variant: Variant,
+    size: ControlSize,
+) -> Stateful<Div> {
+    let c = theme::colors(cx);
     let (button, t) = interactive(id, w, cx);
-    let ink = match variant {
-        Variant::Quiet => mix(colors.text_secondary, colors.text, t),
-        Variant::Primary => rgb(colors.accent),
-        Variant::Danger => rgb(colors.error),
+    let (ink, fill, pressed) = match variant {
+        Variant::Ghost => (
+            mix(c.text_secondary, c.text, t),
+            rgb(c.hover).opacity(t),
+            rgb(c.active),
+        ),
+        Variant::Default => (rgb(c.text), control_fill(cx, t), mix(c.panel, c.text, 0.08)),
+        Variant::Primary | Variant::DangerPrimary => {
+            let base = if variant == Variant::Primary {
+                c.accent
+            } else {
+                c.error
+            };
+            (
+                rgb(c.panel),
+                mix(base, c.text, 0.12 * t),
+                mix(base, c.panel, 0.12),
+            )
+        }
+        Variant::Danger => (
+            rgb(c.error),
+            mix(c.panel, c.error, 0.12 + 0.05 * t),
+            mix(c.panel, c.error, 0.22),
+        ),
     };
-    button
+    let focus = match variant {
+        Variant::Primary | Variant::DangerPrimary => c.panel,
+        _ => c.accent,
+    };
+    let button = size
+        .apply(button, cx)
         .cursor_pointer()
         .flex_shrink_0()
-        .min_h(px(28.))
-        .px(px(8.))
         .gap(px(6.))
-        .text_size(typography::text(13.))
-        .line_height(relative(1.22))
-        .rounded(px(radius.sm.into()))
         .text_color(ink)
-        .bg(rgb(colors.hover).opacity(t))
-        .active(|s| s.bg(rgb(colors.active)))
+        .bg(fill)
+        .active(|s| s.bg(pressed))
+        .focus_visible(|s| s.shadow(vec![inset(rgb(focus).opacity(0.65))]));
+    if variant == Variant::Ghost {
+        button
+    } else {
+        button.inset_stroke(cx)
+    }
 }
 
 /// A native icon action, including tooltip, accessible label and disabled support.
@@ -94,7 +156,7 @@ pub fn tool_with_hover(
 
 pub fn composer_button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
     let radius = f32::from(theme::radius(cx).xxl);
-    button(w, cx, id)
+    ghost_button(w, cx, id)
         .h(px(TOOL_HEIGHT))
         .rounded(px((radius - TOOL_INSET).max(0.)))
 }

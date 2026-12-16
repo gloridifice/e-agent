@@ -460,7 +460,7 @@ impl Desktop {
             p.eta()
         );
         Some(
-            button(w, cx, "voice-progress")
+            ghost_button(w, cx, "voice-progress")
                 .text_size(type_size(11.))
                 .text_color(p.color(cx))
                 .max_w(px(174.))

@@ -172,9 +172,13 @@ const ACTIVITY_HEIGHT: f32 = 20.;
 const MARKER_WIDTH: f32 = 14.;
 const MARKER_GAP: f32 = 4.;
 
-pub(crate) fn activity_text_inset(cx: &App) -> Pixels {
+fn marker_inset(cx: &App) -> Pixels {
     let ty = crate::typography::current(cx);
-    mono(cx, MARKER_WIDTH).to_pixels(ty.rem(ty.conversation)) + px(ACTIVITY_PADDING + MARKER_GAP)
+    mono(cx, MARKER_WIDTH).to_pixels(ty.rem(ty.conversation)) + px(MARKER_GAP)
+}
+
+pub(crate) fn activity_text_inset(cx: &App) -> Pixels {
+    marker_inset(cx) + px(ACTIVITY_PADDING)
 }
 
 fn activity_marker(symbol: &'static str, cx: &App) -> Div {
@@ -198,8 +202,15 @@ fn activity_row(
 ) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
+    // Hang the first target's marker in the gutter, keeping it inside the click area.
+    let indent = if items.len() > 1 {
+        marker_inset(cx)
+    } else {
+        px(0.)
+    };
     let mut row = h_flex()
         .min_w_0()
+        .pl(indent)
         .flex_wrap()
         .font(mono_font(cx))
         .text_size(mono(cx, 13.))
@@ -257,6 +268,7 @@ fn activity_row(
                 .text_color(ink(colors.activity, colors.message))
                 .tooltip(e_desktop::components::tooltip(tooltip))
                 .when(offset == 0, |this| {
+                    let this = this.ml(-indent);
                     if active {
                         return this.child(
                             indicator(Indicator::Working, cx)

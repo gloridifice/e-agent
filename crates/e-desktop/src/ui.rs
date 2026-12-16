@@ -7,7 +7,7 @@ use crate::{
 };
 pub(crate) use e_desktop::components::surface::Surface;
 use e_desktop::components::{
-    action::{button, tool, tool_with_hover},
+    action::{button, ghost_button, tool, tool_with_hover},
     column, glyph,
     input::text_input,
     row,
@@ -211,7 +211,7 @@ impl Desktop {
             .child(
                 self.title_button(
                     Menu::Settings,
-                    button(w, cx, "settings")
+                    ghost_button(w, cx, "settings")
                         .w(px(24.))
                         .px_0()
                         .justify_center()
@@ -231,7 +231,7 @@ impl Desktop {
         .into_iter()
         .enumerate()
         {
-            let trigger = button(w, cx, ("main-menu", i)).child(text);
+            let trigger = ghost_button(w, cx, ("main-menu", i)).child(text);
             bar = bar.child(self.title_button(menu, trigger, i + 1, w, cx));
         }
         if self.demo {
@@ -1289,7 +1289,7 @@ impl Render for Desktop {
                     .inset_stroke(cx)
                     .child(div().flex_1().child(msg))
                     .child(div().w(px(52.)).children(active.then(|| {
-                        button(w, cx, "dismiss")
+                        ghost_button(w, cx, "dismiss")
                             .child(tr("关闭", "Close"))
                             .on_click(click(cx, |s, _, _| s.error = None))
                     }))),

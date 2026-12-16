@@ -1,11 +1,12 @@
 use super::*;
 use crate::{i18n::Language, theme};
 use e_desktop::components::{
+    action::{Variant, button_with},
     form::{
-        ChoiceGroup, ChoiceIndicator, choice_button, description, dialog, dialog_backdrop,
-        dialog_stroke, secondary_label, section, setting_row, toggle,
+        Segments, Toggle, choice_button, choice_buttons, description, dialog, dialog_backdrop,
+        dialog_stroke, field, secondary_label, section, setting_row,
     },
-    input::{input, textarea},
+    input::{embedded_textarea, input},
 };
 mod shortcuts;
 mod voice;
@@ -146,7 +147,7 @@ impl Desktop {
                         ),
                 );
             choices = choices.child(
-                button(w, cx, preset.label())
+                ghost_button(w, cx, preset.label())
                     .flex_1()
                     .min_w_0()
                     .flex_col()
@@ -200,54 +201,67 @@ impl Desktop {
                 _ => id.display_name(),
             };
             body = body.child(
-                row()
-                    .min_h(px(32.))
-                    .gap(px(10.))
-                    .child(
-                        agent_mark(id)
-                            .size(type_size(16.))
-                            .text_color(rgb(colors.text_secondary)),
+                Toggle::new(id.name(), label, enabled)
+                    .content(
+                        row()
+                            .gap(px(10.))
+                            .child(
+                                agent_mark(id)
+                                    .size(type_size(16.))
+                                    .text_color(rgb(colors.text_secondary)),
+                            )
+                            .child(label),
                     )
-                    .child(div().flex_1().child(label))
-                    .child(toggle(id.name(), label, enabled, w, cx).on_click(click(
+                    .on_toggle(
+                        w,
                         cx,
-                        move |s, _, _| {
+                        click(cx, move |s, _, _| {
                             s.dispatch(Command::SetAgent(id, !enabled));
-                        },
-                    ))),
+                        }),
+                    ),
             );
         }
         body
     }
 
     fn appearance(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
-        let c = theme::colors(cx);
         let hints = tr("显示快捷键提示栏", "Show keyboard shortcut hints");
         let rotate = tr("旋转附件卡片", "Rotate attachment cards");
         let align = tr("水平对齐附件编号", "Align attachment badges");
         let label = tr("减少动态效果", "Reduce motion");
-        let motion = toggle(
+        let motion = Toggle::new(
             "settings-motion",
             label,
             self.system_reduced || self.reduced,
+        )
+        .disabled(self.system_reduced)
+        .content(
+            row()
+                .flex_wrap()
+                .gap(px(8.))
+                .justify_between()
+                .child(label)
+                .when(self.system_reduced, |r| {
+                    r.child(description(tr("跟随系统", "System"), cx))
+                }),
+        )
+        .on_toggle(
             w,
             cx,
-        )
-        .when(self.system_reduced, |b| b.cursor_default().opacity(0.6))
-        .when(!self.system_reduced, |b| {
-            b.on_click(click(cx, |s, _, cx| {
+            click(cx, |s, _, cx| {
                 s.reduced = !s.reduced;
                 cx.set_reduce_motion(s.reduced);
-            }))
-        });
+            }),
+        );
         column()
             .flex_none()
             .gap(px(14.))
             .child(self.theme_picker(w, cx))
             .child(
-                setting_row(hints).min_h(px(28.)).child(
-                    toggle("settings-key-hints", hints, self.show_key_hints, w, cx)
-                        .on_click(click(cx, |s, _, _| s.show_key_hints = !s.show_key_hints)),
+                Toggle::new("settings-key-hints", hints, self.show_key_hints).on_toggle(
+                    w,
+                    cx,
+                    click(cx, |s, _, _| s.show_key_hints = !s.show_key_hints),
                 ),
             )
             .child(self.font_settings(narrow, w, cx))
@@ -257,33 +271,33 @@ impl Desktop {
                     .gap(px(6.))
                     .child(section(tr("附件", "Attachments"), cx))
                     .child(
-                        setting_row(rotate).min_h(px(28.)).child(
-                            toggle(
-                                "settings-rotate-attachments",
-                                rotate,
-                                self.attachment_style.rotate_attachments,
-                                w,
-                                cx,
-                            )
-                            .on_click(click(cx, |s, _, _| {
+                        Toggle::new(
+                            "settings-rotate-attachments",
+                            rotate,
+                            self.attachment_style.rotate_attachments,
+                        )
+                        .on_toggle(
+                            w,
+                            cx,
+                            click(cx, |s, _, _| {
                                 s.attachment_style.rotate_attachments =
                                     !s.attachment_style.rotate_attachments;
-                            })),
+                            }),
                         ),
                     )
                     .child(
-                        setting_row(align).min_h(px(28.)).child(
-                            toggle(
-                                "settings-align-badges",
-                                align,
-                                self.attachment_style.align_attachment_badges,
-                                w,
-                                cx,
-                            )
-                            .on_click(click(cx, |s, _, _| {
+                        Toggle::new(
+                            "settings-align-badges",
+                            align,
+                            self.attachment_style.align_attachment_badges,
+                        )
+                        .on_toggle(
+                            w,
+                            cx,
+                            click(cx, |s, _, _| {
                                 s.attachment_style.align_attachment_badges =
                                     !s.attachment_style.align_attachment_badges;
-                            })),
+                            }),
                         ),
                     ),
             )
@@ -292,17 +306,7 @@ impl Desktop {
                     .flex_none()
                     .gap(px(6.))
                     .child(section(tr("其他", "Other"), cx))
-                    .child(
-                        setting_row(label).min_h(px(28.)).child(
-                            row()
-                                .gap(px(8.))
-                                .when(self.system_reduced, |r| {
-                                    r.text_color(rgb(c.text_secondary))
-                                        .child(tr("跟随系统", "System"))
-                                })
-                                .child(motion),
-                        ),
-                    )
+                    .child(motion)
                     .child(
                         setting_row(tr("工作区布局", "Workspace layout")).child(
                             button(w, cx, "settings-reset")
@@ -315,7 +319,6 @@ impl Desktop {
     }
 
     fn general_settings(&self, w: &mut Window, cx: &Cx) -> Div {
-        let c = theme::colors(cx);
         let service = if self.demo {
             tr(
                 "模拟数据，不连接 e-server",
@@ -327,25 +330,13 @@ impl Desktop {
                 "Local e-server, model settings shared with the terminal",
             )
         };
-        let choices = ChoiceGroup::new(
-            "settings-languages",
-            Some(usize::from(self.language == Language::English)),
-            w,
-        );
-        let mut languages = choices.container(row().flex_wrap().gap(px(6.)), cx);
+        let mut languages = choice_buttons();
         for (lang, label) in [
             (Language::Chinese, "简体中文"),
             (Language::English, "English"),
         ] {
             languages = languages.child(
-                choices
-                    .item(
-                        usize::from(lang == Language::English),
-                        row().id(label).min_h(px(32.)).px(px(8.)).gap(px(8.)),
-                        label,
-                        ChoiceIndicator::Check,
-                        cx,
-                    )
+                choice_button(label, label, lang == self.language, w, cx)
                     .on_click(click(cx, move |s, w, cx| s.change_language(lang, w, cx))),
             );
         }
@@ -381,7 +372,6 @@ impl Desktop {
                     .gap(px(8.))
                     .child(
                         button(w, cx, "choose-temporary")
-                            .bg(rgb(c.panel))
                             .child(tr("选择目录", "Choose directory"))
                             .on_click(click(cx, |_, w, cx| {
                                 let pick = cx.prompt_for_paths(PathPromptOptions {
@@ -448,53 +438,52 @@ impl Desktop {
             .gap(px(10.))
             .child(section(tr("粘贴", "Paste"), cx))
             .child(
-                setting_row(threshold).flex_wrap().gap(px(8.)).child(
-                    row()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .w(px(140.))
-                                .child(input(&self.paste_limit).context_menu(text_context(cx))),
-                        )
-                        .child(
-                            button(w, cx, "settings-paste-apply")
-                                .bg(rgb(c.panel))
-                                .child(tr("应用", "Apply"))
-                                .on_click(click(cx, |s, _, cx| s.apply_paste_limit(cx))),
-                        ),
-                ),
-            )
-            .child(
-                column()
-                    .gap(px(4.))
-                    .text_size(type_size(13.))
-                    .text_color(rgb(c.text_secondary))
-                    .child(help)
-                    .child(format!("{current}: {}", self.paste_file_bytes)),
+                field(
+                    setting_row(threshold).child(
+                        row()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(
+                                div().w(px(140.)).child(
+                                    input(&self.paste_limit, cx).context_menu(text_context(cx)),
+                                ),
+                            )
+                            .child(
+                                button_with(w, cx, "settings-paste-apply", Variant::Primary)
+                                    .child(tr("应用", "Apply"))
+                                    .on_click(click(cx, |s, _, cx| s.apply_paste_limit(cx))),
+                            ),
+                    ),
+                )
+                .child(description(help, cx))
+                .child(description(
+                    format!("{current}: {}", self.paste_file_bytes),
+                    cx,
+                )),
             )
             .when_some(self.error.clone(), |r, error| {
                 r.child(div().text_color(rgb(c.error)).child(error))
             })
             .child(section(tr("图片", "Images"), cx).mt(px(10.)))
             .child(
-                setting_row(div().flex_1().child(label)).gap(px(8.)).child(
-                    toggle(
-                        "settings-thumbnails",
-                        label,
-                        self.attachment_style.thumbnails,
-                        w,
-                        cx,
-                    )
-                    .on_click(click(cx, |s, _, _| {
+                Toggle::new(
+                    "settings-thumbnails",
+                    label,
+                    self.attachment_style.thumbnails,
+                )
+                .on_toggle(
+                    w,
+                    cx,
+                    click(cx, |s, _, _| {
                         s.attachment_style.thumbnails = !s.attachment_style.thumbnails;
-                    })),
+                    }),
                 ),
             )
     }
 
     fn terminal_settings(&self, w: &mut Window, cx: &Cx) -> Div {
         use crate::shell::ShellKind;
-        let mut choices = row().flex_wrap().gap(px(8.));
+        let mut choices = choice_buttons();
         for shell in ShellKind::ALL {
             let label = shell.label();
             choices = choices.child(
@@ -518,13 +507,14 @@ impl Desktop {
             .child(choices)
             .child(secondary_label(help, cx))
             .when(self.shell.shell == ShellKind::Custom, |body| {
-                body.child(section(tr("可执行文件路径", "Executable path"), cx))
-                    .child(input(&self.shell.executable))
-                    .child(section(
-                        tr("启动参数（每行一个）", "Arguments (one per line)"),
-                        cx,
-                    ))
-                    .child(textarea(&self.shell.args))
+                body.child(
+                    field(tr("可执行文件路径", "Executable path"))
+                        .child(input(&self.shell.executable, cx)),
+                )
+                .child(
+                    field(tr("启动参数（每行一个）", "Arguments (one per line)"))
+                        .child(div().raised(cx).child(embedded_textarea(&self.shell.args))),
+                )
             })
     }
 

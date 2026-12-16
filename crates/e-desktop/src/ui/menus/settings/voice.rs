@@ -6,36 +6,24 @@ use crate::{
         downloads::{Action, Phase, Progress},
     },
 };
-use e_desktop::components::form::field;
 
 impl Desktop {
     fn engine_tabs(&self, w: &mut Window, cx: &Cx) -> Div {
-        let c = theme::colors(cx);
         let config = &self.voice.config;
         let selected = if config.cloud {
             2
         } else {
             usize::from(config.sensevoice)
         };
-        let choices = ChoiceGroup::new("voice-engine", Some(selected), w);
-        let mut tabs = choices.container(row().bg(rgb(c.panel)).rounded(px(6.)).p(px(3.)), cx);
+        let choices = Segments::new("voice-engine", selected, w);
+        let mut tabs = choices.container(cx);
         for (i, label) in ["Whisper", "SenseVoice", tr("云端 API", "Cloud API")]
             .into_iter()
             .enumerate()
         {
             tabs = tabs.child(
                 choices
-                    .item(
-                        i,
-                        row()
-                            .id(("voice-mode", i))
-                            .flex_1()
-                            .justify_center()
-                            .min_h(px(30.)),
-                        label,
-                        ChoiceIndicator::None,
-                        cx,
-                    )
+                    .item(i, ("voice-mode", i), label, cx)
                     .on_click(click(cx, move |s, _, _| {
                         s.voice.config.cloud = i == 2;
                         s.voice.config.sensevoice = i == 1;
@@ -136,7 +124,6 @@ impl Desktop {
         body.child(controls)
     }
     fn local_settings(&self, w: &mut Window, cx: &Cx) -> Div {
-        let c = theme::colors(cx);
         let m = self.voice.config.selected();
         let info = self.voice.downloads.resource(m);
         let mut body = column().gap(px(9.)).child(secondary_label(
@@ -153,17 +140,15 @@ impl Desktop {
             },
             cx,
         ));
-        let mut models = row().flex_wrap().gap(px(4.));
+        let mut models = choice_buttons();
         for item in MODELS.iter().filter(|x| x.engine() == m.engine()) {
             let installed = self.voice.downloads.resource(item).installed;
             let label = item.label.trim_start_matches("Whisper ");
             models = models.child(
-                button(w, cx, item.id)
-                    .when(m == item, |b| {
-                        b.bg(rgb(c.activity)).text_color(rgb(c.accent))
+                choice_button(item.id, label, item == m, w, cx)
+                    .when(installed, |b| {
+                        b.child(description(tr("已安装", "Installed"), cx))
                     })
-                    .when(installed, |b| b.child(glyph(Glyph::Check, 13.)))
-                    .child(label)
                     .on_click(click(cx, move |s, _, _| {
                         if item.id != "sensevoice" {
                             s.voice.config.model = item.id.into();
@@ -261,11 +246,14 @@ impl Desktop {
                     continue;
                 }
                 let destructive = matches!(action, Action::Remove | Action::Uninstall);
-                controls = controls.child(
-                    button(w, cx, label)
-                        .when(destructive, |b| b.text_color(rgb(c.error)))
-                        .child(label)
-                        .on_click(click(cx, move |s, _, cx| {
+                let variant = match action {
+                    Action::Remove | Action::Uninstall => Variant::Danger,
+                    Action::Install => Variant::Primary,
+                    _ => Variant::Default,
+                };
+                controls =
+                    controls.child(button_with(w, cx, label, variant).child(label).on_click(
+                        click(cx, move |s, _, cx| {
                             if destructive {
                                 s.voice.confirm = Some(action);
                                 return;
@@ -275,8 +263,8 @@ impl Desktop {
                             s.voice
                                 .downloads
                                 .request(m, action, s.voice.settings(cx).mirror);
-                        })),
-                );
+                        }),
+                    ));
             }
             if info.folder {
                 controls = controls.child(
@@ -300,8 +288,7 @@ impl Desktop {
                             tr("确认删除所选模型？", "Remove selected model?")
                         })
                         .child(
-                            button(w, cx, "voice-remove")
-                                .text_color(rgb(c.error))
+                            button_with(w, cx, "voice-remove", Variant::DangerPrimary)
                                 .child(tr("确认删除", "Confirm"))
                                 .on_click(click(cx, move |s, _, _| {
                                     s.voice.confirm = None;
@@ -316,14 +303,9 @@ impl Desktop {
                 );
             }
         }
-        body.child(secondary_label(
-            tr(
-                "HTTPS 镜像前缀（可选，留空使用官方源，后接完整原始 URL）",
-                "HTTPS mirror prefix (optional; full source URL appended). Leave blank for official sources.",
-            ),
-            cx,
-        ))
-        .child(input(&self.voice.fields[4]))
+        body.child(field(tr("HTTPS 镜像前缀（可选）", "HTTPS mirror prefix (optional)"))
+            .child(input(&self.voice.fields[4], cx))
+            .child(description(tr("留空使用官方源。镜像前缀后会追加完整的原始 URL。", "Leave blank for official sources. The full source URL is appended to the prefix."), cx)))
     }
     pub(super) fn voice_settings(&self, w: &mut Window, cx: &Cx) -> Div {
         let config = &self.voice.config;
@@ -348,7 +330,7 @@ impl Desktop {
             .into_iter()
             .enumerate()
             {
-                body = body.child(field(label).child(input(&self.voice.fields[i])));
+                body = body.child(field(label).child(input(&self.voice.fields[i], cx)));
             }
         } else {
             body = body.child(self.local_settings(w, cx));
@@ -374,11 +356,15 @@ impl Desktop {
             el.child(secondary_label(m, cx))
         })
         .child(section(tr("听写", "Dictation"), cx))
-        .child(setting_row(hold).child(
-            toggle("voice-space", hold, config.hold_space, w, cx).on_click(click(cx, |s, _, _| {
-                s.voice.config.hold_space = !s.voice.config.hold_space;
-            })),
-        ))
+        .child(
+            Toggle::new("voice-space", hold, config.hold_space).on_toggle(
+                w,
+                cx,
+                click(cx, |s, _, _| {
+                    s.voice.config.hold_space = !s.voice.config.hold_space;
+                }),
+            ),
+        )
         .child(setting_row(tr("开始或停止听写", "Toggle dictation")).child(edit))
         .when(config.cloud || !config.sensevoice, |el| {
             el.child(
@@ -386,14 +372,20 @@ impl Desktop {
                     "自定义词典（用逗号分隔）",
                     "Vocabulary (comma-separated)",
                 ))
-                .child(input(&self.voice.fields[3])),
+                .child(input(&self.voice.fields[3], cx)),
             )
         })
-        .child(setting_row(refine).child(
-            toggle("voice-refine", refine, config.refine, w, cx).on_click(click(cx, |s, _, _| {
-                s.voice.config.refine = !s.voice.config.refine;
-            })),
-        ))
-        .child(secondary_label(notice, cx))
+        .child(
+            field(
+                Toggle::new("voice-refine", refine, config.refine).on_toggle(
+                    w,
+                    cx,
+                    click(cx, |s, _, _| {
+                        s.voice.config.refine = !s.voice.config.refine;
+                    }),
+                ),
+            )
+            .child(description(notice, cx)),
+        )
     }
 }

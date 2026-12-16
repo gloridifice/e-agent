@@ -1,7 +1,9 @@
 use super::*;
 use crate::{theme, typography::Typography};
 use component::select::{SearchableVec, SelectEvent, SelectState};
-use e_desktop::components::form::{StepperIds, description, section, setting_row, stepper};
+use e_desktop::components::form::{
+    StepValue, StepperIds, description, field, section, setting_row, stepper,
+};
 use e_desktop::components::input::searchable_select;
 
 pub(crate) type FontPicker = e_desktop::components::input::StringPicker;
@@ -118,15 +120,18 @@ impl Desktop {
         let colors = theme::colors(cx);
         let mut fields = column().flex_none().gap(px(7.));
         let mut zoom = row().flex_wrap().gap_y(px(6.)).w_full().flex_none();
-        let label_width = type_size(
-            if narrow && self.language == crate::i18n::Language::Chinese {
-                94.
+        let step_width = px(56.) + w.rem_size() * 3.75;
+        let font_row = |label: Div, controls: Div| {
+            if narrow {
+                field(label).child(controls)
             } else {
-                140.
-            },
-        );
-        let step_width = px(52.) + w.rem_size() * 3.75;
-        let stack = narrow && w.rem_size() > px(20.);
+                row()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(label.w(type_size(140.)))
+                    .child(controls.flex_1().min_w_0())
+            }
+        };
         for (id, (setting, label)) in [
             (Setting::Regular, tr("常规字体", "Regular font")),
             (Setting::Mono, tr("等宽字体", "Monospace")),
@@ -140,15 +145,11 @@ impl Desktop {
         {
             let unit = if id < 2 { " px" } else { "%" };
             let value = *setting.value(&mut t);
-            let mut field = setting_row(
-                div()
-                    .when(id < 2, |r| r.w(label_width))
-                    .min_w_0()
-                    .child(label),
-            )
-            .gap(px(8.))
-            .flex_none()
-            .when(stack, |r| r.flex_wrap());
+            let mut controls = if id < 2 {
+                row().gap(px(8.)).flex_wrap()
+            } else {
+                setting_row(label)
+            };
             if id < 2 {
                 let picker = &self.fonts[id];
                 let family = if id == 0 {
@@ -157,19 +158,21 @@ impl Desktop {
                     t.mono.clone()
                 };
                 let amount = effects::changed(("font-family", id), family, 140., w, cx);
-                field = field.child(
+                controls = controls.child(
                     div()
                         .flex_1()
                         .min_w(px(100.))
                         .opacity(0.65 + 0.35 * amount)
-                        .child(
-                            searchable_select(picker, label, tr("搜索字体", "Search fonts"))
-                                .menu_width(px(320.))
-                                .menu_max_h(px(280.)),
-                        ),
+                        .child(searchable_select(
+                            picker,
+                            label,
+                            tr("搜索字体", "Search fonts"),
+                            w,
+                            cx,
+                        )),
                 );
             }
-            let field = field.child(
+            let controls = controls.child(
                 stepper(
                     StepperIds {
                         value: ("font-setting-value", id).into(),
@@ -177,7 +180,15 @@ impl Desktop {
                         increase: ("increase", id).into(),
                     },
                     label,
-                    format!("{value}{unit}"),
+                    StepValue {
+                        value,
+                        unit,
+                        range: if id < 2 {
+                            Typography::FONT_SIZE
+                        } else {
+                            Typography::ZOOM
+                        },
+                    },
                     w,
                     cx,
                     |delta| {
@@ -192,13 +203,13 @@ impl Desktop {
             );
             if id >= 2 {
                 zoom = zoom.child(
-                    field
+                    controls
                         .w(relative(if narrow { 1. } else { 0.5 }))
                         .when(!narrow && id % 2 == 0, |r| r.pr(px(18.)))
                         .when(!narrow && id % 2 == 1, |r| r.pl(px(18.))),
                 );
             } else {
-                fields = fields.child(field);
+                fields = fields.child(font_row(div().child(label), controls));
                 let fallback = if id == 0 {
                     tr("常规备用字体", "Regular fallback")
                 } else {
@@ -210,29 +221,23 @@ impl Desktop {
                     t.mono_fallback.clone()
                 };
                 let amount = effects::changed(("font-fallback", id), family, 140., w, cx);
-                fields = fields.child(
-                    row()
-                        .gap(px(8.))
-                        .flex_none()
-                        .when(!stack, |r| r.pr(step_width + px(8.)))
-                        .child(description(fallback, cx).w(label_width))
+                fields = fields.child(font_row(
+                    description(fallback, cx),
+                    div()
+                        .when(!narrow, |r| r.pr(step_width + px(8.)))
+                        .opacity(0.65 + 0.35 * amount)
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .opacity(0.65 + 0.35 * amount)
-                                .child(
-                                    searchable_select(
-                                        &self.fonts[id + 2],
-                                        fallback,
-                                        tr("搜索字体", "Search fonts"),
-                                    )
-                                    .cleanable(true)
-                                    .placeholder(tr("系统默认", "System default"))
-                                    .menu_max_h(px(260.)),
-                                ),
+                            searchable_select(
+                                &self.fonts[id + 2],
+                                fallback,
+                                tr("搜索字体", "Search fonts"),
+                                w,
+                                cx,
+                            )
+                            .cleanable(true)
+                            .placeholder(tr("系统默认", "System default")),
                         ),
-                );
+                ));
             }
         }
         let preview = row()
