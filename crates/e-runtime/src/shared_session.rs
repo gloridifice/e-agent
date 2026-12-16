@@ -64,6 +64,11 @@ pub enum AttachTarget {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
     },
+    NewClaude {
+        cwd: Option<PathBuf>,
+        executable: Option<PathBuf>,
+        route: Option<ModelSelection>,
+    },
     NewDsh {
         cwd: Option<PathBuf>,
         url: String,
@@ -72,6 +77,11 @@ pub enum AttachTarget {
     Existing {
         conversation: String,
         cursor: Option<Cursor>,
+    },
+    NewCursor {
+        cwd: Option<PathBuf>,
+        executable: Option<PathBuf>,
+        route: Option<ModelSelection>,
     },
 }
 
@@ -140,6 +150,10 @@ pub enum Action {
     ConfirmRecovery {
         request: u64,
         proceed: bool,
+    },
+    DecideWorkspaceTrust {
+        key: WorkspaceTrustKey,
+        trust: bool,
     },
     EditQueuedPrompt {
         submission: u64,
@@ -210,6 +224,32 @@ pub enum NativeControl {
     SetCompactionModel { provider: String, model: String },
     ResetCompactionModel,
     Reload,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceTrustKey {
+    pub candidate: Binding,
+    pub submission: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceTrustReview {
+    pub key: WorkspaceTrustKey,
+    pub generation: u64,
+    pub source: Option<Binding>,
+    pub workspace: String,
+}
+
+impl WorkspaceTrustReview {
+    pub fn reviewable_path(path: &str) -> bool {
+        std::path::Path::new(path).is_absolute()
+            && path.len() <= 128 * 1024
+            && !path.chars().any(|c| c.is_control() || matches!(c,
+                '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}'
+            ))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,6 +430,12 @@ pub enum ServerMessage {
     },
     RecoveryRequired {
         id: u64,
+    },
+    WorkspaceTrustRequired {
+        review: WorkspaceTrustReview,
+    },
+    WorkspaceTrustWithdrawn {
+        key: WorkspaceTrustKey,
     },
     Reply {
         id: u64,

@@ -24,8 +24,7 @@ pub fn unique_marked_route<'a>(
     letter: char,
     marks: impl Fn(BackendId) -> Option<&'a ModelMarks>,
 ) -> Option<(BackendId, &'a ModelMark)> {
-    use BackendId::*;
-    let mut routes = [Pi, Dsh, Codex, Antigravity]
+    let mut routes = BackendId::ALL
         .into_iter()
         .filter_map(|backend| Some((backend, marks(backend)?.get(letter)?)));
     let route = routes.next()?;

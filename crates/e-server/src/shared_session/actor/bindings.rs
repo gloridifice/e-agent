@@ -50,7 +50,7 @@ pub(super) struct Preparation {
     worker: RuntimeHandle,
     plan: activation::Plan,
     route: Route,
-    deadline: Instant,
+    deadline: Option<Instant>,
     attached: Option<AttachedSession>,
     catalog: Option<CatalogEvent>,
     commands: Option<CatalogEvent>,
@@ -118,7 +118,7 @@ impl Preparation {
             worker,
             plan,
             route,
-            deadline: Instant::now() + STARTUP_TIMEOUT,
+            deadline: Some(Instant::now() + STARTUP_TIMEOUT),
             attached: None,
             catalog: None,
             commands: None,
@@ -410,6 +410,55 @@ impl Bindings {
         }
     }
 
+    fn preparation_mut(&mut self) -> Option<&mut Preparation> {
+        match &mut self.state {
+            State::Starting(pending, _) => Some(pending),
+            State::Active { candidate, .. } => Some(&mut candidate.as_mut()?.pending),
+            State::Detached(_) => None,
+        }
+    }
+
+    pub(super) fn review_trust(&mut self, event: RuntimeEvent) -> anyhow::Result<String> {
+        let pending = self
+            .preparation_mut()
+            .context("No workspace trust preparation")?;
+        ensure!(
+            pending.worker.binding() == event.binding
+                && event.operation.is_none()
+                && pending.deadline.is_some()
+                && pending.attached.is_none(),
+            "Unexpected workspace trust request"
+        );
+        let activation::Plan::Cursor(plan) = &mut pending.plan else {
+            anyhow::bail!("Workspace trust requires a Cursor preparation");
+        };
+        let workspace = plan.review_trust()?;
+        pending.deadline = None;
+        Ok(workspace)
+    }
+
+    pub(super) async fn trust_workspace(
+        &mut self,
+        cwd: &std::path::Path,
+    ) -> anyhow::Result<super::cursor::TrustProof> {
+        let pending = self
+            .preparation_mut()
+            .context("No workspace trust preparation")?;
+        let activation::Plan::Cursor(plan) = &mut pending.plan else {
+            anyhow::bail!("Workspace trust requires a Cursor preparation");
+        };
+        ensure!(
+            pending.deadline.is_none(),
+            "No pending workspace trust decision"
+        );
+        pending.deadline = Some(Instant::now() + STARTUP_TIMEOUT);
+        let result = plan.trust(cwd).await;
+        if result.as_ref().is_err_and(cleanup_unconfirmed) {
+            self.cleanup_unconfirmed = true;
+        }
+        result.map_err(Into::into)
+    }
+
     fn take_preparation(&mut self) -> Option<Preparation> {
         match &mut self.state {
             State::Active { candidate, .. } => candidate.take().map(|candidate| candidate.pending),
@@ -537,7 +586,7 @@ impl Bindings {
         match &mut self.state {
             State::Detached(_) => std::future::pending().await,
             State::Starting(start, _) => tokio::select! {
-                _ = tokio::time::sleep_until(start.deadline) => Event::Deadline,
+                _ = until(start.deadline) => Event::Deadline,
                 event = start.worker.recv() => Event::Native(event),
             },
             State::Active {
@@ -550,7 +599,7 @@ impl Bindings {
                 event = async {
                     let Some(candidate) = candidate else { return std::future::pending().await };
                     tokio::select! {
-                        _ = tokio::time::sleep_until(candidate.pending.deadline) => Event::SwitchDeadline,
+                        _ = until(candidate.pending.deadline) => Event::SwitchDeadline,
                         event = candidate.pending.worker.recv(), if accept_source => Event::Candidate(event),
                     }
                 } => event,

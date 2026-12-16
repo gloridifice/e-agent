@@ -998,6 +998,12 @@ impl Client {
                 );
                 request.recovering = true;
             }
+            ServerMessage::WorkspaceTrustRequired { review } => {
+                self.decisions.workspace_trust(review)
+            }
+            ServerMessage::WorkspaceTrustWithdrawn { key } => {
+                self.decisions.withdraw_workspace_trust(key)
+            }
             ServerMessage::Reply { error, .. } => {
                 let request = self.pending.take().context("missing desktop request")?;
                 if request.edit {

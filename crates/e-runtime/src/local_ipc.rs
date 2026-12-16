@@ -25,7 +25,7 @@ mod tests;
 
 pub use frame::{Connection, Reader, Writer, MAX_FRAME_BYTES};
 
-pub const PROTOCOL_VERSION: u32 = 35;
+pub const PROTOCOL_VERSION: u32 = 37;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_RETRY: Duration = Duration::from_millis(40);

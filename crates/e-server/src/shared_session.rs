@@ -22,7 +22,9 @@ use crate::storage::{ConversationId, Store};
 mod activation;
 mod actor;
 mod antigravity;
+mod claude;
 mod codex;
+mod cursor;
 mod dsh;
 mod lifecycle;
 mod pi;
@@ -266,6 +268,36 @@ impl Service {
                     dsh: None,
                 }),
             ),
+            AttachTarget::NewCursor {
+                cwd,
+                executable,
+                route,
+            } => (
+                ConversationId::random()?,
+                Some(activation::New {
+                    project_approval: None,
+                    backend: e_runtime::BackendId::Cursor,
+                    cwd,
+                    executable,
+                    route,
+                    dsh: None,
+                }),
+            ),
+            AttachTarget::NewClaude {
+                cwd,
+                executable,
+                route,
+            } => (
+                ConversationId::random()?,
+                Some(activation::New {
+                    project_approval: None,
+                    backend: e_runtime::BackendId::Claude,
+                    cwd,
+                    executable,
+                    route,
+                    dsh: None,
+                }),
+            ),
             AttachTarget::NewDsh { cwd, url, mode } => (
                 ConversationId::random()?,
                 Some(activation::New {
@@ -313,6 +345,8 @@ impl Service {
             AttachTarget::NewCodex { .. }
             | AttachTarget::NewPi { .. }
             | AttachTarget::NewAntigravity { .. }
+            | AttachTarget::NewClaude { .. }
+            | AttachTarget::NewCursor { .. }
             | AttachTarget::NewDsh { .. } => None,
         };
         let (client, tx) = match self.session(target) {

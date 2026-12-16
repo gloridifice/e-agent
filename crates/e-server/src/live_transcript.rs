@@ -1001,8 +1001,10 @@ impl LiveTranscript {
     }
 
     fn tracks_native_admission(&self) -> bool {
-        matches!(self.backend, BackendId::Codex | BackendId::Antigravity)
-            || self.dsh_observation.is_some()
+        matches!(
+            self.backend,
+            BackendId::Codex | BackendId::Antigravity | BackendId::Claude | BackendId::Cursor
+        ) || self.dsh_observation.is_some()
     }
 
     fn matches(&self, op: Option<OperationId>, request_id: &str, session_id: &str) -> bool {

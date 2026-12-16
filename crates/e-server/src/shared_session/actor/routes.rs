@@ -81,6 +81,7 @@ impl Actor {
 
     pub(super) async fn fail_candidate(&mut self, reason: &str) {
         if self.bindings.switching() {
+            self.hold_failed_workspace_trust();
             match self.bindings.end_preparation(true).await {
                 Ok(()) => self.fail_submission(reason, false),
                 Err(error) => self.fail_submission(&format!("{reason}; {error}"), false),
@@ -97,6 +98,13 @@ impl Actor {
 
     async fn advance_candidate(&mut self, event: Option<RuntimeEvent>) -> anyhow::Result<()> {
         let event = event.context("Candidate disconnected before route confirmation")?;
+        if matches!(event.kind, RuntimeEventKind::WorkspaceTrustRequired) {
+            return self.review_workspace_trust(event);
+        }
+        ensure!(
+            self.owns_workspace_trust(),
+            "Cursor workspace trust expired; the message was not sent"
+        );
         let Some(capabilities) = self.bindings.observe(event)? else {
             return Ok(());
         };
@@ -117,6 +125,7 @@ impl Actor {
         );
         let (source, _) = self.bindings.reservation().expect("validated reservation");
         self.facts().check(Operation::Handoff(source))?;
+        self.verify_workspace_trust()?;
         match self
             .bindings
             .commit_preparation(
@@ -142,7 +151,10 @@ impl Actor {
                     self.fail_submission(&format!("{error}; {cause}"), false);
                 }
             }
-            Err(error) => self.fail_submission(&error.to_string(), false),
+            Err(error) => {
+                self.hold_failed_workspace_trust();
+                self.fail_submission(&error.to_string(), false);
+            }
             Ok(ready) => {
                 // From this point the durable binding is the destination. Never roll back to the source.
                 if let Err(error) = self.install_binding(ready, capabilities).await {
@@ -181,6 +193,7 @@ impl Actor {
         }
         self.publish_confirmed_route(ready.route, ready.using_default)?;
         retired?;
+        self.cache_live_models().await;
         self.broadcast(Update::Binding(Some(binding)))?;
         self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Attached(
             ready.attached,

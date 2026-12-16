@@ -60,6 +60,8 @@ impl ModelPicker {
             BackendId::Codex,
             BackendId::Antigravity,
             BackendId::Dsh,
+            BackendId::Claude,
+            BackendId::Cursor,
         ] {
             let mut providers = std::collections::BTreeMap::<_, Vec<usize>>::new();
             for (i, r) in routes
@@ -512,11 +514,13 @@ impl Desktop {
                                 .size(type_size(13.))
                                 .text_color(rgb(colors.text_muted)),
                         )
-                        .child(
-                            div()
-                                .truncate()
-                                .child(route.backend.name().to_ascii_uppercase()),
-                        ),
+                        .child(div().truncate().child(
+                            if matches!(route.backend, BackendId::Claude | BackendId::Cursor) {
+                                route.backend.display_name().to_owned()
+                            } else {
+                                route.backend.name().to_ascii_uppercase()
+                            },
+                        )),
                 );
                 previous = Some(route.backend);
             }

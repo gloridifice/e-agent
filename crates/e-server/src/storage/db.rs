@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -170,21 +170,38 @@ impl Database {
             if version < 17 {
                 tx.execute_batch("ALTER TABLE records ADD COLUMN tool_facts TEXT;")?;
             }
-            if version < 18 {
+            // Pre-release provider builds also used v18, without the model-view columns.
+            if version < 18
+                || (version == 18
+                    && !tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('records') WHERE name = 'context_text')",
+                        [],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+            {
                 tx.execute_batch(
                     "ALTER TABLE records ADD COLUMN context_text TEXT;
                     ALTER TABLE records ADD COLUMN context_excluded INTEGER NOT NULL DEFAULT 0 CHECK (context_excluded IN (0, 1));
                     ALTER TABLE bindings ADD COLUMN context_seal BLOB;",
                 )?;
             }
-            if version < 19 {
+            if version < 20 {
                 tx.execute_batch(
-                    "CREATE TABLE conversation_turn_ends (
+                    "ALTER TABLE detached_model_catalogs RENAME TO detached_model_catalogs_v18;
+                     CREATE TABLE detached_model_catalogs (
+                         backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity', 'claude', 'cursor')),
+                         catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
+                     ) STRICT;
+                     INSERT INTO detached_model_catalogs SELECT backend, catalog FROM detached_model_catalogs_v18;
+                     DROP TABLE detached_model_catalogs_v18;",
+                )?;
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS conversation_turn_ends (
                         conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
                         through_seq INTEGER NOT NULL CHECK (through_seq > 0),
                         PRIMARY KEY (conversation, through_seq)
                     ) STRICT;
-                    CREATE TABLE conversation_checkpoints (
+                    CREATE TABLE IF NOT EXISTS conversation_checkpoints (
                         conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
                         covered INTEGER NOT NULL CHECK (covered > 0),
                         observed INTEGER NOT NULL CHECK (observed > covered),

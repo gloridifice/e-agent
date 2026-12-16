@@ -463,6 +463,24 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
             }],
         )
         .await?;
+    store
+        .save_detached_model_catalog(
+            BackendId::Cursor,
+            &[ModelProvider {
+                id: "cursor".into(),
+                name: "Cursor".into(),
+                models: vec![e_runtime::agent::ModelDescriptor {
+                    id: "native-variant".into(),
+                    name: "Native variant".into(),
+                    context_window: None,
+                    description: None,
+                    reasoning: None,
+                }],
+            }],
+        )
+        .await?;
+    let cursor_catalog =
+        Catalog::new(&Inspection::new(Some(root.clone())), Preferences::default()).await?;
     let service = Service::new(store);
     let mut listener = Endpoint::new(&root)?.listen()?;
     let server = service.clone();
@@ -485,6 +503,20 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     let Event::Models(routes) = next(&events).await else {
         panic!("missing routes")
     };
+    assert!(
+        routes
+            .iter()
+            .any(|r| r.backend == BackendId::Cursor && r.model.is_none())
+    );
+    let cursor = routes
+        .iter()
+        .find(|r| r.backend == BackendId::Cursor && r.model.is_some())
+        .expect("desktop Cursor route from detached catalog");
+    assert!(
+        matches!(cursor_catalog.target(tmp.path().to_owned(), cursor.clone(), None)?,
+        AttachTarget::NewCursor { cwd: Some(cwd), route: Some(model), .. }
+        if cwd == tmp.path() && model.provider == "cursor" && model.model == "native-variant")
+    );
     assert_eq!(routes[0].backend, BackendId::Codex);
     let startup = routes[0].model.as_ref().unwrap();
     assert_eq!(startup.model, "desktop");
@@ -1043,7 +1075,11 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             let event = next(&events).await;
             if let Event::Transcript(1, batch) = event {
                 screen.receive(batch);
-            } else if let Event::Decision(1, Some((nonce, text))) = event {
+            } else if let Event::Decision(
+                1,
+                Some((nonce, crate::port::DecisionReview::Standard(text))),
+            ) = event
+            {
                 assert!(text.contains(&format!("echo {sequence}")));
                 clicks.push(nonce);
                 break;
@@ -1213,10 +1249,59 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
     commands
         .send(Command::CancelChild(1, "second".into()))
         .await?;
+    let Some(ClientMessage::Act {
+        id,
+        generation: 10,
+        binding: Some(current),
+        action: Action::CancelChild { task },
+    }) = timeout(Duration::from_secs(5), resumed.recv()).await??
+    else {
+        panic!("expected a child stop")
+    };
+    assert_eq!(current, binding);
+    assert_eq!(task, "second");
+    resumed
+        .send(&ServerMessage::Reply { id, error: None })
+        .await?;
+
+    let trust_key = e_runtime::shared_session::WorkspaceTrustKey {
+        candidate: Binding {
+            instance: binding.instance,
+            epoch: binding.epoch + 1,
+        },
+        submission: 12,
+    };
+    let path = tmp.path().join("信任测试 with spaces");
+    let workspace = path.to_str().unwrap().to_owned();
+    resumed
+        .send(&ServerMessage::WorkspaceTrustRequired {
+            review: e_runtime::shared_session::WorkspaceTrustReview {
+                key: trust_key,
+                generation: 10,
+                source: Some(binding),
+                workspace: workspace.clone(),
+            },
+        })
+        .await?;
+    let nonce = loop {
+        if let Event::Decision(
+            1,
+            Some((
+                nonce,
+                crate::port::DecisionReview::WorkspaceTrust {
+                    workspace: displayed,
+                },
+            )),
+        ) = next(&events).await
+        {
+            assert_eq!(displayed, workspace);
+            break nonce;
+        }
+    };
+    commands.send(Command::Decide(1, nonce, true)).await?;
     assert!(
         matches!(timeout(Duration::from_secs(5), resumed.recv()).await??,
-        Some(ClientMessage::Act { generation: 10, binding: Some(b), action: Action::CancelChild { task }, .. })
-        if b == binding && task == "second")
+        Some(ClientMessage::Act { generation: 10, binding: Some(source), action: Action::DecideWorkspaceTrust { key, trust: true }, .. }) if key == trust_key && source == binding)
     );
     resumed
         .send(&ServerMessage::Error {

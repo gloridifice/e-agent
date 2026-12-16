@@ -19,6 +19,8 @@ pub(super) struct Scheduler {
     dsh_reply: Option<(u64, u64)>,
     timings: Vec<SubmissionTiming>,
     admission: Option<Span>,
+    trust_owners: Vec<(u64, (u64, u64))>,
+    declined_trust: Option<u64>,
 }
 
 struct SubmissionTiming {
@@ -91,8 +93,27 @@ impl Scheduler {
         self.queue.first()
     }
 
+    pub fn remember_trust_owner(&mut self, submission: u64, owner: Option<(u64, u64)>) {
+        self.trust_owners
+            .retain(|(id, _)| self.queue.iter().any(|entry| entry.id == *id));
+        if let Some(owner) = owner {
+            self.trust_owners.push((submission, owner));
+        }
+    }
+
+    pub fn trust_owner(&self, submission: u64) -> Option<(u64, u64)> {
+        self.trust_owners
+            .iter()
+            .find_map(|(id, owner)| (*id == submission).then_some(*owner))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
+    }
+
+    pub fn only_dispatched_prompt(&self) -> bool {
+        self.prompt().is_some()
+            && matches!(self.queue.as_slice(), [entry] if entry.phase == SubmissionPhase::Dispatched && entry.record.is_none())
     }
 
     pub fn project(&self, mut agent: Option<BackendId>) -> Vec<Submission> {
@@ -121,14 +142,18 @@ impl Scheduler {
         self.recovery.take()
     }
 
+    pub fn hold_declined_trust(&mut self, submission: u64) {
+        self.declined_trust = Some(submission);
+    }
+
     fn replacing(&self, restart: bool) -> bool {
-        restart
-            && self.head().is_some_and(|head| {
-                matches!(
+        self.head().is_some_and(|head| {
+            (restart || self.declined_trust == Some(head.id))
+                && matches!(
                     head.phase,
                     SubmissionPhase::Failed | SubmissionPhase::Uncertain
                 )
-            })
+        })
     }
 
     pub fn next_id(&self, restart: bool) -> anyhow::Result<u64> {

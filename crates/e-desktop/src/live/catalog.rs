@@ -57,6 +57,12 @@ impl Catalog {
         if backend == BackendId::Dsh {
             return Ok(());
         }
+        if matches!(backend, BackendId::Claude | BackendId::Cursor) {
+            if !providers.is_empty() {
+                self.directories.insert(backend, providers);
+            }
+            return Ok(());
+        }
         let saved = refresh.save(backend, &providers).await;
         self.directories.insert(backend, providers);
         saved?;
@@ -72,13 +78,21 @@ impl Catalog {
                 BackendId::Codex,
                 BackendId::Antigravity,
                 BackendId::Dsh,
+                BackendId::Claude,
+                BackendId::Cursor,
             ]
             .map(|backend| Route {
                 backend,
                 model: None,
             }),
         );
-        for backend in [BackendId::Pi, BackendId::Codex, BackendId::Antigravity] {
+        for backend in [
+            BackendId::Pi,
+            BackendId::Codex,
+            BackendId::Antigravity,
+            BackendId::Claude,
+            BackendId::Cursor,
+        ] {
             for provider in self.directories.get(&backend).into_iter().flatten() {
                 for model in &provider.models {
                     if !seen.insert((backend, &provider.id, &model.id)) {
@@ -142,6 +156,8 @@ impl Catalog {
             BackendId::Pi => "EAGENT_PI_EXECUTABLE",
             BackendId::Codex => "EAGENT_CODEX_EXECUTABLE",
             BackendId::Antigravity => "EAGENT_ANTIGRAVITY_EXECUTABLE",
+            BackendId::Claude => "EAGENT_CLAUDE_EXECUTABLE",
+            BackendId::Cursor => "EAGENT_CURSOR_EXECUTABLE",
             BackendId::Dsh => {
                 ensure!(
                     route.model.is_none(),
@@ -178,6 +194,16 @@ impl Catalog {
                 route: route.model,
             },
             BackendId::Antigravity => AttachTarget::NewAntigravity {
+                cwd,
+                executable,
+                route: route.model,
+            },
+            BackendId::Claude => AttachTarget::NewClaude {
+                cwd,
+                executable,
+                route: route.model,
+            },
+            BackendId::Cursor => AttachTarget::NewCursor {
                 cwd,
                 executable,
                 route: route.model,
@@ -224,4 +250,28 @@ pub(super) async fn recent(inspection: &Inspection) -> Result<Vec<Session>> {
         }
     }
     Ok(sessions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn desktop_discovery_offers_claude_without_live_metadata() {
+        let catalog = Catalog {
+            prefs: Preferences::default(),
+            last_used: None,
+            directories: HashMap::new(),
+        };
+        let (sender, receiver) = async_channel::bounded(3);
+        catalog.publish(&sender).await.unwrap();
+        let Event::Models(routes) = receiver.recv().await.unwrap() else {
+            panic!("expected model routes");
+        };
+        let claude: Vec<_> = routes
+            .iter()
+            .filter(|r| r.backend == BackendId::Claude)
+            .collect();
+        assert!(matches!(claude.as_slice(), [route] if route.model.is_none()));
+    }
 }

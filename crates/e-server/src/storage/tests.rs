@@ -742,7 +742,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        19
+        20
     );
     Ok(())
 }
@@ -798,6 +798,81 @@ async fn empty_catalog_replaces_only_its_own_backend_after_reopen() -> Result<()
         "the old Pi route was removed"
     );
     assert_eq!(saved[&BackendId::Codex], directory);
+    Ok(())
+}
+
+#[tokio::test]
+async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    drop(Store::open(Some(state.clone())).await?);
+    let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    let legacy: &[u8] = br#"[{"id":"native","name":"Native","models":[]}]"#;
+    sql.execute_batch(
+        "DROP TABLE detached_model_catalogs;
+         CREATE TABLE detached_model_catalogs (
+             backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity')),
+             catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
+         ) STRICT;
+         PRAGMA user_version=18;",
+    )?;
+    sql.execute(
+        "INSERT INTO detached_model_catalogs VALUES ('pi', ?)",
+        [legacy],
+    )?;
+    assert_eq!(
+        Inspection::new(Some(state.clone()))
+            .detached_model_catalogs()
+            .await?[0]
+            .0,
+        BackendId::Pi
+    );
+    assert_eq!(
+        sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+        18
+    );
+    let store = Store::open(Some(state.clone())).await?;
+    assert_eq!(
+        sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+        20
+    );
+    let preserved: Vec<u8> = sql.query_row(
+        "SELECT catalog FROM detached_model_catalogs WHERE backend='pi'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(preserved, legacy);
+    for backend in [BackendId::Claude, BackendId::Cursor] {
+        store.save_detached_model_catalog(backend, &[]).await?;
+    }
+    for invalid in [
+        "INSERT INTO detached_model_catalogs VALUES ('unknown', x'5b5d')",
+        "INSERT INTO detached_model_catalogs VALUES ('cursor', x'5b5d')",
+        "INSERT INTO detached_model_catalogs VALUES ('dsh', zeroblob(2097153))",
+        "INSERT INTO detached_model_catalogs VALUES ('dsh', 'not a blob')",
+    ] {
+        assert!(sql.execute(invalid, []).is_err());
+    }
+    drop(store);
+    // The provider-only v18 also has to keep its existing catalogs.
+    sql.execute_batch(
+        "ALTER TABLE records DROP COLUMN context_text;
+         ALTER TABLE records DROP COLUMN context_excluded;
+         ALTER TABLE bindings DROP COLUMN context_seal;
+         PRAGMA user_version=18;",
+    )?;
+    let _upgraded = Store::open(Some(state.clone())).await?;
+    sql.prepare("SELECT context_text, context_excluded FROM records")?;
+    sql.prepare("SELECT context_seal FROM bindings")?;
+    let inspected = Inspection::new(Some(state))
+        .detached_model_catalogs()
+        .await?;
+    let mut names: Vec<_> = inspected
+        .iter()
+        .map(|(backend, _)| backend.name())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["claude", "cursor", "pi"]);
     Ok(())
 }
 

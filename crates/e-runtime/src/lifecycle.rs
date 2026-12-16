@@ -22,22 +22,41 @@ pub enum BackendId {
     Dsh,
     Codex,
     Antigravity,
+    Claude,
+    Cursor,
 }
 
 impl BackendId {
+    pub const ALL: [Self; 6] = [
+        Self::Pi,
+        Self::Dsh,
+        Self::Codex,
+        Self::Antigravity,
+        Self::Claude,
+        Self::Cursor,
+    ];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Pi => "pi",
             Self::Dsh => "dsh",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::Claude => "claude",
+            Self::Cursor => "cursor",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Cursor => "Cursor",
+            _ => self.name(),
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Pi, Self::Dsh, Self::Codex, Self::Antigravity]
-            .into_iter()
-            .find(|backend| backend.name() == name)
+        Self::ALL.into_iter().find(|backend| backend.name() == name)
     }
 }
 
@@ -255,6 +274,8 @@ pub enum RuntimeEventKind {
         payload: serde_json::Value,
     },
     Ready(Capabilities),
+    /// A qualified fresh session cannot start without explicit workspace trust.
+    WorkspaceTrustRequired,
     Continuation(NativeContinuation),
     HistoryExport(crate::HistoryExport),
     CapabilitiesChanged(Capabilities),

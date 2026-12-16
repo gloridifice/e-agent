@@ -62,7 +62,11 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                         }),
                 );
             if let Some(agent) = transition {
-                line = line.child(div().flex_shrink_0().child(format!("↱ {}", agent.name())));
+                line = line.child(
+                    div()
+                        .flex_shrink_0()
+                        .child(format!("↱ {}", agent.display_name())),
+                );
             }
             line = line.child(div().min_w_0().flex_1().truncate().child(preview));
             if active

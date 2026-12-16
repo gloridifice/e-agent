@@ -28,6 +28,14 @@ name = "antigravity_native"
 harness = false
 
 [[test]]
+name = "claude_native"
+harness = false
+
+[[test]]
+name = "cursor_native"
+harness = false
+
+[[test]]
 name = "pi_shared"
 harness = false
 

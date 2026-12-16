@@ -60,6 +60,10 @@ const DESKTOP_ICONS: &[(&str, &[u8])] = &[
         "temporary-session.svg",
         include_bytes!("../assets/temporary-session.svg"),
     ),
+    (
+        "agents/claude.svg",
+        include_bytes!("../assets/agents/claude.svg"),
+    ),
     // Monochrome marks from @lobehub/icons-static-svg 1.107.0 (assets/agents/LICENSE-LobeHub).
     ("agents/pi.svg", include_bytes!("../assets/agents/pi.svg")),
     ("agents/dsh.svg", include_bytes!("../assets/agents/dsh.svg")),
@@ -70,6 +74,10 @@ const DESKTOP_ICONS: &[(&str, &[u8])] = &[
     (
         "agents/antigravity.svg",
         include_bytes!("../assets/agents/antigravity.svg"),
+    ),
+    (
+        "agents/cursor.svg",
+        include_bytes!("../assets/agents/cursor.svg"),
     ),
 ];
 

@@ -1,0 +1,877 @@
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+
+use e_runtime::{
+    agent::{
+        ActivityState, AgentStatus, AttachedSession, InteractionEvent, MessageSource,
+        ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolActivity,
+    },
+    delegation_guidance::acp_prompt_with_instructions,
+    AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, Capabilities, LaunchRequest,
+    OperationId, RuntimeCommand, RuntimeEndpoint, RuntimeError, RuntimeErrorKind as Kind,
+    RuntimeEventKind, RuntimeEventSender, Support,
+};
+use serde_json::{json, Value};
+use tokio::{
+    sync::oneshot,
+    time::{sleep_until, Instant},
+};
+
+use crate::native_acp::{rpc_error, Frame, RpcError, Transport, MAX_FRAME};
+
+use super::{
+    catalog::Catalog, close, error, identity, setup, spawn, tools, trust, Retry, AUTH, PROVIDER,
+};
+
+const CONTROL: Duration = Duration::from_secs(20);
+const TURN: Duration = Duration::from_secs(30 * 60);
+const STOP: Duration = Duration::from_secs(15);
+pub(crate) const TEXT_LIMIT: usize = 256 * 1024;
+const TOOL_LIMIT: usize = 256;
+
+pub(super) async fn run(
+    executable: Option<PathBuf>,
+    launch: LaunchRequest,
+    review: oneshot::Sender<Retry>,
+    mut endpoint: RuntimeEndpoint,
+) -> Result<(), RuntimeError> {
+    let mut shutdown = endpoint.shutdown.clone();
+    let (launcher, target) = tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+        setup = setup(executable.clone(), launch.cwd.clone()) => setup?,
+    };
+    let mut transport = spawn(launcher.command(&launch.cwd, false))?;
+    let workspace = launch.cwd.to_str().expect("validated workspace");
+    let wire_workspace = trust::native_path(workspace);
+    let result = tokio::select! {
+        biased;
+        _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
+        result = create_session(&mut transport, &wire_workspace) => result,
+    };
+    let mut guards = None;
+    let result = match (result, target) {
+        (Ok(Err(rpc)), Some(target)) if target.qualifies(&rpc) => {
+            close(transport).await?;
+            let (retry, start) = target.wait(executable);
+            if review.send(retry).is_err() {
+                return Ok(());
+            }
+            endpoint
+                .events
+                .send(None, RuntimeEventKind::WorkspaceTrustRequired)
+                .await?;
+            // No process or handshake deadline runs while the controller reviews.
+            let Ok(start) = (tokio::select! {
+                biased;
+                start = start => start,
+                _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+            }) else {
+                return Ok(());
+            };
+            transport = start.transport;
+            guards = Some(start.guards);
+            tokio::select! {
+                biased;
+                _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
+                result = create_session(&mut transport, &wire_workspace) => result,
+            }
+        }
+        (result, _) => result,
+    };
+    drop(guards);
+    let result = match result.and_then(|result| result.map_err(setup_error)) {
+        Ok(result) => tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|stop| *stop) => Ok(()),
+            result = connected(&mut transport, &launch, &mut endpoint, workspace, result) => result,
+        },
+        Err(error) => Err(error),
+    };
+    close(transport).await?;
+    result
+}
+
+async fn create_session(
+    transport: &mut Transport,
+    wire_workspace: &str,
+) -> Result<Result<Value, RpcError>, RuntimeError> {
+    let result = exchange(transport, "initialize", json!({
+        "protocolVersion":1, "clientCapabilities":{}, "clientInfo":{"name":"e-agent", "version":env!("CARGO_PKG_VERSION")},
+    })).await?;
+    if result["protocolVersion"].as_u64() != Some(1) {
+        return Err(error(
+            Kind::Unsupported,
+            "Cursor Agent did not negotiate ACP v1; use a compatible native Cursor Agent CLI",
+        ));
+    }
+    if !result["authMethods"]
+        .as_array()
+        .is_some_and(|methods| methods.iter().any(|method| method["id"] == "cursor_login"))
+    {
+        return Err(error(Kind::Unsupported, "ACP launcher did not identify itself as the supported Cursor Agent CLI; do not use Cursor IDE or Grok CLI"));
+    }
+    transport
+        .exchange(
+            "session/new",
+            json!({"cwd":wire_workspace,"mcpServers":[]}),
+            CONTROL,
+            |_, _| Ok(()),
+            refuse,
+        )
+        .await
+}
+
+async fn connected(
+    transport: &mut Transport,
+    launch: &LaunchRequest,
+    endpoint: &mut RuntimeEndpoint,
+    workspace: &str,
+    result: Value,
+) -> Result<(), RuntimeError> {
+    let id = result["sessionId"]
+        .as_str()
+        .filter(|s| identity(s))
+        .ok_or_else(|| {
+            error(
+                Kind::Transport,
+                "Cursor returned an invalid fresh ACP session ID",
+            )
+        })?
+        .to_owned();
+    let mut session = Session {
+        id,
+        catalog: Catalog::parse(&result),
+        turn: None,
+        decision: None,
+        decision_seq: 0,
+        guidance: !launch.system_guidance.is_empty(),
+    };
+    if let Some(route) = &launch.initial_route {
+        session.route(transport, route).await?;
+    }
+    let model = session.catalog.as_ref().map(Catalog::selection);
+    emit(
+        &endpoint.events,
+        None,
+        AgentEvent::Session(SessionEvent::Attached(AttachedSession {
+            protocol_version: Some(1),
+            max_frame_bytes: Some(MAX_FRAME),
+            id: session.id.clone(),
+            status: AgentStatus::Idle,
+            provider: model.as_ref().map(|m| m.provider.clone()),
+            model: model.map(|m| m.model),
+            mode: None,
+            title: None,
+            workspace: Some(workspace.into()),
+        })),
+    )
+    .await?;
+    session.models(&endpoint.events, None).await?;
+    endpoint
+        .events
+        .send(
+            None,
+            RuntimeEventKind::Ready(Capabilities {
+                approvals: Support::Available {
+                    constraints: vec![
+                        "Reviewable one-time command and file decisions during an owned turn"
+                            .into(),
+                    ],
+                },
+                ..Capabilities::default()
+            }),
+        )
+        .await?;
+    session
+        .events(transport, endpoint, &launch.system_guidance)
+        .await
+}
+
+async fn exchange(
+    transport: &mut Transport,
+    method: &str,
+    params: Value,
+) -> Result<Value, RuntimeError> {
+    transport
+        .exchange(method, params, CONTROL, |_, _| Ok(()), refuse)
+        .await?
+        .map_err(setup_error)
+}
+
+fn setup_error(rpc: RpcError) -> RuntimeError {
+    if rpc.code == -32000 {
+        error(Kind::Rejected, AUTH)
+    } else {
+        error(Kind::Rejected, "Cursor rejected an ACP setup or model control request; verify CLI compatibility and native account access")
+    }
+}
+
+fn refuse(id: Value, method: &str, _: Value) -> Value {
+    if method == "session/request_permission" {
+        tools::permission(id, None)
+    } else {
+        rpc_error(
+            id,
+            -32601,
+            "This client does not support the requested Cursor ACP operation",
+        )
+    }
+}
+
+struct Session {
+    id: String,
+    catalog: Option<Catalog>,
+    turn: Option<Prompt>,
+    decision: Option<Decision>,
+    decision_seq: u64,
+    guidance: bool,
+}
+
+struct Decision {
+    request: Value,
+    review: tools::Review,
+}
+
+struct Prompt {
+    id: u64,
+    operation: OperationId,
+    deadline: Instant,
+    cancel: bool,
+    original: Option<String>,
+    text: String,
+    retained: usize,
+    segment: u64,
+    tools: HashMap<String, ToolActivity>,
+}
+
+impl Session {
+    async fn events(
+        &mut self,
+        transport: &mut Transport,
+        endpoint: &mut RuntimeEndpoint,
+        guidance: &[String],
+    ) -> Result<(), RuntimeError> {
+        let out = &endpoint.events;
+        loop {
+            let deadline = self.turn.as_ref().map(|p| p.deadline);
+            tokio::select! {
+                biased;
+                _ = async { match deadline { Some(deadline) => sleep_until(deadline).await, None => std::future::pending().await } } => {
+                    return Err(error(Kind::Uncertain, "Cursor did not confirm prompt settlement before the deadline; the input was not replayed"));
+                }
+                frame = transport.recv() => match frame? {
+                    Frame::Reply { id, result } => self.reply(transport, out, id, result).await?,
+                    Frame::Notification { method, params } => self.notification(transport, out, &method, params).await?,
+                    Frame::Call { id, method, params } => self.call(transport, out, id, &method, params).await?,
+                },
+                command = endpoint.commands.recv() => {
+                    let Some(command) = command else { return Ok(()) };
+                    let op = command.operation;
+                    let result = match command.command {
+                        RuntimeCommand::Agent(AgentRequest::Input { prompt }) if self.turn.is_none() => {
+                            match prompt.plain_text().filter(|s| !s.trim().is_empty() && s.len() <= TEXT_LIMIT) {
+                                Some(text) => self.prompt(transport, out, op, text, guidance).await,
+                                None => Err(error(Kind::Rejected, "Cursor requires one nonempty bounded text prompt")),
+                            }
+                        }
+                        RuntimeCommand::Agent(AgentRequest::Interrupt) => self.cancel(transport, out).await,
+                        RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) => self.decide(transport, out, &key, decision).await,
+                        RuntimeCommand::Agent(AgentRequest::ModelGet) => self.models(out, Some(op)).await,
+                        RuntimeCommand::Agent(AgentRequest::ModelSet { provider, model, reasoning_effort }) if self.turn.is_none() => {
+                            match self.route(transport, &ModelSelection { provider, model, reasoning_effort }).await {
+                                Ok(()) => self.models(out, Some(op)).await,
+                                Err(err) => Err(err),
+                            }
+                        }
+                        _ => Err(error(Kind::Unsupported, "This operation is not supported on the current Cursor binding")),
+                    };
+                    if let Err(err) = result {
+                        if matches!(err.kind, Kind::Transport | Kind::Uncertain | Kind::Cancelled) { return Err(err); }
+                        out.send(Some(op), RuntimeEventKind::Error(err)).await?;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn route(
+        &mut self,
+        transport: &mut Transport,
+        target: &ModelSelection,
+    ) -> Result<(), RuntimeError> {
+        let catalog = self.catalog.as_ref().filter(|catalog| target.provider == PROVIDER && target.reasoning_effort.is_none() && catalog.contains(&target.model))
+            .ok_or_else(|| error(Kind::Rejected, "Cursor did not advertise that exact model; choose an available model or its native default"))?;
+        if catalog.current == target.model {
+            return Ok(());
+        }
+        let result = exchange(
+            transport,
+            "session/set_config_option",
+            json!({"sessionId": self.id, "configId":catalog.option, "value":target.model}),
+        )
+        .await
+        .map_err(|_| {
+            error(
+                Kind::Uncertain,
+                "Cursor did not confirm the requested model change; no input was sent",
+            )
+        })?;
+        self.catalog = Catalog::parse(&result).filter(|catalog| catalog.current == target.model);
+        if self.catalog.is_none() {
+            return Err(error(
+                Kind::Uncertain,
+                "Cursor returned a different or unverified model; no input was sent",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn models(
+        &self,
+        out: &RuntimeEventSender,
+        op: Option<OperationId>,
+    ) -> Result<(), RuntimeError> {
+        emit(
+            out,
+            op,
+            AgentEvent::Catalog(Catalog::event(self.catalog.as_ref())),
+        )
+        .await
+    }
+
+    async fn prompt(
+        &mut self,
+        transport: &mut Transport,
+        out: &RuntimeEventSender,
+        operation: OperationId,
+        text: &str,
+        guidance: &[String],
+    ) -> Result<(), RuntimeError> {
+        let wire = if self.guidance {
+            acp_prompt_with_instructions(text, guidance, false).0
+        } else {
+            text.to_owned()
+        };
+        let id = transport
+            .request(
+                "session/prompt",
+                json!({"sessionId": self.id, "prompt":[{"type":"text","text":wire}]}),
+            )
+            .await?;
+        self.turn = Some(Prompt {
+            id,
+            operation,
+            deadline: Instant::now() + TURN,
+            cancel: false,
+            original: Some(text.into()),
+            text: String::new(),
+            retained: 0,
+            segment: 0,
+            tools: HashMap::new(),
+        });
+        interaction(
+            out,
+            operation,
+            InteractionEvent::PromptDispatched {
+                record_id: None,
+                request_id: id.to_string(),
+                session_id: self.id.clone(),
+            },
+        )
+        .await?;
+        status(out, Some(operation), AgentStatus::Running).await
+    }
+
+    async fn admit(&mut self, out: &RuntimeEventSender) -> Result<(), RuntimeError> {
+        let Some(p) = self.turn.as_mut() else {
+            return Ok(());
+        };
+        let Some(text) = p.original.take() else {
+            return Ok(());
+        };
+        self.guidance = false;
+        interaction(
+            out,
+            p.operation,
+            InteractionEvent::PromptAdmission {
+                request_id: p.id.to_string(),
+                session_id: self.id.clone(),
+                expects_run: true,
+            },
+        )
+        .await?;
+        timeline(
+            out,
+            p.operation,
+            TimelineFact::UserMessage {
+                text,
+                source_kind: Some("user".into()),
+                content: Vec::new(),
+                source: MessageSource::default(),
+            },
+        )
+        .await?;
+        timeline(out, p.operation, TimelineFact::RunStarted).await?;
+        timeline(out, p.operation, TimelineFact::TurnStart).await
+    }
+
+    async fn reply(
+        &mut self,
+        transport: &mut Transport,
+        out: &RuntimeEventSender,
+        id: u64,
+        reply: Result<Value, RpcError>,
+    ) -> Result<(), RuntimeError> {
+        let p = self
+            .turn
+            .as_ref()
+            .filter(|p| p.id == id)
+            .ok_or_else(|| error(Kind::Transport, "Unexpected Cursor ACP reply ID"))?;
+        let op = p.operation;
+        let reason = match reply {
+            Ok(value) => value["stopReason"].as_str().map(str::to_owned),
+            Err(rpc)
+                if matches!(rpc.code, -32000 | -32601 | -32602)
+                    && p.original.is_some()
+                    && !p.cancel =>
+            {
+                let err = if rpc.code == -32000 {
+                    error(Kind::Rejected, AUTH)
+                } else {
+                    error(Kind::Rejected, "Cursor refused the ACP prompt")
+                };
+                self.turn = None;
+                out.send(Some(op), RuntimeEventKind::Error(err)).await?;
+                return status(out, Some(op), AgentStatus::Idle).await;
+            }
+            Err(_) => None,
+        };
+        let settled = self.decision.is_none()
+            && p.tools
+                .values()
+                .all(|tool| !matches!(tool.state, ActivityState::Running | ActivityState::Waiting))
+            && match reason.as_deref() {
+                Some("cancelled") => true,
+                Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal") => !p.cancel,
+                _ => false,
+            };
+        self.withdraw(transport, out, None).await?;
+        if !settled {
+            if let Some(p) = self.turn.as_mut().filter(|p| p.original.is_none()) {
+                p.finish_segment(out).await?;
+            }
+            return Err(error(Kind::Uncertain, "Cursor returned without confirming settlement of the prompt, cancellation, or its tools; the input was not replayed"));
+        }
+        self.admit(out).await?;
+        let mut p = self.turn.take().expect("correlated prompt");
+        p.finish_segment(out).await?;
+        timeline(
+            out,
+            op,
+            TimelineFact::TurnEnd {
+                reason,
+                error_message: None,
+                error_code: None,
+            },
+        )
+        .await?;
+        timeline(out, op, TimelineFact::RunFinished).await?;
+        interaction(
+            out,
+            op,
+            InteractionEvent::PromptSettlement {
+                request_id: id.to_string(),
+                session_id: self.id.clone(),
+                confirmed: true,
+            },
+        )
+        .await?;
+        status(out, Some(op), AgentStatus::Idle).await
+    }
+
+    async fn cancel(
+        &mut self,
+        transport: &mut Transport,
+        out: &RuntimeEventSender,
+    ) -> Result<(), RuntimeError> {
+        let p = self
+            .turn
+            .as_mut()
+            .filter(|p| !p.cancel)
+            .ok_or_else(|| error(Kind::Rejected, "No uncancelled Cursor prompt is pending"))?;
+        p.cancel = true;
+        p.deadline = Instant::now() + STOP;
+        transport
+            .send(
+                &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.id}}),
+            )
+            .await?;
+        self.withdraw(transport, out, None).await
+    }
+
+    async fn call(
+        &mut self,
+        transport: &mut Transport,
+        out: &RuntimeEventSender,
+        id: Value,
+        method: &str,
+        params: Value,
+    ) -> Result<(), RuntimeError> {
+        if self
+            .decision
+            .as_ref()
+            .is_some_and(|active| active.request == id)
+        {
+            return Err(error(
+                Kind::Uncertain,
+                "Cursor reused an outstanding ACP callback identity",
+            ));
+        }
+        if method != "session/request_permission"
+            || params["sessionId"].as_str() != Some(&self.id)
+            || self.turn.as_ref().is_none_or(|p| p.cancel)
+            || self.decision.is_some()
+        {
+            return transport.send(&refuse(id, method, params)).await;
+        }
+        self.admit(out).await?;
+        let p = self.turn.as_ref().expect("owned permission");
+        self.decision_seq = self
+            .decision_seq
+            .checked_add(1)
+            .ok_or_else(|| error(Kind::Transport, "Cursor decision identity limit"))?;
+        let key = ApprovalKey {
+            binding: out.binding(),
+            request_id: format!("cursor-{}", self.decision_seq),
+        };
+        let Some(review) = tools::review(key, &params) else {
+            return transport.send(&tools::permission(id, None)).await;
+        };
+        let event = InteractionEvent::Approval {
+            id: review.fields.key.request_id.clone(),
+            capability: review.capability.clone(),
+            label: review.label.into(),
+            reason: "Cursor requests one-time permission".into(),
+            review: Some(review.fields.clone()),
+        };
+        self.decision = Some(Decision {
+            request: id,
+            review,
+        });
+        interaction(out, p.operation, event).await
+    }
+
+    async fn withdraw(
+        &mut self,
+        transport: &mut Transport,
+        out: &RuntimeEventSender,
+        native_id: Option<&Value>,
+    ) -> Result<(), RuntimeError> {
+        if self
+            .decision
+            .as_ref()
+            .is_some_and(|d| native_id.is_none_or(|id| id == &d.request))
+        {
+            let d = self.decision.take().expect("matched decision");
+            transport.send(&tools::permission(d.request, None)).await?;
+            self.withdrawn(out, d.review.fields.key).await?;
+        }
+        Ok(())
+    }
+
+    async fn withdrawn(
+        &self,
+        out: &RuntimeEventSender,
+        key: ApprovalKey,
+    ) -> Result<(), RuntimeError> {
+        let op = self.turn.as_ref().map(|p| p.operation);
+        emit(
+            out,
+            op,
+            AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key }),
+        )
+        .await
+    }
+
+    async fn decide(
+        &mut self,
+        transport: &mut Transport,
+        out: &RuntimeEventSender,
+        key: &ApprovalKey,
+        decision: ApprovalDecision,
+    ) -> Result<(), RuntimeError> {
+        if self
+            .decision
+            .as_ref()
+            .is_none_or(|d| d.review.fields.key != *key)
+            || self.turn.as_ref().is_none_or(|p| p.cancel)
+        {
+            return Err(error(
+                Kind::Rejected,
+                "Cursor approval request is no longer active",
+            ));
+        }
+        let d = self.decision.take().expect("matched decision");
+        let choice = match decision {
+            ApprovalDecision::Approve => Some(d.review.allow.as_str()),
+            ApprovalDecision::Deny => d.review.deny.as_deref(),
+        };
+        transport
+            .send(&tools::permission(d.request, choice))
+            .await?;
+        self.withdrawn(out, d.review.fields.key).await
+    }
+
+    async fn notification(
+        &mut self,
+        transport: &mut Transport,
+        out: &RuntimeEventSender,
+        method: &str,
+        params: Value,
+    ) -> Result<(), RuntimeError> {
+        if method == "$/cancelRequest" {
+            if let Some(id) = params.get("id") {
+                self.withdraw(transport, out, Some(id)).await?;
+            }
+            return Ok(());
+        }
+        if method != "session/update" || params["sessionId"].as_str() != Some(&self.id) {
+            return Ok(());
+        }
+        let update = &params["update"];
+        match update["sessionUpdate"].as_str() {
+            Some("config_option_update") => {
+                let update = Catalog::parse(update);
+                if self.catalog.as_ref().is_some_and(|previous| {
+                    update
+                        .as_ref()
+                        .is_none_or(|next| previous.current != next.current)
+                }) {
+                    return Err(error(Kind::Uncertain, "Cursor changed its confirmed model outside an owned route request; the binding was retired"));
+                }
+                self.catalog = update;
+                self.models(out, None).await?;
+            }
+            Some("agent_message_chunk" | "tool_call" | "tool_call_update") => {
+                if self.turn.is_none() {
+                    return Err(error(
+                        Kind::Uncertain,
+                        "Cursor emitted prompt work outside the owned turn",
+                    ));
+                }
+                if update["sessionUpdate"] == "agent_message_chunk" {
+                    if let Some(text) = update["content"]["text"]
+                        .as_str()
+                        .filter(|_| update["content"]["type"] == "text")
+                    {
+                        if let Some(failure) = in_band_failure(text) {
+                            self.turn
+                                .as_mut()
+                                .expect("owned update")
+                                .finish_segment(out)
+                                .await?;
+                            return Err(failure);
+                        }
+                        self.admit(out).await?;
+                        self.turn
+                            .as_mut()
+                            .expect("owned update")
+                            .chunk(out, text)
+                            .await?;
+                    }
+                } else {
+                    self.admit(out).await?;
+                    self.turn
+                        .as_mut()
+                        .expect("owned update")
+                        .tool(out, update)
+                        .await?;
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+}
+
+fn in_band_failure(text: &str) -> Option<RuntimeError> {
+    // Cursor emits request failures as a dedicated text chunk and can then
+    // return end_turn. This is not a successful answer or definitive rejection.
+    let body = text.strip_prefix("\n\n")?;
+    if body == "Please sign in to continue" || body.starts_with("Error: [unauthenticated]") {
+        return Some(error(Kind::Uncertain, AUTH));
+    }
+    if body.starts_with("Error: ")
+        || matches!(
+            body,
+            "Upgrade your plan to continue"
+                | "Add a payment method to continue"
+                | "Check your settings to continue"
+        )
+    {
+        return Some(error(Kind::Uncertain, "Cursor reported a native request failure; check the native CLI's account access and settings"));
+    }
+    None
+}
+
+impl Prompt {
+    async fn chunk(&mut self, out: &RuntimeEventSender, text: &str) -> Result<(), RuntimeError> {
+        let mut end = text.len().min(TEXT_LIMIT - self.retained);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == 0 {
+            return Ok(());
+        }
+        let text = &text[..end];
+        self.text.push_str(text);
+        self.retained += text.len();
+        timeline(
+            out,
+            self.operation,
+            TimelineFact::AssistantChunk {
+                text: text.into(),
+                reasoning: String::new(),
+                turn: Some(self.id),
+                step: Some(self.segment),
+                usage: None,
+            },
+        )
+        .await
+    }
+
+    async fn finish_segment(&mut self, out: &RuntimeEventSender) -> Result<(), RuntimeError> {
+        if self.text.is_empty() {
+            return Ok(());
+        }
+        let step = self.segment;
+        self.segment += 1;
+        timeline(
+            out,
+            self.operation,
+            TimelineFact::AssistantMessage {
+                text: std::mem::take(&mut self.text),
+                reasoning: String::new(),
+                content: Vec::new(),
+                turn: Some(self.id),
+                step: Some(step),
+                usage: None,
+            },
+        )
+        .await
+    }
+
+    async fn tool(&mut self, out: &RuntimeEventSender, update: &Value) -> Result<(), RuntimeError> {
+        let native_id = tools::call_id(&update["toolCallId"]).ok_or_else(|| {
+            error(
+                Kind::Uncertain,
+                "Cursor returned an invalid tool call identity",
+            )
+        })?;
+        if update["rawOutput"]["isBackground"] == true || update["status"] == "disconnected" {
+            return Err(error(
+                Kind::Uncertain,
+                "Cursor reported detached tool work; settlement cannot be confirmed",
+            ));
+        }
+        let previous = self.tools.get(native_id).map(|tool| tool.state);
+        let state = match update["status"].as_str() {
+            Some("completed")
+                if update["rawOutput"]["exitCode"]
+                    .as_i64()
+                    .is_some_and(|code| code != 0) =>
+            {
+                ActivityState::Failure
+            }
+            Some("completed") => ActivityState::Success,
+            Some("failed") => ActivityState::Failure,
+            Some("cancelled") => ActivityState::Cancelled,
+            Some("pending") => ActivityState::Waiting,
+            Some("in_progress") => ActivityState::Running,
+            None => previous.unwrap_or(ActivityState::Waiting),
+            Some(_) => {
+                return Err(error(
+                    Kind::Uncertain,
+                    "Cursor returned an unrecognized tool state",
+                ))
+            }
+        };
+        let in_flight = |state| matches!(state, ActivityState::Running | ActivityState::Waiting);
+        if let Some(tool) = self.tools.get_mut(native_id) {
+            if tool.state == state {
+                return Ok(());
+            }
+            if !in_flight(tool.state) {
+                return Err(error(
+                    Kind::Uncertain,
+                    "Cursor changed a finalized tool's state",
+                ));
+            }
+            tool.state = state;
+            let fact = if in_flight(state) {
+                TimelineFact::ToolCall(tool.clone())
+            } else {
+                tools::result(tool.id.clone(), state)
+            };
+            return timeline(out, self.operation, fact).await;
+        }
+        if self.tools.len() == TOOL_LIMIT {
+            return Err(error(
+                Kind::Uncertain,
+                "Cursor exceeded the bounded tool call ledger",
+            ));
+        }
+        let id = format!("cursor-{}-tool-{}", self.id, self.tools.len() + 1);
+        let mut tool = tools::activity(id.clone(), update["kind"].as_str(), state);
+        self.tools.insert(native_id.into(), tool.clone());
+        self.finish_segment(out).await?;
+        if !in_flight(state) {
+            tool.state = ActivityState::Running;
+        }
+        timeline(out, self.operation, TimelineFact::ToolCall(tool)).await?;
+        if !in_flight(state) {
+            timeline(out, self.operation, tools::result(id, state)).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn emit(
+    out: &RuntimeEventSender,
+    op: Option<OperationId>,
+    event: AgentEvent,
+) -> Result<(), RuntimeError> {
+    out.send(op, RuntimeEventKind::Agent(event)).await
+}
+async fn interaction(
+    out: &RuntimeEventSender,
+    op: OperationId,
+    event: InteractionEvent,
+) -> Result<(), RuntimeError> {
+    emit(out, Some(op), AgentEvent::Interaction(event)).await
+}
+async fn timeline(
+    out: &RuntimeEventSender,
+    op: OperationId,
+    fact: TimelineFact,
+) -> Result<(), RuntimeError> {
+    emit(
+        out,
+        Some(op),
+        AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+            sequence: None,
+            time_ms: None,
+            surface: None,
+            source_sequences: Vec::new(),
+            fact,
+        })),
+    )
+    .await
+}
+async fn status(
+    out: &RuntimeEventSender,
+    op: Option<OperationId>,
+    status: AgentStatus,
+) -> Result<(), RuntimeError> {
+    emit(out, op, AgentEvent::Session(SessionEvent::Status(status))).await
+}

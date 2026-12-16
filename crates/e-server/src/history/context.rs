@@ -210,6 +210,8 @@ fn text_limit(backend: BackendId) -> usize {
         BackendId::Pi => crate::backends::pi::framing::DEFAULT_MAX_RECORD_BYTES,
         BackendId::Codex => crate::backends::codex::MAX_CONTEXT_FRAME / 2,
         BackendId::Antigravity => crate::backends::antigravity::MAX_PROMPT_TEXT,
+        BackendId::Claude => crate::backends::claude::MAX_CONTEXT_FRAME,
+        BackendId::Cursor => crate::backends::cursor::MAX_PROMPT_TEXT,
         BackendId::Dsh => unreachable!("DSH does not receive routed context"),
     }
 }
@@ -218,7 +220,7 @@ fn validate_transport(backend: BackendId, text: &str) -> Result<()> {
     if text.len() > text_limit(backend) {
         return Err(capacity());
     }
-    if backend != BackendId::Antigravity {
+    if !matches!(backend, BackendId::Antigravity | BackendId::Cursor) {
         // Leave room for the native JSONL envelope and its qualified identifiers.
         let frame = if backend == BackendId::Codex {
             crate::backends::codex::MAX_CONTEXT_FRAME

@@ -1,0 +1,122 @@
+use std::{path::PathBuf, time::Duration};
+
+use e_runtime::{
+    agent::ModelSelection, spawn_runtime, BackendId, LaunchPolicy, LaunchRequest, RuntimeError,
+    RuntimeErrorKind, RuntimeFactory, RuntimeHandle,
+};
+
+mod session;
+mod tools;
+mod transport;
+
+pub(crate) use transport::MAX_FRAME as MAX_CONTEXT_FRAME;
+
+const VERSION: &str = "2.1.185";
+const PROVIDER: &str = "claude";
+const TOOLS: &str = "Read,Glob,Grep,Edit,Write";
+const CONTROL_LIMIT: Duration = Duration::from_secs(8);
+
+pub(crate) struct ClaudeFactory {
+    pub executable: Option<PathBuf>,
+}
+
+impl RuntimeFactory for ClaudeFactory {
+    fn backend(&self) -> BackendId {
+        BackendId::Claude
+    }
+
+    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+        if launch.policy != LaunchPolicy::NativeDefault
+            || launch.continuation.is_some()
+            || launch.host_mcp.is_some()
+            || !launch.host_tools.is_empty()
+        {
+            return Err(error(
+                RuntimeErrorKind::Unsupported,
+                "Claude Code only supports fresh, native-policy shared sessions",
+            ));
+        }
+        if launch
+            .initial_route
+            .as_ref()
+            .is_some_and(|route| !valid_route(route))
+        {
+            return Err(route_error());
+        }
+        let explicit = self
+            .executable
+            .clone()
+            .or_else(|| std::env::var_os("EAGENT_CLAUDE_EXECUTABLE").map(PathBuf::from));
+        if explicit.as_ref().is_some_and(|path| {
+            !path.is_absolute()
+                || (cfg!(windows)
+                    && !path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+        }) {
+            return Err(error(RuntimeErrorKind::Rejected,
+                "Claude Code executable must be an absolute native executable path (.exe on Windows)"));
+        }
+        Ok(spawn_runtime(launch.binding, |endpoint| {
+            session::run(endpoint, launch, explicit)
+        }))
+    }
+}
+
+fn error(kind: RuntimeErrorKind, message: &'static str) -> RuntimeError {
+    RuntimeError::new(kind, message)
+}
+
+fn invalid() -> RuntimeError {
+    error(
+        RuntimeErrorKind::Transport,
+        "Claude Code returned an unexpected streaming message; native work was not retried",
+    )
+}
+
+fn route_error() -> RuntimeError {
+    error(RuntimeErrorKind::Rejected,
+        "Claude Code did not confirm the exact model; choose the native default or a confirmed Claude Code model without effort")
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'-' | b'_' | b'.' | b':' | b'/' | b'@' | b'[' | b']' | b'+'
+                )
+        })
+}
+
+fn ordinary_text(text: &str) -> bool {
+    let text = text.trim_start();
+    !text.is_empty() && !text.starts_with(['/', '!'])
+}
+
+fn valid_route(route: &ModelSelection) -> bool {
+    route.provider == PROVIDER && route.reasoning_effort.is_none() && valid_id(&route.model)
+}
+
+fn request_id() -> Result<String, RuntimeError> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| {
+        error(
+            RuntimeErrorKind::Transport,
+            "Cannot allocate Claude Code identities",
+        )
+    })?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let mut id = String::with_capacity(36);
+    for (i, byte) in bytes.into_iter().enumerate() {
+        use std::fmt::Write;
+        if matches!(i, 4 | 6 | 8 | 10) {
+            id.push('-');
+        }
+        let _ = write!(id, "{byte:02x}");
+    }
+    Ok(id)
+}

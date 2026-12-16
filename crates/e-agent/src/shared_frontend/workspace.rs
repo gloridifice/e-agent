@@ -533,7 +533,8 @@ impl<'a> Workspace<'a> {
     }
 
     fn modal(&mut self) -> bool {
-        if self.focused().client.confirming_recovery() {
+        let client = &self.focused().client;
+        if client.confirming_recovery() || client.workspace_trust.is_some() {
             return true;
         }
         let state = self.focused().client.state.lock().unwrap();
@@ -775,8 +776,14 @@ impl<'a> Workspace<'a> {
             };
             let chooser_focused = self.draw_fork(frame);
             let confirming = self.confirming || self.focused().client.confirming_recovery();
-            overlay = chooser_focused || confirming;
-            let cursor = if confirming {
+            let client = &mut self.focused().client;
+            overlay = chooser_focused || confirming || client.workspace_trust.is_some();
+            let cursor = if let Some((review, view)) =
+                client.workspace_trust.as_mut().filter(|_| !confirming)
+            {
+                view.render(frame, &review.workspace, &client.config, &client.theme);
+                None
+            } else if confirming {
                 let area = frame.area();
                 let (message, width, height) = if self.confirming {
                     (
@@ -1289,6 +1296,11 @@ async fn drive<'a>(
                                 workspace.close_focused(drafts, private_inputs).await;
                             }
                         }
+                    }
+                } else if let Some((review, view)) = &mut workspace.focused().client.workspace_trust {
+                    if let Some(trust) = view.input(event) {
+                        let key = review.key;
+                        workspace.focused().client.request(Some(Action::DecideWorkspaceTrust { key, trust }), None).await?;
                     }
                 } else if workspace.focused().client.confirming_recovery() {
                     if let Event::Key(key) = event {

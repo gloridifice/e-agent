@@ -149,6 +149,19 @@ impl Desktop {
             }
             return escape;
         }
+        if terminal.is_none()
+            && key.modifiers.is_empty()
+            && matches!(key.code, KeyCode::Esc | KeyCode::Enter)
+            && let Some(chat) = self.chats.get(&k)
+            && chat.session.controller
+            && let Some((nonce, crate::port::DecisionReview::WorkspaceTrust { .. })) =
+                &chat.session.decision
+        {
+            if !held {
+                self.dispatch(Command::Decide(k, *nonce, false));
+            }
+            return true;
+        }
         if editor.is_some() && stroke.key == "c" && key.modifiers == Mods::CONTROL {
             return self.clear_composer(k, held, w, cx);
         }

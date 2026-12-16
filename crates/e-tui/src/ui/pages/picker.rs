@@ -70,9 +70,10 @@ pub(super) fn render_picker(
         frame,
         columns[0],
         theme,
-        &BACKENDS,
+        BACKENDS.len(),
         agent_index,
-        |&backend| {
+        |index| {
+            let backend = BACKENDS[index];
             let selected = backend == page.current_backend;
             let browsed = backend == page.backend;
             let focused = browsed && page.column == Column::Agent;
@@ -89,7 +90,10 @@ pub(super) fn render_picker(
                 2 => " ",
                 _ => cursor(focused),
             };
-            let name = label(backend.name(), width.saturating_sub(prefix.width() + 2));
+            let name = label(
+                backend.display_name(),
+                width.saturating_sub(prefix.width() + 2),
+            );
             let padding = width.saturating_sub(prefix.width() + name.width() + 1);
             Line::from(vec![
                 Span::styled(prefix, style),
@@ -110,9 +114,10 @@ pub(super) fn render_picker(
             frame,
             columns[2],
             theme,
-            &page.providers,
+            page.providers.len(),
             selected_index,
-            |p| {
+            |index| {
+                let p = &page.providers[index];
                 let browsed = Some(&p.id) == page.provider.as_ref();
                 let focused = browsed && page.column == Column::Provider;
                 let style = browse_style(theme, browsed, focused, false);
@@ -133,69 +138,78 @@ pub(super) fn render_picker(
         }
     }
     let model_area = columns[columns.len() - 1];
-    if page.backend_default() {
-        let selected = page.backend == page.current_backend
-            && page.current_target == Some(ModelRouteTarget::BackendDefault);
-        let focused = page.column == Column::Model;
-        let row = choice_row(
-            &tr("input_page.picker.backend_default"),
-            model_area.width,
-            focused,
-            input_page_item_style(theme, focused, selected),
-        );
-        frame.render_widget(Paragraph::new(row), model_area);
-    } else {
-        let index = page
-            .models()
+    {
+        let models = page.models();
+        let offset = usize::from(page.has_backend_default());
+        let index = models
             .iter()
             .position(|m| Some(&m.id) == page.model.as_ref())
-            .unwrap_or(0);
+            .map_or(0, |i| i + offset);
         let provider = page.provider.as_deref().unwrap_or_default();
-        render_list(frame, model_area, theme, page.models(), index, |model| {
-            let selected = page.backend == page.current_backend
-                && matches!(&page.current_target, Some(ModelRouteTarget::Exact(route)) if route.provider == provider && route.model == model.id);
-            let focused = page.column == Column::Model && Some(&model.id) == page.model.as_ref();
-            let style = input_page_item_style(theme, focused, selected);
-            let mark = config
-                .route_letter(page.backend, provider, &model.id)
-                .filter(|&letter| {
-                    config
-                        .key_mapping
-                        .model_letter_available_in(KeyScope::PageModel, letter)
-                })
-                .map(|letter| format!(" [{letter}]"))
-                .unwrap_or_default();
-            let text_width = usize::from(model_area.width).saturating_sub(2 + mark.width());
-            let startup = if config.startup_model.route()
-                == Some((page.backend, provider, model.id.as_str()))
-            {
-                label(
-                    &format!(" {}", tr("input_page.picker.startup_model")),
-                    text_width.saturating_sub(1),
-                )
-            } else {
-                String::new()
-            };
-            let text_width = text_width.saturating_sub(startup.width());
-            let effort = config
-                .route_effort(page.backend, provider, model)
-                .map(|effort| label(&format!(" {effort}"), text_width.saturating_sub(1)))
-                .unwrap_or_default();
-            let name_width = text_width.saturating_sub(effort.width());
-            Line::from(vec![
-                Span::styled(cursor(focused), style),
-                Span::styled(label(&model.name, name_width), style),
-                Span::styled(effort, Style::default().fg(theme.activity.label.fg)),
-                Span::styled(startup, Style::default().fg(theme.ok)),
-                Span::styled(mark, Style::default().fg(theme.dim)),
-            ])
-        });
+        render_list(
+            frame,
+            model_area,
+            theme,
+            models.len() + offset,
+            index,
+            |i| {
+                let Some(model) = i.checked_sub(offset).and_then(|i| models.get(i)) else {
+                    let selected = page.backend == page.current_backend
+                        && page.current_target == Some(ModelRouteTarget::BackendDefault);
+                    let focused = page.column == Column::Model && page.backend_default();
+                    return choice_row(
+                        &tr("input_page.picker.backend_default"),
+                        model_area.width,
+                        focused,
+                        input_page_item_style(theme, focused, selected),
+                    );
+                };
+                let selected = page.backend == page.current_backend
+                    && matches!(&page.current_target, Some(ModelRouteTarget::Exact(route)) if route.provider == provider && route.model == model.id);
+                let focused =
+                    page.column == Column::Model && Some(&model.id) == page.model.as_ref();
+                let style = input_page_item_style(theme, focused, selected);
+                let mark = config
+                    .route_letter(page.backend, provider, &model.id)
+                    .filter(|&letter| {
+                        config
+                            .key_mapping
+                            .model_letter_available_in(KeyScope::PageModel, letter)
+                    })
+                    .map(|letter| format!(" [{letter}]"))
+                    .unwrap_or_default();
+                let text_width = usize::from(model_area.width).saturating_sub(2 + mark.width());
+                let startup = if config.startup_model.route()
+                    == Some((page.backend, provider, model.id.as_str()))
+                {
+                    label(
+                        &format!(" {}", tr("input_page.picker.startup_model")),
+                        text_width.saturating_sub(1),
+                    )
+                } else {
+                    String::new()
+                };
+                let text_width = text_width.saturating_sub(startup.width());
+                let effort = config
+                    .route_effort(page.backend, provider, model)
+                    .map(|effort| label(&format!(" {effort}"), text_width.saturating_sub(1)))
+                    .unwrap_or_default();
+                let name_width = text_width.saturating_sub(effort.width());
+                Line::from(vec![
+                    Span::styled(cursor(focused), style),
+                    Span::styled(label(&model.name, name_width), style),
+                    Span::styled(effort, Style::default().fg(theme.activity.label.fg)),
+                    Span::styled(startup, Style::default().fg(theme.ok)),
+                    Span::styled(mark, Style::default().fg(theme.dim)),
+                ])
+            },
+        );
     }
 
     let (status, detail) = match page.status(page.backend) {
         ModelDiscovery::Checking => ("input_page.picker.checking", None),
         ModelDiscovery::Available { note, .. } => (
-            if page.backend_default() {
+            if page.providers.is_empty() {
                 "input_page.picker.no_catalog"
             } else {
                 "input_page.picker.available"
@@ -219,7 +233,7 @@ pub(super) fn render_picker(
     } else {
         String::new()
     };
-    let mut explanation = format!("{}{current} · {}", page.backend.name(), tr(status));
+    let mut explanation = format!("{}{current} · {}", page.backend.display_name(), tr(status));
     if let Some(note) = detail.filter(|note| !note.is_empty()) {
         explanation.push_str(": ");
         explanation.push_str(&safe_label(note));
@@ -269,26 +283,23 @@ fn label(value: &str, width: usize) -> String {
     }
 }
 
-fn render_list<T>(
+fn render_list(
     frame: &mut Frame,
     area: ratatui::layout::Rect,
     theme: &Theme,
-    items: &[T],
+    count: usize,
     index: usize,
-    row: impl FnMut(&T) -> Line<'static>,
+    row: impl FnMut(usize) -> Line<'static>,
 ) {
     let visible = usize::from(area.height);
     let can_show_more = visible >= 2 && area.width >= 3;
     let cursor_limit = visible.saturating_sub(1 + usize::from(can_show_more));
     let start = index
         .saturating_sub(cursor_limit)
-        .min(items.len().saturating_sub(visible));
-    let end = (start + visible).min(items.len());
-    let more = can_show_more && end < items.len();
-    let mut lines: Vec<_> = items[start..end - usize::from(more)]
-        .iter()
-        .map(row)
-        .collect();
+        .min(count.saturating_sub(visible));
+    let end = (start + visible).min(count);
+    let more = can_show_more && end < count;
+    let mut lines: Vec<_> = (start..end - usize::from(more)).map(row).collect();
     if more {
         let marker = if area.width >= 5 { "  ..." } else { "..." };
         lines.push(Line::styled(marker, Style::default().fg(theme.dim)));

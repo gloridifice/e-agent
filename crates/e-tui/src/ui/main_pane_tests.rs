@@ -365,17 +365,26 @@ fn transient_response_indicator_hands_off_without_becoming_a_transcript_row() {
     }));
     assert!(draw(&mut state, &mut scroll).0.is_none());
 
-    state.apply_host_event(&record(TimelineFact::TurnStart));
-    assert!(draw(&mut state, &mut scroll).0.is_some());
-    state.apply_host_event(&record(TimelineFact::TurnEnd {
-        reason: Some("aborted".into()),
-        error_message: None,
-        error_code: None,
-    }));
-    assert!(
-        draw(&mut state, &mut scroll).0.is_none(),
-        "cancellation clears the wait before idle"
-    );
+    for reason in ["cancelled", "aborted"] {
+        state.apply_host_event(&record(TimelineFact::TurnStart));
+        assert!(draw(&mut state, &mut scroll).0.is_some());
+        state.apply_host_event(&record(TimelineFact::TurnEnd {
+            reason: Some(reason.into()),
+            error_message: None,
+            error_code: None,
+        }));
+        assert!(
+            draw(&mut state, &mut scroll).0.is_none(),
+            "cancellation clears the wait before idle"
+        );
+        assert!(
+            matches!(
+                state.transcript.nodes().last().map(|node| &node.item),
+                Some(crate::display::DisplayItem::Block(block)) if block.content == "(Interrupted)"
+            ),
+            "{reason} must leave a visible interruption, not a successful turn"
+        );
+    }
 
     state.apply_host_event(&record(TimelineFact::TurnStart));
     assert!(draw(&mut state, &mut scroll).0.is_some());

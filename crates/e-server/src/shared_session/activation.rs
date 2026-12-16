@@ -10,7 +10,7 @@ use crate::{
     storage::Conversation,
 };
 
-use super::{antigravity, codex, dsh, pi};
+use super::{antigravity, claude, codex, cursor, dsh, pi};
 
 pub(super) struct New {
     pub project_approval: Option<bool>,
@@ -25,6 +25,8 @@ pub(super) enum Plan {
     Codex(codex::Plan, Bridge),
     Pi(pi::Plan, Bridge, Snapshot),
     Antigravity(antigravity::Plan, Bridge),
+    Claude(claude::Plan),
+    Cursor(cursor::Plan),
     Dsh(dsh::Plan, Option<Bridge>),
 }
 
@@ -93,6 +95,32 @@ impl Plan {
                 .await?;
                 Ok((Self::Antigravity(plan, bridge), worker))
             }
+            BackendId::Cursor => {
+                let (plan, worker) = cursor::Plan::open(
+                    lease,
+                    cwd,
+                    executable,
+                    route,
+                    binding,
+                    previous_workspace,
+                    chart_guidance,
+                )
+                .await?;
+                Ok((Self::Cursor(plan), worker))
+            }
+            BackendId::Claude => {
+                let (plan, worker) = claude::Plan::open(
+                    lease,
+                    cwd,
+                    executable,
+                    route,
+                    binding,
+                    previous_workspace,
+                    chart_guidance,
+                )
+                .await?;
+                Ok((Self::Claude(plan), worker))
+            }
             BackendId::Dsh => {
                 let options = dsh.ok_or_else(|| {
                     anyhow::anyhow!("Saved DSH history is read-only without a live shared binding")
@@ -125,7 +153,7 @@ impl Plan {
 
     pub fn requires_snapshot(&self) -> bool {
         match self {
-            Self::Antigravity(..) => false,
+            Self::Antigravity(..) | Self::Claude(_) | Self::Cursor(_) => false,
             Self::Dsh(plan, _) => plan.requires_snapshot(),
             _ => true,
         }
@@ -140,8 +168,8 @@ impl Plan {
             Self::Codex(plan, _) => plan.validate_snapshot(records, truncated),
             Self::Pi(plan, _, _) => plan.validate_snapshot(records, truncated),
             Self::Dsh(plan, _) => plan.validate_snapshot(records, truncated),
-            Self::Antigravity(..) => {
-                anyhow::bail!("Fresh ACP setup unexpectedly replayed native history")
+            Self::Antigravity(..) | Self::Claude(_) | Self::Cursor(_) => {
+                anyhow::bail!("Fresh binding unexpectedly replayed native history")
             }
         }
     }
@@ -179,6 +207,26 @@ impl Plan {
                     .commit(lease, attached, current, continuation, shared_route, input)
                     .await?;
                 Ok((log, notice, Some(bridge), None))
+            }
+            Self::Cursor(plan) => {
+                anyhow::ensure!(
+                    continuation.is_none(),
+                    "Unexpected Cursor continuation event"
+                );
+                let (log, notice) = plan
+                    .commit(lease, attached, current, shared_route, input)
+                    .await?;
+                Ok((log, notice, None, None))
+            }
+            Self::Claude(plan) => {
+                anyhow::ensure!(
+                    continuation.is_none(),
+                    "Unexpected Claude continuation event"
+                );
+                let (log, notice) = plan
+                    .commit(lease, attached, current, shared_route, input)
+                    .await?;
+                Ok((log, notice, None, None))
             }
             Self::Dsh(plan, bridge) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected DSH continuation event");

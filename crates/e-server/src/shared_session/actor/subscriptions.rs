@@ -103,6 +103,14 @@ impl SubscriptionSet {
         self.owner() == Some((client, generation))
     }
 
+    pub(super) fn owns_live(&self, client: u64, generation: u64) -> bool {
+        self.owns(client, generation)
+            && self
+                .peers
+                .get(&client)
+                .is_some_and(|peer| !peer.out.is_closed())
+    }
+
     pub(super) fn generation(&self) -> u64 {
         self.generation
     }

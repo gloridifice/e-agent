@@ -1,9 +1,9 @@
 use super::*;
-use crate::i18n::tr;
 use crate::{
     content,
     desktop::{Chat, PanelTab},
 };
+use crate::{i18n::tr, port::DecisionReview};
 use yummy_gpui::kit::base::{ElementExt, TextSelection, TextSelectionScopeId};
 
 fn selection_pane(
@@ -429,8 +429,76 @@ fn chat(
                 s.import_paths(k, paths.paths().to_vec(), w, cx);
             }
         }))
+        .children(workspace_trust(k, c, w, cx))
         .child(viewport)
         .children(button)
+}
+
+fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div> {
+    let (nonce, DecisionReview::WorkspaceTrust { workspace }) = c.session.decision.as_ref()? else {
+        return None;
+    };
+    if !c.session.controller || !c.session.connected {
+        return None;
+    }
+    let nonce = *nonce;
+    let colors = crate::theme::colors(cx);
+    let warning = tr(
+        "Cursor 可以读取此目录中的文件并执行代码。Cursor 会记住此信任决定，信任范围可能延伸至子目录。此操作不批准任何工具请求。",
+        "Cursor can read files and execute code in this directory. Cursor remembers trust, which can extend to subdirectories. This does not approve any tool requests.",
+    );
+    let cancel = tr("取消", "Cancel");
+    let trust = tr("信任并发送", "Trust and send");
+    Some(
+        column()
+            .w_full()
+            .max_w(px(920.))
+            .flex_shrink_0()
+            .text_size(type_size(13.))
+            .p(px(12.))
+            .gap(px(8.))
+            .bg(mix(colors.panel, colors.warning, 0.1))
+            .inset_stroke(cx)
+            .child(
+                div()
+                    .text_size(type_size(16.))
+                    .child(tr("信任此 Cursor 工作区？", "Trust this Cursor workspace?")),
+            )
+            .child(div().child(warning))
+            .child(
+                div()
+                    .id(("cursor-trust-scope", nonce))
+                    .w_full()
+                    .max_h((w.viewport_size().height * 0.3).min(px(160.)))
+                    .overflow_y_scroll()
+                    .text_color(rgb(colors.accent))
+                    .child(workspace.clone()),
+            )
+            .child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(
+                        button(w, cx, format!("cursor-trust-cancel-{k}-{nonce}"))
+                            .child(cancel)
+                            .on_click(click(cx, move |s, _, _| {
+                                s.dispatch(Command::Decide(k, nonce, false));
+                            })),
+                    )
+                    .child(
+                        button(w, cx, format!("cursor-trust-send-{k}-{nonce}"))
+                            .child(trust)
+                            .on_click(click(cx, move |s, _, _| {
+                                s.dispatch(Command::Decide(k, nonce, true));
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(colors.text_secondary))
+                            .child(tr("Enter/Esc：取消", "Enter/Esc: Cancel")),
+                    ),
+            ),
+    )
 }
 
 fn chat_inset(width: f32) -> f32 {
@@ -636,7 +704,7 @@ impl ChatFrame {
         if !c.transcript.items.is_empty() && row_index.is_none() {
             stack = stack.child(div().flex_1());
         }
-        if let Some((nonce, msg)) = &c.session.decision {
+        if let Some((nonce, DecisionReview::Standard(msg))) = &c.session.decision {
             let nonce = *nonce;
             let mut banner = column()
                 .p(px(12.))
@@ -878,10 +946,10 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
         && c.session.decision.is_none()
         && c.composer.pending.is_none();
     let route = c.route();
-    let model = route
-        .model
-        .as_ref()
-        .map_or_else(|| route.backend.name().to_owned(), |m| m.model.clone());
+    let model = route.model.as_ref().map_or_else(
+        || route.backend.display_name().to_owned(),
+        |m| m.model.clone(),
+    );
     let model_alpha = effects::changed(
         ("composer-model", k),
         (route.backend, model.clone()),

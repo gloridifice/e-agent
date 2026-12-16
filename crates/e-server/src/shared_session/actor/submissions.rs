@@ -6,6 +6,7 @@ impl Actor {
     pub(super) async fn submit_ordinary(
         &mut self,
         id: u64,
+        owner: Option<(u64, u64)>,
         text: String,
         route: Route,
         delivery: PromptDelivery,
@@ -38,7 +39,7 @@ impl Actor {
                 return Ok(Some(ServerMessage::RecoveryRequired { id }));
             }
         }
-        self.enqueue_submission(entry)?;
+        self.enqueue_ordinary(entry, owner)?;
         Ok(None)
     }
 
@@ -46,6 +47,7 @@ impl Actor {
         &mut self,
         request: u64,
         proceed: bool,
+        owner: (u64, u64),
     ) -> anyhow::Result<()> {
         let pending = self
             .scheduler
@@ -63,7 +65,7 @@ impl Actor {
                 .retire_failed_binding(binding, true)
                 .await?;
         }
-        self.enqueue_submission(pending.entry)?;
+        self.enqueue_ordinary(pending.entry, Some(owner))?;
         self.broadcast(Update::Notice("Continuing with a fresh native session. Previous work was not retried; its outcome remains unknown.".into()))
     }
 
@@ -142,6 +144,18 @@ impl Actor {
             agent_transition: false,
             display: None,
         })
+    }
+
+    fn enqueue_ordinary(
+        &mut self,
+        entry: Submission,
+        owner: Option<(u64, u64)>,
+    ) -> anyhow::Result<()> {
+        let id = entry.id;
+        let owner = owner.filter(|_| entry.route.backend == BackendId::Cursor);
+        self.enqueue_submission(entry)?;
+        self.scheduler.remember_trust_owner(id, owner);
+        Ok(())
     }
 
     pub(super) fn enqueue_submission(&mut self, entry: Submission) -> anyhow::Result<()> {
@@ -270,6 +284,15 @@ impl Actor {
     }
 
     pub(super) async fn cancel_submission(&mut self, id: u64) -> anyhow::Result<()> {
+        if self
+            .workspace_trust
+            .as_ref()
+            .is_some_and(|pending| pending.key.submission == id)
+        {
+            self.fail_workspace_trust("Cursor workspace trust cancelled; the message was not sent")
+                .await;
+            return Ok(());
+        }
         let cleanup = match self.scheduler.cancellation(id)? {
             Cancellation::Withdraw(operation) => {
                 ensure!(
@@ -367,6 +390,10 @@ impl Actor {
             return Ok(());
         }
         if let Err(error) = self.advance_submission(idle).await {
+            if self.workspace_trust.is_some() {
+                self.fail_workspace_trust(&error.to_string()).await;
+                return Ok(());
+            }
             if self.operations.record().is_some() {
                 return self.hold_record(format!("Record preparation could not be confirmed: {error}. Cancel to reconcile; the body will not be replayed."));
             }

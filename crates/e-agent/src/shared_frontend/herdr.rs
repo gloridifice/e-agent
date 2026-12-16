@@ -22,6 +22,9 @@ impl Client {
         if self.subscription.is_none() {
             return Status::Unknown;
         }
+        if self.workspace_trust.is_some() {
+            return Status::Blocked("Waiting for workspace trust");
+        }
         if self.confirming_recovery() {
             return Status::Blocked("Waiting for recovery confirmation");
         }

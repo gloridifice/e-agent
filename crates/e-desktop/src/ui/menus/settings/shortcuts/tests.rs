@@ -1256,6 +1256,51 @@ fn composer_history_preserves_tokens_and_pending_imports(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn desktop_workspace_trust_defaults_to_cancel_and_retains_newer_edits(cx: &mut TestAppContext) {
+    let OpenDesktop {
+        _dir,
+        handle,
+        view,
+        tx,
+        rx,
+        k,
+    } = open_desktop(cx);
+    let editor = cx.update(|cx| view.read(cx).chats[&k].composer.editor.clone().unwrap());
+    cx.update_window(handle, |_, w, cx| {
+        editor.update(cx, |field, cx| {
+            field.set_value("new draft after the submitted message", w, cx);
+            field.focus(w, cx);
+        });
+    })
+    .unwrap();
+    let workspace = format!("C:\\庭園\\{}\\最后目录", "道路 with spaces\\".repeat(24));
+    for (nonce, key) in [(7, "enter"), (8, "escape")] {
+        tx.try_send(Event::Decision(
+            k,
+            Some((
+                nonce,
+                crate::port::DecisionReview::WorkspaceTrust {
+                    workspace: workspace.clone(),
+                },
+            )),
+        ))
+        .unwrap();
+        cx.run_until_parked();
+        press(handle, cx, key, false);
+        assert!(
+            matches!(rx.try_recv(), Ok(Command::Decide(chat, request, false)) if chat == k && request == nonce)
+        );
+        assert!(rx.is_empty());
+    }
+    cx.update(|cx| {
+        assert_eq!(
+            editor.read(cx).value().as_str(),
+            "new draft after the submitted message"
+        )
+    });
+}
+
+#[gpui::test]
 fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     let OpenDesktop {
         _dir,
@@ -1317,8 +1362,11 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "draft"));
     press(handle, cx, "down", false);
     cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "a\nb\nc"));
-    tx.try_send(Event::Decision(k, Some((7, "Confirm?".into()))))
-        .unwrap();
+    tx.try_send(Event::Decision(
+        k,
+        Some((7, crate::port::DecisionReview::Standard("Confirm?".into()))),
+    ))
+    .unwrap();
     cx.run_until_parked();
     press(handle, cx, "escape", false);
     press(handle, cx, "enter", false);
