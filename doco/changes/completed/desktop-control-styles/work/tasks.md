@@ -26,7 +26,7 @@
 
 ## P2 — validation
 
-- [ ] 3.1 Expand the gallery and finish product verification.
+- [x] 3.1 Expand the gallery and finish product verification.
   - Dependencies: 2.2
   - Acceptance: compare control states and property groups across themes, Chinese and English, compact widths, reduced motion and 75–200% zoom. Run relevant checks, review documentation and record results.
 
@@ -39,4 +39,7 @@
 - P1.1: inspected gallery fields, popup selection and synchronized segment/check selection in both directions. Repeated clicks stopped at 0 and 6 in the gallery and at 10 and 24 px for the mock monospace font. Checked custom shell controls, voice engine changes and local model selection. No installation or live backend was used.
 - P1.2: verified the full switch row from both label and track. Clicking either part of the disabled gallery switch left status indicators unchanged. Inspected hints and compact Settings at 560 logical px, including stacked font labels, single-column zoom and wrapped help. No activity palette changes.
 - P1 review: separate choice buttons now fade in place with dot/check markers. Rebuilt both targets, checked formatting and diff whitespace, and inspected hover, selection and reduced-motion switching in the gallery plus Voice Input and Terminal in mock Settings. Contiguous segments retain sliding highlights.
-- P1 verification: desktop and gallery builds, scoped formatting, diff checks and scoped Clippy passed (existing argument-count warning in `content.rs`). `cargo test --locked -p e-desktop --bin e-desktop -- ui::menus::settings::shortcuts::tests content::rows::tests` passed all 20 tests. The full P2 comparison remains pending.
+- P1 verification: desktop and gallery builds, scoped formatting, diff checks and scoped Clippy passed (existing argument-count warning in `content.rs`). `cargo test --locked -p e-desktop --bin e-desktop -- ui::menus::settings::shortcuts::tests content::rows::tests` passed all 20 tests.
+- P2: built the mock and native gallery. Checked the new Control states page with both step limits, reset, on/off and disabled switches, text entry, clearing, and a disabled empty-field action. Checked gallery zoom endpoints, locale changes, reduced motion, compact scrolling, menus and a 200% dialog. The gallery now uses the product zoom bounds.
+- P2 product comparison: at 560 logical px, checked Voice Input in Ferra (Chinese 200%, English 150%), Dark (Chinese and English 75%) and Light (Chinese 125%, English 200%), with normal and reduced motion represented. Fixed overlap between wrapped local models and dictation at 150% and 200% and rechecked both. Also inspected Appearance, General, Input, Keyboard Shortcuts and Terminal at selected widths and zoom levels, including scrolling and the font popup. No real download, installation or deletion performed.
+- P2 checks passed: `cargo build --locked -p e-desktop --bin e-desktop --example components`, `cargo fmt --all --check`, `git diff --check`, scoped desktop Clippy (existing argument-count warning in `content.rs`) and the 20 focused keyboard and transcript tests above. Updated the native gallery guide.

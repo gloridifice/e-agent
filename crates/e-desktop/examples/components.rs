@@ -61,6 +61,9 @@ struct Gallery {
     enabled: bool,
     mode: usize,
     count: u16,
+    limits: [u16; 2],
+    autosave: bool,
+    draft: Entity<InputState>,
     focus: FocusHandle,
     query: Entity<InputState>,
     name: Entity<InputState>,
@@ -91,8 +94,9 @@ impl Gallery {
         w.focus(&focus, cx);
         let query = cx.new(|cx| InputState::new(w, cx));
         let name = cx.new(|cx| InputState::new(w, cx));
+        let draft = cx.new(|cx| InputState::new(w, cx));
         let notes = cx.new(|cx| TextareaState::new(w, cx).rows(3));
-        for field in [&query, &name] {
+        for field in [&query, &name, &draft] {
             cx.subscribe(field, |_, _, ev, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify()
@@ -125,6 +129,9 @@ impl Gallery {
             enabled: true,
             mode: 0,
             count: 3,
+            limits: [0, Self::MAX_COUNT],
+            autosave: true,
+            draft,
             focus,
             query,
             name,
@@ -143,7 +150,7 @@ impl Gallery {
 
     fn toolbar(&self, w: &mut Window, cx: &Cx) -> Div {
         let c = theme::colors(cx);
-        let mut bar = row().flex_wrap().flex_none().gap(px(6.)).py(px(4.));
+        let mut bar = row().flex_none().gap(px(6.));
         for preset in Preset::ALL {
             bar = bar.child(
                 ghost_button(w, cx, preset.label())
@@ -161,12 +168,14 @@ impl Gallery {
                 ty.global = if step == 0 {
                     100
                 } else {
-                    ty.global.saturating_add_signed(step).clamp(75, 150)
+                    ty.global.saturating_add_signed(step)
                 };
                 ty.apply(cx);
             })
         };
-        bar.child(div().flex_1())
+        let zoom_controls = row()
+            .flex_none()
+            .gap(px(6.))
             .child(
                 tool(
                     w,
@@ -175,6 +184,7 @@ impl Gallery {
                     Icon::Minus,
                     self.label("缩小", "Zoom out"),
                 )
+                .disabled(zoom <= *Typography::ZOOM.start())
                 .on_click(scale(-5)),
             )
             .child(
@@ -183,13 +193,27 @@ impl Gallery {
                     .on_click(scale(0)),
             )
             .child(
-                tool(w, cx, "larger", Icon::Plus, self.label("放大", "Zoom in")).on_click(scale(5)),
+                tool(w, cx, "larger", Icon::Plus, self.label("放大", "Zoom in"))
+                    .disabled(zoom >= *Typography::ZOOM.end())
+                    .on_click(scale(5)),
             )
             .child(
                 ghost_button(w, cx, "language")
                     .child(self.label("English", "简体中文"))
-                    .on_click(click(cx, |s, _, _| s.english = !s.english)),
-            )
+                    .on_click(click(cx, |s, _, _| {
+                        s.english = !s.english;
+                        s.last_action = None;
+                        component::set_locale(if s.english { "en" } else { "zh-CN" });
+                    })),
+            );
+        row()
+            .flex_wrap()
+            .flex_none()
+            .justify_between()
+            .gap(px(6.))
+            .py(px(4.))
+            .child(bar)
+            .child(zoom_controls)
     }
 
     fn controls(&self, w: &mut Window, cx: &mut Cx) -> Div {
@@ -422,6 +446,114 @@ impl Gallery {
             )
     }
 
+    fn properties(&self, w: &mut Window, cx: &Cx) -> Div {
+        let mut limits = column().gap(px(8.)).flex_none();
+        for (i, label) in [
+            self.label("从下限开始", "Start at minimum"),
+            self.label("从上限开始", "Start at maximum"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let stepper = form::stepper(
+                form::StepperIds {
+                    value: ("limit", i).into(),
+                    decrease: ("limit-minus", i).into(),
+                    increase: ("limit-plus", i).into(),
+                },
+                label,
+                form::StepValue {
+                    value: self.limits[i],
+                    unit: "",
+                    range: 0..=Self::MAX_COUNT,
+                },
+                w,
+                cx,
+                |delta| {
+                    click(cx, move |s, _, _| {
+                        s.limits[i] = s.limits[i]
+                            .saturating_add_signed(delta)
+                            .min(Self::MAX_COUNT);
+                    })
+                },
+            );
+            limits = limits.child(form::setting_row(label).child(stepper.w(px(124.))));
+        }
+        let reset = button(w, cx, "reset-properties")
+            .child(glyph(Icon::RotateCcw, 14.))
+            .child(self.label("恢复默认", "Reset"))
+            .on_click(click(cx, |s, w, cx| {
+                s.limits = [0, Self::MAX_COUNT];
+                s.autosave = true;
+                s.draft.update(cx, |input, cx| input.set_value("", w, cx));
+            }));
+        let mut body = column()
+            .gap(px(12.))
+            .child(form::section(self.label("数值边界", "Limits"), cx).child(reset))
+            .child(limits)
+            .child(form::section(self.label("属性行", "Properties"), cx))
+            .child(
+                form::field(
+                    form::Toggle::new(
+                        "autosave",
+                        self.label(
+                            "关闭窗口时自动保存草稿",
+                            "Automatically save drafts when closing the window",
+                        ),
+                        self.autosave,
+                    )
+                    .on_toggle(
+                        w,
+                        cx,
+                        click(cx, |s, _, _| s.autosave = !s.autosave),
+                    ),
+                )
+                .child(form::description(
+                    self.label(
+                        "点击标签或开关切换。这里只演示状态，不会保存设置。",
+                        "Click the label or switch. This example does not save settings.",
+                    ),
+                    cx,
+                )),
+            );
+        for (checked, label) in [
+            (true, self.label("始终开启", "Always on")),
+            (false, self.label("始终关闭", "Always off")),
+        ] {
+            body = body.child(
+                form::Toggle::new(label, label, checked)
+                    .disabled(true)
+                    .on_toggle(w, cx, |_, _, _| {}),
+            );
+        }
+        body.child(
+            form::field(self.label("草稿名称", "Draft name")).child(input::text_input(
+                &self.draft,
+                self.label("输入名称", "Enter a name"),
+                InputSize::default(),
+                cx,
+                |f| f,
+            )),
+        )
+        .child(
+            form::setting_row(self.label("编辑状态", "Editing state")).child(
+                if self.draft.read(cx).text().len() == 0 {
+                    disabled_button(cx, self.label("清空", "Clear")).into_any_element()
+                } else {
+                    button(w, cx, "clear-draft")
+                        .child(self.label("清空", "Clear"))
+                        .on_click(click(cx, |s, w, cx| {
+                            s.draft.update(cx, |input, cx| {
+                                input.set_value("", w, cx);
+                                input.focus(w, cx);
+                            });
+                        }))
+                        .into_any_element()
+                },
+            ),
+        )
+    }
+
     fn surfaces(&self, w: &mut Window, cx: &Cx) -> Div {
         let c = theme::colors(cx);
         let handle = motion::Handle::new("grip", div().w_full().h(px(26.)), self.held, w, cx)
@@ -516,13 +648,14 @@ impl Gallery {
         ]
     }
 
-    fn menus(&self, w: &mut Window, cx: &Cx) -> Div {
+    fn menus(&self, width: Pixels, w: &mut Window, cx: &Cx) -> Div {
         let c = theme::colors(cx);
         let mut page = column()
             .gap(px(16.))
             .child(form::section(self.label("弹出菜单", "Popup menu"), cx))
             .child(
                 row()
+                    .flex_wrap()
                     .gap(px(12.))
                     .child(
                         button(w, cx, "open-menu")
@@ -548,7 +681,9 @@ impl Gallery {
             let (cap, over) = motion::interactive(("cap", i), w, cx);
             page = page.child(
                 row()
-                    .gap(px(24.))
+                    .flex_wrap()
+                    .gap_y(px(4.))
+                    .gap_x(px(24.))
                     .child(shortcut::menu_label(label, key, w, cx))
                     .child(
                         shortcut::keycap(cap, key, over, cx)
@@ -566,7 +701,7 @@ impl Gallery {
             [("Enter".into(), local.into())],
             [("Ctrl+K".into(), global.into())],
             w.rem_size() * 1.5,
-            w.viewport_size().width - w.rem_size() * 17.,
+            width,
             w,
             cx,
         )))
@@ -593,7 +728,13 @@ impl Gallery {
         if let Some((_, t, active)) =
             motion::presence("dialog", self.dialog.then_some(()), 150., w, cx)
         {
-            let panel = form::dialog(px(400.), px(176.), t, cx)
+            let width = (w.rem_size() * 25.)
+                .max(px(360.))
+                .min(w.viewport_size().width - px(32.));
+            let height = (w.rem_size() * 11.)
+                .max(px(176.))
+                .min(w.viewport_size().height - px(32.));
+            let panel = form::dialog(width, height, t, cx)
                 .opacity(t)
                 .child(
                     column()
@@ -653,7 +794,7 @@ impl Gallery {
             swatches = swatches.child(
                 column()
                     .gap(px(5.))
-                    .w(px(112.))
+                    .w(text(112.))
                     .child(
                         div()
                             .h(px(48.))
@@ -706,6 +847,7 @@ impl Render for Gallery {
                 self.label("表面与动效", "Surfaces & motion"),
             ),
             (Icon::Palette, self.label("颜色与字体", "Colors & type")),
+            (Icon::Pencil, self.label("属性与状态", "Control states")),
         ];
         let nav = navigation(
             "gallery-nav",
@@ -721,14 +863,17 @@ impl Render for Gallery {
                 cx.notify();
             }),
         );
+        let rail = if compact {
+            px(60.)
+        } else {
+            w.rem_size() * 12.5
+        };
+        let padding = px(if compact { 16. } else { 28. });
+        let width = w.viewport_size().width - rail - px(24.) - padding * 2.;
         let sidebar = column()
             .flex_none()
             .h_full()
-            .w(if compact {
-                px(60.)
-            } else {
-                w.rem_size() * 12.5
-            })
+            .w(rail)
             .p(px(if compact { 8. } else { 12. }))
             .gap(px(20.))
             .child(
@@ -750,8 +895,13 @@ impl Render for Gallery {
                         )
                     }),
             )
-            .child(nav)
-            .child(div().flex_1())
+            .child(
+                column()
+                    .id("nav-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(nav),
+            )
             .child(
                 form::Toggle::new(
                     "motion",
@@ -773,14 +923,16 @@ impl Render for Gallery {
         let page = w.with_element_namespace(("gallery", self.page), |w| match self.page {
             0 => self.controls(w, cx),
             1 => self.fields(w, cx),
-            2 => self.menus(w, cx),
+            2 => self.menus(width, w, cx),
             3 => self.surfaces(w, cx),
-            _ => self.palette(cx),
+            4 => self.palette(cx),
+            _ => self.properties(w, cx),
         });
         let main = column()
             .flex_1()
             .h_full()
-            .px(px(if compact { 16. } else { 28. }))
+            .min_w_0()
+            .px(padding)
             .py(px(14.))
             .gap(px(18.))
             .dock(cx)

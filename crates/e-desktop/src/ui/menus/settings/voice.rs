@@ -37,6 +37,7 @@ impl Desktop {
     fn transfer_status(&self, p: &Progress, w: &mut Window, cx: &Cx) -> Div {
         let c = theme::colors(cx);
         let mut body = column()
+            .flex_none()
             .gap(px(7.))
             .child(div().text_color(p.color(cx)).child(p.label()));
         if let Phase::Error(ref msg)
@@ -126,7 +127,7 @@ impl Desktop {
     fn local_settings(&self, w: &mut Window, cx: &Cx) -> Div {
         let m = self.voice.config.selected();
         let info = self.voice.downloads.resource(m);
-        let mut body = column().gap(px(9.)).child(secondary_label(
+        let mut body = column().flex_none().gap(px(9.)).child(secondary_label(
             if self.voice.config.sensevoice {
                 tr(
                     "中文、粤语、英语、日语和韩语 · 本地 CPU · 不支持自定义词典",
@@ -315,6 +316,7 @@ impl Desktop {
     pub(super) fn voice_settings(&self, w: &mut Window, cx: &Cx) -> Div {
         let config = &self.voice.config;
         let mut body = column()
+            .flex_none()
             .gap(px(12.))
             .text_size(type_size(13.))
             .child(section(tr("识别引擎", "Speech engine"), cx))
