@@ -6,6 +6,7 @@ use e_runtime::{
         ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
     },
     delegation_guidance::acp_prompt_with_instructions,
+    tool_observation::ToolInvocation,
     AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, Capabilities, LaunchRequest,
     OperationId, RuntimeCommand, RuntimeEndpoint, RuntimeError, RuntimeErrorKind as Kind,
     RuntimeEventKind, RuntimeEventSender, Support,
@@ -241,7 +242,7 @@ struct Prompt {
     text: String,
     retained: usize,
     segment: u64,
-    tools: HashMap<String, e_runtime::tool_observation::ToolInvocation>,
+    tools: HashMap<String, (ToolInvocation, Option<i64>)>,
 }
 
 impl Session {
@@ -447,9 +448,9 @@ impl Session {
             Err(_) => None,
         };
         let settled = self.decision.is_none()
-            && p.tools
-                .values()
-                .all(|tool| !matches!(tool.state, ActivityState::Running | ActivityState::Waiting))
+            && p.tools.values().all(|(tool, _)| {
+                !matches!(tool.state, ActivityState::Running | ActivityState::Waiting)
+            })
             && match reason.as_deref() {
                 Some("cancelled") => true,
                 Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal") => !p.cancel,
@@ -774,21 +775,17 @@ impl Prompt {
                 "Cursor reported detached tool work; settlement cannot be confirmed",
             ));
         }
-        let previous = self.tools.get(native_id).map(|tool| tool.state);
+        let previous = self.tools.get(native_id);
+        let exit_code =
+            crate::native_acp::tool::exit_code(update, previous.and_then(|(_, code)| *code));
         let state = match update["status"].as_str() {
-            Some("completed")
-                if update["rawOutput"]["exitCode"]
-                    .as_i64()
-                    .is_some_and(|code| code != 0) =>
-            {
-                ActivityState::Failure
-            }
+            Some("completed") if exit_code.is_some_and(|code| code != 0) => ActivityState::Failure,
             Some("completed") => ActivityState::Success,
             Some("failed") => ActivityState::Failure,
             Some("cancelled") => ActivityState::Cancelled,
             Some("pending") => ActivityState::Waiting,
             Some("in_progress") => ActivityState::Running,
-            None => previous.unwrap_or(ActivityState::Waiting),
+            None => previous.map_or(ActivityState::Waiting, |(tool, _)| tool.state),
             Some(_) => {
                 return Err(error(
                     Kind::Uncertain,
@@ -797,15 +794,10 @@ impl Prompt {
             }
         };
         let in_flight = |state| matches!(state, ActivityState::Running | ActivityState::Waiting);
-        if let Some(tool) = self.tools.get_mut(native_id) {
-            if in_flight(tool.state)
-                && matches!(
-                    tool.call,
-                    e_runtime::tool_observation::ToolCall::Custom { .. }
-                )
-                && update["kind"].is_string()
-            {
-                let next = crate::native_acp::tool::kind_only(update["kind"].as_str());
+        if let Some((tool, code)) = self.tools.get_mut(native_id) {
+            if in_flight(tool.state) {
+                *code = exit_code;
+                let next = crate::native_acp::tool::classification(update, Some(&tool.call));
                 if tool.call != next {
                     tool.call = next;
                     timeline(out, self.operation, tool.clone().fact()).await?;
@@ -836,8 +828,9 @@ impl Prompt {
         }
         let id = format!("cursor-{}-tool-{}", self.id, self.tools.len() + 1);
         let mut tool =
-            crate::native_acp::tool::kind_only(update["kind"].as_str()).invoke(id.clone(), state);
-        self.tools.insert(native_id.into(), tool.clone());
+            crate::native_acp::tool::classification(update, None).invoke(id.clone(), state);
+        self.tools
+            .insert(native_id.into(), (tool.clone(), exit_code));
         self.finish_segment(out).await?;
         if !in_flight(state) {
             tool.state = ActivityState::Running;

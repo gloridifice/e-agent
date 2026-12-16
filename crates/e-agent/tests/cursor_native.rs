@@ -541,6 +541,14 @@ async fn complete_conversation() -> anyhow::Result<()> {
         assert!(entries.iter().any(|entry| matches!(&entry.fact,
             HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. } if facts.status == status)));
     }
+    assert!(
+        entries.iter().any(|entry| matches!(&entry.fact,
+        HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. }
+            if facts.operation == Some(e_runtime::tool_observation::Operation::Custom)
+                && facts.shell.is_none() && facts.operand.is_none()
+                && facts.status == e_runtime::shared_session::ToolStatus::Failed)),
+        "an explicitly named MCP tool is not a command, even after sparse execute updates"
+    );
     let inspection = Inspection::new(state);
     let used = inspection
         .last_used_model()
@@ -1232,6 +1240,19 @@ fn fixture(trust: bool) {
                         update(
                             json!({"sessionUpdate":"tool_call_update","toolCallId":TOOL,"status":"completed","rawOutput":{"isBackground":true}}),
                         );
+                        end(id, "end_turn");
+                    }
+                    "after stop" => {
+                        update(
+                            json!({"sessionUpdate":"tool_call","toolCallId":"mcp-call","kind":"execute","status":"in_progress","_meta":{"is_mcp_tool_call":true},"name":"mcp_example_read","rawInput":{"command":"never expose"}}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"mcp-call","kind":"execute","status":"in_progress","rawOutput":{"exitCode":7}}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"mcp-call","status":"completed"}),
+                        );
+                        chunk("After cancellation");
                         end(id, "end_turn");
                     }
                     "native diagnostic" => {

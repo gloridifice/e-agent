@@ -321,14 +321,31 @@ async fn fixture() {
     let second = client.submit("approval").await;
     assert_eq!(client.reply(second).await, None);
     let message = client.receive_until(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolCall(call) if call.id == "one-tool"))).await;
-    let Some(TimelineFact::ToolSnapshot { fact: call, .. }) = fact(&message) else {
+    let Some(TimelineFact::ToolSnapshot {
+        fact: call,
+        snapshot,
+    }) = fact(&message)
+    else {
         unreachable!()
     };
     let TimelineFact::ToolCall(call) = call.as_ref() else {
         unreachable!()
     };
     assert_eq!(call.label, "pwsh");
-    assert_eq!(call.summary, "exact-request");
+    assert!(
+        !serde_json::to_string(call)
+            .unwrap()
+            .contains("exact-request"),
+        "the command belongs only to the approval review"
+    );
+    assert!(call.summary.is_empty() && call.reference.is_none());
+    let preview = snapshot
+        .load(&cwd.join("state"), &client.conversation)
+        .unwrap();
+    assert!(snapshot.raw_call.is_none());
+    assert!(!serde_json::to_string(&preview)
+        .unwrap()
+        .contains("exact-request"));
     assert_eq!(
         call.metadata.as_ref().unwrap().shell.as_deref(),
         Some("pwsh")
@@ -355,6 +372,11 @@ async fn fixture() {
         })
         .await;
     assert_eq!(client.reply(decision).await, None);
+    let result = client.receive_until(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolResult { activity_id, .. } if activity_id == "sparse-exit"))).await;
+    assert!(
+        matches!(fact(&result), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolResult { state:e_runtime::agent::ActivityState::Failure, execution_metrics:Some(metrics), .. } if metrics.exit_code == Some(7))),
+        "sparse completion lost the exit code"
+    );
     client.answer("rejected-once").await;
     client.finish("end_turn").await;
     let stale = client
@@ -854,6 +876,15 @@ fn peer() {
                 );
                 update(
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"one-tool","status":"failed"}),
+                );
+                update(
+                    json!({"sessionUpdate":"tool_call","title":"command","toolCallId":"sparse-exit","kind":"execute"}),
+                );
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"sparse-exit","status":"in_progress","rawOutput":{"exitCode":7}}),
+                );
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"sparse-exit","status":"completed"}),
                 );
                 message("rejected-once");
                 reply(

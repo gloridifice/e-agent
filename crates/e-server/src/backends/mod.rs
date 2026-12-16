@@ -5,6 +5,9 @@ pub(crate) mod cursor;
 pub mod dsh;
 pub mod pi;
 
+#[cfg(test)]
+mod tool_contract;
+
 fn detach_pane_context(command: &mut tokio::process::Command) {
     for key in [
         "HERDR_ENV",

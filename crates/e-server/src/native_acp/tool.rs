@@ -2,7 +2,15 @@
 use e_runtime::tool_observation::{Shell, Targets, ToolCall};
 use serde_json::Value;
 
-pub(crate) fn kind_only(kind: Option<&str>) -> ToolCall {
+pub(crate) fn exit_code(update: &Value, previous: Option<i64>) -> Option<i64> {
+    let raw = &update["rawOutput"];
+    raw["exitCode"]
+        .as_i64()
+        .or(raw["exit_code"].as_i64())
+        .or(previous)
+}
+
+fn kind_only(kind: Option<&str>) -> ToolCall {
     let targets = Targets::default();
     match kind {
         Some("execute") => ToolCall::command(Shell::Unknown, None, None),
@@ -20,11 +28,27 @@ pub(crate) fn kind_only(kind: Option<&str>) -> ToolCall {
     }
 }
 
+fn is_mcp(update: &Value, previous: Option<&ToolCall>) -> bool {
+    update.pointer("/_meta/is_mcp_tool_call") == Some(&Value::Bool(true))
+        || update["name"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("mcp_"))
+        || matches!(previous, Some(ToolCall::Custom { namespace: Some(ns), .. }) if ns == "mcp")
+}
+
+pub(crate) fn classification(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
+    if is_mcp(update, previous) {
+        return ToolCall::custom(Some("mcp"), None, None, Some("MCP tool call"));
+    }
+    match previous {
+        Some(call) if !matches!(call, ToolCall::Custom { .. }) => call.clone(),
+        _ => kind_only(update["kind"].as_str()),
+    }
+}
+
 pub(crate) fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -> ToolCall {
     let name = update["name"].as_str();
-    let mcp = update.pointer("/_meta/is_mcp_tool_call") == Some(&Value::Bool(true))
-        || name.is_some_and(|n| n.starts_with("mcp_"))
-        || matches!(previous, Some(ToolCall::Custom { namespace: Some(ns), .. }) if ns == "mcp");
+    let mcp = is_mcp(update, previous);
     let kind = update["kind"].as_str();
     let base = if mcp {
         ToolCall::custom(

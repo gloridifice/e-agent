@@ -140,7 +140,7 @@ impl Plan {
         current: Option<&ModelSelection>,
         continuation: Option<NativeContinuation>,
         shared_route: Option<String>,
-        input: &str,
+        input: history::context::Input<'_>,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
         let cwd = Path::new(
             attached

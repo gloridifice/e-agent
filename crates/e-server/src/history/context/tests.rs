@@ -15,8 +15,7 @@ use e_runtime::{
 use serde_json::Value;
 
 #[tokio::test]
-async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_delivery(
-) -> anyhow::Result<()> {
+async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let state = tmp.path().join("state");
     let store = Store::open(Some(state.clone())).await?;
@@ -128,14 +127,15 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
             })
             .collect()
     };
-    let context = prepare(&chat, BackendId::Codex, Watermark::default(), mark, user)
+    let input = Input::new(user, None);
+    let context = prepare(&chat, BackendId::Codex, Watermark::default(), mark, input)
         .await?
         .unwrap();
     assert_eq!(
         payload(&context.prompt(BackendId::Codex, user)?, user),
         expected
     );
-    let delta = prepare(&chat, BackendId::Pi, covered, mark, user)
+    let delta = prepare(&chat, BackendId::Pi, covered, mark, input)
         .await?
         .unwrap();
     assert_eq!(
@@ -143,9 +143,36 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
         expected[262..]
     );
     let large_input = "x".repeat(MAX_TEXT_BYTES);
+    let limited = Input {
+        text: user,
+        token_budget: Some(2048),
+    };
+    let compact = prepare(&chat, BackendId::Pi, Watermark::default(), mark, limited)
+        .await?
+        .unwrap();
+    assert!(compact.selected.is_empty());
+    assert!(compact
+        .prompt(BackendId::Pi, user)?
+        .contains("history_omitted"));
+    assert!(matches!(
+        compact.prompt(BackendId::Pi, &large_input),
+        Err(Error::ContextModelBudget)
+    ));
+    assert!(matches!(
+        prepare(
+            &chat,
+            BackendId::Cursor,
+            Watermark::default(),
+            mark,
+            limited
+        )
+        .await,
+        Err(Error::ContextModelBudget)
+    ));
+    let large = Input::new(&large_input, None);
     for backend in [BackendId::Antigravity, BackendId::Cursor] {
         assert!(matches!(
-            prepare(&chat, backend, Watermark::default(), mark, &large_input).await,
+            prepare(&chat, backend, Watermark::default(), mark, large).await,
             Err(Error::ContextTransportCapacity)
         ));
     }
@@ -154,7 +181,7 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
         BackendId::Antigravity,
         Watermark::default(),
         mark,
-        &large_input,
+        large,
         true,
     )
     .await?
@@ -173,15 +200,9 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
         serde_json::json!({"after":0,"through":mark.sequence()})
     );
     assert!(!indexed.reference.contains("Question 132"));
-    let claude = prepare(
-        &chat,
-        BackendId::Claude,
-        Watermark::default(),
-        mark,
-        &large_input,
-    )
-    .await?
-    .unwrap();
+    let claude = prepare(&chat, BackendId::Claude, Watermark::default(), mark, large)
+        .await?
+        .unwrap();
     assert_eq!(
         payload(
             &claude.prompt(BackendId::Claude, &large_input)?,
@@ -229,7 +250,7 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
     drop(store);
     let store = Store::open(Some(tmp.path().join("state"))).await?;
     let chat = store.acquire(id.clone()).await?;
-    let fallback = prepare(&chat, BackendId::Codex, Watermark::default(), mark, user)
+    let fallback = prepare(&chat, BackendId::Codex, Watermark::default(), mark, input)
         .await?
         .unwrap();
     let retained = payload(&fallback.prompt(BackendId::Codex, user)?, user);
@@ -259,13 +280,13 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
     let store = Store::open(Some(tmp.path().join("state"))).await?;
     let chat = store.acquire(id).await?;
     let mark = chat.watermark().await?;
-    let fresh = prepare(&chat, BackendId::Codex, Watermark::default(), mark, user)
+    let fresh = prepare(&chat, BackendId::Codex, Watermark::default(), mark, input)
         .await?
         .unwrap();
     let text = payload(&fresh.prompt(BackendId::Codex, user)?, user);
     assert_eq!(text[0], "Decisions from earlier turns");
     assert_eq!(&text[1..], &expected[262..]);
-    let reuse = prepare(&chat, BackendId::Pi, covered, mark, user)
+    let reuse = prepare(&chat, BackendId::Pi, covered, mark, input)
         .await?
         .unwrap();
     assert_eq!(
@@ -278,7 +299,7 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
             BackendId::Pi,
             Watermark::from_sequence(1).unwrap(),
             mark,
-            user
+            input
         )
         .await,
         Err(Error::Conflict(_))

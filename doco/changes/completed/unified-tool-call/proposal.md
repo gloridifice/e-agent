@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-16T06:13:33Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-16T06:13:33Z completed-at=2026-12-16T09:38:59Z archived-at=- -->
 # unified-tool-call
 
 ## Purpose
@@ -12,4 +12,4 @@ Adapters currently choose tool labels and assemble presentation records independ
 - Verify all supported adapter paths, privacy, legacy compatibility and joint operation with conversation checkpoints before completion.
 
 ## Result
-Pending — not completed.
+Delivered shared typed tool observations for six agents across seven protocol paths. History, search and handoff use stable operation and outcome metadata without exposing review-only arguments or retrieval responses. Independent review found five defects in classification, settlement and privacy. Each was reproduced and fixed. The final verification passed 104 scoped server tests, 12 architecture checks, Windows DSH ACP and five native protocol suites, including cross-agent retrieval after restart. These checks do not certify hosted account access.

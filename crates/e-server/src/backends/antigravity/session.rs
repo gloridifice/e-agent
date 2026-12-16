@@ -1551,10 +1551,7 @@ impl Session {
             result.output = Some(bounded(&output, 8192));
         }
         let raw = &update["rawOutput"];
-        result.exit_code = raw["exitCode"]
-            .as_i64()
-            .or(raw["exit_code"].as_i64())
-            .or(result.exit_code);
+        result.exit_code = crate::native_acp::tool::exit_code(update, result.exit_code);
         result.duration_ms = raw["durationMs"].as_u64().or(result.duration_ms);
         result.truncated |= raw["truncated"] == true;
         if let Some(state) = terminal {

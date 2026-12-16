@@ -91,7 +91,7 @@ impl Plan {
         attached: &AttachedSession,
         current: Option<&ModelSelection>,
         shared_route: Option<String>,
-        input: &str,
+        input: history::context::Input<'_>,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
         ensure!(
             attached.status == AgentStatus::Idle

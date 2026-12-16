@@ -181,7 +181,7 @@ impl Plan {
         current: Option<&ModelSelection>,
         continuation: Option<NativeContinuation>,
         shared_route: Option<String>,
-        input: &str,
+        input: crate::history::context::Input<'_>,
     ) -> anyhow::Result<(
         LiveTranscript,
         Option<String>,

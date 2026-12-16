@@ -10,22 +10,29 @@
   - Dependencies: 1.1
   - Acceptance: An admitted agent can discover and retrieve its conversation records. Raw immutable snapshots require authorization; wrong bindings and conversations cannot read them, and retrieval calls do not feed the record store.
   - Delivered: Separate controller review, scoped one-time grant, UTF-8 cursor validation, field and run isolation, and revocation on settlement, retirement and controller change. Adapters preserve original fields they expose, separately from display. Native permissions and OAuth eligibility remain independent.
-- [ ] 3.1 Produce and reuse a verified durable conversation compaction checkpoint
+- [x] 3.1 Produce and reuse a verified durable conversation compaction checkpoint
   - Dependencies: 1.2
   - Acceptance: <code>/compact</code> and native automatic compaction converge with qualified capacity compaction; reusable native summaries take no second inference. Duplicate, reordered, cancelled, failed, unshareable and split-turn results do not publish unsafe checkpoints. Original records and unsent input survive failure.
   - Acceptance: When a verified native completion lacks a shareable summary, persist a fixed, configurable complete-turn cutoff with prior summary and explicit gap. No fallback inference or sliding truncation. Apply narrower whole-turn projections for known capacity limits on all routes, including cold activation.
-  - Blocked: Effective pre-admission model-token accounting is not established by the installed metadata. See [pending qualification](implement.md#pending-qualification).
-- [ ] 4.1 Run acceptance and synchronize current contracts
+  - Accepted adjustment: [estimated input budget](implement.md#accepted-qualification-limits) from positive live model metadata. No exact token claim or guessed default.
+- [x] 4.1 Run acceptance and synchronize current contracts
   - Dependencies: 1.1, 1.2, 2.1, 3.1
   - Acceptance: Pi automatic C1 → Codex receives C1 and its full tail → Codex truncation checkpoint C2 → Pi receives C1, any gap and the full C2 tail → reopen restores C2 → an admitted agent can still obtain separate authorization for a pre-C1 tool snapshot. Exercise manual instructions, duplicate/failure/no-boundary and capacity cases as well. Run scoped regressions, installed loopback, formatting and Clippy; synchronize only delivered contracts.
-  - Blocked: Installed Antigravity ACP requires authentication for a live session. The OAuth and native review path was exercised with a controlled peer, not a credentialed installation. Model-window automation has not reached acceptance.
+  - Accepted environment limit: use controlled ACP and OAuth peers for Antigravity. Installed account-backed behavior is not certified.
 
 ## Verification
+
+### Final joint verification
+
+- `cargo test --locked -p e-server --lib -- tool history context storage::tests backends::dsh::bridge backends::pi::adapter`: 103 passed, including index-only delivery, model-budget refusal on an unsupported endpoint, final input recheck, snapshot write failures and checkpoint reopen. Architecture (12) and DSH ACP passed.
+- `cargo test --locked -p e-agent --test pi_shared -- checkpoints`: Pi threshold C1 retained its verified prefix, an unqualified completion preserved it, and Codex received the prior summary and tail. Codex fixed C2; returning Pi saw the gap and all four turns. On a fresh service with a smaller Pi window, the bounded index resolved the omitted failed Bash command. The admitted run also located the Codex command by ID and obtained a one-time approved read of the edit made before C1. Reusing the native ID did not transfer shell identity.
+- Full Pi shared, Antigravity, Cursor and Claude peer targets passed. Codex initially timed out because the workspace-change fixture simulated unavailable Git rather than a confirmed mismatch. The fixture now gives Git a different resolvable common directory; the complete Codex target passed without changing production policy. Installed Pi and Codex loopback `--only pi-route,codex` passed (`e-accept-Tumbuw`). Workspace formatting and Clippy passed (warnings).
 
 ### Local index and fixed-turn fallback
 
 - `cargo test -p e-server --lib --locked -- history::context storage::tests`: 16 passed. The index-only case retrieves an omitted record using the advertised bounds and ID. The same oversized input without retrieval is refused. Duplicate receipts do not shorten the tail.
 - `cargo test -p e-agent --test pi_shared --locked`: passed. The checkpoint fixture uses four configured turns, verifies the earlier native summary, scope-limited transport reduction, unchanged unsent input, Codex fallback and indexed Pi handoff with no second inference. TUI config (11) and server architecture (12) passed. The earlier inference-based checks below describe superseded behavior.
+- Repeated the context test with a store reopen between the truncation receipt and projection. Installed Pi and Codex loopback acceptance passed (`e-accept-08bjRD`, staged binaries, `--only pi-route,codex`): Pi reused manual and automatic summaries, retrieved a prior message and used a controller-approved result; Codex completed compaction and reported the turn fallback without an extra request. Workspace formatting and Clippy passed with warnings from Clippy. This does not measure hosted-model token capacity.
 
 ### Unified compaction follow-up
 

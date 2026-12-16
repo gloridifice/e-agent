@@ -274,7 +274,9 @@ async fn handoff(delivery: PromptDelivery, outcome: Candidate, verify_shutdown: 
         Candidate::Cancelled | Candidate::Failed | Candidate::WorkspaceChanged
     ) {
         if outcome == Candidate::WorkspaceChanged {
+            // An unavailable Git query is advisory. Supply a verifiable, different common directory.
             fs::rename(cwd.join(".git"), cwd.join("saved-git")).unwrap();
+            fs::write(cwd.join(".git"), "gitdir: saved-git\n").unwrap();
         }
         if outcome != Candidate::Cancelled {
             fs::write(cwd.join(RELEASE), []).unwrap();
@@ -284,6 +286,7 @@ async fn handoff(delivery: PromptDelivery, outcome: Candidate, verify_shutdown: 
             assert!(display.failure.is_some() && display.notice.is_none());
             if outcome == Candidate::WorkspaceChanged {
                 assert!(display.failure.unwrap().contains("workspace"));
+                fs::remove_file(cwd.join(".git")).unwrap();
                 fs::rename(cwd.join("saved-git"), cwd.join(".git")).unwrap();
             }
         }

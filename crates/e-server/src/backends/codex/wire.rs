@@ -247,6 +247,9 @@ mod tests {
         let tool = protocol::tool_call(&params["item"], "img".into(), None).unwrap();
         assert_eq!(tool.call, ToolCall::Write(Targets::one(Some("output.png"))));
         assert!(
+            matches!(protocol::tool_result(&params["item"], "img".into(), "", false), Some(e_runtime::agent::TimelineFact::ToolResult { state: e_runtime::agent::ActivityState::Success, output, .. }) if output.is_empty())
+        );
+        assert!(
             matches!(Wire::read_record(&mut reader, &mut record).await.unwrap(), Frame::Notification { method, .. } if method == "turn/completed")
         );
     }

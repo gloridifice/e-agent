@@ -5,8 +5,10 @@ use e_runtime::{
         ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent, MessageSource,
         SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolCapability,
     },
-    spawn_runtime, AgentEvent, AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField,
-    ApprovalKey, ApprovalReview, ApprovalScope, Binding, Capabilities, HostMcpServer, OperationId,
+    spawn_runtime,
+    tool_observation::{Shell, ToolCall, ToolInvocation, ToolResult},
+    AgentEvent, AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey,
+    ApprovalReview, ApprovalScope, Binding, Capabilities, HostMcpServer, OperationId,
     RuntimeCommand, RuntimeEndpoint, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
     RuntimeHandle, Support,
 };
@@ -110,9 +112,23 @@ struct Prompt {
 }
 
 struct Tool {
-    invocation: e_runtime::tool_observation::ToolInvocation,
+    invocation: ToolInvocation,
+    exit_code: Option<i64>,
     label: String,
     input: Option<Value>,
+}
+
+fn public_call(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
+    // Raw arguments belong to the permission review, not to the transcript or Preview.
+    let mut call = crate::native_acp::tool::call(update, &Value::Null, previous);
+    if let ToolCall::Command { shell, .. } = &mut call {
+        let raw = &update["rawInput"];
+        let identity = Shell::explicit(raw["shell"].as_str().or_else(|| raw["Shell"].as_str()));
+        if !matches!(identity, Shell::Custom(_) | Shell::Unknown) {
+            *shell = identity;
+        }
+    }
+    call
 }
 
 struct Pending {
@@ -403,13 +419,12 @@ async fn update(
                 .get("rawInput")
                 .filter(|value| value.to_string().len() <= 64 * 1024)
                 .cloned();
-            let invocation =
-                crate::native_acp::tool::call(update, input.as_ref().unwrap_or(&Value::Null), None)
-                    .invoke(id, ActivityState::Running);
+            let invocation = public_call(update, None).invoke(id, ActivityState::Running);
             p.tools.insert(
                 id.into(),
                 Tool {
                     invocation: invocation.clone(),
+                    exit_code: crate::native_acp::tool::exit_code(update, None),
                     label: label.into(),
                     input,
                 },
@@ -431,11 +446,8 @@ async fn update(
                 return Err(err("Unowned DSH ACP tool completion"));
             };
             let tool = p.tools.get_mut(id).unwrap();
-            let next = crate::native_acp::tool::call(
-                update,
-                &update["rawInput"],
-                Some(&tool.invocation.call),
-            );
+            tool.exit_code = crate::native_acp::tool::exit_code(update, tool.exit_code);
+            let next = public_call(update, Some(&tool.invocation.call));
             if next != tool.invocation.call {
                 tool.invocation.call = next;
                 let changed = tool.invocation.clone().fact();
@@ -443,9 +455,9 @@ async fn update(
                 fact(ep, op, changed).await?;
             }
             let Some(state) = state else { return Ok(()) };
-            p.tools.remove(id);
-            e_runtime::tool_observation::ToolResult {
-                exit_code: update["rawOutput"]["exitCode"].as_i64(),
+            let tool = p.tools.remove(id).expect("owned tool");
+            ToolResult {
+                exit_code: tool.exit_code,
                 ..Default::default()
             }
             .project(id.into(), state, false)

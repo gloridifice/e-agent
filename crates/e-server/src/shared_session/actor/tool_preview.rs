@@ -287,6 +287,184 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn edit_bodies_stay_local_across_publication_replay_and_handoff() -> anyhow::Result<()> {
+        use crate::{
+            history::{context, publish_application},
+            live_transcript::LiveTranscript,
+            storage::{ArtifactId, ConversationId, LocalRecord, RecordContent, Store, Watermark},
+        };
+        use e_runtime::{
+            agent::{AgentStatus, AttachedSession, InteractionEvent},
+            tool_data::{MutationDiff, MutationHunk},
+            tool_observation::{Operation, Targets, ToolCall, ToolResult},
+            AgentRequest, BackendId, OperationId, PromptInput,
+        };
+        let tmp = tempfile::tempdir()?;
+        let state = tmp.path().join("state");
+        let blocked = tmp.path().join("file");
+        std::fs::write(&blocked, [])?;
+        let store = Store::open(Some(state.clone())).await?;
+        let id = ConversationId::random()?;
+        let chat = store
+            .create(id.clone(), tmp.path().to_owned(), "Test".into())
+            .await?;
+        let session = AttachedSession {
+            id: "native".into(),
+            status: AgentStatus::Idle,
+            protocol_version: None,
+            max_frame_bytes: None,
+            provider: None,
+            model: None,
+            mode: None,
+            title: None,
+            workspace: None,
+        };
+        let (mut log, _) = LiveTranscript::attach(
+            chat.clone(),
+            BackendId::Codex,
+            &session,
+            None,
+            "test".into(),
+            None,
+            None,
+        )
+        .await?;
+        let op = OperationId(1);
+        log.before_send(
+            op,
+            &mut AgentRequest::Input {
+                prompt: PromptInput::text("edit"),
+            },
+            vec![],
+        )
+        .await?;
+        for event in [
+            InteractionEvent::PromptDispatched {
+                request_id: "1".into(),
+                session_id: session.id.clone(),
+                record_id: None,
+            },
+            InteractionEvent::PromptAdmission {
+                request_id: "1".into(),
+                session_id: session.id.clone(),
+                expects_run: true,
+            },
+        ] {
+            log.observe(Some(op), &AgentEvent::Interaction(event), None)
+                .await?;
+        }
+        for (key, root) in [("saved", &state), ("blocked", &blocked)] {
+            let path = "secret-private-marker.txt";
+            let hunk = MutationHunk {
+                path: Some(path.into()),
+                old: Some("private-marker-old".into()),
+                new: Some("private-marker-new".into()),
+                anchor_line: None,
+            };
+            let call = ToolCall::Edit {
+                targets: Targets::one(Some(path)),
+                mode: Default::default(),
+                hunks: vec![hunk.clone()],
+            }
+            .invoke(key, ActivityState::Running)
+            .fact();
+            let result = ToolResult {
+                output: Some("first\nprivate-marker-output".into()),
+                diff: Some(MutationDiff {
+                    path: Some(path.into()),
+                    source: "+private-marker-patch".into(),
+                }),
+                hunks: vec![hunk],
+                ..Default::default()
+            }
+            .project(key.into(), ActivityState::Success, false);
+            for fact in [call, result] {
+                let event = publish(
+                    root.clone(),
+                    id.as_str().into(),
+                    RuntimeEvent {
+                        binding: Binding {
+                            instance: 1,
+                            epoch: 1,
+                        },
+                        operation: Some(op),
+                        kind: RuntimeEventKind::CapturedTool {
+                            record: TimelineRecord {
+                                sequence: None,
+                                time_ms: None,
+                                surface: None,
+                                source_sequences: vec![],
+                                fact,
+                            },
+                            payload: serde_json::json!({"text":"private-marker-raw"}),
+                        },
+                    },
+                );
+                let RuntimeEventKind::Agent(event) = event.kind else {
+                    panic!()
+                };
+                assert!(!serde_json::to_string(&event)?.contains("private-marker"));
+                log.observe(Some(op), &event, None).await?;
+            }
+        }
+        log.observe(
+            Some(op),
+            &AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                request_id: "1".into(),
+                session_id: session.id,
+                confirmed: true,
+            }),
+            None,
+        )
+        .await?;
+        drop(log);
+        drop(chat);
+        let chat = store.acquire(id.clone()).await?;
+        let mut saved = vec![];
+        for (_, entry) in chat.recent_records(None).await?.entries {
+            if let LocalRecord::Captured(record) = entry {
+                assert!(!format!("{record:?}").contains("private-marker"));
+                if let RecordContent::ToolSummary { facts, preview, .. } = record.content {
+                    assert_eq!(facts.operation, Some(Operation::Edit));
+                    assert!(facts.operand.is_none());
+                    saved.push(preview.is_some());
+                    if let Some((_, snapshot)) = preview {
+                        let body = serde_json::to_string(&snapshot.load(&state, id.as_str())?)?;
+                        assert!(
+                            body.contains("private-marker-output")
+                                && body.contains("private-marker-patch")
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(saved, [true, false]);
+        let export = publish_application(&chat, ArtifactId::random()?).await?;
+        let public = std::fs::read_to_string(
+            export
+                .index
+                .application_transcript
+                .unwrap()
+                .file
+                .absolute_path,
+        )?;
+        let handoff = context::prepare(
+            &chat,
+            BackendId::Pi,
+            Watermark::default(),
+            chat.watermark().await?,
+            context::Input::new("continue", None),
+        )
+        .await?
+        .unwrap();
+        for text in [public, handoff.prompt(BackendId::Pi, "continue")?] {
+            assert_eq!(text.matches("tool_summary").count(), 2);
+            assert!(!text.contains("private-marker"));
+        }
+        Ok(())
+    }
+
     #[test]
     fn output_larger_than_an_ipc_frame_stays_on_disk() {
         let dir = tempfile::tempdir().unwrap();

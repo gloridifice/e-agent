@@ -12,11 +12,13 @@
 - [x] 3.1 Verify consumers and synchronize delivered contracts
   - Dependencies: 2.1, 2.2
   - Acceptance: Focused frontend and server regressions, storage, architecture, formatting, Clippy and Doco checks are recorded; current documents describe only delivered behavior. [A1–A4](specs/tool-observations.md).
-- [ ] 4.1 Independently accept the implementation and verify combined conversation handoff
+- [x] 4.1 Independently accept the implementation and verify combined conversation handoff
   - Dependencies: 3.1
   - Acceptance: Independent review and executed evidence cover [A1–A4](specs/tool-observations.md), including joint checkpoint, retrieval and handoff behavior with doco:conversation-context-handoff. Resolve integration regressions before completion.
 
 ## Verification
+
+- Final combined run after correcting the five [independent findings](independent-acceptance.md#combined-tree-review-and-corrective-verification): `cargo test --locked -p e-server --lib -- large_generated_image tool history context storage::tests backends::dsh::bridge backends::pi::adapter` passed 104 tests. Architecture (12) and Windows DSH ACP passed. `cargo test --locked -p e-agent --test pi_shared --test codex_native --test antigravity_native --test cursor_native --test claude_native --no-fail-fast` passed after correcting the Codex workspace mismatch fixture. Workspace formatting, diff checks and Clippy (warnings) passed. See [joint evidence](independent-acceptance.md#joint-verification-against-the-original-findings) for A1–A4. The independent review covered A1–A4; the implementing session performed the red/green verification and final regression run.
 
 Implementation: `03a6cac`, `feb29a0`, `25c2145`. Verification on Windows with local protocol fixtures, not live provider accounts:
 

@@ -1034,7 +1034,15 @@ impl LiveTranscript {
                 }
                 history
             }
-            TimelineFact::ToolResult { activity_id, .. } => self.history_tools.remove(activity_id),
+            TimelineFact::ToolResult {
+                activity_id, state, ..
+            } => {
+                if tool_activity::outcome(*state).is_some() {
+                    self.history_tools.remove(activity_id)
+                } else {
+                    self.history_tools.contains(activity_id)
+                }
+            }
             TimelineFact::RunFinished => {
                 self.history_tools.clear();
                 false

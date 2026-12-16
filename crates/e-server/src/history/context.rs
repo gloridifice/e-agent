@@ -1,4 +1,4 @@
-use e_runtime::{shared_session::ContextSettings, BackendId};
+use e_runtime::{agent::CatalogEvent, shared_session::ContextSettings, BackendId};
 
 #[cfg(test)]
 mod tests;
@@ -12,6 +12,42 @@ pub(crate) struct Context {
     pub through: Watermark,
     pub selected: Vec<RecordId>,
     reference: String,
+    token_budget: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Input<'a> {
+    text: &'a str,
+    token_budget: Option<u64>,
+}
+
+impl<'a> Input<'a> {
+    pub(crate) fn new(text: &'a str, catalog: Option<&CatalogEvent>) -> Self {
+        let window = match catalog {
+            Some(CatalogEvent::Models {
+                providers,
+                current: Some(route),
+            }) => providers
+                .iter()
+                .filter(|provider| provider.id == route.provider)
+                .flat_map(|provider| &provider.models)
+                .filter(|model| model.id == route.model)
+                .filter_map(|model| model.context_window)
+                .filter(|&size| size > 0)
+                .min(),
+            _ => None,
+        };
+        // Leave a quarter for native instructions, tools and generation, not a usage receipt.
+        Self {
+            text,
+            token_budget: window.map(|size| size - size.div_ceil(4)),
+        }
+    }
+}
+
+fn estimated_tokens(prompt: &str) -> u64 {
+    let ascii = prompt.bytes().filter(u8::is_ascii).count() as u64;
+    ascii.div_ceil(3) + (prompt.len() as u64 - ascii)
 }
 
 pub(crate) async fn fallback_turns() -> u32 {
@@ -35,7 +71,7 @@ pub(crate) async fn prepare(
     backend: BackendId,
     after: Watermark,
     through: Watermark,
-    input: &str,
+    input: Input<'_>,
 ) -> Result<Option<Context>> {
     prepare_for(
         chat,
@@ -53,10 +89,10 @@ pub(crate) async fn prepare_for(
     backend: BackendId,
     after: Watermark,
     through: Watermark,
-    input: &str,
+    input: Input<'_>,
     retrieval: bool,
 ) -> Result<Option<Context>> {
-    validate_transport(backend, input)?;
+    validate_transport(backend, input.text)?;
     let checkpoint = chat.context_checkpoint().await?;
     let omitted = chat.omission().await?;
     let view = View {
@@ -68,10 +104,10 @@ pub(crate) async fn prepare_for(
         checkpoint: checkpoint.as_ref(),
         retrieval,
     };
-    match view.render(omitted).await {
-        Err(Error::ContextTransportCapacity) => (),
+    let mut overflow = match view.render(omitted).await {
+        Err(error @ (Error::ContextTransportCapacity | Error::ContextModelBudget)) => error,
         result => return result,
-    }
+    };
     let start = after.max(omitted).max(
         checkpoint
             .as_ref()
@@ -90,7 +126,10 @@ pub(crate) async fn prepare_for(
                 best = context;
                 lo = mid + 1;
             }
-            Err(Error::ContextTransportCapacity) => hi = mid,
+            Err(error @ (Error::ContextTransportCapacity | Error::ContextModelBudget)) => {
+                overflow = error;
+                hi = mid;
+            }
             Err(error) => return Err(error),
         }
     }
@@ -98,7 +137,7 @@ pub(crate) async fn prepare_for(
         return Ok(best);
     }
     if !retrieval {
-        return Err(capacity());
+        return Err(overflow);
     }
     // An indivisible turn can itself exceed the frame. Index it without splitting its text.
     view.render(through).await
@@ -109,7 +148,7 @@ struct View<'a> {
     backend: BackendId,
     after: Watermark,
     through: Watermark,
-    input: &'a str,
+    input: Input<'a>,
     checkpoint: Option<&'a Checkpoint>,
     retrieval: bool,
 }
@@ -178,8 +217,9 @@ impl View<'_> {
             through: self.through,
             selected,
             reference,
+            token_budget: self.input.token_budget,
         };
-        context.prompt(self.backend, self.input)?;
+        context.prompt(self.backend, self.input.text)?;
         Ok(Some(context))
     }
 }
@@ -231,7 +271,7 @@ pub(crate) async fn matches_native_prefix(
                 backend: BackendId::Pi,
                 after: Watermark::default(),
                 through,
-                input: &record.body,
+                input: Input::new(&record.body, None),
                 checkpoint: previous,
                 retrieval: true,
             };
@@ -260,6 +300,12 @@ impl Context {
     pub(crate) fn prompt(&self, backend: BackendId, input: &str) -> Result<String> {
         let prompt = format!("{input}\n\n{}", self.reference);
         validate_transport(backend, &prompt)?;
+        if self
+            .token_budget
+            .is_some_and(|budget| estimated_tokens(&prompt) > budget)
+        {
+            return Err(Error::ContextModelBudget);
+        }
         Ok(prompt)
     }
 }

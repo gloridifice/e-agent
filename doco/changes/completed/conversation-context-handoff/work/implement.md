@@ -27,9 +27,9 @@ No guessed context window, guessed native coverage or silent fallbacks that drop
 - Installed Antigravity 1.5.22 help exposes `conversations compact` for idle saved conversations with backups, not a live ACP request. The prior isolated installed ACP probe received `Authentication required` on session creation; no negotiated live compaction coverage or pre-admission budget has been established. Continue to distinguish installed observations from ACP fixture results.
 - Recheck destination transport using the saved unsent input and exact tail. No extra inference or experimental sampling. <code>/compact conversation</code> is ordinary Pi custom instructions, not an application subcommand.
 
-### Pending qualification
+### Accepted qualification limits
 
-The original assumption of a correct pre-run model-budget check remains unmet. An advertised context window is not the effective remaining budget, and retrying a model rejection after possible admission would violate no-replay. This affects model-pressure automation, cold activation when there is no qualified inference source, and exact native reuse on Codex. Recommend keeping the working transport-triggered path and extending automation only after the owning native adapter can supply pre-admission evidence. The owner chose deterministic turn truncation instead of fallback inference. This does not establish exact model-token accounting. No fixed window, unqualified resume, external service, or automatic retry is an acceptable workaround. Installed Antigravity acceptance requires a sanctioned test account or explicit acceptance of the fixture limitation.
+The owner approved a conservative preflight estimate against an available window, not exact accounting. Use the positive window of the confirmed live provider/model only, reserve a quarter for native overhead and generation, and estimate the entire combined text as described in the [runtime contract](../../../../specs/runtime-and-adapters.md#conversation-context-handoff). Enforce transport independently, including when no window is available. The application cannot know native context usage or safely retry after possible admission. The owner also accepted the controlled Antigravity ACP and OAuth peer for this change; installed account-backed acceptance remains an environment limitation.
 
 ## 6. Verification and documentation impact
 

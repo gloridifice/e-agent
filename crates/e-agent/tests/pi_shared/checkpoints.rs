@@ -9,13 +9,24 @@ const CODEX_TURN: &str = "Verify the previous agent's checkpoint";
 const CODEX_REPLY: &str = "Codex checkpoint receipt";
 
 pub(super) async fn check() {
-    tokio::time::timeout(Duration::from_secs(45), run())
+    let tmp = tempfile::tempdir().unwrap();
+    if tokio::time::timeout(Duration::from_secs(45), run(&tmp))
         .await
-        .expect("conversation checkpoint fixture timed out");
+        .is_err()
+    {
+        let cwd = tmp.path().join("workspace");
+        panic!(
+            "checkpoint timeout; files: {:?}; Pi: {}",
+            fs::read_dir(&cwd)
+                .unwrap()
+                .map(|file| file.unwrap().file_name())
+                .collect::<Vec<_>>(),
+            fs::read_to_string(cwd.join("pi-fixture-error")).unwrap_or_default()
+        );
+    }
 }
 
-async fn run() {
-    let tmp = tempfile::tempdir().unwrap();
+async fn run(tmp: &tempfile::TempDir) {
     let cwd = tmp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
     fs::write(cwd.join("checkpoint-fixture"), []).unwrap();
@@ -90,23 +101,17 @@ async fn run() {
         }
     }
     let pi = binding.unwrap();
-    assert_eq!(
-        act(
-            &mut client,
-            control.generation,
-            20,
-            pi,
-            Action::NativeControl {
-                control: e_runtime::shared_session::NativeControl::Compact {
-                    instructions: "conversation".into()
-                }
+    loop {
+        if let ServerMessage::Update {
+            update: Update::Notice(text),
+            ..
+        } = next(&mut client).await
+        {
+            assert!(!text.starts_with("Conversation history fallback"), "{text}");
+            if text.starts_with("Conversation checkpoint saved") {
+                break;
             }
-        )
-        .await,
-        None
-    );
-    while !matches!(next(&mut client).await, ServerMessage::Update { update: Update::Notice(text), .. } if text.starts_with("Conversation checkpoint saved"))
-    {
+        }
     }
     let unqualified = Action::NativeControl {
         control: e_runtime::shared_session::NativeControl::Compact {
@@ -436,6 +441,11 @@ async fn run() {
         .starts_with("Long turn 8:"));
     assert_eq!(tail[2]["id"].as_str(), tool_id.as_deref());
     assert_eq!(tail[3]["text"], REPLY);
+    assert_eq!(tail[9]["kind"], "tool_summary");
+    assert_eq!(tail[9]["text"], "Failed");
+    let codex_tool = tail[9]["id"].as_str().unwrap();
+    assert_ne!(Some(codex_tool), tool_id.as_deref());
+    assert!(!inherited.contains("PRIVATE_TAIL_"));
     assert_eq!(
         tail[4..]
             .iter()
@@ -447,13 +457,142 @@ async fn run() {
             "after restart",
             "ACP receipt",
             CODEX_TURN,
+            "Failed",
             CODEX_REPLY,
         ]
     );
-    println!("Reused Pi's native summary, preserved failed capacity input, and reopened the checkpoint and complete tail");
     client.send(&ClientMessage::Detach).await.unwrap();
     drop(client);
     assert!(server.wait().await.unwrap().success());
+
+    // Force a fresh binding after restart rather than relying on a sealed Pi file.
+    fs::remove_file(fs::read_to_string(cwd.join("return-session")).unwrap()).unwrap();
+    fs::write(cwd.join("small-window"), []).unwrap();
+    let mut server = start();
+    let mut client = connect(&endpoint, &mut server).await;
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: conversation.clone(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        control,
+        binding: None,
+        ..
+    } = next(&mut client).await
+    else {
+        panic!("second cold attach")
+    };
+    client
+        .send(&ClientMessage::Act {
+            generation: control.generation,
+            id: 1,
+            binding: None,
+            action: submit("inspect omitted tools", PromptDelivery::AfterTurn),
+        })
+        .await
+        .unwrap();
+    let mut reviewed = false;
+    loop {
+        let message = next(&mut client).await;
+        let public = serde_json::to_string(&message).unwrap();
+        assert!(!public.contains("PRIVATE_TAIL_"));
+        assert!(
+            !public.contains("sparse-history-result"),
+            "history lookup was recursively published"
+        );
+        match message {
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                        review: Some(review),
+                        ..
+                    })),
+                ..
+            } => {
+                assert!(!reviewed && review.key.request_id.starts_with("e-history-once-"));
+                assert!(review
+                    .fields
+                    .iter()
+                    .any(|f| f.label == "Field" && f.value == "arguments"));
+                reviewed = true;
+                assert_eq!(
+                    act(
+                        &mut client,
+                        control.generation,
+                        2,
+                        review.key.binding,
+                        Action::DecideApproval {
+                            key: review.key,
+                            decision: e_runtime::ApprovalDecision::Approve
+                        }
+                    )
+                    .await,
+                    None
+                );
+            }
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                        e_runtime::agent::AgentStatus::Idle,
+                    ))),
+                ..
+            } if reviewed => break,
+            _ => (),
+        }
+    }
+    assert!(reviewed);
+    let cold = fs::read_to_string(cwd.join("pi-inherited")).unwrap();
+    assert!(cold.starts_with("inspect omitted tools\n\n<historical-reference>"));
+    assert!(cold.contains(SUMMARY) && cold.contains("history_omitted"));
+    assert!(cold.contains("return to Pi") && cold.contains(CODEX_REPLY));
+    assert_eq!(cold.matches(codex_tool).count(), 1);
+    assert_eq!(
+        fs::read_to_string(cwd.join("retrieved-codex")).unwrap(),
+        codex_tool
+    );
+    assert!(!cold.contains("Long turn 8") && !cold.contains("PRIVATE_TAIL_"));
+    assert_eq!(
+        fs::read_to_string(cwd.join("retrieved-command")).unwrap(),
+        tool_id.unwrap()
+    );
+    client.send(&ClientMessage::Detach).await.unwrap();
+    drop(client);
+    assert!(server.wait().await.unwrap().success());
+    let store = Store::open(Some(endpoint.state_dir().to_owned()))
+        .await
+        .unwrap();
+    let chat = store
+        .acquire(ConversationId::parse(&conversation).unwrap())
+        .await
+        .unwrap();
+    let mut before = None;
+    let mut shells = vec![];
+    loop {
+        let page = chat.recent_records(before).await.unwrap();
+        for (_, entry) in page.entries.into_iter().rev() {
+            if let e_server::storage::LocalRecord::Captured(record) = entry {
+                if let RecordContent::ToolSummary { facts, .. } = record.content {
+                    shells.extend(facts.shell);
+                }
+            }
+        }
+        before = page.next_after;
+        if before.is_none() {
+            break;
+        }
+    }
+    shells.reverse();
+    assert_eq!(
+        shells,
+        ["pwsh", "powershell", "bash", "bash", "unknown"],
+        "reused native ID must settle once without inheriting Bash"
+    );
+    println!("Verified automatic Pi summary, Codex cutoff, budgeted cold handoff and approved historical edit");
 }
 
 async fn connect(endpoint: &Endpoint, server: &mut tokio::process::Child) -> Connection {
@@ -507,8 +646,10 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
         )
         .unwrap();
     }
+    let small = cwd.join("small-window").is_file();
+    let window = if small { 8192 } else { 262144 };
     let model =
-        json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":65536});
+        json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":window});
     let mut serial = 0u64;
     let mut parent = None::<String>;
     for line in io::stdin().lock().lines() {
@@ -535,26 +676,22 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                     .collect();
                 reply(json!({"messages":messages}));
             }
-            "get_available_models" => reply(json!({"models":[model]})),
+            "get_available_models" => reply(
+                json!({"models":[{"provider":"another","id":"fixture-model","name":"Other","contextWindow":256}, model]}),
+            ),
             "get_session_stats" => reply(json!({"sessionId":"checkpoints-pi","cost":0})),
             "compact" => {
-                let (id, retained, summary, repeat) =
-                    match req["customInstructions"].as_str().unwrap() {
-                        "conversation" => ("c1", "u2", SUMMARY, 2),
-                        "no-boundary" => ("c2", "u1", "Do not publish this summary", 1),
-                        _ => panic!("unexpected custom instructions"),
-                    };
+                assert_eq!(req["customInstructions"], "no-boundary");
+                let (id, retained, summary) = ("c2", "u1", "Do not publish this summary");
                 emit(json!({"type":"compaction_start", "reason":"manual"}));
                 let result =
                     json!({"firstKeptEntryId":retained, "summary":summary, "tokensBefore":100});
                 let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
                 writeln!(file, "{}", json!({"type":"compaction", "id":id, "parentId":parent, "firstKeptEntryId":retained, "summary":summary})).unwrap();
                 parent = Some(id.into());
-                for _ in 0..repeat {
-                    emit(
-                        json!({"type":"compaction_end", "reason":"manual", "aborted":false, "result":result}),
-                    );
-                }
+                emit(
+                    json!({"type":"compaction_end", "reason":"manual", "aborted":false, "result":result}),
+                );
                 reply(result);
             }
             "prompt" => {
@@ -573,6 +710,7 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                 } else {
                     if returning {
                         fs::write("pi-inherited", text).unwrap();
+                        fs::write("return-session", session.to_str().unwrap()).unwrap();
                     } else {
                         assert!(!text.contains("<historical-reference>"));
                     }
@@ -594,6 +732,40 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                     emit(json!({"type":"agent_start"}));
                     emit(json!({"type":"message_end","message":user}));
                     emit(json!({"type":"turn_start"}));
+                    if text == "Early turn 2" {
+                        for shell in ["pwsh", "powershell"] {
+                            emit(
+                                json!({"type":"tool_execution_start","toolCallId":shell,"toolName":"command","args":{"shell":shell,"command":"echo diagnostic"}}),
+                            );
+                            emit(
+                                json!({"type":"tool_execution_end","toolCallId":shell,"toolName":"command","isError":true,"result":{"content":[]}}),
+                            );
+                        }
+                        emit(
+                            json!({"type":"tool_execution_start","toolCallId":"early-edit","toolName":"edit","args":{"path":"token-PRIVATE_TAIL_PATH","oldText":"old","newText":"PRIVATE_TAIL_PATCH"}}),
+                        );
+                        emit(
+                            json!({"type":"tool_execution_end","toolCallId":"early-edit","toolName":"edit","isError":false,"result":{"content":[{"type":"text","text":PRIVATE_OUTPUT}],"details":{"diff":"+PRIVATE_TAIL_PATCH"}}}),
+                        );
+                    }
+                    if small {
+                        lookup_omitted(session, text);
+                        emit(
+                            json!({"type":"tool_execution_start","toolCallId":"sparse-history-result","toolName":"e_history_read","args":{}}),
+                        );
+                        emit(
+                            json!({"type":"tool_execution_end","toolCallId":"sparse-history-result","toolName":"e_history_read","result":{}}),
+                        );
+                        emit(
+                            json!({"type":"message_end","message":{"role":"toolResult","toolCallId":"sparse-history-result","toolName":"e_history_read","isError":false,"content":[{"type":"text","text":"PRIVATE_TAIL_PATCH"}]}}),
+                        );
+                        emit(
+                            json!({"type":"tool_execution_start","toolCallId":"tail-command","toolName":"command","args":{}}),
+                        );
+                        emit(
+                            json!({"type":"tool_execution_end","toolCallId":"tail-command","toolName":"command","isError":true,"result":{"content":[]}}),
+                        );
+                    }
                     if text.starts_with("Long turn 8:") {
                         emit(
                             json!({"type":"tool_execution_start","toolCallId":"tail-command","toolName":"bash","args":{"command":PRIVATE_COMMAND}}),
@@ -603,11 +775,79 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                         );
                     }
                     finish_pi_turn(REPLY);
+                    if text == "Early turn 2" {
+                        emit(json!({"type":"compaction_start","reason":"threshold"}));
+                        let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
+                        writeln!(file, "{}", json!({"type":"compaction","id":"c1","parentId":parent,"firstKeptEntryId":"u2","summary":SUMMARY})).unwrap();
+                        parent = Some("c1".into());
+                        for _ in 0..2 {
+                            emit(
+                                json!({"type":"compaction_end","reason":"threshold","aborted":false,"result":{"firstKeptEntryId":"u2","summary":SUMMARY,"tokensBefore":100}}),
+                            );
+                        }
+                    }
                 }
             }
             _ => panic!("unexpected Pi request: {command}"),
         }
     }
+}
+
+fn lookup_omitted(session: &Path, prompt: &str) {
+    let bridge = TaskBridge::from_env(session);
+    let gap: Value = serde_json::from_str(
+        prompt
+            .lines()
+            .find(|line| line.contains("history_omitted"))
+            .unwrap(),
+    )
+    .unwrap();
+    let mut search = gap["search"]["arguments"].clone();
+    search["action"] = json!("history_search");
+    search["kind"] = json!("tool_summary");
+    search["operation"] = json!("command");
+    search["shell"] = json!("bash");
+    search["status"] = json!("failed");
+    search["limit"] = json!(1);
+    search["order"] = json!("asc");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let commands = loop {
+        let (code, result) = bridge.post(search.clone());
+        if code == 200 {
+            break result;
+        }
+        assert!(
+            result["code"] == "parent_run_pending" && Instant::now() < deadline,
+            "{result}"
+        );
+        std::thread::yield_now();
+    };
+    assert!(!commands.to_string().contains("PRIVATE_TAIL_"));
+    let id = commands["records"][0]["id"].as_str().unwrap();
+    fs::write("retrieved-command", id).unwrap();
+    search["shell"] = json!("unknown");
+    assert_eq!(bridge.ok(search)["records"], json!([]));
+    let codex = bridge.ok(json!({"action":"history_search", "agent":"codex", "kind":"tool_summary", "operation":"command", "shell":"bash", "status":"failed", "limit":1}));
+    assert!(!codex.to_string().contains("PRIVATE_TAIL_"));
+    fs::write(
+        "retrieved-codex",
+        codex["records"][0]["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    let edits =
+        bridge.ok(json!({"action":"history_search","kind":"tool_summary","operation":"edit"}));
+    assert!(!edits.to_string().contains("PRIVATE_TAIL_"));
+    let request =
+        json!({"action":"history_read","id":edits["records"][0]["id"],"field":"arguments"});
+    let read = bridge.ok(request.clone());
+    assert!(read["arguments"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("PRIVATE_TAIL_PATCH"));
+    assert_eq!(
+        bridge.ok(request)["arguments"]["status"],
+        "permission_spent"
+    );
 }
 
 pub(super) fn native_codex() {
@@ -632,6 +872,14 @@ pub(super) fn native_codex() {
                 assert!(prompt.starts_with(CODEX_TURN));
                 fs::write("codex-wire", prompt).unwrap();
                 reply(json!({"turn":{"id":"ordinary","status":"inProgress","items":[]}}));
+                for (event, status) in
+                    [("item/started", "inProgress"), ("item/completed", "failed")]
+                {
+                    notice(
+                        event,
+                        json!({"threadId":thread,"turnId":"ordinary","item":{"id":"tail-command","type":"commandExecution","command":PRIVATE_COMMAND,"shell":"bash","status":status,"exitCode":7,"aggregatedOutput":PRIVATE_OUTPUT}}),
+                    );
+                }
                 notice(
                     "item/completed",
                     json!({"threadId":thread,"turnId":"ordinary","item":{"id":"reply","type":"agentMessage","text":CODEX_REPLY}}),

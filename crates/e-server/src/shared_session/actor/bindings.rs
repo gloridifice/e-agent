@@ -255,7 +255,7 @@ impl Preparation {
                     route.model.as_ref(),
                     self.continuation,
                     Some(serde_json::to_string(&route)?),
-                    input,
+                    crate::history::context::Input::new(input, self.catalog.as_ref()),
                 )
                 .await
         }

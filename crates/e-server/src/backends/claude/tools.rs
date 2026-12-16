@@ -45,6 +45,38 @@ pub(super) fn activity(id: String, tool: &str, input: &Value) -> Option<ToolActi
     Some(call.invoke(id, ActivityState::Running).project())
 }
 
+#[test]
+fn tool_contract_preserves_eligible_file_evidence_without_private_bodies() {
+    use crate::backends::tool_contract::pi;
+    use serde_json::json;
+    for (name, input, equivalent, args) in [
+        (
+            "Read",
+            json!({"file_path":"a.rs","offset":4,"limit":3}),
+            "read",
+            json!({"path":"a.rs","offset":4,"limit":3}),
+        ),
+        (
+            "Edit",
+            json!({"file_path":"a.rs","new_string":"private"}),
+            "edit",
+            json!({"path":"a.rs"}),
+        ),
+        (
+            "Write",
+            json!({"file_path":"a.rs","content":"private"}),
+            "write",
+            json!({"path":"a.rs"}),
+        ),
+        ("Grep", json!({"path":"src"}), "grep", json!({"path":"src"})),
+    ] {
+        assert_eq!(
+            activity("c1".into(), name, &input).unwrap(),
+            pi(equivalent, &args)
+        );
+    }
+}
+
 pub(super) async fn review(
     cwd: &Path,
     key: ApprovalKey,

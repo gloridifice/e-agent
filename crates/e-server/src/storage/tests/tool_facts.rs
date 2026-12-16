@@ -158,9 +158,15 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
         &local[legacy.len()..],
         &[(typed, true), (ToolFacts::default(), true)]
     );
-    let handoff = context::prepare(&chat, BackendId::Pi, mark, last, "continue")
-        .await?
-        .unwrap();
+    let handoff = context::prepare(
+        &chat,
+        BackendId::Pi,
+        mark,
+        last,
+        context::Input::new("continue", None),
+    )
+    .await?
+    .unwrap();
     assert_eq!(handoff.selected.len(), 2);
     let prompt = handoff.prompt(BackendId::Pi, "continue")?;
     assert!(prompt.contains("Completed"));

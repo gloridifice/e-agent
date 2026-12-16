@@ -16,6 +16,7 @@ pub enum Error {
     Invalid(&'static str),
     Limit(&'static str),
     ContextTransportCapacity,
+    ContextModelBudget,
     Missing(&'static str),
     Conflict(&'static str),
     Busy,
@@ -39,6 +40,7 @@ impl fmt::Display for Error {
             | Self::Limit(why)
             | Self::Missing(why)
             | Self::Conflict(why) => f.write_str(why),
+            Self::ContextModelBudget => f.write_str("Conversation handoff exceeds the estimated model input budget; nothing was sent"),
             Self::ContextTransportCapacity => f.write_str("Complete conversation context exceeds the target transport capacity; nothing was sent"),
             Self::Busy => {
                 f.write_str("history worker is busy; try again after pending work completes")

@@ -258,6 +258,64 @@ pub(crate) fn discard_image_result(item: &mut Value) {
     }
 }
 
+#[test]
+fn tool_contract_preserves_sparse_commands_and_distinguishes_named_mcp() {
+    use crate::backends::tool_contract::pi;
+    use serde_json::json;
+    for shell in [None, Some("pwsh"), Some("powershell"), Some("elvish")] {
+        let start = tool_call(
+            &json!({"type":"commandExecution","shell":shell}),
+            "c1".into(),
+            None,
+        )
+        .unwrap();
+        let completed = json!({"type":"commandExecution","command":"echo example","status":"completed","exitCode":7});
+        let call = tool_call(&completed, "c1".into(), Some(&start)).unwrap();
+        assert_eq!(
+            call.project(),
+            pi("command", &json!({"shell":shell,"command":"echo example"}))
+        );
+        assert!(matches!(
+            tool_result(&completed, "c1".into(), "", false),
+            Some(TimelineFact::ToolResult {
+                state: ActivityState::Failure,
+                ..
+            })
+        ));
+    }
+    let mcp = tool_call(
+        &json!({"type":"mcpToolCall","server":"remote","tool":"read"}),
+        "c1".into(),
+        None,
+    )
+    .unwrap();
+    assert!(
+        matches!(mcp.call, ToolCall::Custom { server: Some(server), .. } if server == "remote")
+    );
+    for (item, name, args) in [
+        (
+            json!({"type":"fileChange","changes":[{"path":"a.rs"}]}),
+            "edit",
+            json!({"path":"a.rs"}),
+        ),
+        (
+            json!({"type":"imageView","path":"a.png"}),
+            "view_image",
+            json!({"path":"a.png"}),
+        ),
+        (
+            json!({"type":"webSearch","query":"needle"}),
+            "grep",
+            json!({"query":"needle"}),
+        ),
+    ] {
+        assert_eq!(
+            tool_call(&item, "c1".into(), None).unwrap().project(),
+            pi(name, &args)
+        );
+    }
+}
+
 pub(crate) fn tool_call(
     item: &Value,
     id: String,
@@ -335,6 +393,7 @@ pub(crate) fn tool_result(
         item["type"].as_str()?,
         "commandExecution"
             | "fileChange"
+            | "imageGeneration"
             | "imageView"
             | "webSearch"
             | "mcpToolCall"
