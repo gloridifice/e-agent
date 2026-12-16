@@ -3,6 +3,8 @@ use e_runtime::shared_session::Route;
 
 const SUMMARY: &str = "Recovered decisions from the supplied prefix.";
 const REPLY: &str = "Fixture answer 雪";
+const PRIVATE_COMMAND: &str = "printf ignored # token PRIVATE_TAIL_OPERAND";
+const PRIVATE_OUTPUT: &str = "PRIVATE_TAIL_OUTPUT\nsecond line";
 
 pub(super) async fn check() {
     tokio::time::timeout(Duration::from_secs(45), run())
@@ -269,8 +271,29 @@ async fn run() {
         cwd.join("fragment-complete").is_file(),
         "the entire oversized record reached isolated inference"
     );
+    let mut tool_id = None;
     for (input, text) in inputs.iter().zip(["new candidate", "after restart"]) {
         let input = input.as_str().unwrap();
+        let records: Vec<Value> = input
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let tools: Vec<_> = records
+            .iter()
+            .filter(|record| record["kind"] == "tool_summary")
+            .collect();
+        let [tool] = tools.as_slice() else {
+            panic!("a checkpoint tail must contain exactly one tool summary")
+        };
+        assert_eq!(tool["tool"], "Command");
+        assert_eq!(tool["status"], "failed");
+        assert_eq!(tool["text"], "Failed");
+        assert!(!input.contains("PRIVATE_TAIL_"));
+        assert!(tool.get("operation").is_none() && tool.get("shell").is_none());
+        if let Some(previous) = tool_id.replace(tool["id"].as_str().unwrap().to_owned()) {
+            assert_eq!(previous, tool["id"].as_str().unwrap());
+        }
         assert!(input
             .split_once("\n\n<historical-reference>")
             .unwrap()
@@ -341,9 +364,10 @@ async fn run() {
         .as_str()
         .unwrap()
         .starts_with("Long turn 8:"));
-    assert_eq!(tail[2]["text"], REPLY);
+    assert_eq!(tail[2]["id"].as_str(), tool_id.as_deref());
+    assert_eq!(tail[3]["text"], REPLY);
     assert_eq!(
-        tail[3..]
+        tail[4..]
             .iter()
             .map(|line| line["text"].as_str().unwrap())
             .collect::<Vec<_>>(),
@@ -531,6 +555,14 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                     emit(json!({"type":"agent_start"}));
                     emit(json!({"type":"message_end","message":user}));
                     emit(json!({"type":"turn_start"}));
+                    if text.starts_with("Long turn 8:") {
+                        emit(
+                            json!({"type":"tool_execution_start","toolCallId":"tail-command","toolName":"bash","args":{"command":PRIVATE_COMMAND}}),
+                        );
+                        emit(
+                            json!({"type":"tool_execution_end","toolCallId":"tail-command","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":PRIVATE_OUTPUT}],"details":{"exitCode":7}}}),
+                        );
+                    }
                     finish_pi_turn(REPLY);
                 }
             }
