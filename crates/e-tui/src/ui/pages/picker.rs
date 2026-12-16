@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    input_page::picker::{Column, ModelPicker, BACKENDS},
+    input_page::picker::{Column, ModelPicker},
     model_picker::{ModelDiscovery, ModelRouteTarget},
 };
 use ratatui::{style::Color, widgets::Wrap};
@@ -62,7 +62,15 @@ pub(super) fn render_picker(
         ])
         .split(rows[0])
     };
-    let agent_index = BACKENDS
+    if page.backends.is_empty() {
+        frame.render_widget(
+            Paragraph::new(tr("input_page.picker.no_agents")),
+            regions.body,
+        );
+        return;
+    }
+    let agent_index = page
+        .backends
         .iter()
         .position(|id| *id == page.backend)
         .unwrap_or(0);
@@ -70,10 +78,10 @@ pub(super) fn render_picker(
         frame,
         columns[0],
         theme,
-        BACKENDS.len(),
+        page.backends.len(),
         agent_index,
         |index| {
-            let backend = BACKENDS[index];
+            let backend = page.backends[index];
             let selected = backend == page.current_backend;
             let browsed = backend == page.backend;
             let focused = browsed && page.column == Column::Agent;

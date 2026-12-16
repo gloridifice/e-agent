@@ -1,6 +1,14 @@
 # Independent acceptance
 
-Reviewed `03a6cac` as integrated in `7eb90b1`, with follow-up fixes `4fafc98`, `2081357` and `7f32b68`. This is partial verification, not a completion decision.
+Reviewed `03a6cac` as integrated in `7eb90b1`, with follow-up fixes `4fafc98`, `2081357` and `7f32b68`. This is partial verification, not a completion decision. The findings below refer to that revision.
+
+## Integration follow-up
+
+The combined tree with `b1f5fee` includes `25c2145` and the later tool contract updates. It retains the Claude read range, ACP server identity and sparse MCP protection. Operation and shell stay searchable but are omitted from model history. The storage test reopens the lease, changes from Pi to Codex and finds the original failed Bash record by ID with a page limit of one; the separate MCP fixture verifies authorization. This is not a single live cross-provider retrieval test. The sensitive-command test also covers snapshot publication failure, not the entire mutation matrix.
+
+The joint run passed scoped server tool/history/context/storage tests (36), DSH bridge and Pi adapter tests (72, overlapping), architecture (12), DSH ACP, full Pi shared, Antigravity, Claude and Cursor protocol fixtures, formatting and workspace Clippy with warnings. Codex shared routes initially encountered Windows access denied in `inspect_tasks` and passed unchanged on rerun. No retry policy was changed. The remaining evidence gaps keep independent acceptance open.
+
+## Original review
 
 - **A1–A2.** Pi checkpoint and installed Pi/Codex loopback scenarios, Codex `shared-routes`, Antigravity ACP, Claude Code and Cursor local peers, DSH bridge adapter tests (19), and Windows DSH ACP passed on the merged branch. The DSH bridge tests cover nested call enrichment and multi-target Preview. An Antigravity peer showed that a late `kind=execute` notification reclassified an already identified MCP call. The regression failed on the original implementation and passed with the shared ACP fix. This is not a full equivalence matrix: distinct explicit shell identities and retired native ID reuse have not been exercised across all applicable peers. Claude's currently projected Read does not pass a supplied line range into the common observation.
 - **A3.** The Antigravity `managed` peer uses the real MCP helper and an admitted run. It finds a failed Bash command by kind, operation, shell and status; the same generic search returns the same ID; wrong or unknown shell filters do not match. It checks that search contains no bodies, and exercises separate field approval, exact UTF-8 paging, denial, revocation, and no recursive capture. `storage::tests` passed (14), including old records, branch facts and migration rollback. Typed shell search after reopen and agent switch, including before-page filtering over multiple matches, has not been exercised end to end.

@@ -10,6 +10,7 @@ pub mod history;
 #[doc(hidden)]
 pub mod live_transcript;
 pub(crate) mod model_aliases;
+pub mod model_probes;
 mod native_acp;
 mod native_process;
 #[doc(hidden)]

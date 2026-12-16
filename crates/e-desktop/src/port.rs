@@ -439,6 +439,7 @@ pub enum Command {
     Refine(Key, u64, String),
     List,
     Preference(Route, ModelPreference),
+    SetAgent(e_runtime::BackendId, bool),
     PasteLimit(usize),
     DeleteProject(PathBuf),
     CreateTemporary(Option<PathBuf>, Route, Option<crate::layout::Id>),

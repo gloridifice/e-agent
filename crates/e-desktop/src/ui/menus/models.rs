@@ -13,12 +13,20 @@ pub(crate) struct ModelPicker {
     focused: Option<Route>,
     in_models: bool,
     actions: Option<(Point<Pixels>, usize, Instant)>,
+    agents_menu: Option<AgentMenu>,
     capture: bool,
     providers_scroll: ScrollHandle,
     pub(super) models_scroll: ScrollHandle,
     provider_revision: usize,
     model_revision: usize,
     models_at: Option<Instant>,
+}
+
+struct AgentMenu {
+    pos: Point<Pixels>,
+    index: usize,
+    opened: Instant,
+    native: Vec<BackendId>,
 }
 
 fn provider(r: &Route) -> Option<&str> {
@@ -55,19 +63,12 @@ impl ModelPicker {
         self.provider_revision = self.provider_revision.wrapping_add(1);
         self.model_revision = self.model_revision.wrapping_add(1);
         self.groups.clear();
-        for backend in [
-            BackendId::Pi,
-            BackendId::Codex,
-            BackendId::Antigravity,
-            BackendId::Dsh,
-            BackendId::Claude,
-            BackendId::Cursor,
-        ] {
+        for backend in BackendId::ALL {
             let mut providers = std::collections::BTreeMap::<_, Vec<usize>>::new();
             for (i, r) in routes
                 .iter()
                 .enumerate()
-                .filter(|(_, r)| r.backend == backend)
+                .filter(|(_, r)| r.backend == backend && r.model.is_some())
             {
                 providers.entry(provider(r)).or_default().push(i);
             }
@@ -90,7 +91,9 @@ impl ModelPicker {
             self.capture = false;
             self.in_models = false;
         }
-        if !self.groups.is_empty() {
+        if self.groups.is_empty() {
+            self.focused = None;
+        } else {
             let (i, j) = found.unwrap_or_else(|| {
                 let i = self
                     .groups
@@ -237,10 +240,58 @@ impl Desktop {
         }
     }
 
+    fn native_choices(&self) -> impl Iterator<Item = &Route> {
+        self.models.iter().filter(|r| {
+            r.model.is_none()
+                && (matches!(r.backend, BackendId::Claude | BackendId::Cursor)
+                    || !self
+                        .models
+                        .iter()
+                        .any(|m| m.backend == r.backend && m.model.is_some()))
+        })
+    }
+
+    fn agent_action(&mut self, k: Key, index: usize, w: &mut Window, cx: &mut Cx) {
+        let Some(menu) = self.picker.agents_menu.take() else {
+            return;
+        };
+        if index == 0 {
+            self.popup(Menu::Settings, w, cx);
+            self.menu_index = settings::AGENTS;
+        } else if let Some(&backend) = menu.native.get(index - 1)
+            && self
+                .models
+                .iter()
+                .any(|r| r.backend == backend && r.model.is_none())
+        {
+            self.execute(
+                Op::Model(
+                    k,
+                    Route {
+                        backend,
+                        model: None,
+                    },
+                ),
+                w,
+                cx,
+            );
+        }
+    }
+
     pub(super) fn model_key(&mut self, k: Key, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let key = e.keystroke.key.as_str();
         let mods = e.keystroke.modifiers;
         if mods.control || mods.platform || mods.alt || e.is_held && !matches!(key, "up" | "down") {
+            return;
+        }
+        if let Some(menu) = &mut self.picker.agents_menu {
+            let i = menu.index;
+            match key {
+                "escape" => self.picker.agents_menu = None,
+                "up" | "down" => menu.index = step(i, menu.native.len() + 1, key == "up"),
+                "enter" => self.agent_action(k, i, w, cx),
+                _ => {}
+            }
             return;
         }
         if key == "escape" {
@@ -524,7 +575,7 @@ impl Desktop {
                 );
                 previous = Some(route.backend);
             }
-            let label = provider(route).unwrap_or(tr("默认", "Default")).to_owned();
+            let label = provider(route).expect("exact model group").to_owned();
             providers = providers.child(
                 block.child(
                     providers_highlight
@@ -561,10 +612,8 @@ impl Desktop {
             let new_chat = !checked
                 && (r.backend == BackendId::Dsh
                     || current.is_some_and(|c| c.backend == BackendId::Dsh));
-            let label = r.model.as_ref().map_or_else(
-                || tr("后端默认模型", "Backend default").to_owned(),
-                |m| m.model.clone(),
-            );
+            let model = r.model.as_ref().expect("exact model group");
+            let label = model.model.clone();
             let route = r.clone();
             let capture = p.capture && j == p.model;
             let mut line = model_highlight
@@ -591,8 +640,8 @@ impl Desktop {
                 }));
             if capture {
                 line = line.child(note(tr("按下 a–z", "Press a–z"), colors.accent));
-            } else if r.model.is_some() {
-                if let Some(effort) = r.model.as_ref().and_then(|m| m.reasoning_effort.as_ref()) {
+            } else {
+                if let Some(effort) = &model.reasoning_effort {
                     line = line.child(note(effort.clone(), colors.text_secondary));
                 }
                 if self.startup.as_ref().is_some_and(|s| same_model(s, r)) {
@@ -650,7 +699,30 @@ impl Desktop {
                 column()
                     .h_full()
                     .w(relative(0.31))
-                    .child(header(tr("供应商", "Providers")))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(header(tr("供应商", "Providers")))
+                            .child(
+                                tool(
+                                    w,
+                                    cx,
+                                    "provider-more",
+                                    Glyph::Ellipsis,
+                                    tr("管理 Agent", "Manage agents"),
+                                )
+                                .on_click(click(cx, |s, w, _| {
+                                    s.picker.actions = None;
+                                    s.picker.capture = false;
+                                    s.picker.agents_menu = Some(AgentMenu {
+                                        pos: w.mouse_position(),
+                                        index: 0,
+                                        opened: Instant::now(),
+                                        native: s.native_choices().map(|r| r.backend).collect(),
+                                    });
+                                })),
+                            ),
+                    )
                     .child(
                         div()
                             .relative()
@@ -727,6 +799,30 @@ impl Desktop {
             .inset_0()
             .child(self.picker_backdrop(cx))
             .child(list);
+        if let Some(menu) = &p.agents_menu {
+            let mut rows = vec![PopupOption::new(tr("管理 Agent", "Manage agents"))];
+            rows.extend(menu.native.iter().map(|id| {
+                PopupOption::new(format!(
+                    "{} · {}",
+                    id.display_name(),
+                    tr("使用原生模型", "Use native model")
+                ))
+            }));
+            root = root.child(
+                OptionsPopup::new("agent-actions", rows)
+                    .opened_at(menu.opened)
+                    .at(menu.pos)
+                    .highlighted(menu.index)
+                    .on_select(cx.listener(move |s, i, w, cx| {
+                        s.agent_action(k, *i, w, cx);
+                        cx.notify();
+                    }))
+                    .on_dismiss(cx.listener(|s, _, _, cx| {
+                        s.picker.agents_menu = None;
+                        cx.notify();
+                    })),
+            );
+        }
         if let Some((pos, i, opened)) = p.actions
             && let Some(r) = &p.focused
         {

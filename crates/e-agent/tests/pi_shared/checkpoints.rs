@@ -294,6 +294,7 @@ async fn run() {
         assert_eq!(tool["text"], "Failed");
         assert!(!input.contains("PRIVATE_TAIL_"));
         assert!(tool.get("operation").is_none() && tool.get("shell").is_none());
+        assert_eq!(input.matches(tool["id"].as_str().unwrap()).count(), 1);
         if let Some(previous) = tool_id.replace(tool["id"].as_str().unwrap().to_owned()) {
             assert_eq!(previous, tool["id"].as_str().unwrap());
         }

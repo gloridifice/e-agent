@@ -225,6 +225,69 @@ mod tests {
     };
 
     #[test]
+    fn sensitive_command_is_local_even_if_publication_fails() {
+        use e_runtime::tool_observation::{Operation, Shell, ToolCall};
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = "b".repeat(32);
+        let command = "echo first\necho token=private-marker";
+        for writable in [true, false] {
+            let fact = ToolCall::command(Shell::Bash, Some(command), None)
+                .invoke("command", ActivityState::Running)
+                .fact();
+            let event = RuntimeEvent {
+                binding: Binding {
+                    instance: 1,
+                    epoch: 1,
+                },
+                operation: None,
+                kind: RuntimeEventKind::CapturedTool {
+                    record: TimelineRecord {
+                        sequence: None,
+                        time_ms: None,
+                        surface: None,
+                        source_sequences: vec![],
+                        fact,
+                    },
+                    payload: serde_json::json!({"command":command}),
+                },
+            };
+            let root = if writable {
+                dir.path().to_owned()
+            } else {
+                let blocked = dir.path().join("not-a-directory");
+                std::fs::write(&blocked, []).unwrap();
+                blocked
+            };
+            let event = publish(root, conversation.clone(), event);
+            let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
+                event.kind
+            else {
+                panic!()
+            };
+            assert!(!serde_json::to_string(&record)
+                .unwrap()
+                .contains("private-marker"));
+            let fact = match record.fact {
+                TimelineFact::ToolSnapshot { fact, snapshot } if writable => {
+                    assert!(
+                        matches!(snapshot.load(dir.path(), &conversation).unwrap().as_slice(), [TimelineFact::ToolCall(call)] if matches!(&call.reference, Some(ToolReference::Command { command: original }) if original == command))
+                    );
+                    *fact
+                }
+                fact if !writable => fact,
+                _ => panic!("expected an immutable local call"),
+            };
+            let TimelineFact::ToolCall(call) = fact else {
+                panic!()
+            };
+            let meta = call.metadata.unwrap();
+            assert_eq!(meta.operation, Operation::Command);
+            assert_eq!(meta.shell.as_deref(), Some("bash"));
+            assert!(meta.operand.is_none() && call.summary.is_empty() && call.reference.is_none());
+        }
+    }
+
+    #[test]
     fn output_larger_than_an_ipc_frame_stays_on_disk() {
         let dir = tempfile::tempdir().unwrap();
         let conversation = "c".repeat(32);

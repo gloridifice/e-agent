@@ -65,12 +65,18 @@ pub fn start(state_dir: Option<PathBuf>) -> (Commands, Events) {
                 .and_then(|runtime| {
                     runtime.block_on(async {
                         let root = resolve_state_root(state_dir)?;
-                        let prefs = Preferences::load().unwrap_or_else(|error| {
+                        let prefs = Preferences::load(|error| {
                             let _ =
                                 out.try_send(Event::Error(None, format!("config.toml: {error:#}")));
-                            Preferences::default()
                         });
-                        run(root, prefs, inbox, out.clone()).await
+                        run(
+                            root,
+                            prefs,
+                            inbox,
+                            out.clone(),
+                            std::env::current_dir().ok(),
+                        )
+                        .await
                     })
                 });
             if let Err(error) = result {
@@ -100,6 +106,7 @@ async fn run(
     prefs: Preferences,
     inbox: Receiver<Command>,
     out: Sender<Event>,
+    probe_cwd: Option<PathBuf>,
 ) -> Result<()> {
     let endpoint = Arc::new(Endpoint::new(&root)?);
     let snapshots: Arc<std::path::Path> = root.clone().into();
@@ -109,6 +116,8 @@ async fn run(
     let mut paste_limit = prefs.paste_limit();
     let default_mode = prefs.default_mode.clone();
     let mut catalog = Catalog::new(&inspection, prefs).await?;
+    let mut probes = probe_cwd
+        .map(|cwd| e_server::model_probes::ModelProbes::new(&catalog.prefs.agents, cwd, None));
     let (models, updates) = bounded::<Models>(16);
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
@@ -128,7 +137,13 @@ async fn run(
                 }
                 continue;
             }
-            Ok((backend, providers)) = updates.recv() => {
+            update = async {
+                tokio::select! {
+                    Some((backend, result)) = async { probes.as_mut()?.next().await } => result.ok().map(|providers| (backend, providers)),
+                    update = updates.recv() => update.ok(),
+                }
+            } => {
+                let Some((backend, providers)) = update else { continue; };
                 if let Err(error) = catalog.replace(&refresh, backend, providers).await {
                     out.send(Event::Error(None, format!(
                         "{}: {error:#}",
@@ -140,6 +155,30 @@ async fn run(
             }
         };
         let key = match command {
+            Command::SetAgent(id, enabled) => {
+                match tokio::task::spawn_blocking(move || Preferences::save_agent(id, enabled))
+                    .await?
+                {
+                    Ok(saved) => {
+                        if let Some(probes) = &mut probes {
+                            saved.agents.apply(Some(&catalog.prefs.agents), probes);
+                        }
+                        catalog.prefs = saved;
+                        catalog.publish(&out).await?;
+                    }
+                    Err(error) => {
+                        out.send(Event::Error(
+                            None,
+                            format!(
+                                "{}: {error:#}",
+                                tr("保存 Agent 设置失败", "Failed to save agent settings")
+                            ),
+                        ))
+                        .await?
+                    }
+                }
+                continue;
+            }
             Command::PasteLimit(bytes) => {
                 match tokio::task::spawn_blocking(move || Preferences::save_paste_limit(bytes))
                     .await?
@@ -178,6 +217,14 @@ async fn run(
                 continue;
             }
             Command::CreateTemporary(root, route, dock) => {
+                if !catalog.prefs.agents.contains(route.backend) {
+                    out.send(Event::Error(
+                        None,
+                        tr("Agent 已停用", "Agent is disabled").into(),
+                    ))
+                    .await?;
+                    continue;
+                }
                 let mode = if route.backend == BackendId::Dsh {
                     default_mode.clone()
                 } else {

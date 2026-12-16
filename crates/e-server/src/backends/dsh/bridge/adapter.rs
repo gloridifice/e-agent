@@ -390,7 +390,6 @@ fn normalize_host_fact(kind: HostEventKind) -> TimelineFact {
             output_truncated,
             mutation_hunks,
         } => ToolResult {
-            exit_code: exit_code(&output).map(i64::from),
             output: Some(output),
             truncated: output_truncated,
             hunks: mutation_hunks
@@ -493,7 +492,6 @@ fn normalize_host_fact(kind: HostEventKind) -> TimelineFact {
         } => {
             let update = name.map(|name| invocation(sub_call_id.clone(), name, arguments));
             ToolResult {
-                exit_code: exit_code(&output).map(i64::from),
                 output: Some(output),
                 truncated: output_truncated,
                 ..Default::default()
@@ -719,15 +717,6 @@ fn tool_path(arguments: &Value) -> Option<String> {
                 .filter(|target| target.contains('/') || target.contains('\\'))
         })
         .and_then(e_runtime::tool_data::literal_tool_path)
-}
-
-fn exit_code(output: &str) -> Option<i32> {
-    output.lines().rev().find_map(|line| {
-        line.trim()
-            .strip_prefix("[exit code: ")
-            .and_then(|value| value.strip_suffix(']'))
-            .and_then(|value| value.parse().ok())
-    })
 }
 
 fn normalize_status(status: String) -> AgentStatus {
@@ -1082,6 +1071,20 @@ mod tests {
             r#"{"command":"x"}"#.into(),
         );
         assert_eq!(weird.label, "command");
+        assert_eq!(weird.metadata.unwrap().shell.as_deref(), Some("unknown"));
+        for (native, expected) in [
+            ("PowerShell.exe", "powershell"),
+            ("pwsh.exe", "pwsh"),
+            ("Elvish", "elvish"),
+            ("token-private", "unknown"),
+        ] {
+            let call = normalize_tool_call(
+                "c5".into(),
+                "run_command".into(),
+                serde_json::json!({"command":"bash -c test", "shell":native}).to_string(),
+            );
+            assert_eq!(call.metadata.unwrap().shell.as_deref(), Some(expected));
+        }
     }
 
     #[test]
@@ -1224,16 +1227,26 @@ mod tests {
     #[test]
     fn tool_result_meta_diffs_narrow_to_mutation_hunks() {
         let wire = ServerMessage::from_wire(
-            r#"{"type":"event","event":{"seq":8,"type":"tool/result","data":{"message":{"content":[{"toolCallId":"c1","content":[{"type":"text","text":"ok"}]}]},"meta":{"diffs":[{"path":"/repo/a.rs","oldText":"hello","newText":"hi"}]}}}}"#,
+            r#"{"type":"event","event":{"seq":8,"type":"tool/result","data":{"message":{"content":[{"toolCallId":"c1","isError":false,"content":[{"type":"text","text":"[exit code: 7]"}]}]},"meta":{"diffs":[{"path":"/repo/a.rs","oldText":"hello","newText":"hi"}]}}}}"#,
         )
         .expect("tool result parses");
         let event = normalize_server_message(wire).unwrap();
         let AgentEvent::Timeline(TimelineEvent::Append(record)) = event else {
             panic!("expected normalized timeline event");
         };
-        let TimelineFact::ToolResult { mutation_hunks, .. } = record.fact else {
+        let TimelineFact::ToolResult {
+            mutation_hunks,
+            state,
+            ..
+        } = record.fact
+        else {
             panic!("expected tool result");
         };
+        assert_eq!(
+            state,
+            ActivityState::Success,
+            "file contents are not shell status"
+        );
         assert_eq!(mutation_hunks.len(), 1);
         assert_eq!(mutation_hunks[0].old.as_deref(), Some("hello"));
         assert_eq!(mutation_hunks[0].new.as_deref(), Some("hi"));

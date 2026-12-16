@@ -4,7 +4,9 @@ mod shortcuts;
 mod voice;
 pub(crate) use shortcuts::ShortcutMenu;
 
-pub(super) fn pages() -> [(Glyph, &'static str); 6] {
+pub(super) const AGENTS: usize = 6;
+
+pub(super) fn pages() -> [(Glyph, &'static str); 7] {
     [
         (Glyph::Settings, tr("常规", "General")),
         (Glyph::Palette, tr("外观", "Appearance")),
@@ -12,6 +14,7 @@ pub(super) fn pages() -> [(Glyph, &'static str); 6] {
         (Glyph::Keyboard, tr("键盘快捷键", "Keyboard Shortcuts")),
         (Glyph::Mic, tr("语音输入", "Voice Input")),
         (Glyph::Terminal, tr("终端", "Terminal")),
+        (Glyph::PanelLeft, tr("Agent 管理", "Agents")),
     ]
 }
 
@@ -239,6 +242,44 @@ impl Desktop {
             .gap(px(7.))
             .child(section(tr("主题", "Theme"), cx))
             .child(choices)
+    }
+
+    fn agent_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+        let colors = theme::colors(cx);
+        let mut body = column().flex_none().gap(px(14.)).child(
+            div().text_color(rgb(colors.text_secondary)).child(tr(
+                "桌面端与终端共用。停用后不再自动检查模型，不影响已有会话。",
+                "Shared with the terminal. Disabled agents skip model discovery. Existing conversations stay available.",
+            )),
+        );
+        for id in BackendId::ALL {
+            let enabled = self.models.iter().any(|route| route.backend == id);
+            let label = match id {
+                BackendId::Pi => "Pi",
+                BackendId::Dsh => "DSH",
+                BackendId::Codex => "Codex",
+                BackendId::Antigravity => "Antigravity",
+                _ => id.display_name(),
+            };
+            body = body.child(
+                row()
+                    .min_h(px(32.))
+                    .gap(px(10.))
+                    .child(
+                        agent_mark(id)
+                            .size(type_size(16.))
+                            .text_color(rgb(colors.text_secondary)),
+                    )
+                    .child(div().flex_1().child(label))
+                    .child(toggle(id.name(), label, enabled, w, cx).on_click(click(
+                        cx,
+                        move |s, _, _| {
+                            s.dispatch(Command::SetAgent(id, !enabled));
+                        },
+                    ))),
+            );
+        }
+        body
     }
 
     fn appearance(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
@@ -639,6 +680,7 @@ impl Desktop {
                 1 => self.appearance(content_width < w.rem_size() * 35., w, cx),
                 4 => self.voice_settings(w, cx),
                 5 => self.terminal_settings(w, cx),
+                AGENTS => self.agent_settings(w, cx),
                 _ => self.input_settings(w, cx),
             };
             body = body.child(

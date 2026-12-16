@@ -257,6 +257,21 @@ impl RuntimeState {
         }
     }
 
+    pub fn update_agents(&mut self, agents: e_runtime::AgentRegistry) {
+        self.model_discovery
+            .retain(|backend, _| agents.contains(*backend));
+        self.tui.config.agents = agents;
+        if matches!(
+            &self.interaction.input_page,
+            Some(InputPageSession {
+                page: InputPage::ModelPicker(_),
+                ..
+            })
+        ) {
+            self.interaction.input_page = Some(self.open_model_picker());
+        }
+    }
+
     pub fn take_model_route_intent(&mut self) -> Option<ModelRouteIntent> {
         self.model_route_intent.take()
     }
@@ -312,6 +327,7 @@ impl RuntimeState {
             Vec::new()
         };
         InputPageSession::model_picker(ModelPicker::new(
+            &self.config.agents,
             self.model_discovery.clone(),
             backend,
             target,

@@ -18,7 +18,7 @@ use e_runtime::{
 use e_server::storage::{CatalogRefresh, Inspection, UsedModel};
 
 pub(super) struct Catalog {
-    prefs: Preferences,
+    pub(super) prefs: Preferences,
     last_used: Option<UsedModel>,
     directories: HashMap<BackendId, Vec<ModelProvider>>,
 }
@@ -54,7 +54,7 @@ impl Catalog {
         backend: BackendId,
         providers: Vec<ModelProvider>,
     ) -> Result<()> {
-        if backend == BackendId::Dsh {
+        if !self.prefs.agents.contains(backend) || backend == BackendId::Dsh {
             return Ok(());
         }
         if matches!(backend, BackendId::Claude | BackendId::Cursor) {
@@ -72,27 +72,17 @@ impl Catalog {
     pub(super) async fn publish(&self, out: &async_channel::Sender<Event>) -> Result<()> {
         let mut choices = Vec::new();
         let mut seen = HashSet::new();
-        let mut routes = Vec::from(
-            [
-                BackendId::Pi,
-                BackendId::Codex,
-                BackendId::Antigravity,
-                BackendId::Dsh,
-                BackendId::Claude,
-                BackendId::Cursor,
-            ]
+        let mut routes: Vec<_> = self
+            .prefs
+            .agents
+            .iter()
             .map(|backend| Route {
                 backend,
                 model: None,
-            }),
-        );
-        for backend in [
-            BackendId::Pi,
-            BackendId::Codex,
-            BackendId::Antigravity,
-            BackendId::Claude,
-            BackendId::Cursor,
-        ] {
+            })
+            .collect();
+        routes.sort_by_key(|r| r.backend == BackendId::Dsh);
+        for backend in self.prefs.agents.iter().filter(|id| *id != BackendId::Dsh) {
             for provider in self.directories.get(&backend).into_iter().flatten() {
                 for model in &provider.models {
                     if !seen.insert((backend, &provider.id, &model.id)) {
@@ -151,6 +141,12 @@ impl Catalog {
                 cursor: None,
             });
         }
+        ensure!(
+            self.prefs.agents.contains(route.backend),
+            "{}: {}",
+            route.backend.display_name(),
+            tr("Agent 已停用", "Agent is disabled")
+        );
         let cwd = Some(std::path::absolute(cwd)?);
         let var = match route.backend {
             BackendId::Pi => "EAGENT_PI_EXECUTABLE",

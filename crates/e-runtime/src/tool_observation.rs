@@ -135,6 +135,9 @@ pub fn sensitive(value: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolMetadata {
+    /// Consumed before capture, never a client-supplied authorization signal.
+    #[serde(skip)]
+    pub history_lookup: bool,
     pub operation: Operation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
@@ -336,6 +339,25 @@ impl ToolCall {
         }
         self
     }
+    fn history_lookup(&self) -> bool {
+        let Self::Custom {
+            name: Some(name),
+            server,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        server.as_deref().is_none_or(|s| s == "e-agent")
+            && ["e_history_search", "e_history_read"]
+                .into_iter()
+                .any(|tool| {
+                    name == tool
+                        || ["mcp__e-agent__", "mcp_e-agent_", "mcp_e_agent_"]
+                            .into_iter()
+                            .any(|prefix| name.strip_prefix(prefix) == Some(tool))
+                })
+    }
     pub fn operation(&self) -> Operation {
         match self {
             Self::Read { .. } => Operation::Read,
@@ -417,6 +439,7 @@ impl ToolInvocation {
         }
     }
     pub fn project(self) -> ToolActivity {
+        let history_lookup = self.call.history_lookup();
         let capability = self.call.capability();
         let operation = self.call.operation();
         let mut shell = None;
@@ -567,9 +590,14 @@ impl ToolInvocation {
         };
         let operand = operand.or_else(|| primary.as_ref()?.activity_operand());
         let summary = summary.or_else(|| operand.clone()).unwrap_or_default();
-        let operand = operand
-            .filter(|v| !sensitive(v))
-            .and_then(|s| literal_tool_text(&s, 512, false));
+        let operand = operand.filter(|v| !sensitive(v)).and_then(|s| {
+            let limit = if operation == Operation::Read {
+                4096
+            } else {
+                512
+            };
+            literal_tool_text(&s, limit, false)
+        });
         let primary = self
             .arguments
             .map(|(source, truncated)| Primary::Json { source, truncated })
@@ -588,6 +616,7 @@ impl ToolInvocation {
             reference,
             items,
             metadata: Some(ToolMetadata {
+                history_lookup,
                 operation,
                 shell,
                 operand,
@@ -622,7 +651,7 @@ impl ToolResult {
         let state = self.outcome(state);
         let execution_metrics = (self.duration_ms.is_some()
             || self.exit_code.is_some()
-            || self.output.is_none())
+            || self.output.as_deref().is_none_or(str::is_empty))
         .then(|| ToolExecutionMetrics {
             exit_code: self.exit_code,
             duration_ms: self.duration_ms,

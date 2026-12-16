@@ -253,6 +253,30 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
                 .collect::<Vec<_>>()
         );
     }
+    for enabled in [false, true] {
+        commands
+            .send(Command::SetAgent(target.backend, enabled))
+            .await?;
+        let Event::Models(routes) = next(&events).await else {
+            panic!("missing updated catalog")
+        };
+        assert_eq!(routes.iter().any(|r| r.backend == target.backend), enabled);
+        let Event::Efforts(choices) = next(&events).await else {
+            panic!("missing efforts")
+        };
+        assert_eq!(
+            choices.iter().any(|(r, _)| r.backend == target.backend),
+            enabled
+        );
+        let Event::Preferences(startup, marks) = next(&events).await else {
+            panic!("missing preferences")
+        };
+        assert_eq!(startup.as_ref(), enabled.then_some(&target));
+        assert_eq!(
+            marks.first().map(|(_, route)| route),
+            enabled.then_some(&target)
+        );
+    }
     let (other, events, _) = crate::demo::start("[]")?;
     other.send(Command::List).await?;
     assert!(matches!(next(&events).await, Event::Models(_)));
@@ -280,7 +304,7 @@ async fn offline_project_refusal_distinguishes_lease_from_empty_private_checkpoi
     std::fs::write(&checkpoint, "")?;
     let (commands, inbox) = bounded(1);
     let (out, events) = bounded(1);
-    let driver = tokio::spawn(run(root.clone(), Preferences::default(), inbox, out));
+    let driver = tokio::spawn(run(root.clone(), Preferences::default(), inbox, out, None));
     let refusal = async || -> Result<String> {
         commands.send(Command::DeleteProject(cwd.clone())).await?;
         let Event::ProjectDeleted(path, Err(message)) = next(&events).await else {
@@ -329,7 +353,7 @@ async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_w
     let (commands, inbox) = bounded(8);
     let (out, events) = bounded(16);
     let inspection = Inspection::new(Some(root.clone()));
-    let driver = tokio::spawn(run(root, Preferences::default(), inbox, out));
+    let driver = tokio::spawn(run(root, Preferences::default(), inbox, out, None));
     let route = Route {
         backend: BackendId::Codex,
         model: None,
@@ -498,7 +522,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     });
     let (commands, inbox) = bounded(8);
     let (out, events) = bounded(8);
-    let driver = tokio::spawn(run(root, prefs, inbox, out));
+    let driver = tokio::spawn(run(root, prefs, inbox, out, None));
     commands.send(Command::List).await?;
     let Event::Models(routes) = next(&events).await else {
         panic!("missing routes")

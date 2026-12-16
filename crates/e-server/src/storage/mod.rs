@@ -1,5 +1,7 @@
 //! Application-owned history data. All SQLite and filesystem work runs on one bounded worker.
 mod access;
+mod config_edit;
+pub use config_edit::ConfigEdit;
 pub(crate) mod context;
 mod db;
 mod environment;

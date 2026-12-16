@@ -625,6 +625,13 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                 });
                 outcome.outbound.push(AgentRequest::ModelGet);
             } else {
+                if !context.config.agents.contains(frontend.backend()) {
+                    push_error(
+                        context.state,
+                        tr(context.language, "command.model.disabled"),
+                    );
+                    return outcome;
+                }
                 let parts: Vec<_> = reference.split_whitespace().collect();
                 let default_effort = match parts.as_slice() {
                     [_] => None,
@@ -1311,25 +1318,32 @@ mod tests {
         let mut paste_placeholder_chars = config.paste_placeholder_chars;
         let mut history_limit = config.history_limit;
         let mut theme = config.theme();
-        let outcome = handle_local_command(
-            "/model anthropic/claude-sonnet".into(),
-            LocalCommandContext {
-                language: config.language,
-                input_page: &mut input_page,
-                integrated_commands: &[],
-                config: &mut config,
-                themes: &mut themes,
-                new_modes: &[],
-                model_providers: &providers,
-                current_model: None,
-                input_paste_placeholder_chars: &mut paste_placeholder_chars,
-                input_history_limit: &mut history_limit,
-                theme: &mut theme,
-                question_open: false,
-                approval_open: false,
-                state: &state,
-            },
-        );
+        let mut select = |config: &mut Config| {
+            handle_local_command(
+                "/model anthropic/claude-sonnet".into(),
+                LocalCommandContext {
+                    language: config.language,
+                    input_page: &mut input_page,
+                    integrated_commands: &[],
+                    config,
+                    themes: &mut themes,
+                    new_modes: &[],
+                    model_providers: &providers,
+                    current_model: None,
+                    input_paste_placeholder_chars: &mut paste_placeholder_chars,
+                    input_history_limit: &mut history_limit,
+                    theme: &mut theme,
+                    question_open: false,
+                    approval_open: false,
+                    state: &state,
+                },
+            )
+        };
+        let backend = state.lock().unwrap().frontend.backend();
+        config.agents.set(backend, false);
+        assert!(select(&mut config).outbound.is_empty());
+        config.agents.set(backend, true);
+        let outcome = select(&mut config);
         assert!(input_page.is_none());
         assert!(matches!(
             outcome.outbound.as_slice(),

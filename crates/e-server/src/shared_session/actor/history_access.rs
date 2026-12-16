@@ -313,9 +313,14 @@ impl Actor {
                     TimelineFact::ToolResult {
                         output,
                         output_truncated,
+                        execution_metrics,
                         ..
                     },
-                ) => Some((output, output_truncated, "text")),
+                ) if !output.is_empty()
+                    || execution_metrics.is_some_and(|m| m.output_lines.is_some()) =>
+                {
+                    Some((output, output_truncated, "text"))
+                }
                 _ => None,
             }
         })
