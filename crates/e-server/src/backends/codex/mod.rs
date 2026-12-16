@@ -1,6 +1,7 @@
 //! Native adapter for the official Codex app-server stdio transport.
 
 mod catalog;
+mod command;
 mod history;
 mod interaction;
 mod mcp;

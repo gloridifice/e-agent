@@ -52,6 +52,7 @@ fn submit(text: &str, delivery: PromptDelivery) -> Action {
 
 const MCP_URL: &str = "http://127.0.0.1:12345/mcp";
 const SHARED_PROMPT: &str = "fixture-shared-session";
+const SHARED_RAW_COMMAND: &str = "pwsh.exe -Command 'echo shared fixture'";
 const SHARED_COMMAND: &str = "echo shared fixture";
 const SHARED_RESULT: &str = "shared fixture result";
 const SHARED_ANSWER: &str = "shared fixture finished";
@@ -424,6 +425,7 @@ async fn shared_session_handoff() {
             ..
         })) = update
         {
+            assert!(review.fields.iter().any(|f| f.value == SHARED_RAW_COMMAND));
             break review.key;
         }
     };
@@ -508,6 +510,7 @@ async fn shared_session_handoff() {
                         matches!(snapshot.load(endpoint.state_dir(), &conversation).unwrap().as_slice(), [TimelineFact::ToolCall(saved)] if saved.id == call.id)
                     );
                     assert_eq!(call.id, "turn:cmd");
+                    assert_eq!(call.label, "pwsh");
                     assert_eq!(call.summary, SHARED_COMMAND);
                     assert!(!tool_seen);
                     tool_seen = true;
@@ -829,6 +832,10 @@ async fn shared_session_handoff() {
     assert!(
         matches!(snapshot.load(endpoint.state_dir(), &conversation).unwrap().last(), Some(TimelineFact::ToolResult { output, .. }) if output == SHARED_RESULT)
     );
+    let (_, raw) = snapshot
+        .load_field(endpoint.state_dir(), &conversation, false)
+        .unwrap();
+    assert_eq!(raw, Some(json!(SHARED_RAW_COMMAND)));
     drop(saved);
     store
         .delete(ConversationId::parse(&conversation).unwrap())
@@ -1302,7 +1309,7 @@ fn mark(label: &str) {
 fn shared_turn(thread: &str) {
     notify(
         "item/started",
-        json!({"threadId":thread,"turnId":"turn","item":{"id":"cmd","type":"commandExecution","command":SHARED_COMMAND,"status":"inProgress"}}),
+        json!({"threadId":thread,"turnId":"turn","item":{"id":"cmd","type":"commandExecution","command":SHARED_RAW_COMMAND,"status":"inProgress"}}),
     );
     wait_for_gate(SHARED_GATE);
     let pressure = std::path::Path::new(HOLD_COMPLETION).exists();
@@ -1320,7 +1327,7 @@ fn shared_turn(thread: &str) {
     command_review(
         104,
         &std::env::current_dir().unwrap().to_string_lossy(),
-        SHARED_COMMAND,
+        SHARED_RAW_COMMAND,
     );
 }
 
@@ -1347,7 +1354,7 @@ fn finish_shared_turn(thread: &str) {
     );
     notify(
         "item/completed",
-        json!({"threadId":thread,"turnId":"turn","item":{"id":"cmd","type":"commandExecution","command":SHARED_COMMAND,"status":"completed","exitCode":0}}),
+        json!({"threadId":thread,"turnId":"turn","item":{"id":"cmd","type":"commandExecution","command":SHARED_RAW_COMMAND,"status":"completed","exitCode":0}}),
     );
     notify(
         "item/completed",

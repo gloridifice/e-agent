@@ -259,6 +259,57 @@ pub(crate) fn discard_image_result(item: &mut Value) {
 }
 
 #[test]
+fn tool_contract_unwraps_only_complete_codex_shell_invocations() {
+    use crate::backends::tool_contract::pi;
+    use serde_json::json;
+
+    for (raw, shell, script) in [
+        (
+            r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "Get-Content 'C:\\my files\\a.txt'""#,
+            "pwsh",
+            r"Get-Content 'C:\my files\a.txt'",
+        ),
+        (
+            "PowerShell.EXE -NoProfile -Command 'try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\nGet-Date'",
+            "powershell",
+            "Get-Date",
+        ),
+        ("/bin/bash -lc 'echo \"$HOME\"\ngit status'", "bash", "echo \"$HOME\"\ngit status"),
+        ("/bin/zsh -lc 'pwd'", "zsh", "pwd"),
+        ("sh -c 'bash -c whoami'", "sh", "bash -c whoami"),
+        (r#"cmd.exe /c "dir /b""#, "cmd", "dir /b"),
+    ] {
+        let item = json!({"type":"commandExecution","command":raw});
+        let start = tool_call(&item, "c1".into(), None).unwrap();
+        let end = tool_call(&json!({"type":"commandExecution"}), "c1".into(), Some(&start)).unwrap();
+        let expected = pi("command", &json!({"shell":shell,"command":script}));
+        assert_eq!(start.project(), expected, "{raw}");
+        assert_eq!(end.project(), expected, "{raw}");
+    }
+
+    for raw in [
+        "git status",
+        "echo pwsh -Command whoami",
+        "other -c 'echo ok'",
+        "pwsh -File script.ps1",
+        "bash -c 'echo ok' 'unfinished",
+        "cmd /c ''",
+        "bash -lc 'echo ok' && pwd",
+        "bash -lc 'echo ok'&&pwd",
+        "bash -c pwd # trailing comment",
+        "pwsh -Command 'unterminated",
+        "bash -c 'echo $1' name extra",
+    ] {
+        let item = json!({"type":"commandExecution","command":raw});
+        assert_eq!(
+            tool_call(&item, "c1".into(), None).unwrap().project(),
+            pi("command", &json!({"command":raw})),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
 fn tool_contract_preserves_sparse_commands_and_distinguishes_named_mcp() {
     use crate::backends::tool_contract::pi;
     use serde_json::json;
@@ -324,7 +375,7 @@ pub(crate) fn tool_call(
     let kind = item["type"].as_str()?;
     let string = |key: &str| item[key].as_str();
     let call = match kind {
-        "commandExecution" => ToolCall::command(
+        "commandExecution" => super::command::call(
             Shell::explicit(string("shell")),
             string("command"),
             string("cwd"),
