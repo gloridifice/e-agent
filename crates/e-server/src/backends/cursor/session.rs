@@ -25,7 +25,7 @@ use super::{
 const CONTROL: Duration = Duration::from_secs(20);
 const TURN: Duration = Duration::from_secs(30 * 60);
 const STOP: Duration = Duration::from_secs(15);
-const TEXT_LIMIT: usize = 256 * 1024;
+pub(crate) const TEXT_LIMIT: usize = 256 * 1024;
 const TOOL_LIMIT: usize = 256;
 
 pub(super) async fn run(

@@ -426,8 +426,33 @@ pub(super) fn fixture(cwd: &str) {
                         .as_str()
                         .unwrap()
                         .contains("active parent run"));
+                    let search = json!({"name":"e_history_search","arguments":{"kind":"user","keyword":INPUT}});
+                    let denied = mcp.rpc(5, "tools/call", search.clone());
+                    assert_eq!(denied["isError"], true);
+                    assert!(denied["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("active parent run"));
                     chunk(ADMITTED);
                     wait_for("delegate-now");
+                    let response = mcp.rpc(6, "tools/call", search);
+                    assert_eq!(response["isError"], false, "{response}");
+                    let payload: Value =
+                        serde_json::from_str(response["content"][0]["text"].as_str().unwrap())
+                            .unwrap();
+                    let [record] = payload["records"].as_array().unwrap().as_slice() else {
+                        panic!("expected admitted input ID");
+                    };
+                    let response = mcp.rpc(
+                        7,
+                        "tools/call",
+                        json!({"name":"e_history_read","arguments":{"id":record["id"]}}),
+                    );
+                    assert_eq!(response["isError"], false, "{response}");
+                    let payload: Value =
+                        serde_json::from_str(response["content"][0]["text"].as_str().unwrap())
+                            .unwrap();
+                    assert_eq!(payload["message"]["text"], INPUT);
                     let first = mcp.delegate(4);
                     let task_id = |reply: Value| {
                         assert_eq!(reply["isError"], false, "{reply}");

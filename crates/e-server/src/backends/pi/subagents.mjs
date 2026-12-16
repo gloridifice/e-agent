@@ -141,6 +141,14 @@ function registerApplicationDelegation(pi) {
 
   if (ordinaryRunsOnly) {
     const text = { type: "string", minLength: 1 };
+    const sequence = { type: "integer", minimum: 0 };
+    tool("e_history_search", "history_search", "Find this conversation's records by keyword or metadata. Returns IDs, not message bodies. Reuse next bounds with the same filters and order.", {
+      keyword: text, kind: { type: "string", enum: ["user", "assistant", "tool_summary"] }, tool: text, status: text, agent: text,
+      before: sequence, after: sequence, through: sequence, order: { type: "string", enum: ["asc", "desc"] }, limit: { type: "integer", minimum: 1, maximum: 32 },
+    }, []);
+    tool("e_history_read", "history_read", "Page a historical record by ID. Use next_offset to continue. Snapshot bodies require a separate permission decision.", {
+      id, field: { type: "string", enum: ["message", "arguments", "result", "all"] }, offset: sequence, bytes: { type: "integer", minimum: 4, maximum: 8192 },
+    }, ["id"]);
     tool("e_command", "command", "Run a native Bash command in the background. Continue independent work; do not poll. Completion wakes this session.", {
       command: text, cwd: text, timeout: { type: "integer", minimum: 1, maximum: 86400, description: "Seconds" }, label: text,
     }, ["command"]);

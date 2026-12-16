@@ -225,7 +225,7 @@ impl Preparation {
         Ok(None)
     }
 
-    async fn commit(mut self, lease: &Conversation) -> anyhow::Result<Ready> {
+    async fn commit(mut self, lease: &Conversation, input: &str) -> anyhow::Result<Ready> {
         let attached = self.attached.expect("qualified attachment");
         let route = Route {
             backend: self.route.backend,
@@ -247,6 +247,7 @@ impl Preparation {
                     route.model.as_ref(),
                     self.continuation,
                     Some(serde_json::to_string(&route)?),
+                    input,
                 )
                 .await
         }
@@ -475,11 +476,12 @@ impl Bindings {
     pub(super) async fn commit_preparation(
         &mut self,
         lease: &Conversation,
+        input: &str,
     ) -> anyhow::Result<Ready> {
         let pending = self
             .take_preparation()
             .context("No qualified native preparation")?;
-        let result = pending.commit(lease).await;
+        let result = pending.commit(lease, input).await;
         if result.as_ref().is_err_and(|error| {
             error
                 .downcast_ref::<RuntimeError>()

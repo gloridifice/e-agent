@@ -19,7 +19,7 @@ use crate::native_process::{OwnedProcess, ProcessError};
 
 use super::{error, invalid, CONTROL_LIMIT, TOOLS, VERSION};
 
-const MAX_FRAME: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_FRAME: usize = 2 * 1024 * 1024;
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
 
 fn missing() -> RuntimeError {

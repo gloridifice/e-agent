@@ -551,6 +551,9 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     sql.execute_batch(
         "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
          ALTER TABLE records DROP COLUMN tool_facts;
+         ALTER TABLE records DROP COLUMN context_text;
+         ALTER TABLE records DROP COLUMN context_excluded;
+         ALTER TABLE bindings DROP COLUMN context_seal;
          ALTER TABLE records DROP COLUMN tool_preview;
          ALTER TABLE conversations DROP COLUMN manual_title;
          ALTER TABLE conversations DROP COLUMN shared_route; PRAGMA user_version = 11;",
@@ -703,6 +706,9 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     sql.execute_batch(
         "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
         ALTER TABLE records DROP COLUMN tool_facts;
+        ALTER TABLE records DROP COLUMN context_text;
+        ALTER TABLE records DROP COLUMN context_excluded;
+        ALTER TABLE bindings DROP COLUMN context_seal;
         ALTER TABLE records DROP COLUMN tool_preview;
         ALTER TABLE conversations DROP COLUMN manual_title;
         DROP INDEX delegated_conversation_by_task;
@@ -730,7 +736,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        18
+        19
     );
     Ok(())
 }
@@ -802,7 +808,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
              backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity')),
              catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
          ) STRICT;
-         PRAGMA user_version=17;",
+         PRAGMA user_version=18;",
     )?;
     sql.execute(
         "INSERT INTO detached_model_catalogs VALUES ('pi', ?)",
@@ -817,12 +823,12 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        17
+        18
     );
     let store = Store::open(Some(state.clone())).await?;
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        18
+        19
     );
     let preserved: Vec<u8> = sql.query_row(
         "SELECT catalog FROM detached_model_catalogs WHERE backend='pi'",
@@ -841,6 +847,17 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     ] {
         assert!(sql.execute(invalid, []).is_err());
     }
+    drop(store);
+    // The provider-only v18 also has to keep its existing catalogs.
+    sql.execute_batch(
+        "ALTER TABLE records DROP COLUMN context_text;
+         ALTER TABLE records DROP COLUMN context_excluded;
+         ALTER TABLE bindings DROP COLUMN context_seal;
+         PRAGMA user_version=18;",
+    )?;
+    let _upgraded = Store::open(Some(state.clone())).await?;
+    sql.prepare("SELECT context_text, context_excluded FROM records")?;
+    sql.prepare("SELECT context_seal FROM bindings")?;
     let inspected = Inspection::new(Some(state))
         .detached_model_catalogs()
         .await?;

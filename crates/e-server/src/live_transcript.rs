@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use crate::storage::{
     self, BindingId, Conversation, Delivery, DeliveryKind, DeliveryState, Record, RecordContent,
@@ -18,6 +18,7 @@ mod tool_activity;
 pub struct LiveTranscript {
     conversation: Conversation,
     activities: tool_activity::Activities,
+    history_tools: HashSet<String>,
     binding: BindingId,
     session: String,
     backend: BackendId,
@@ -27,6 +28,7 @@ pub struct LiveTranscript {
     dsh_observation: Option<DshObservation>,
     context: Option<ContextReference>,
     pi_inputs: VecDeque<String>,
+    pi_wire_hash: Option<[u8; 32]>,
     pi_run: Option<RunId>,
     outcome: Option<RunOutcome>,
     failed: bool,
@@ -54,6 +56,7 @@ struct SteeringInput {
 struct Input {
     op: OperationId,
     record: bool,
+    context_excluded: bool,
     skill_seen: bool,
     handled_locally: bool,
     delivery: storage::OperationId,
@@ -62,19 +65,25 @@ struct Input {
     native_anchor: Option<String>,
     text: String,
     state: DeliveryState,
-    buffered: Vec<RecordContent>,
+    buffered: Vec<(RecordContent, Option<String>)>,
     wire_text: String,
     artifacts: Vec<storage::ArtifactId>,
     context: Option<storage::OperationId>,
 }
 
 pub struct ContextReference {
-    pub watermark: storage::Watermark,
-    pub export: crate::history::HandoffExport,
-    pub prepared: Option<storage::HandoffId>,
+    context: crate::history::context::Context,
+    prepared: Option<storage::HandoffId>,
 }
 
 impl ContextReference {
+    pub(crate) fn new(context: crate::history::context::Context) -> Self {
+        Self {
+            context,
+            prepared: None,
+        }
+    }
+
     async fn prepare(
         &self,
         conversation: &Conversation,
@@ -85,11 +94,11 @@ impl ContextReference {
             .prepare_handoff(storage::Handoff {
                 id: id.clone(),
                 target: binding.clone(),
-                watermark: self.watermark,
-                selected: self.export.selected.clone(),
-                omitted: self.export.omitted.clone(),
-                history_index: Some(self.export.revision.clone()),
-                instruction_version: Some(1),
+                watermark: self.context.through,
+                selected: self.context.selected.clone(),
+                omitted: Vec::new(),
+                history_index: None,
+                instruction_version: Some(2),
             })
             .await?;
         Ok(id)
@@ -165,6 +174,7 @@ impl LiveTranscript {
             .await?;
         let log = Self {
             activities: Default::default(),
+            history_tools: HashSet::new(),
             conversation,
             binding,
             session: attached.id.clone(),
@@ -175,6 +185,7 @@ impl LiveTranscript {
             dsh_observation: None,
             context,
             pi_inputs: VecDeque::new(),
+            pi_wire_hash: None,
             pi_run: None,
             outcome: None,
             failed: false,
@@ -182,10 +193,21 @@ impl LiveTranscript {
         Ok((log, notice))
     }
 
-    pub async fn save_native(&self, native: storage::NativeSession) -> storage::Result<()> {
+    pub async fn save_native(
+        &self,
+        native: storage::NativeSession,
+        seal: Option<[u8; 32]>,
+    ) -> storage::Result<()> {
         self.conversation
             .attach_native(self.binding.clone(), native)
+            .await?;
+        self.conversation
+            .save_native_context_seal(self.binding.clone(), seal)
             .await
+    }
+
+    pub(crate) fn pi_wire_hash(&self) -> Option<[u8; 32]> {
+        self.pi_wire_hash
     }
 
     pub fn session(&self) -> &str {
@@ -341,7 +363,8 @@ impl LiveTranscript {
             || regular_pi
             || (self.backend == BackendId::Pi && matches!(request, AgentRequest::Record { .. }))
         {
-            self.prepare_native_input(op, request, artifacts).await?;
+            self.prepare_native_input(op, request, artifacts, false)
+                .await?;
         } else if matches!(self.backend, BackendId::Pi | BackendId::Dsh) {
             // This is attribution for observed finalized messages, not admission.
             let prompt = match request.unwrapped() {
@@ -428,6 +451,7 @@ impl LiveTranscript {
         op: OperationId,
         request: &mut AgentRequest,
         artifacts: Vec<storage::ArtifactId>,
+        context_excluded: bool,
     ) -> storage::Result<()> {
         let record = matches!(request, AgentRequest::Record { .. });
         let body = match request {
@@ -461,13 +485,9 @@ impl LiveTranscript {
         }
         let text = text.to_owned();
         let (context, wire_text) = if let Some(context) = &mut self.context {
+            let wire_text = context.context.prompt(self.backend, &text)?;
             let handoff = match context.prepared.take() {
-                Some(id) => {
-                    self.conversation
-                        .verify_index(context.export.revision.clone())
-                        .await?;
-                    id
-                }
+                Some(id) => id,
                 None => context.prepare(&self.conversation, &self.binding).await?,
             };
             let operation = storage::OperationId::random()?;
@@ -479,16 +499,14 @@ impl LiveTranscript {
                     state: DeliveryState::Prepared,
                 })
                 .await?;
-            (
-                Some(operation),
-                format!("{text}\n\n{}", context.export.reference),
-            )
+            (Some(operation), wire_text)
         } else {
             (None, text.clone())
         };
         let input = Input {
             op,
             record,
+            context_excluded,
             skill_seen: false,
             handled_locally: false,
             delivery: storage::OperationId::random()?,
@@ -542,13 +560,28 @@ impl LiveTranscript {
         Ok(())
     }
 
+    pub(crate) async fn prepare_task_result(
+        &mut self,
+        op: OperationId,
+        request: &mut AgentRequest,
+    ) -> storage::Result<()> {
+        if self.context.is_some() || self.failed {
+            return Err(storage::Error::Conflict(
+                "Task results cannot carry pending conversation context",
+            ));
+        }
+        self.prepare_native_input(op, request, Vec::new(), true)
+            .await
+    }
+
     pub(crate) async fn prepare_shared_dsh(
         &mut self,
         op: OperationId,
         request: &mut AgentRequest,
         observe_user: bool,
     ) -> storage::Result<()> {
-        self.prepare_native_input(op, request, Vec::new()).await?;
+        self.prepare_native_input(op, request, Vec::new(), false)
+            .await?;
         let input = self
             .native_input
             .as_ref()
@@ -884,7 +917,12 @@ impl LiveTranscript {
             user.native_item = input.native_anchor.take();
             user.attachments = std::mem::take(&mut input.artifacts);
             self.conversation
-                .accept_input_with_model(input.delivery.clone(), user, model)
+                .accept_input_with_model(
+                    input.delivery.clone(),
+                    user,
+                    model,
+                    input.context_excluded,
+                )
                 .await?;
             if let Some(context) = &input.context {
                 self.conversation
@@ -897,8 +935,14 @@ impl LiveTranscript {
                 self.context = None;
             }
             input.state = DeliveryState::Accepted;
-            for record in std::mem::take(&mut input.buffered) {
-                self.append(Some(input.run.clone()), record).await?;
+            if self.backend == BackendId::Pi {
+                use sha2::{Digest, Sha256};
+                self.pi_wire_hash =
+                    (!input.record).then(|| Sha256::digest(input.wire_text.as_bytes()).into());
+            }
+            for (record, full) in std::mem::take(&mut input.buffered) {
+                self.append_context(Some(input.run.clone()), record, full)
+                    .await?;
             }
         }
         self.native_input = Some(input);
@@ -961,6 +1005,43 @@ impl LiveTranscript {
                 .as_ref()
                 .and_then(|i| i.request_id.as_deref())
                 == Some(request_id)
+    }
+
+    pub(crate) fn is_history_tool_event(&mut self, event: &e_runtime::RuntimeEventKind) -> bool {
+        use e_runtime::{agent::ToolCapability, tool_data::ToolPreviewPrimary, RuntimeEventKind};
+        if self.backend == BackendId::Dsh {
+            return false;
+        }
+        let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) = event
+        else {
+            return false;
+        };
+        let named = |name: &str| {
+            ["e_history_search", "e_history_read"].iter().any(|tool| {
+                name == *tool
+                    || name.strip_prefix("mcp__e-agent__") == Some(*tool)
+                    || name.strip_prefix("mcp_e-agent_") == Some(*tool)
+                    || name.strip_prefix("mcp_e_agent_") == Some(*tool)
+            })
+        };
+        match &record.fact {
+            TimelineFact::ToolCall(call) => {
+                let history = self.history_tools.contains(&call.id)
+                    || matches!(&call.capability, ToolCapability::Custom { namespace, name } if namespace == "pi" && named(name))
+                    || matches!(call.preview.as_ref().map(|preview| &preview.primary),
+                        Some(ToolPreviewPrimary::Named { tool, server }) if server.as_deref().is_none_or(|name| name == "e-agent") && named(tool));
+                if history {
+                    self.history_tools.insert(call.id.clone());
+                }
+                history
+            }
+            TimelineFact::ToolResult { activity_id, .. } => self.history_tools.remove(activity_id),
+            TimelineFact::RunFinished => {
+                self.history_tools.clear();
+                false
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn link_tool_preview(&mut self, event: &mut AgentEvent) {
@@ -1062,6 +1143,14 @@ impl LiveTranscript {
                 None => return Ok(()),
             },
         };
+        let full = match fact {
+            TimelineFact::AssistantMessage { text, .. }
+                if self.backend != BackendId::Dsh && text.len() > storage::MAX_TEXT_BYTES =>
+            {
+                Some(text.clone())
+            }
+            _ => None,
+        };
         if let Some(input) = &mut self.native_input {
             if input.state == DeliveryState::Uncertain {
                 if input.buffered.len() >= 32 {
@@ -1069,7 +1158,7 @@ impl LiveTranscript {
                         "too many finalized records before native admission",
                     ));
                 }
-                input.buffered.push(content);
+                input.buffered.push((content, full));
                 return Ok(());
             }
         }
@@ -1079,7 +1168,7 @@ impl LiveTranscript {
             .map(|input| input.run.clone())
             .or_else(|| self.pi_run.clone())
         {
-            self.append(Some(run), content).await?;
+            self.append_context(Some(run), content, full).await?;
         }
         Ok(())
     }
@@ -1096,7 +1185,18 @@ impl LiveTranscript {
     }
 
     async fn append(&self, run: Option<RunId>, content: RecordContent) -> storage::Result<()> {
-        self.conversation.append(self.record(run, content)?).await?;
+        self.append_context(run, content, None).await
+    }
+
+    async fn append_context(
+        &self,
+        run: Option<RunId>,
+        content: RecordContent,
+        full: Option<String>,
+    ) -> storage::Result<()> {
+        self.conversation
+            .append_with_context(self.record(run, content)?, full)
+            .await?;
         Ok(())
     }
 }

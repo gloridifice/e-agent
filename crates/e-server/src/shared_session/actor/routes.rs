@@ -49,7 +49,7 @@ impl Actor {
             self.previous_workspace.is_some(),
             None,
             None,
-            true,
+            route.backend != BackendId::Pi,
             self.chart_guidance(),
         )
         .await;
@@ -127,7 +127,10 @@ impl Actor {
         self.verify_workspace_trust()?;
         match self
             .bindings
-            .commit_preparation(self.lease.as_ref().expect("source lease"))
+            .commit_preparation(
+                self.lease.as_ref().expect("source lease"),
+                &self.scheduler.head().expect("owned candidate").text,
+            )
             .await
         {
             Err(error) => {

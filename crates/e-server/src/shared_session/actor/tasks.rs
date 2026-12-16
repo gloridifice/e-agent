@@ -485,6 +485,30 @@ impl Actor {
     ) -> anyhow::Result<Value> {
         let (_, bridge) = self.tasks.bridge.as_ref().context("Task bridge retired")?;
         match action {
+            Action::HistorySearch(search) => {
+                ensure!(
+                    self.backend != BackendId::Dsh,
+                    "DSH does not support model history access"
+                );
+                Ok(self
+                    .lease
+                    .as_ref()
+                    .expect("committed lease")
+                    .agent_history_search(parent.binding.clone(), search)
+                    .await?)
+            }
+            Action::HistoryRead(read) => {
+                ensure!(
+                    self.backend != BackendId::Dsh,
+                    "DSH does not support model history access"
+                );
+                Ok(self
+                    .lease
+                    .as_ref()
+                    .expect("committed lease")
+                    .agent_history_read(parent.binding.clone(), read)
+                    .await?)
+            }
             Action::RefreshAliases => {
                 self.tasks
                     .aliases
@@ -851,7 +875,10 @@ impl Actor {
         else {
             return Ok(());
         };
-        match self.dispatch(AgentRequest::Input { prompt }).await {
+        match self
+            .dispatch_from(AgentRequest::Input { prompt }, true)
+            .await
+        {
             Ok(operation) => self
                 .tasks
                 .delivery

@@ -2,6 +2,7 @@
 
 mod catalog;
 mod session;
+pub(crate) use session::MAX_TEXT as MAX_PROMPT_TEXT;
 mod transport;
 mod wire;
 

@@ -9,6 +9,8 @@ mod session;
 mod tools;
 mod transport;
 
+pub(crate) use transport::MAX_FRAME as MAX_CONTEXT_FRAME;
+
 const VERSION: &str = "2.1.185";
 const PROVIDER: &str = "claude";
 const TOOLS: &str = "Read,Glob,Grep,Edit,Write";

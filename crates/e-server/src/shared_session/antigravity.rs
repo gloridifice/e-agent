@@ -67,6 +67,7 @@ impl Plan {
         current: Option<&ModelSelection>,
         continuation: Option<NativeContinuation>,
         shared_route: Option<String>,
+        input: &str,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
         ensure!(
             attached.status == AgentStatus::Idle
@@ -97,13 +98,15 @@ impl Plan {
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
             "Source history or delivery changed during startup; nothing was sent"
         );
-        let context = history::publish_handoff(lease, Watermark::default(), self.watermark)
-            .await?
-            .map(|export| ContextReference {
-                watermark: self.watermark,
-                export,
-                prepared: None,
-            });
+        let context = history::context::prepare(
+            lease,
+            BackendId::Antigravity,
+            Watermark::default(),
+            self.watermark,
+            input,
+        )
+        .await?
+        .map(ContextReference::new);
         LiveTranscript::attach_with_route(
             lease.clone(),
             BackendId::Antigravity,

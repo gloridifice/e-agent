@@ -16,6 +16,7 @@ use e_runtime::{
 use tokio::{process::Command, sync::oneshot};
 
 use crate::native_acp::{ProcessError, Transport};
+pub(crate) use session::TEXT_LIMIT as MAX_PROMPT_TEXT;
 pub(crate) use trust::{Retry, TrustProof};
 
 pub(crate) const EXECUTABLE_ENV: &str = "EAGENT_CURSOR_EXECUTABLE";
