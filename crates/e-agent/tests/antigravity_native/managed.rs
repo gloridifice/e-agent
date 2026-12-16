@@ -605,7 +605,7 @@ pub(super) fn fixture(cwd: &str) {
                         })));
                         let rows = found["records"].as_array().unwrap();
                         if shell == "bash" {
-                            assert_eq!(rows.as_slice(), [source.clone()]);
+                            assert_eq!(rows.as_slice(), std::slice::from_ref(source));
                         } else {
                             assert!(rows.is_empty(), "shell filter matched {shell}: {found}");
                         }

@@ -24,10 +24,23 @@ pub(crate) fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -
     let name = update["name"].as_str();
     let mcp = update.pointer("/_meta/is_mcp_tool_call") == Some(&Value::Bool(true))
         || name.is_some_and(|n| n.starts_with("mcp_"));
+    if mcp {
+        return ToolCall::custom(Some("mcp"), name, None, Some("MCP tool call"))
+            .enriched(previous, 32);
+    }
+    if let Some(
+        call @ ToolCall::Custom {
+            namespace: Some(namespace),
+            ..
+        },
+    ) = previous
+    {
+        if namespace == "mcp" {
+            return call.clone();
+        }
+    }
     let kind = update["kind"].as_str();
-    let base = if mcp {
-        ToolCall::custom(None, name, None, Some("MCP tool call"))
-    } else if let Some(call) = previous.filter(|_| kind.is_none()) {
+    let base = if let Some(call) = previous.filter(|_| kind.is_none()) {
         call.clone()
     } else {
         kind_only(kind)
@@ -50,18 +63,16 @@ pub(crate) fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -
             field(&["Query", "query", "SearchQuery", "pattern"]),
             field(&["path", "SearchPath"]),
         ),
-        ToolCall::Custom { .. } if !mcp && (name.is_some() || previous.is_none()) => {
-            ToolCall::custom(
-                None,
-                name,
-                None,
-                if name.is_some() {
-                    Some("Tool call")
-                } else {
-                    update["title"].as_str()
-                },
-            )
-        }
+        ToolCall::Custom { .. } if name.is_some() || previous.is_none() => ToolCall::custom(
+            None,
+            name,
+            None,
+            if name.is_some() {
+                Some("Tool call")
+            } else {
+                update["title"].as_str()
+            },
+        ),
         other => other,
     };
     if let ToolCall::Read { targets, .. } | ToolCall::Edit { targets, .. } = &mut call {
