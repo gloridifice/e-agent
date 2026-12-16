@@ -6,7 +6,8 @@ Let terminal and desktop users send ordinary work to the installed Cursor Agent,
 
 ## Scope and acceptance
 
-- Use the official ACP v1 subprocess with native credential discovery, workspace trust, sandbox and policy unchanged. No installation, account operation, credential substitution, implicit approval or fallback. Verify native Windows launch and authentication failure with an isolated home and no account.
+- Use the official ACP v1 subprocess with native credential discovery, sandbox and policy. No installation, account operation, credential substitution, implicit approval or fallback. Verify native Windows launch and authentication failure with an isolated home and no account.
+- When Cursor refuses an untrusted workspace before the first prompt, let the controller cancel or explicitly trust that directory and send the pending message in either frontend. Cursor owns persistent trust. This decision never grants tool or MCP permissions.
 - Activate only on eligible send. Verify retained native multi-turn context, correlated streamed text and tool activity, safe one-time approval, cancellation, route verification, cleanup, and a real shared-service history reopen. Fail closed on unsafe or unsupported actions including native continuation and managed delegation.
 - Discover and select Cursor in both frontends. Preserve exact model identities when the native session advertises them; no assumed model IDs, catalog-derived confirmation or fabricated availability. Preserve existing state, same-user IPC fencing and application history handoff both ways.
 - Verify the implemented flow through a hermetic peer and separately through an authorized, isolated Cursor account before marking the change complete. Do not treat a fixture, real unauthenticated handshake, or dry run as authenticated acceptance.

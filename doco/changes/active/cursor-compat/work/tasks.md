@@ -14,10 +14,12 @@
 - [x] 2.3 Verify the real service with a hermetic peer, including negative cases and cleanup.
   Dependencies: 2.1
   Acceptance: End-to-end evidence for same-session multi-turn, streaming, approvals, cancellation, auth/unsupported failures, process cleanup and durable history. Update current docs, review contracts, run Doco, formatting and scoped Clippy.
-- [ ] 3.1 Verify genuine authorized Cursor work and complete semantic acceptance.
+- [ ] 2.4 Handle workspace trust during activation and handoff via the shared service and both frontends. Synchronize IPC and current contracts.
   Dependencies: 2.2, 2.3
+  Acceptance: [Explicit workspace trust](specs/cursor.md#explicit-workspace-trust), including scoped consent, refusal, stale decisions, single dispatch and native persistence.
+- [ ] 3.1 Verify genuine authorized Cursor work and complete semantic acceptance.
+  Dependencies: 2.4
   Acceptance: Actual authorized Cursor staged workspace and isolated native account verify authenticated new session, successive prompts with context, streaming, genuine tool/permission behavior, exact advertised model when selectable, honest stop and native cleanup. No fixture substitution.
-  Blocked: the native CLI requires workspace trust before opening an ACP session. Use the same dedicated test directory after the operator reviews it in Cursor Agent. The service must not grant trust on the operator's behalf.
 
 ## Verification
 
