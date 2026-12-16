@@ -41,6 +41,10 @@ impl Inspection {
         .await
     }
 
+    pub async fn worktree_counts(&self) -> Result<super::tracking::Counts> {
+        self.read(|db, _| super::tracking::counts(db)).await
+    }
+
     pub async fn recent(&self) -> Result<Vec<ResumeSummary>> {
         self.read(Database::recent).await
     }

@@ -173,6 +173,8 @@ impl Session {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default)]
+    pub worktree_count: u32,
+    #[serde(default)]
     pub temporary: bool,
     pub id: String,
     pub cwd: PathBuf,
@@ -485,6 +487,7 @@ pub enum DecisionReview {
 
 pub enum Event {
     Title(Key, String),
+    WorktreeCount(Key, u32),
     Refined(Key, u64, Option<String>),
     RefreshSessions,
     Sessions(Vec<Session>),

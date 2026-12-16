@@ -242,6 +242,7 @@ async fn run(
                                 route,
                                 title: String::new(),
                                 temporary: true,
+                                worktree_count: 0,
                             },
                             dock,
                         ))
@@ -629,12 +630,20 @@ impl Client {
             events,
             children,
             child_tasks,
+            worktree_count,
             submissions,
             ..
         } = attachment;
         let Some(session_client::HistoryPage { before, entries }) = page else {
             let mut client = previous.context(tr("未请求续传", "Resume not requested"))?;
             client.control = control;
+            if client.session.worktree_count != worktree_count {
+                client.session.worktree_count = worktree_count;
+                client
+                    .out
+                    .send(Event::WorktreeCount(key, worktree_count))
+                    .await?;
+            }
             client.decisions.control_changed();
             client.renew_directory().await?;
             client
@@ -649,6 +658,7 @@ impl Client {
             models,
             session: Session {
                 temporary: false,
+                worktree_count,
                 id: conversation.clone(),
                 cwd,
                 title,
@@ -1132,6 +1142,10 @@ impl Client {
                     self.publish_directory().await?;
                 }
                 self.out.send(Event::Route(key, route)).await?;
+            }
+            Update::WorktreeCount(count) => {
+                self.session.worktree_count = count;
+                self.out.send(Event::WorktreeCount(key, count)).await?;
             }
             Update::Title(title) => {
                 self.session.title.clone_from(&title);

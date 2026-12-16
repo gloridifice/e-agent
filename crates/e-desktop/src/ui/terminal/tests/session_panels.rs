@@ -81,6 +81,7 @@ impl Fixture {
         let sessions = [
             Session {
                 temporary: false,
+                worktree_count: 0,
                 id: "first".into(),
                 title: "First".into(),
                 cwd,
@@ -88,6 +89,7 @@ impl Fixture {
             },
             Session {
                 temporary: true,
+                worktree_count: 0,
                 id: "second".into(),
                 title: "Second".into(),
                 cwd: second_cwd,

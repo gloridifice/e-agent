@@ -277,6 +277,11 @@ pub(super) fn render_title(
         .unwrap_or("")
         .trim()
         .to_string();
+    let cwd = if state.session.worktree_count > 0 && state.session.new_conversation.is_none() {
+        format!("⑂ {}  {cwd}", state.session.worktree_count)
+    } else {
+        cwd
+    };
     let cwd = trim_to_width(&cwd, width);
     let path_w = UnicodeWidthStr::width(cwd.as_str());
     let avail = width.saturating_sub(path_w.saturating_add(2));

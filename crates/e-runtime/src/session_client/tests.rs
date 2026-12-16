@@ -22,6 +22,7 @@ fn header(mode: AttachMode) -> ServerMessage {
         binding: None,
         before: Some(9),
         worktree_discovery_us: None,
+        worktree_count: 0,
     }
 }
 
@@ -183,6 +184,7 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
                     task: "child".into(),
                     label: "worker".into(),
                     command_log: None,
+                    worktree_branch: None,
                     backend: BackendId::Pi,
                     model: None,
                     started_unix_ms: 10,

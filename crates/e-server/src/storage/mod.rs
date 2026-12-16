@@ -13,6 +13,7 @@ mod tasks;
 mod temporary;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tracking;
 
 pub use access::{CatalogRefresh, HistoryReader, Inspection, WorkspaceMaintenance};
 pub use error::{ConflictReason, Error, Result};
@@ -59,6 +60,7 @@ pub fn ensure_private_directory(path: &Path) -> Result<()> {
 pub struct Store {
     pub(crate) root: PathBuf,
     tx: mpsc::Sender<Job>,
+    pub(crate) tracking: tracking::Tracker,
 }
 
 impl Store {
@@ -75,15 +77,23 @@ impl Store {
                         return;
                     }
                 };
-                if ready.send(Ok(db.root.clone())).is_err() {
+                let counts = tracking::counts(&db).unwrap_or_else(|err| {
+                    eprintln!("Worktree tracking unavailable: {err}");
+                    Default::default()
+                });
+                if ready.send(Ok((db.root.clone(), counts))).is_err() {
                     return;
                 }
                 while let Some(work) = rx.blocking_recv() {
                     work(&mut db);
                 }
             })?;
-        let root = opened.await.map_err(|_| Error::Closed)??;
-        Ok(Self { tx, root })
+        let (root, counts) = opened.await.map_err(|_| Error::Closed)??;
+        Ok(Self {
+            tx,
+            root,
+            tracking: tracking::Tracker::new(counts),
+        })
     }
 
     async fn request<T: Send + 'static>(
@@ -419,6 +429,10 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
     fn new(store: Store, id: ConversationId, lease: fs::File) -> Self {
         Self {
             store,

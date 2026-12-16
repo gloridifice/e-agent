@@ -81,6 +81,7 @@ fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
     };
     let session = Session {
         temporary: false,
+        worktree_count: 0,
         id: "test".into(),
         cwd,
         title: "Example".into(),
@@ -151,6 +152,7 @@ fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
     let first = cx.update(|cx| view.read(cx).chats[&k].session.info.clone());
     let rows = ["second", "collapsed", "last"].map(|id| Session {
         temporary: false,
+        worktree_count: 0,
         id: id.into(),
         cwd: first.cwd.join(id),
         title: id.into(),
@@ -231,6 +233,60 @@ fn sidebar_reveals_an_offscreen_candidate_before_activation(cx: &mut TestAppCont
         .collect();
     app.tx.try_send(Event::Sessions(rows)).unwrap();
     cx.run_until_parked();
+    let baseline = scroll.max_offset().y;
+    let child = |id: &str, command: bool| crate::port::ChildRow {
+        waiting: false,
+        task: e_runtime::shared_session::ChildTaskStatus {
+            task: id.into(),
+            label: id.into(),
+            backend: BackendId::Pi,
+            model: None,
+            command_log: command.then(|| "command.log".into()),
+            worktree_branch: (!command).then(|| "feature/auth".into()),
+            started_unix_ms: 1,
+            retrying: false,
+        },
+    };
+    app.tx.try_send(Event::WorktreeCount(app.k, 2)).unwrap();
+    app.tx
+        .try_send(Event::Sessions(vec![
+            Session {
+                worktree_count: 5,
+                id: "session-1".into(),
+                ..first.clone()
+            },
+            first,
+        ]))
+        .unwrap();
+    app.tx
+        .try_send(Event::Children(
+            app.k,
+            vec![child("R", false), child("cmd", true)],
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(scroll.max_offset().y > baseline);
+    cx.update(|cx| {
+        let chats = &app.view.read(cx).chats;
+        assert_eq!(
+            chats[&app.k].session.info.worktree_count, 2,
+            "live counts win over inspection"
+        );
+        let closed = chats
+            .values()
+            .find(|chat| chat.session.info.id == "session-1")
+            .unwrap();
+        assert_eq!(closed.session.info.worktree_count, 5);
+    });
+    app.tx
+        .try_send(Event::Children(app.k, vec![child("cmd", true)]))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        scroll.max_offset().y,
+        baseline,
+        "only live agents occupy sidebar rows"
+    );
     scroll.set_offset(-scroll.max_offset());
     app.view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();

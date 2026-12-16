@@ -220,6 +220,11 @@ async fn run(
         Ok(code) => (State::Failed, code, None),
         Err((state, error)) => (state, None, Some(truncate(&error, 1800).to_string())),
     };
+    if state == State::Completed {
+        lease
+            .store()
+            .completed_command(lease.id(), &spec.command, &spec.cwd);
+    }
     let elapsed = started.elapsed().as_millis() as u64;
     let tail = read_log(&spec.log, None).await.unwrap_or(Value::Null);
     let mut summary = json!({"exit_code":code,"elapsed_ms":elapsed,"log":spec.log,"bytes":tail["size"],"output":tail["output"]});

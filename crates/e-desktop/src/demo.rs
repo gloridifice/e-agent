@@ -240,6 +240,7 @@ impl Demo {
                     title: String::new(),
                     route,
                     temporary: true,
+                    worktree_count: 0,
                 };
                 self.rows.push(Fixture {
                     info: info.clone(),
@@ -404,6 +405,7 @@ impl Demo {
                     self.rows.push(Fixture {
                         info: Session {
                             temporary: false,
+                            worktree_count: 0,
                             id,
                             cwd,
                             title: tr("新会话", "New session").into(),

@@ -641,6 +641,7 @@ async fn new_client(
         events,
         children,
         child_tasks,
+        worktree_count,
         submissions,
         ..
     } = facts;
@@ -689,6 +690,7 @@ async fn new_client(
     {
         let mut state = client.state.lock().unwrap();
         state.interaction.input = input;
+        state.session.worktree_count = worktree_count;
         client.children.replace(children, &mut state);
         project_child_tasks(&mut state, child_tasks);
     }
@@ -703,7 +705,12 @@ async fn new_client(
 fn project_child_tasks(state: &mut RuntimeState, tasks: impl IntoIterator<Item = ChildTaskStatus>) {
     let now = Instant::now();
     for task in tasks {
-        state.session.start_app_task(task.task.clone(), task.label);
+        let mut label = task.label;
+        if let Some(branch) = task.worktree_branch {
+            label.push_str(" ⑂ ");
+            label.push_str(&branch);
+        }
+        state.session.start_app_task(task.task.clone(), label);
         state.set_app_task_retrying(&task.task, task.retrying, now);
     }
 }
@@ -960,6 +967,7 @@ impl Client {
         {
             let mut state = self.state.lock().unwrap();
             self.children.replace(attached.children, &mut state);
+            state.session.worktree_count = attached.worktree_count;
             project_child_tasks(&mut state, attached.child_tasks);
         }
         if let Some(branch) = attachment.branch {
@@ -999,6 +1007,7 @@ impl Client {
             events,
             children,
             child_tasks,
+            worktree_count,
             submissions,
             ..
         } = attached.facts;
@@ -1041,6 +1050,7 @@ impl Client {
             self.children.replace(children, &mut state);
             project_child_tasks(&mut state, child_tasks);
         }
+        self.state.lock().unwrap().session.worktree_count = worktree_count;
         self.control = control;
         self.subscription = Some(attached.subscription);
         Ok(())
@@ -1438,6 +1448,9 @@ impl Client {
                         self.state.lock().unwrap().mcp = None;
                     }
                     self.control = control;
+                }
+                Update::WorktreeCount(count) => {
+                    self.state.lock().unwrap().session.worktree_count = count;
                 }
                 Update::Title(title) => {
                     let actions = self.project(AgentEvent::Session(
