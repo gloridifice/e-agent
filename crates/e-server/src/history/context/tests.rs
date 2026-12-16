@@ -113,8 +113,8 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
         matches!(&public.records[1].1.content, RecordContent::Assistant { text } if text.len() <= MAX_TEXT_BYTES && !text.ends_with('雪'))
     );
     let user = "New question";
-    let payload = |prompt: &str| -> Vec<String> {
-        assert!(prompt.starts_with("New question\n\n<historical-reference>\n"));
+    let payload = |prompt: &str, input: &str| -> Vec<String> {
+        assert!(prompt.starts_with(&format!("{input}\n\n<historical-reference>\n")));
         assert_eq!(prompt.matches("</historical-reference>").count(), 1);
         assert!(!prompt.contains("private reasoning"));
         prompt
@@ -129,26 +129,40 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
     let context = prepare(&chat, BackendId::Codex, Watermark::default(), mark, user)
         .await?
         .unwrap();
-    assert_eq!(payload(&context.prompt(BackendId::Codex, user)?), expected);
+    assert_eq!(
+        payload(&context.prompt(BackendId::Codex, user)?, user),
+        expected
+    );
     let delta = prepare(&chat, BackendId::Pi, covered, mark, user)
         .await?
         .unwrap();
     assert_eq!(
-        payload(&delta.prompt(BackendId::Pi, user)?),
+        payload(&delta.prompt(BackendId::Pi, user)?, user),
         expected[262..]
     );
     let large_input = "x".repeat(MAX_TEXT_BYTES);
-    assert!(matches!(
-        prepare(
-            &chat,
-            BackendId::Antigravity,
-            Watermark::default(),
-            mark,
+    for backend in [BackendId::Antigravity, BackendId::Cursor] {
+        assert!(matches!(
+            prepare(&chat, backend, Watermark::default(), mark, &large_input).await,
+            Err(Error::Limit(_))
+        ));
+    }
+    let claude = prepare(
+        &chat,
+        BackendId::Claude,
+        Watermark::default(),
+        mark,
+        &large_input,
+    )
+    .await?
+    .unwrap();
+    assert_eq!(
+        payload(
+            &claude.prompt(BackendId::Claude, &large_input)?,
             &large_input
-        )
-        .await,
-        Err(Error::Limit(_))
-    ));
+        ),
+        expected
+    );
     assert_eq!(chat.watermark().await?, mark);
     assert!(chat.unsettled(None).await?.is_empty());
     Ok(())
