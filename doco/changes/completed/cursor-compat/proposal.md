@@ -1,3 +1,4 @@
+<!-- doco:lifecycle v=1 created-at=- completed-at=2026-12-16T05:00:37Z archived-at=- -->
 # Cursor Agent compatibility
 
 ## Purpose
@@ -16,4 +17,4 @@ Let terminal and desktop users send ordinary work to the installed Cursor Agent,
 
 Both frontends support Cursor Agent through the shared service, with fresh ACP sessions, model selection, application history and explicit workspace trust. Cancel is the default. Only the submitting controller can authorize Cursor to remember trust for the reviewed directory and send the pending message. Native credentials, trust storage and tool policy remain with Cursor.
 
-Windows acceptance passed with the official CLI and a signed-in profile in a dedicated empty workspace. Hosted checks covered persistent trust, streamed contextual turns, the exact advertised current model, a one-time tool review, cancellation, cleanup and read-only history reopen. Switching to a different model and failure cases were tested with a hermetic peer, not hosted inference.
+Windows acceptance used the official CLI with the existing login as explicitly authorized. The workspace and application state were isolated, not the native account. Hosted checks covered persistent trust, streamed contextual turns, the exact advertised current model, a one-time tool review, cancellation, cleanup and read-only history reopen. Switching to a different model and failure cases were tested with a hermetic peer, not hosted inference.
