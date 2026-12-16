@@ -267,7 +267,20 @@ pub(crate) fn status_icon(state: Status, cx: &App) -> Div {
                 .rounded_full()
                 .bg(rgb(colors.text_muted))
                 .into_any_element(),
-            Status::Working | Status::ChildrenOnly => svg()
+            Status::ChildrenOnly => svg()
+                .path(Glyph::Hourglass.path())
+                .size(px(13.))
+                .text_color(rgb(colors.activity_detail))
+                .when(!cx.reduce_motion(), |icon| {
+                    icon.with_timed_transformation(
+                        TimedTransformation::new(Duration::from_millis(2800))
+                            .to(Transformation::rotate(radians(std::f32::consts::PI)))
+                            .with_rotation_easing(Easing::EaseOutQuint)
+                            .with_max_fps(30.),
+                    )
+                })
+                .into_any_element(),
+            Status::Working => svg()
                 .path(Glyph::LoaderCircle.path())
                 .size(px(13.))
                 .with_timed_transformation(
@@ -860,7 +873,7 @@ impl Desktop {
                                 (Glyph::Minus, tr("关闭标签页", "Close tab"), colors.text)
                             }
                             RowAction::Stop => (
-                                Glyph::Pause,
+                                Glyph::Square,
                                 tr(
                                     "中断主代理和所有子代理，取消排队消息",
                                     "Interrupt all agents and cancel queued messages",

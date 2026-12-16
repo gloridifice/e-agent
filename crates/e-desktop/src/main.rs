@@ -30,7 +30,7 @@ use yummy_gpui::kit::{self, component::TitleBar, *};
 assets::icon_assets!(
     ExtraIcons,
     [
-        TextCursor, Keyboard, RotateCcw, Terminal, Pencil, Pause, Trash
+        TextCursor, Keyboard, RotateCcw, Terminal, Pencil, Hourglass, Trash
     ]
 );
 

@@ -80,6 +80,14 @@
   ]},
   {"id":"render","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"重构消息渲染管线","route":{"backend":"codex","model":null},"status":"Working","items":[{"User":"消息流式输出时，能不能只更新变化的行？"},{"Tool":{"label":"读取 render.rs","timing":{"Finished":310},"detail":"pub fn refresh(cache: &mut Cache) {\n    cache.reflow_from(cache.last_stable);\n}"}},{"Answer":"可以保留已经排版的前缀，从最后一个未完成的段落开始重排。窗口宽度变化时再清空缓存。"},{"Tool":{"label":"运行 cargo check -p e-desktop","timing":"Running","detail":"Checking e-desktop"}},{"Tool":{"label":"运行 cargo test -p e-tui streaming","timing":"Running","detail":"running streaming tests"}}]},
   {
+    "id":"demo-waiting","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"等待后台测试结果",
+    "route":{"backend":"codex","model":null},
+    "items":[{"User":"把滚动回归测试交给子代理跑，完成后告诉我结果。"},{"Answer":{"text":"已启动回归测试。子代理会在测试结束后汇报结果。","completed":"13:42"}}],
+    "children":[
+      {"task":"scroll-regression","label":"滚动回归测试","backend":"pi","model":null,"started_unix_ms":0,"retrying":false}
+    ]
+  },
+  {
     "id":"demo-children","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"子代理并行检查",
     "route":{"backend":"pi","model":null},
     "items":[{"User":"请分别检查布局和键盘导航。"},{"Answer":{"text":"两个检查任务已启动。你可以继续发消息，也可以单独停止其中一个任务。","completed":"13:30"}}],
