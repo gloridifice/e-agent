@@ -190,6 +190,45 @@ fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn sidebar_reveals_an_offscreen_candidate_before_activation(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let (first, scroll) = cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        let s = app.view.read(cx);
+        (
+            s.chats[&app.k].session.info.clone(),
+            s.project_scroll.clone(),
+        )
+    });
+    let rows = (1..80)
+        .map(|i| Session {
+            id: format!("session-{i}"),
+            title: format!("Conversation {i}"),
+            ..first.clone()
+        })
+        .collect();
+    app.tx.try_send(Event::Sessions(rows)).unwrap();
+    cx.run_until_parked();
+    scroll.set_offset(-scroll.max_offset());
+    app.view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let viewport = scroll.bounds();
+    assert!(-scroll.offset().y > viewport.size.height);
+    press(app.handle, cx, "alt-j", false);
+    assert!(-scroll.offset().y < viewport.size.height);
+    assert!(app.rx.is_empty());
+    // The candidate is now the top row. A pointer press cancels delayed activation.
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    let point = viewport.origin + gpui::point(px(80.), px(10.));
+    window.simulate_mouse_move(point, None, Default::default());
+    window.simulate_click(point, Default::default());
+    window.update(|_, cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.chats[&s.current].session.info.id, "session-1");
+    });
+}
+
+#[gpui::test]
 fn unconfigured_dictation_preserves_spaces_and_opens_voice_settings_without_sending(
     cx: &mut TestAppContext,
 ) {

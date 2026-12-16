@@ -55,6 +55,20 @@ pub(crate) use paging::Paging;
 pub(crate) use terminal::TerminalTab;
 
 const NAV_HOVER: f32 = 0.6;
+const PROJECT_INSET: Pixels = px(4.);
+const PROJECT_HEADER: f32 = 33.;
+const CHEVRON: f32 = 12.;
+
+struct ProjectFrame {
+    project: effects::SlotFrame<std::path::PathBuf, usize>,
+    sessions: Vec<effects::SlotFrame<Key, ()>>,
+    top: f32,
+    branch_top: f32,
+    height: f32,
+    expanded: bool,
+    reveal: f32,
+}
+
 pub(crate) const CHAT_MIN: f32 = 360.;
 pub(crate) const PREVIEW_MIN: f32 = 160.;
 pub(crate) trait Surface: Styled + Sized {
@@ -262,8 +276,7 @@ pub(crate) fn status_icon(state: Status, cx: &App) -> Div {
         })
 }
 impl Desktop {
-    fn animated_title(&self, key: Key, w: &Window) -> Div {
-        let title = self.title(key);
+    fn animated_title(&self, key: Key, title: SharedString, w: &Window) -> Div {
         if !self.reduced
             && !self.system_reduced
             && let Some((old, at)) = self
@@ -356,8 +369,6 @@ impl Desktop {
     fn explorer(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
-        const PROJECT_INSET: Pixels = px(4.);
-        const CHEVRON: f32 = 12.;
         let q = self.search.read(cx).value();
         let input = row()
             .mx(px(12.))
@@ -428,7 +439,7 @@ impl Desktop {
                 )
                 .on_click(click(cx, |s, w, cx| s.choose(None, w, cx))),
             );
-        let mut list = column()
+        let list = column()
             .flex_1()
             .id("projects")
             .overflow_y_scroll()
@@ -436,7 +447,6 @@ impl Desktop {
             .px(px(12.))
             .pb(px(16.));
         let mut grouped = self.session_groups(&q);
-        let mut pinned = None;
         let has_matches = !grouped.is_empty();
         let candidate = self
             .navigation
@@ -445,11 +455,15 @@ impl Desktop {
             .map(|p| p.key);
         let followed = candidate.unwrap_or(self.current);
         let follow = w.with_global_id("active-session".into(), |id, w| {
-            w.with_element_state(id, |previous: Option<Key>, _| {
-                (previous != Some(followed), followed)
+            let current = self.current;
+            w.with_element_state(id, |previous: Option<(Key, Option<Key>)>, _| {
+                // Cancelling a candidate on mouse-down must not move the row before mouse-up.
+                let follow = previous.is_none_or(|(old, pending)| {
+                    current != old || (candidate.is_some() && candidate != pending)
+                });
+                (follow, (current, candidate))
             })
         });
-        let mut visible = Vec::new();
         let projects = self
             .projects
             .iter()
@@ -461,175 +475,327 @@ impl Desktop {
             .map(|(i, path)| (path.clone(), i));
         let projects = std::iter::once((std::path::PathBuf::new(), usize::MAX)).chain(projects);
         let projects = effects::slots("project-motion", projects, q.is_empty(), w, cx);
-        for effects::SlotFrame {
-            key: path,
-            data: i,
-            opacity: project_alpha,
-            extent,
-            active,
-        } in projects
-        {
-            let keys = grouped.remove(&path).unwrap_or_default();
-            let expanded = !self.collapsed.contains(&path) || !q.is_empty();
-            let p = path.clone();
-            let dir = path.clone();
-            let temporary = path.as_os_str().is_empty();
-            let project_icon = glyph(Glyph::Folder, 15.)
-                .when(temporary, |icon| icon.path("temporary-session.svg"));
-            let name = if temporary {
-                tr("临时会话", "Temporary sessions").to_owned()
-            } else {
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .to_string()
-            };
-            if !active {
-                list = list.child(
-                    div()
-                        .flex_none()
-                        .overflow_hidden()
-                        .opacity(project_alpha)
-                        .h(px(41. * extent))
-                        .child(
-                            row()
-                                .h(px(33.))
-                                .gap(px(8.))
-                                .pl(px(24.))
-                                .child(project_icon)
-                                .child(div().truncate().child(name)),
-                        ),
-                );
-                continue;
-            }
-            let scope: std::sync::Arc<std::path::Path> = path.as_path().into();
-            let (header, over) = interactive(scope.clone(), w, cx);
-            let angle = w.with_element_namespace(scope.clone(), |w| {
-                effects::fade("project-chevron", expanded, 150., w, cx)
-            });
-            let header = header
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |s, _, w, cx| {
-                        cx.stop_propagation();
-                        if !temporary {
-                            s.popup(Menu::Project(i), w, cx);
-                        }
-                        cx.notify();
-                    }),
-                )
-                .relative()
-                .h(px(33.))
-                .flex_shrink_0()
-                .gap(px(4.))
-                .px(PROJECT_INSET)
-                .child(
-                    row()
-                        .id(("project", i))
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .cursor_pointer()
-                        .gap(px(8.))
-                        .text_color(rgb(colors.text_secondary))
-                        .child(
-                            glyph(Glyph::ChevronRight, CHEVRON)
-                                .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
-                        )
-                        .child(project_icon)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(rgb(colors.text))
-                                .child(name),
-                        )
-                        .when(!temporary, |row| {
-                            row.child(self.branches.label(&path, over, cx))
-                        })
-                        .on_click(click(cx, move |s, _, _| {
-                            if !s.collapsed.remove(&p) {
-                                s.collapsed.insert(p.clone());
-                            } else if temporary {
-                                s.project_scroll.set_offset(point(px(0.), px(0.)));
-                            }
-                        })),
-                )
-                .child(
-                    row()
-                        .absolute()
-                        .right(PROJECT_INSET)
-                        .h_full()
-                        .justify_end()
-                        .opacity(over)
-                        .when(over > 0., |action| {
-                            let folder = path.clone();
-                            action
-                                .when(!temporary, |action| {
-                                    action.child(
-                                        tool(
-                                            w,
-                                            cx,
-                                            ("project-folder", i),
-                                            Glyph::FolderOpen,
-                                            workspace_label(),
-                                        )
-                                        .on_click(click(cx, move |_, _, cx| {
-                                            open_workspace(&folder, cx)
-                                        })),
-                                    )
-                                })
-                                .child(
-                                    tool(
-                                        w,
-                                        cx,
-                                        ("new", i),
-                                        Glyph::Plus,
-                                        tr("新建会话", "New conversation"),
-                                    )
-                                    .on_click(click(cx, move |s, w, cx| {
-                                        s.create(dir.clone(), None, w, cx)
-                                    })),
-                                )
-                        }),
-                );
-            let row_height = effects::row_height(w);
-            let sessions = w.with_element_namespace(scope.clone(), |w| {
-                effects::slots(
-                    "session-motion",
-                    keys.iter().map(|&key| (key, self.title(key))),
-                    q.is_empty(),
-                    w,
-                    cx,
-                )
-            });
+        let mut frames = Vec::with_capacity(projects.len());
+        let row_height = effects::row_height(w);
+        let mut total = 0.;
+        let mut gap = 0.;
+        let mut target_top = None;
+        for project in projects {
+            let path = &project.key;
+            let expanded = !self.collapsed.contains(path) || !q.is_empty();
             let target = f32::from(expanded);
             let reveal = self
                 .heights
                 .entry(path.clone())
                 .or_insert_with(|| Transition::new(target))
                 .sample(target, 150., !cx.reduce_motion() && q.is_empty(), w);
-            let height = sessions
-                .iter()
-                .map(|slot| slot.extent * row_height)
-                .sum::<f32>()
-                * reveal;
+            let sessions = if project.active && reveal > 0. {
+                let scope: std::sync::Arc<std::path::Path> = path.as_path().into();
+                let keys = grouped.remove(path).unwrap_or_default();
+                w.with_element_namespace(scope, |w| {
+                    effects::slots(
+                        "session-motion",
+                        keys.into_iter().map(|key| (key, ())),
+                        q.is_empty(),
+                        w,
+                        cx,
+                    )
+                })
+            } else {
+                Vec::new()
+            };
+            let top = total + gap;
+            let branch_top = if path.as_os_str().is_empty() {
+                top
+            } else {
+                top + PROJECT_HEADER * project.extent
+            };
+            let mut height = 0.;
+            for session in &sessions {
+                if follow && expanded && session.active && session.key == followed {
+                    target_top = Some(branch_top + height);
+                }
+                height += session.extent * row_height;
+            }
+            height *= reveal;
+            total = branch_top + height;
+            gap = if project.active {
+                8. + 4. * reveal
+            } else {
+                8. * project.extent
+            };
+            frames.push(ProjectFrame {
+                project,
+                sessions,
+                top,
+                branch_top,
+                height,
+                expanded,
+                reveal,
+            });
+        }
+        let pinned = self.project_header(&frames[0], w, cx);
+        let view = cx.entity();
+        let scroll = self.project_scroll.clone();
+        // Prepaint sees the current viewport and the clamped offset, even after a search or resize.
+        let tree = canvas(
+            move |mut bounds, w, cx| {
+                let viewport = scroll.bounds();
+                if let Some(top) = target_top
+                    && viewport.size.height > px(0.)
+                {
+                    let y = bounds.top() + px(top);
+                    let delta = (viewport.top() - y).max(px(0.))
+                        + (viewport.bottom() - y - px(row_height - 1.)).min(px(0.));
+                    let offset = scroll.offset();
+                    let next = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.));
+                    scroll.set_offset(point(offset.x, next));
+                    bounds.origin.y += next - offset.y;
+                }
+                let start = f32::from(viewport.top() - bounds.top());
+                let end = f32::from(viewport.bottom() - bounds.top());
+                let mut content = view
+                    .update(cx, |s, cx| {
+                        s.project_rows(frames, start..end, candidate, w, cx)
+                    })
+                    .into_any_element();
+                content.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    w,
+                    cx,
+                );
+                content
+            },
+            |_, mut content, w, cx| content.paint(w, cx),
+        )
+        .h(px(total))
+        .flex_none();
+        column()
+            .flex_1()
+            .child(input)
+            .child(head)
+            .child(column().flex_shrink_0().px(px(12.)).child(pinned))
+            .child(list.child(tree).when(!has_matches && !q.is_empty(), |l| {
+                l.child(
+                    div()
+                        .p(px(12.))
+                        .text_color(rgb(colors.text_muted))
+                        .child(tr("没有匹配的会话", "No matching conversations")),
+                )
+            }))
+    }
+    fn project_header(&self, frame: &ProjectFrame, w: &mut Window, cx: &Cx) -> AnyElement {
+        let colors = crate::theme::colors(cx);
+        let path = &frame.project.key;
+        let i = frame.project.data;
+        let expanded = frame.expanded;
+        let p = path.clone();
+        let dir = path.clone();
+        let temporary = path.as_os_str().is_empty();
+        let project_icon =
+            glyph(Glyph::Folder, 15.).when(temporary, |icon| icon.path("temporary-session.svg"));
+        let name = if temporary {
+            tr("临时会话", "Temporary sessions").to_owned()
+        } else {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .to_string()
+        };
+        if !frame.project.active {
+            return div()
+                .flex_none()
+                .overflow_hidden()
+                .h(px(PROJECT_HEADER * frame.project.extent))
+                .child(
+                    row()
+                        .h(px(PROJECT_HEADER))
+                        .gap(px(8.))
+                        .pl(px(24.))
+                        .child(project_icon)
+                        .child(div().truncate().child(name)),
+                )
+                .into_any_element();
+        }
+        let scope: std::sync::Arc<std::path::Path> = path.as_path().into();
+        let (header, over) = interactive(scope.clone(), w, cx);
+        let angle = w.with_element_namespace(scope, |w| {
+            effects::fade("project-chevron", expanded, 150., w, cx)
+        });
+        header
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    if !temporary {
+                        s.popup(Menu::Project(i), w, cx);
+                    }
+                    cx.notify();
+                }),
+            )
+            .relative()
+            .h(px(PROJECT_HEADER))
+            .flex_shrink_0()
+            .gap(px(4.))
+            .px(PROJECT_INSET)
+            .child(
+                row()
+                    .id(("project", i))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .cursor_pointer()
+                    .gap(px(8.))
+                    .text_color(rgb(colors.text_secondary))
+                    .child(
+                        glyph(Glyph::ChevronRight, CHEVRON)
+                            .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
+                    )
+                    .child(project_icon)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(colors.text))
+                            .child(name),
+                    )
+                    .when(!temporary, |row| {
+                        row.child(self.branches.label(path, over, cx))
+                    })
+                    .on_click(click(cx, move |s, _, _| {
+                        if !s.collapsed.remove(&p) {
+                            s.collapsed.insert(p.clone());
+                        } else if temporary {
+                            s.project_scroll.set_offset(point(px(0.), px(0.)));
+                        }
+                    })),
+            )
+            .child(
+                row()
+                    .absolute()
+                    .right(PROJECT_INSET)
+                    .h_full()
+                    .justify_end()
+                    .opacity(over)
+                    .when(over > 0., |action| {
+                        let folder = path.clone();
+                        action
+                            .when(!temporary, |action| {
+                                action.child(
+                                    tool(
+                                        w,
+                                        cx,
+                                        ("project-folder", i),
+                                        Glyph::FolderOpen,
+                                        workspace_label(),
+                                    )
+                                    .on_click(click(cx, move |_, _, cx| {
+                                        open_workspace(&folder, cx)
+                                    })),
+                                )
+                            })
+                            .child(
+                                tool(
+                                    w,
+                                    cx,
+                                    ("new", i),
+                                    Glyph::Plus,
+                                    tr("新建会话", "New conversation"),
+                                )
+                                .on_click(click(cx, move |s, w, cx| {
+                                    s.create(dir.clone(), None, w, cx)
+                                })),
+                            )
+                    }),
+            )
+            .into_any_element()
+    }
+    fn project_rows(
+        &mut self,
+        frames: Vec<ProjectFrame>,
+        viewport: std::ops::Range<f32>,
+        candidate: Option<Key>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Div {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
+        let row_height = effects::row_height(w);
+        let mut list = div().relative().size_full();
+        let mut visible = Vec::new();
+        for frame in frames {
+            let temporary = frame.project.key.as_os_str().is_empty();
+            let top = frame.top;
+            let branch_top = frame.branch_top;
+            if branch_top + frame.height <= viewport.start || top >= viewport.end {
+                continue;
+            }
+            let mut group = column()
+                .absolute()
+                .top(px(top))
+                .w_full()
+                .opacity(frame.project.opacity);
+            if !temporary {
+                if branch_top > viewport.start {
+                    group = group.child(self.project_header(&frame, w, cx));
+                    if frame.project.active {
+                        visible.push(frame.project.key.clone());
+                    }
+                } else {
+                    group = group.top(px(branch_top));
+                }
+            }
+            let ProjectFrame {
+                project,
+                sessions,
+                height,
+                reveal,
+                expanded,
+                ..
+            } = frame;
             let mut rows = column().relative().flex_1().h_full().opacity(reveal);
-            if height > 0. {
-                let selected = keys.iter().position(|k| *k == self.current);
+            if height > 0. && branch_top < viewport.end {
+                let scope: std::sync::Arc<std::path::Path> = project.key.as_path().into();
+                let selected = sessions
+                    .iter()
+                    .filter(|s| s.active)
+                    .position(|s| s.key == self.current);
+                let mut y = 0.;
                 for effects::SlotFrame {
                     key,
-                    data: title,
                     opacity,
                     extent,
                     active,
+                    ..
                 } in sessions
                 {
+                    let top = y;
+                    y += row_height * extent;
+                    if branch_top + y <= viewport.start {
+                        continue;
+                    }
+                    if branch_top + top >= viewport.end || top >= height {
+                        break;
+                    }
+                    // Only painted rows need a title snapshot for their exit animation.
+                    let title = w.with_global_id(("tree-title", key).into(), |id, w| {
+                        w.with_element_state(id, |previous: Option<SharedString>, _| {
+                            let title = if active {
+                                self.title(key).into()
+                            } else {
+                                previous.unwrap_or_default()
+                            };
+                            (title.clone(), title)
+                        })
+                    });
                     if !active || !expanded {
                         rows = rows.child(
                             div()
-                                .flex_none()
+                                .absolute()
+                                .top(px(top))
+                                .w_full()
                                 .opacity(opacity)
                                 .overflow_hidden()
                                 .h(px(row_height * extent))
@@ -712,8 +878,10 @@ impl Desktop {
                     }
                     rows = rows.child(
                         session
+                            .absolute()
+                            .top(px(top))
+                            .w_full()
                             .h(px(row_height - 1.))
-                            .mb(px(1.))
                             .opacity(opacity)
                             .pl(px(10.))
                             .pr(PROJECT_INSET)
@@ -727,27 +895,6 @@ impl Desktop {
                                 row.bg(bg.blend(rgb(colors.accent).opacity(0.16)))
                                     .text_color(rgb(colors.accent))
                             })
-                            .when(follow && followed == key, |row| {
-                                let scroll = self.project_scroll.clone();
-                                row.relative().child(
-                                    canvas(
-                                        move |bounds, w, _| {
-                                            let viewport = scroll.bounds();
-                                            let delta = (viewport.top() - bounds.top()).max(px(0.))
-                                                + (viewport.bottom() - bounds.bottom()).min(px(0.));
-                                            if delta != px(0.) && viewport.size.height > px(0.) {
-                                                scroll.set_offset(
-                                                    scroll.offset() + point(px(0.), delta),
-                                                );
-                                                w.request_animation_frame();
-                                            }
-                                        },
-                                        |_, _, _, _| {},
-                                    )
-                                    .absolute()
-                                    .inset_0(),
-                                )
-                            })
                             .child(status(
                                 ("tree-status", key),
                                 c.session.status,
@@ -760,7 +907,7 @@ impl Desktop {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .child(self.animated_title(key, w)),
+                                    .child(self.animated_title(key, title, w)),
                             )
                             .child(action)
                             .on_click(click(cx, move |s, w, cx| s.activate(key, None, w, cx))),
@@ -783,34 +930,10 @@ impl Desktop {
                 .gap(px(6.))
                 .child(guide)
                 .child(rows);
-            let group = column()
-                .flex_shrink_0()
-                .opacity(project_alpha)
-                .mb(px(8. + 4. * reveal));
-            let group = if temporary {
-                pinned = Some(column().flex_shrink_0().px(px(12.)).child(header));
-                group
-            } else {
-                visible.push(path);
-                group.child(header)
-            };
             list = list.child(group.child(branch));
         }
-        self.branches
-            .watch(&visible.iter().collect::<Vec<_>>(), w, cx);
-        column()
-            .flex_1()
-            .child(input)
-            .child(head)
-            .children(pinned)
-            .child(list.when(!has_matches && !q.is_empty(), |l| {
-                l.child(
-                    div()
-                        .p(px(12.))
-                        .text_color(rgb(colors.text_muted))
-                        .child(tr("没有匹配的会话", "No matching conversations")),
-                )
-            }))
+        self.branches.watch(visible, w, cx);
+        list
     }
     fn header(&mut self, d: &Dock, w: &mut Window, cx: &mut Cx) -> Div {
         let colors = crate::theme::colors(cx);
@@ -890,12 +1013,11 @@ impl Desktop {
                 };
                 tab = tab
                     .child(mark)
-                    .child(
-                        div()
-                            .max_w(px(170.))
-                            .truncate()
-                            .child(self.animated_title(k, w)),
-                    )
+                    .child(div().max_w(px(170.)).truncate().child(self.animated_title(
+                        k,
+                        self.title(k).into(),
+                        w,
+                    )))
                     .child(
                         close
                             .size(px(19.))
@@ -1201,6 +1323,13 @@ impl Render for Desktop {
             .retain(|id, _| self.layout.dock(*id).is_some());
         self.bounds
             .retain(|id, _| geo.docks.iter().any(|(i, _)| i == id));
+        if !geo.docks.iter().any(|(id, _)| {
+            self.layout
+                .dock(*id)
+                .is_some_and(|d| d.active == 0 && d.folded.is_none())
+        }) {
+            self.branches.invalidate();
+        }
         let mut corners = Vec::with_capacity(geo.docks.len());
         for (id, goal) in geo.docks {
             let d = self.layout.dock(id).unwrap().clone();
