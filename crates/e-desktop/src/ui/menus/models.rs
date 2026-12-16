@@ -1,6 +1,6 @@
 use super::*;
 use crate::motion::SlidingHighlights;
-use crate::port::ModelPreference;
+use crate::port::{Discovery, ModelPreference};
 
 #[derive(Default)]
 pub(crate) struct ModelPicker {
@@ -63,7 +63,9 @@ impl ModelPicker {
         self.provider_revision = self.provider_revision.wrapping_add(1);
         self.model_revision = self.model_revision.wrapping_add(1);
         self.groups.clear();
-        for backend in BackendId::ALL {
+        let mut backends = BackendId::ALL;
+        backends.sort_by_key(|&id| id == BackendId::Dsh);
+        for backend in backends {
             let mut providers = std::collections::BTreeMap::<_, Vec<usize>>::new();
             for (i, r) in routes
                 .iter()
@@ -71,6 +73,13 @@ impl ModelPicker {
                 .filter(|(_, r)| r.backend == backend && r.model.is_some())
             {
                 providers.entry(provider(r)).or_default().push(i);
+            }
+            if providers.is_empty()
+                && let Some(i) = routes
+                    .iter()
+                    .position(|r| r.backend == backend && r.model.is_none())
+            {
+                self.groups.push(vec![i]);
             }
             for mut group in providers.into_values() {
                 group.sort_by_key(|&i| routes[i].model.as_ref().map(|m| &m.model));
@@ -552,6 +561,7 @@ impl Desktop {
             let route = &self.models[group[0]];
             let mut block = column().flex_shrink_0();
             if previous != Some(route.backend) {
+                let status = self.discovery.get(&route.backend);
                 block = block.child(
                     row()
                         .px(px(9.))
@@ -564,17 +574,32 @@ impl Desktop {
                                 .size(type_size(13.))
                                 .text_color(rgb(colors.text_muted)),
                         )
-                        .child(div().truncate().child(
+                        .child(div().min_w_0().flex_1().truncate().child(
                             if matches!(route.backend, BackendId::Claude | BackendId::Cursor) {
                                 route.backend.display_name().to_owned()
                             } else {
                                 route.backend.name().to_ascii_uppercase()
                             },
-                        )),
+                        ))
+                        .when(status == Some(&Discovery::Checking), |b| {
+                            b.child(if route.model.is_some() {
+                                tr("刷新中…", "Refreshing…")
+                            } else {
+                                tr("获取中…", "Fetching…")
+                            })
+                        })
+                        .when(matches!(status, Some(Discovery::Failed(_))), |b| {
+                            b.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(colors.accent))
+                                    .child(tr("失败", "Failed")),
+                            )
+                        }),
                 );
                 previous = Some(route.backend);
             }
-            let label = provider(route).expect("exact model group").to_owned();
+            let label = provider(route).unwrap_or(route.backend.name()).to_owned();
             providers = providers.child(
                 block.child(
                     providers_highlight
@@ -611,8 +636,10 @@ impl Desktop {
             let new_chat = !checked
                 && (r.backend == BackendId::Dsh
                     || current.is_some_and(|c| c.backend == BackendId::Dsh));
-            let model = r.model.as_ref().expect("exact model group");
-            let label = model.model.clone();
+            let label = r.model.as_ref().map_or_else(
+                || tr("原生默认模型", "Native default").to_owned(),
+                |model| model.model.clone(),
+            );
             let route = r.clone();
             let capture = p.capture && j == p.model;
             let mut line = model_highlight
@@ -639,7 +666,7 @@ impl Desktop {
                 }));
             if capture {
                 line = line.child(note(tr("按下 a–z", "Press a–z"), colors.accent));
-            } else {
+            } else if let Some(model) = &r.model {
                 if let Some(effort) = &model.reasoning_effort {
                     line = line.child(note(effort.clone(), colors.text_secondary));
                 }
@@ -688,6 +715,54 @@ impl Desktop {
                 .text_color(rgb(colors.text_secondary))
                 .child(label)
         };
+        let mut model_header = row().child(header(tr("模型", "Models")));
+        if let Some(route) = &p.focused
+            && let Some(&state) = self.discovery.get(&route.backend)
+            && state != Discovery::Ready
+        {
+            let id = route.backend;
+            let cached = route.model.is_some();
+            let message = match state {
+                Discovery::Checking if cached => tr("正在刷新…", "Refreshing…"),
+                Discovery::Checking => tr("正在获取模型…", "Fetching models…"),
+                Discovery::Failed(_) if cached => {
+                    tr("刷新失败，使用缓存", "Refresh failed · saved models")
+                }
+                Discovery::Failed(e_runtime::RuntimeErrorKind::Unsupported) => {
+                    tr("CLI 版本或格式不支持", "Unsupported CLI or format")
+                }
+                Discovery::Failed(e_runtime::RuntimeErrorKind::Rejected) => {
+                    tr("请检查 CLI 安装和配置", "Check CLI setup")
+                }
+                Discovery::Failed(_) => {
+                    tr("获取失败，请检查连接和登录", "Check connection and login")
+                }
+                Discovery::Empty => tr("未找到模型", "No models found"),
+                Discovery::Ready => unreachable!(),
+            };
+            model_header = model_header
+                .pr(px(9.))
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(type_size(12.))
+                        .text_color(rgb(colors.text_secondary))
+                        .child(message),
+                )
+                .when(state != Discovery::Checking, |b| {
+                    b.child(
+                        note(tr("重试", "Retry"), colors.accent)
+                            .id("retry-discovery")
+                            .cursor_pointer()
+                            .on_click(click(cx, move |s, _, _| {
+                                s.dispatch(Command::RetryDiscovery(id));
+                            })),
+                    )
+                });
+        }
         let opacity = effects::entrance(p.models_at, 150., w, cx);
         let columns = row()
             .items_start()
@@ -739,25 +814,21 @@ impl Desktop {
             )
             .child(div().h_full().w(px(1.)).bg(rgb(colors.hover)))
             .child(
-                column()
-                    .h_full()
-                    .flex_1()
-                    .child(header(tr("模型", "Models")))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .opacity(0.55 + 0.45 * opacity)
-                            .child(model_highlight.paint(
-                                rgb(colors.hover).opacity(NAV_HOVER),
-                                rgb(colors.activity),
-                                px(radius.sm.into()),
-                                Some(p.models_scroll.clone()),
-                                true,
-                            ))
-                            .child(models),
-                    ),
+                column().h_full().flex_1().child(model_header).child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .opacity(0.55 + 0.45 * opacity)
+                        .child(model_highlight.paint(
+                            rgb(colors.hover).opacity(NAV_HOVER),
+                            rgb(colors.activity),
+                            px(radius.sm.into()),
+                            Some(p.models_scroll.clone()),
+                            true,
+                        ))
+                        .child(models),
+                ),
             );
         p.highlights.replace(Some(model_highlight));
         let content = column()
@@ -772,7 +843,12 @@ impl Desktop {
                     .text_size(type_size(12.))
                     .text_color(rgb(colors.text_secondary))
                     .truncate()
-                    .child(if p.capture {
+                    .child(if p.focused.as_ref().is_some_and(|r| r.model.is_none()) {
+                        tr(
+                            "使用 Agent 的原生默认模型",
+                            "Use the agent’s native default model",
+                        )
+                    } else if p.capture {
                         tr(
                             "按小写字母设置标记  ·  Esc 取消",
                             "Press a lowercase letter to assign  ·  Esc to cancel",

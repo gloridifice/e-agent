@@ -11,7 +11,7 @@ use async_channel::{Receiver, Sender, bounded};
 #[cfg(test)]
 use e_runtime::shared_session::{AttachMode, ClientMessage};
 use e_runtime::{
-    BackendId, Binding,
+    AgentLifecycle, BackendId, Binding,
     agent::{
         AgentEvent, AgentStatus, CatalogEvent, InteractionEvent, ModelProvider, SessionEvent,
         TimelineEvent, TimelineFact, TokenUsage,
@@ -33,7 +33,9 @@ use tokio::task::JoinSet;
 #[cfg(test)]
 use tokio::time::timeout;
 
-use crate::port::{Command, Commands, Directory, Event, Events, Key, Queued, Session, Status};
+use crate::port::{
+    Command, Commands, Directory, Discovery, Event, Events, Key, Queued, Session, Status,
+};
 
 mod catalog;
 mod decisions;
@@ -117,7 +119,12 @@ async fn run(
     let default_mode = prefs.default_mode.clone();
     let mut catalog = Catalog::new(&inspection, prefs).await?;
     let mut probes = probe_cwd
-        .map(|cwd| e_server::model_probes::ModelProbes::new(&catalog.prefs.agents, cwd, None));
+        .map(|cwd| e_server::model_probes::ModelProbes::for_desktop(&catalog.prefs.agents, cwd));
+    if let Some(probes) = &probes {
+        for id in catalog.prefs.agents.iter().filter(|&id| probes.pending(id)) {
+            out.send(Event::Discovery(id, Discovery::Checking)).await?;
+        }
+    }
     let (models, updates) = bounded::<Models>(16);
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
@@ -139,12 +146,30 @@ async fn run(
             }
             update = async {
                 tokio::select! {
-                    Some((backend, result)) = async { probes.as_mut()?.next().await } => result.ok().map(|providers| (backend, providers)),
-                    update = updates.recv() => update.ok(),
+                    Some((backend, result)) = async { probes.as_mut()?.next().await } => (backend, result, false),
+                    Ok((backend, providers)) = updates.recv() => (backend, Ok(providers), true),
                 }
             } => {
-                let Some((backend, providers)) = update else { continue; };
-                if let Err(error) = catalog.replace(&refresh, backend, providers).await {
+                let (backend, result, live) = update;
+                if !catalog.prefs.agents.contains(backend) || backend == BackendId::Dsh { continue; }
+                let providers = match result {
+                    Ok(providers) => providers,
+                    Err(error) => {
+                        out.send(Event::Discovery(backend, Discovery::Failed(error.kind))).await?;
+                        continue;
+                    }
+                };
+                let empty = providers.iter().all(|p| p.models.is_empty());
+                if let Some(probes) = &mut probes {
+                    if live && !empty {
+                        probes.unregister(backend);
+                    }
+                    if !live || !empty {
+                        let status = if empty { Discovery::Empty } else { Discovery::Ready };
+                        out.send(Event::Discovery(backend, status)).await?;
+                    }
+                }
+                if let Err(error) = catalog.replace(&refresh, backend, providers, live).await {
                     out.send(Event::Error(None, format!(
                         "{}: {error:#}",
                         tr("保存模型列表失败", "Failed to save model catalog")
@@ -155,6 +180,18 @@ async fn run(
             }
         };
         let key = match command {
+            Command::RetryDiscovery(id) => {
+                if let Some(probes) = &mut probes
+                    && catalog.prefs.agents.contains(id)
+                    && !probes.pending(id)
+                {
+                    probes.register(id);
+                    if probes.pending(id) {
+                        out.send(Event::Discovery(id, Discovery::Checking)).await?;
+                    }
+                }
+                continue;
+            }
             Command::SetAgent(id, enabled) => {
                 match tokio::task::spawn_blocking(move || Preferences::save_agent(id, enabled))
                     .await?
@@ -162,6 +199,11 @@ async fn run(
                     Ok(saved) => {
                         if let Some(probes) = &mut probes {
                             saved.agents.apply(Some(&catalog.prefs.agents), probes);
+                            for id in saved.agents.iter().filter(|&id| {
+                                !catalog.prefs.agents.contains(id) && probes.pending(id)
+                            }) {
+                                out.send(Event::Discovery(id, Discovery::Checking)).await?;
+                            }
                         }
                         catalog.prefs = saved;
                         catalog.publish(&out).await?;

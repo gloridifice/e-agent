@@ -53,11 +53,12 @@ impl Catalog {
         refresh: &CatalogRefresh,
         backend: BackendId,
         providers: Vec<ModelProvider>,
+        live: bool,
     ) -> Result<()> {
         if !self.prefs.agents.contains(backend) || backend == BackendId::Dsh {
             return Ok(());
         }
-        if matches!(backend, BackendId::Claude | BackendId::Cursor) {
+        if live && matches!(backend, BackendId::Claude | BackendId::Cursor) {
             if !providers.is_empty() {
                 self.directories.insert(backend, providers);
             }

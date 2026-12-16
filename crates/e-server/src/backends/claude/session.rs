@@ -30,6 +30,41 @@ const MAX_BLOCKS: u64 = 512;
 
 type Result<T> = std::result::Result<T, RuntimeError>;
 
+pub(crate) async fn discover_models(cwd: &std::path::Path) -> Result<Vec<ModelProvider>> {
+    let exe = transport::locate(super::executable(None)?)?;
+    let (_stop, mut shutdown) = tokio::sync::watch::channel(false);
+    transport::check_version(&exe, &mut shutdown).await?;
+    let session = request_id()?;
+    let mut pipe = Transport::open(&exe, cwd, &session, None, "")?;
+    let result = timeout(
+        std::time::Duration::from_secs(20),
+        initialize(&mut pipe, &session, ""),
+    )
+    .await;
+    pipe.close().await?;
+    let model = result.map_err(|_| {
+        error(
+            RuntimeErrorKind::Transport,
+            "Claude Code discovery timed out",
+        )
+    })??;
+    Ok(providers(&model))
+}
+
+fn providers(model: &str) -> Vec<ModelProvider> {
+    vec![ModelProvider {
+        id: PROVIDER.into(),
+        name: "Claude Code".into(),
+        models: vec![ModelDescriptor {
+            id: model.into(),
+            name: model.into(),
+            description: None,
+            context_window: None,
+            reasoning: None,
+        }],
+    }]
+}
+
 pub(super) async fn run(
     mut endpoint: RuntimeEndpoint,
     launch: LaunchRequest,
@@ -49,6 +84,7 @@ pub(super) async fn run(
         &launch.cwd,
         &session,
         launch.initial_route.as_ref().map(|m| m.model.as_str()),
+        TOOLS,
     )?;
     let mut shutdown = endpoint.shutdown.clone();
     let outcome = tokio::select! {
@@ -60,23 +96,26 @@ pub(super) async fn run(
     outcome
 }
 
-async fn serve(
-    pipe: &mut Transport,
-    endpoint: &mut RuntimeEndpoint,
-    launch: LaunchRequest,
-    session: String,
-) -> Result<()> {
-    let guidance = launch.system_guidance.join("\n\n");
+async fn initialize(pipe: &mut Transport, session: &str, guidance: &str) -> Result<String> {
     let init = control(
         pipe,
-        &session,
+        session,
         json!({"subtype":"initialize", "appendSystemPrompt":guidance}),
     )
     .await?;
     if !init.get("models").is_some_and(Value::is_array) {
         return Err(invalid());
     }
-    let model = current_model(pipe, &session).await?;
+    current_model(pipe, session).await
+}
+
+async fn serve(
+    pipe: &mut Transport,
+    endpoint: &mut RuntimeEndpoint,
+    launch: LaunchRequest,
+    session: String,
+) -> Result<()> {
+    let model = initialize(pipe, &session, &launch.system_guidance.join("\n\n")).await?;
     if launch
         .initial_route
         .as_ref()
@@ -321,17 +360,7 @@ impl Session {
         self.emit(
             op,
             AgentEvent::Catalog(CatalogEvent::Models {
-                providers: vec![ModelProvider {
-                    id: PROVIDER.into(),
-                    name: "Claude Code".into(),
-                    models: vec![ModelDescriptor {
-                        id: self.model.clone(),
-                        name: self.model.clone(),
-                        description: None,
-                        context_window: None,
-                        reasoning: None,
-                    }],
-                }],
+                providers: providers(&self.model),
                 current: Some(ModelSelection {
                     provider: PROVIDER.into(),
                     model: self.model.clone(),

@@ -1,7 +1,9 @@
 //! Cursor Agent ACP; native credentials, trust and tool policy remain external.
 
 mod catalog;
+mod discovery;
 mod session;
+pub(crate) use discovery::discover_models;
 mod tools;
 mod trust;
 
@@ -52,6 +54,15 @@ pub(crate) fn open(
             "Cursor requires an exact Cursor model ID without a separate effort",
         ));
     }
+    let executable = configured_launcher(executable)?;
+    let (review, retry) = oneshot::channel();
+    let worker = spawn_runtime(launch.binding, |endpoint| {
+        session::run(executable, launch, review, endpoint)
+    });
+    Ok((worker, retry))
+}
+
+fn configured_launcher(executable: Option<PathBuf>) -> Result<Option<PathBuf>, RuntimeError> {
     let executable = executable.or_else(|| std::env::var_os(EXECUTABLE_ENV).map(PathBuf::from));
     if executable
         .as_deref()
@@ -59,11 +70,7 @@ pub(crate) fn open(
     {
         return Err(error(RuntimeErrorKind::Rejected, "Use an absolute native Cursor Agent launcher path (cursor-agent.cmd or a native executable on Windows)"));
     }
-    let (review, retry) = oneshot::channel();
-    let worker = spawn_runtime(launch.binding, |endpoint| {
-        session::run(executable, launch, review, endpoint)
-    });
-    Ok((worker, retry))
+    Ok(executable)
 }
 
 fn error(kind: RuntimeErrorKind, msg: &'static str) -> RuntimeError {
@@ -153,7 +160,7 @@ impl Launcher {
             )
     }
 
-    fn command(&self, cwd: &Path, trust: bool) -> Command {
+    fn base_command(&self, cwd: &Path) -> Command {
         let mut cmd = Command::new(&self.program);
         if let Some(package) = &self.package {
             cmd.arg(&package.entry)
@@ -161,11 +168,17 @@ impl Launcher {
         }
         super::detach_pane_context(&mut cmd);
         cmd.env_remove("GROK_BUILD_API_KEY")
-            .env_remove("XAI_API_KEY");
+            .env_remove("XAI_API_KEY")
+            .current_dir(cwd);
+        cmd
+    }
+
+    fn command(&self, cwd: &Path, trust: bool) -> Command {
+        let mut cmd = self.base_command(cwd);
         if trust {
             cmd.arg("--trust");
         }
-        cmd.arg("acp").current_dir(cwd);
+        cmd.arg("acp");
         cmd
     }
 }

@@ -553,6 +553,39 @@ fn picker_returns_focus_only_to_the_initiating_composer(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn picker_can_select_an_enabled_agent_while_its_directory_is_missing(cx: &mut TestAppContext) {
+    use crate::port::Discovery;
+    let app = open_desktop(cx);
+    let pi = cx.update(|cx| app.view.read(cx).chats[&app.k].route().clone());
+    let cursor = Route {
+        backend: BackendId::Cursor,
+        model: None,
+    };
+    app.tx
+        .try_send(Event::Models(vec![pi, cursor.clone()]))
+        .unwrap();
+    app.tx
+        .try_send(Event::Discovery(cursor.backend, Discovery::Checking))
+        .unwrap();
+    cx.run_until_parked();
+    for key in ["ctrl-l", "left", "down", "right"] {
+        press(app.handle, cx, key, false);
+    }
+    app.tx
+        .try_send(Event::Discovery(
+            cursor.backend,
+            Discovery::Failed(e_runtime::RuntimeErrorKind::Transport),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    for key in ["shift-d", "enter"] {
+        press(app.handle, cx, key, false);
+    }
+    assert!(app.rx.is_empty());
+    cx.update(|cx| assert_eq!(app.view.read(cx).chats[&app.k].route(), &cursor));
+}
+
+#[gpui::test]
 fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
     use crate::port::ModelPreference;
     let OpenDesktop {

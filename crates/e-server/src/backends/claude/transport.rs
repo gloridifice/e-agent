@@ -17,7 +17,7 @@ use tokio::{
 
 use crate::native_process::{OwnedProcess, ProcessError};
 
-use super::{error, invalid, CONTROL_LIMIT, TOOLS, VERSION};
+use super::{error, invalid, CONTROL_LIMIT, VERSION};
 
 pub(crate) const MAX_FRAME: usize = 2 * 1024 * 1024;
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
@@ -119,6 +119,7 @@ impl Transport {
         cwd: &Path,
         session: &str,
         model: Option<&str>,
+        tools: &str,
     ) -> Result<Self, RuntimeError> {
         let mut cmd = command(exe);
         cmd.current_dir(cwd).stdin(Stdio::piped()).args([
@@ -139,7 +140,7 @@ impl Transport {
             "--no-chrome",
             "--no-session-persistence",
             "--tools",
-            TOOLS,
+            tools,
             "--session-id",
             session,
         ]);

@@ -442,6 +442,7 @@ pub enum Command {
     List,
     Preference(Route, ModelPreference),
     SetAgent(e_runtime::BackendId, bool),
+    RetryDiscovery(e_runtime::BackendId),
     PasteLimit(usize),
     DeleteProject(PathBuf),
     CreateTemporary(Option<PathBuf>, Route, Option<crate::layout::Id>),
@@ -482,6 +483,14 @@ pub enum DecisionReview {
     WorkspaceTrust { workspace: String },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Discovery {
+    Checking,
+    Ready,
+    Empty,
+    Failed(e_runtime::RuntimeErrorKind),
+}
+
 pub enum Event {
     Title(Key, String),
     WorktreeCount(Key, u32),
@@ -492,6 +501,7 @@ pub enum Event {
     TemporaryCreated(Session, Option<crate::layout::Id>),
     TemporaryDeleted(Key, Result<(), String>),
     Models(Vec<Route>),
+    Discovery(e_runtime::BackendId, Discovery),
     Preferences(Option<Route>, Vec<(char, Route)>),
     PasteLimit(usize),
     Efforts(Vec<(Route, Vec<String>)>),

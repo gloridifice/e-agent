@@ -462,10 +462,12 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         model_marks = [{ letter = "d", provider = "provider", model = "desktop" }, { letter = "s", provider = "provider", model = "stale" }]
     "#,
     )?;
-    Catalog::new(&Inspection::new(Some(root.clone())), Preferences::default())
-        .await?
+    let mut discovery =
+        Catalog::new(&Inspection::new(Some(root.clone())), Preferences::default()).await?;
+    let refresh = CatalogRefresh::new(Some(root.clone()));
+    discovery
         .replace(
-            &CatalogRefresh::new(Some(root.clone())),
+            &refresh,
             BackendId::Codex,
             vec![ModelProvider {
                 id: "provider".into(),
@@ -485,12 +487,14 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                     }),
                 }],
             }],
+            false,
         )
         .await?;
-    store
-        .save_detached_model_catalog(
+    discovery
+        .replace(
+            &refresh,
             BackendId::Cursor,
-            &[ModelProvider {
+            vec![ModelProvider {
                 id: "cursor".into(),
                 name: "Cursor".into(),
                 models: vec![e_runtime::agent::ModelDescriptor {
@@ -501,6 +505,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                     reasoning: None,
                 }],
             }],
+            false,
         )
         .await?;
     let cursor_catalog =
