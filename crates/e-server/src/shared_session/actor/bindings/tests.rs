@@ -90,6 +90,7 @@ async fn process_cleanup_not_run_error_controls_the_recovery_hold() -> anyhow::R
         let result = actor
             .submit_ordinary(
                 1,
+                None,
                 "synthetic recovery input".into(),
                 Route {
                     backend,
