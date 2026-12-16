@@ -1,0 +1,432 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PanelTab {
+    #[default]
+    Preview,
+    Instance(Key),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelPlace {
+    Conversation(Key),
+    Dock,
+}
+
+pub(crate) enum MovablePanel {
+    Terminal(crate::ui::TerminalTab),
+}
+
+impl MovablePanel {
+    pub(crate) fn title(&self) -> &str {
+        match self {
+            Self::Terminal(tab) => &tab.title,
+        }
+    }
+
+    pub(crate) fn body(&self) -> Div {
+        match self {
+            Self::Terminal(tab) => tab.body(),
+        }
+    }
+
+    pub(crate) fn focus(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Terminal(tab) => tab.focus(cx),
+        }
+    }
+
+    pub(super) fn busy(&self, cx: &App) -> bool {
+        match self {
+            Self::Terminal(tab) => tab.busy(cx),
+        }
+    }
+
+    pub(super) fn cwd(&self) -> &std::path::Path {
+        match self {
+            Self::Terminal(tab) => &tab.cwd,
+        }
+    }
+
+    pub(crate) fn as_terminal(&self) -> Option<&crate::ui::TerminalTab> {
+        match self {
+            Self::Terminal(tab) => Some(tab),
+        }
+    }
+}
+
+pub(crate) struct PanelArea {
+    pub(crate) instances: Vec<Key>,
+    pub(crate) active: PanelTab,
+    recent: Vec<PanelTab>,
+    pub(crate) tabs: ScrollHandle,
+    pub(crate) show_empty: bool,
+    pub(crate) auto_hidden: bool,
+    pub(crate) last_width: f32,
+    pub(crate) full: bool,
+}
+
+impl Default for PanelArea {
+    fn default() -> Self {
+        Self {
+            instances: Vec::new(),
+            active: PanelTab::Preview,
+            recent: Vec::new(),
+            tabs: ScrollHandle::new(),
+            show_empty: false,
+            auto_hidden: true,
+            last_width: 0.,
+            full: false,
+        }
+    }
+}
+
+impl PanelArea {
+    pub(crate) fn select(&mut self, tab: PanelTab) -> bool {
+        let index = match tab {
+            PanelTab::Preview => 0,
+            PanelTab::Instance(key) => {
+                let Some(i) = self.instances.iter().position(|k| *k == key) else {
+                    return false;
+                };
+                i + 1
+            }
+        };
+        self.active = tab;
+        self.recent.retain(|t| *t != tab);
+        self.recent.push(tab);
+        self.tabs.scroll_to_item(index);
+        true
+    }
+
+    fn insert(&mut self, key: Key) {
+        debug_assert!(!self.instances.contains(&key));
+        self.instances.push(key);
+        self.select(PanelTab::Instance(key));
+    }
+
+    fn remove(&mut self, key: Key) {
+        let tab = PanelTab::Instance(key);
+        let Some(i) = self.instances.iter().position(|k| *k == key) else {
+            return;
+        };
+        self.instances.remove(i);
+        self.recent.retain(|t| *t != tab);
+        if self.active == tab {
+            self.select(self.recent.last().copied().unwrap_or_default());
+        } else if let PanelTab::Instance(active) = self.active
+            && let Some(i) = self.instances.iter().position(|k| *k == active)
+        {
+            self.tabs.scroll_to_item(i + 1);
+        }
+    }
+
+    pub(crate) fn resize(&mut self, width: f32) {
+        if self.last_width != width {
+            if width >= 900. {
+                self.auto_hidden = false;
+            } else if width <= 800. {
+                self.auto_hidden = true;
+            }
+            self.last_width = width;
+        }
+    }
+}
+
+impl Desktop {
+    pub(crate) fn is_open_chat(&self, key: Key) -> bool {
+        !self.deleting_temporary.contains(&key)
+            && self.chats.get(&key).is_some_and(|chat| {
+                chat.session.settled.is_none() && chat.composer.editor.is_some()
+            })
+            && self.layout.docks().iter().any(|d| d.tabs.contains(&key))
+    }
+
+    pub(crate) fn panel_target(&self) -> Option<Key> {
+        self.layout
+            .dock(self.layout.focused())
+            .map(|dock| dock.active)
+            .into_iter()
+            .chain(self.recent_chats.iter().rev().copied())
+            .chain(
+                self.layout
+                    .docks()
+                    .into_iter()
+                    .flat_map(|d| d.tabs.iter().copied()),
+            )
+            .find(|&key| self.is_open_chat(key))
+    }
+
+    pub(crate) fn panel_place(&self, key: Key) -> Option<PanelPlace> {
+        self.panels.get(&key)?;
+        if self.layout.docks().iter().any(|d| d.tabs.contains(&key)) {
+            return Some(PanelPlace::Dock);
+        }
+        self.chats.iter().find_map(|(&chat, state)| {
+            state
+                .panels
+                .instances
+                .contains(&key)
+                .then_some(PanelPlace::Conversation(chat))
+        })
+    }
+
+    pub(crate) fn new_terminal(
+        &mut self,
+        place: PanelPlace,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.loaded {
+            self.error = Some(tr("工作区尚未就绪", "Workspace not ready").into());
+            return;
+        }
+        let cwd = match place {
+            PanelPlace::Conversation(key) => {
+                if !self.is_open_chat(key) {
+                    return;
+                }
+                self.chats[&key].session.info.cwd.clone()
+            }
+            PanelPlace::Dock => self
+                .focused_terminal(w, cx)
+                .or(self.menu_terminal_focus)
+                .and_then(|key| self.panels.get(&key))
+                .map_or_else(|| self.cwd(), |panel| panel.cwd().to_owned()),
+        };
+        if self.deleting_temporary.iter().any(|key| {
+            self.chats
+                .get(key)
+                .is_some_and(|chat| cwd.starts_with(&chat.session.info.cwd))
+        }) {
+            self.error = Some(
+                tr(
+                    "正在删除临时工作区",
+                    "Temporary workspace deletion in progress",
+                )
+                .into(),
+            );
+            return;
+        }
+        let key = self.alloc();
+        self.terminal_count += 1;
+        let tab = crate::ui::TerminalTab::new(
+            self.shell.config(cx),
+            cwd,
+            self.demo.then(|| self.default_dir.clone()),
+            self.terminal_count,
+            w,
+            cx,
+        );
+        self.panels.insert(key, MovablePanel::Terminal(tab));
+        self.place_panel(key, place, w, cx);
+    }
+
+    fn place_panel(&mut self, key: Key, place: PanelPlace, w: &mut Window, cx: &mut Context<Self>) {
+        match place {
+            PanelPlace::Dock => {
+                // The new tab is not in the tree yet; only existing dock tabs are candidates.
+                self.layout.open_terminal(key, self.viewport, |k| {
+                    self.panels
+                        .get(&k)
+                        .and_then(MovablePanel::as_terminal)
+                        .is_some()
+                });
+                self.tab_motion.open(key);
+                self.activate(key, None, w, cx);
+            }
+            PanelPlace::Conversation(chat) => {
+                self.chats.get_mut(&chat).unwrap().panels.insert(key);
+                self.layout.open(chat, None);
+                self.measure_focused_panels(chat);
+                self.chats.get_mut(&chat).unwrap().reveal_panels();
+                self.activate(chat, None, w, cx);
+            }
+        }
+    }
+
+    pub(super) fn measure_focused_panels(&mut self, chat: Key) {
+        if let Some(c) = self.chats.get_mut(&chat)
+            && let Some(width) = self
+                .layout
+                .geometry(self.viewport)
+                .docks
+                .into_iter()
+                .find_map(|(id, rect)| (id == self.layout.focused()).then_some(rect.w))
+        {
+            c.panels.resize(width);
+        }
+    }
+
+    pub(crate) fn move_panel(
+        &mut self,
+        key: Key,
+        to: PanelPlace,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.panel_place(key) else {
+            return;
+        };
+        if from == to || matches!(to, PanelPlace::Conversation(chat) if !self.is_open_chat(chat)) {
+            return;
+        }
+        self.unplace_panel(key, from);
+        self.place_panel(key, to, w, cx);
+    }
+
+    fn unplace_panel(&mut self, key: Key, place: PanelPlace) {
+        match place {
+            PanelPlace::Dock => self.remove_tab(key),
+            PanelPlace::Conversation(chat) => self.chats.get_mut(&chat).unwrap().panels.remove(key),
+        }
+    }
+
+    pub(crate) fn close_panel(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.panel_place(key) else {
+            return;
+        };
+        let restore_focus =
+            self.panels[&key].focus(cx).is_focused(w) || self.menu_terminal_focus == Some(key);
+        let dock_active = place == PanelPlace::Dock
+            && self
+                .layout
+                .dock(self.layout.focused())
+                .is_some_and(|d| d.active == key);
+        let inner_active = matches!(place, PanelPlace::Conversation(chat)
+            if self.layout.dock(self.layout.focused()).is_some_and(|d| d.active == chat)
+                && self.chats[&chat].panels.active == PanelTab::Instance(key));
+        self.unplace_panel(key, place);
+        self.panels.remove(&key);
+        if restore_focus || dock_active || inner_active {
+            self.focus_active_surface(w, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn release_chat_panels(&mut self, chat: Key) {
+        if let Some(chat) = self.chats.get_mut(&chat) {
+            for key in std::mem::take(&mut chat.panels).instances {
+                self.panels.remove(&key);
+            }
+        }
+        self.recent_chats.retain(|k| *k != chat);
+    }
+
+    pub(super) fn busy_chat_panels(&self, chat: Key, cx: &App) -> bool {
+        self.chats.get(&chat).is_some_and(|chat| {
+            chat.panels
+                .instances
+                .iter()
+                .any(|key| self.panels[key].busy(cx))
+        })
+    }
+
+    pub(crate) fn select_panel(
+        &mut self,
+        chat: Key,
+        tab: PanelTab,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_open_chat(chat) {
+            return;
+        }
+        let c = self.chats.get_mut(&chat).unwrap();
+        if c.panels.select(tab) {
+            c.reveal_panels();
+            self.preview_focus = (tab == PanelTab::Preview).then_some(chat);
+            match tab {
+                PanelTab::Preview => w.focus(&self.focus, cx),
+                PanelTab::Instance(key) => w.focus(&self.panels[&key].focus(cx), cx),
+            }
+        }
+    }
+
+    pub(crate) fn select_tool(
+        &mut self,
+        chat: Key,
+        token: usize,
+        reveal: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(c) = self.chats.get_mut(&chat)
+            && let Some(index) = c.transcript.index.resolve(token)
+        {
+            c.panels.select(PanelTab::Preview);
+            c.select(index, reveal);
+            c.preview.manual_preview = true;
+            if reveal {
+                self.preview_focus = Some(chat);
+                w.focus(&self.focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_panel_area(&mut self, chat: Key, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.chats.get_mut(&chat) else {
+            return;
+        };
+        c.toggle();
+        if c.panels_collapsed() {
+            self.preview_focus = None;
+            if self.terminal_focus_handle(w, cx).is_some() {
+                self.focus_active_surface(w, cx);
+            }
+        } else if let PanelTab::Instance(key) = c.panels.active {
+            w.focus(&self.panels[&key].focus(cx), cx);
+        }
+    }
+
+    pub(crate) fn active_terminal(&self) -> Option<Key> {
+        let key = self.layout.dock(self.layout.focused())?.active;
+        if self.panels.contains_key(&key) {
+            return Some(key);
+        }
+        let c = self.chats.get(&key)?;
+        if let PanelTab::Instance(key) = c.panels.active
+            && (c.panels.full || !c.panels_collapsed())
+        {
+            return Some(key);
+        }
+        None
+    }
+
+    fn terminal_focus_handle(&self, w: &Window, cx: &App) -> Option<Key> {
+        self.panels
+            .iter()
+            .find_map(|(&key, panel)| panel.focus(cx).is_focused(w).then_some(key))
+    }
+
+    pub(crate) fn focused_terminal(&self, w: &Window, cx: &App) -> Option<Key> {
+        self.active_terminal()
+            .filter(|key| self.panels[key].focus(cx).is_focused(w))
+    }
+
+    pub(crate) fn repair_terminal_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.terminal_focus_handle(w, cx)
+            && self.active_terminal() != Some(key)
+        {
+            self.focus_active_surface(w, cx);
+        }
+    }
+
+    pub(crate) fn focus_active_surface(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.active_terminal() {
+            w.focus(&self.panels[&key].focus(cx), cx);
+        } else if let Some(key) = self
+            .layout
+            .dock(self.layout.focused())
+            .map(|dock| dock.active)
+            && let Some(c) = self.chats.get(&key)
+            && !c.panels_full()
+            && let Some(editor) = &c.composer.editor
+        {
+            cx.focus_view(editor, w);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+    }
+}

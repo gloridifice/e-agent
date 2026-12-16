@@ -898,10 +898,13 @@ fn background_snapshot_and_retirement_leave_the_active_picker_and_draft_local(
     tx.try_send(Driver::default().send(k, 9, &items, false, TranscriptOrigin::History))
         .unwrap();
     cx.run_until_parked();
-    view.update(cx, |s, _| {
-        assert_eq!(s.chats[&other].transcript.items.len(), 1);
-        s.close(other);
-    });
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            assert_eq!(s.chats[&other].transcript.items.len(), 1);
+            s.request_close(other, w, cx);
+        });
+    })
+    .unwrap();
     tx.try_send(snapshot(
         other,
         vec![Item::Notice("late".into())],
@@ -1030,7 +1033,7 @@ fn paging_preview_and_projects(cx: &mut TestAppContext) {
     view.update(cx, |s, cx| {
         let chat = s.chats.get_mut(&k).unwrap();
         chat.select(0, true);
-        chat.preview.full = true;
+        chat.panels.full = true;
         cx.notify();
     });
     cx.run_until_parked();

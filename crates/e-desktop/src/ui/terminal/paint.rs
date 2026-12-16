@@ -123,7 +123,7 @@ impl Screen {
         let m = self.metrics;
         let content = self.term.renderable_content();
         let colors = crate::theme::colors(cx);
-        let active = self.focus.as_ref().is_some_and(|f| f.is_focused(w));
+        let active = self.focus.is_focused(w);
         let font = mono_font(cx);
         let mut text = String::new();
         let mut run = TextRun::default();

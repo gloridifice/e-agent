@@ -79,6 +79,7 @@ pub enum Action {
     Refresh,
     NewConversation,
     NewTerminal,
+    NewDockTerminal,
     CloseTab,
     ToggleSidebar,
     PreviousSession,

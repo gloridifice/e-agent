@@ -284,7 +284,9 @@ impl Desktop {
                 let click_slop = if *start_width == 0. { 3. } else { 0. };
                 if delta.abs() > click_slop || *moved {
                     *moved = true;
-                    let c = self.chats.get_mut(key).unwrap();
+                    let Some(c) = self.chats.get_mut(key) else {
+                        return;
+                    };
                     let width = if *start_width > 0. {
                         *start_width + delta
                     } else {
@@ -292,8 +294,8 @@ impl Desktop {
                     }
                     .min(rect.w - CHAT_MIN);
                     c.preview.prefs.hidden = width < PREVIEW_MIN;
-                    c.preview.auto_hidden = false;
-                    c.preview.show_empty = true;
+                    c.panels.auto_hidden = false;
+                    c.panels.show_empty = true;
                     c.preview.prefs.fraction = if c.preview.prefs.hidden {
                         original.fraction
                     } else {
@@ -329,9 +331,7 @@ impl Desktop {
                 } else if let Some(dest) = target {
                     self.layout.move_tabs(from, tab, dest);
                     self.sync_current();
-                    if self.terminals.contains_key(&self.current) {
-                        w.focus(&self.focus, cx);
-                    }
+                    self.focus_active_surface(w, cx);
                 }
             }
             Drag::Grip { grip, original } => {
@@ -355,6 +355,7 @@ impl Desktop {
                         }
                     }
                 }
+                self.sync_current();
             }
             Drag::Fold { dock, .. } => {
                 if self.layout.dock(dock).is_some_and(|d| d.folded.is_some()) {
@@ -364,7 +365,7 @@ impl Desktop {
             }
             Drag::Detail { key, moved, .. } => {
                 if !moved {
-                    self.chats.get_mut(&key).unwrap().toggle();
+                    self.toggle_panel_area(key, w, cx);
                 }
             }
         }
@@ -384,8 +385,8 @@ impl Desktop {
             }) => {
                 if let Some(c) = self.chats.get_mut(&key) {
                     c.preview.prefs = original;
-                    c.preview.auto_hidden = auto;
-                    c.preview.show_empty = show_empty;
+                    c.panels.auto_hidden = auto;
+                    c.panels.show_empty = show_empty;
                 }
             }
             _ => {}

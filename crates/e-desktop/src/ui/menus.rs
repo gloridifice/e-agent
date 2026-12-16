@@ -1,5 +1,8 @@
 use super::*;
-use crate::port::same_model;
+use crate::{
+    desktop::{ChatClose, PanelPlace, PanelTab},
+    port::same_model,
+};
 mod fonts;
 mod keyboard;
 mod models;
@@ -27,6 +30,9 @@ pub enum Menu {
     HiddenProjects,
     ConfirmDelete(usize),
     ConfirmTerminal(Key),
+    ConfirmChatPanels(Key, ChatClose),
+    SessionPanels(Key),
+    ReturnPanel(Key),
     Models(Key),
     Effort(Key),
     Rename(Key),
@@ -48,8 +54,12 @@ impl Menu {
 enum Op {
     Add,
     New,
-    Terminal,
+    Terminal(PanelPlace),
     StopTerminal(Key),
+    StopChatPanels(Key, ChatClose),
+    SelectPanel(Key, PanelTab),
+    SizePanels(Key, bool),
+    ReturnPanel(Key, Key),
     Refresh,
     Rename(Key),
     AutoName(Key),
@@ -77,6 +87,7 @@ enum Op {
 impl Op {
     fn checked(&self, s: &Desktop) -> bool {
         match self {
+            Self::SelectPanel(k, tab) => s.chats.get(k).is_some_and(|c| c.panels.active == *tab),
             Self::Effort(k, value) => {
                 s.chats[k]
                     .route()
@@ -100,13 +111,16 @@ impl Op {
         match self {
             Self::Add => item.icon(Icon::new(Glyph::Folder)),
             Self::New => item.icon(Icon::new(Glyph::Plus)),
-            Self::Terminal => item.icon(Icon::new(Glyph::Terminal)),
+            Self::Terminal(_) | Self::SelectPanel(_, PanelTab::Instance(_)) => {
+                item.icon(Icon::new(Glyph::Terminal))
+            }
             Self::Search => item.icon(Icon::new(Glyph::Search)),
             Self::Side => item.icon(Icon::new(Glyph::PanelLeft)),
             Self::Hide => item.icon(Icon::new(Glyph::EyeOff)),
-            Self::ConfirmDelete | Self::Delete | Self::StopTerminal(_) => {
-                item.icon(Icon::new(Glyph::TriangleAlert)).danger()
-            }
+            Self::ConfirmDelete
+            | Self::Delete
+            | Self::StopTerminal(_)
+            | Self::StopChatPanels(..) => item.icon(Icon::new(Glyph::TriangleAlert)).danger(),
             _ => item,
         }
     }
@@ -115,7 +129,8 @@ impl Op {
         let action = match self {
             Self::Text(keys, _) => return Some((*keys).into()),
             Self::New => A::NewConversation,
-            Self::Terminal => A::NewTerminal,
+            Self::Terminal(PanelPlace::Conversation(_)) => A::NewTerminal,
+            Self::Terminal(PanelPlace::Dock) => A::NewDockTerminal,
             Self::Close(_) => A::CloseTab,
             Self::Search => A::Search,
             Self::Side => A::ToggleSidebar,
@@ -223,6 +238,7 @@ impl Desktop {
                     t,
                 ))
             })
+            .capture_any_mouse_down(|_, w, _| w.prevent_default())
             .on_click(click(cx, move |s, w, cx| {
                 s.popup_at(menu, anchor.get(), w, cx)
             }))
@@ -311,6 +327,23 @@ impl Desktop {
         self.popup_at(m, w.mouse_position(), w, cx);
     }
     pub(crate) fn popup_at(&mut self, m: Menu, anchor: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
+        self.menu_terminal_focus = self
+            .focused_terminal(w, cx)
+            .or(self.menu_terminal_focus)
+            .or_else(|| {
+                let active = self.active_terminal()?;
+                match m {
+                    Menu::ReturnPanel(key) | Menu::ConfirmTerminal(key) if key == active => {
+                        Some(active)
+                    }
+                    Menu::SessionPanels(chat)
+                        if self.panel_place(active) == Some(PanelPlace::Conversation(chat)) =>
+                    {
+                        Some(active)
+                    }
+                    _ => None,
+                }
+            });
         self.menu_project = match m {
             Menu::Project(i) | Menu::ConfirmDelete(i) => self.projects.get(i).cloned(),
             _ => None,
@@ -434,10 +467,21 @@ impl Desktop {
             }
         } else {
             self.menu = None;
-            w.focus(&self.focus, cx);
+            self.restore_menu_focus(w, cx);
         }
         cx.notify();
     }
+
+    fn restore_menu_focus(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(key) = self.menu_terminal_focus.take()
+            && self.active_terminal() == Some(key)
+        {
+            w.focus(&self.panels[&key].focus(cx), cx);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+    }
+
     fn execute(&mut self, op: Op, w: &mut Window, cx: &mut Cx) {
         if let Op::Text(_, action) = op {
             self.dismiss_menu(w, cx);
@@ -475,11 +519,19 @@ impl Desktop {
                     }
                 }
             }
-            Op::Cancel => w.focus(&self.focus, cx),
+            Op::Cancel => self.restore_menu_focus(w, cx),
             Op::Add => self.choose(None, w, cx),
             Op::New => self.create(self.cwd(), None, w, cx),
-            Op::Terminal => self.new_terminal(w, cx),
-            Op::StopTerminal(k) => self.close(k),
+            Op::Terminal(place) => self.new_terminal(place, w, cx),
+            Op::StopTerminal(k) => self.close_panel(k, w, cx),
+            Op::StopChatPanels(k, how) => self.confirm_close_chat(k, how, w, cx),
+            Op::SelectPanel(k, tab) => self.select_panel(k, tab, w, cx),
+            Op::SizePanels(k, full) => self.toggle_panel_size(k, full, w, cx),
+            Op::ReturnPanel(key, chat) => {
+                if self.panel_place(key) == Some(PanelPlace::Dock) {
+                    self.move_panel(key, PanelPlace::Conversation(chat), w, cx);
+                }
+            }
             Op::Refresh => {
                 self.dispatch(Command::List);
             }
@@ -512,11 +564,7 @@ impl Desktop {
             }
             Op::Close(k) => self.request_close(k, w, cx),
             Op::Side => self.sidebar(w, cx),
-            Op::Preview(k) => {
-                if let Some(c) = self.chats.get_mut(&k) {
-                    c.toggle();
-                }
-            }
+            Op::Preview(k) => self.toggle_panel_area(k, w, cx),
             Op::Reset => {
                 let keys = self
                     .layout
@@ -572,6 +620,12 @@ impl Desktop {
                 }
             }
             Op::Apply | Op::Text(..) => unreachable!(),
+        }
+        if self.menu.is_none() {
+            if self.menu_terminal_focus.is_some() && self.focus.is_focused(w) {
+                self.restore_menu_focus(w, cx);
+            }
+            self.menu_terminal_focus = None;
         }
     }
     pub(crate) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
@@ -682,7 +736,16 @@ impl Desktop {
             Menu::Settings | Menu::Models(_) => {}
             Menu::File => {
                 add(tr("新建会话", "New conversation"), Op::New);
-                add(tr("新建终端", "New terminal"), Op::Terminal);
+                if let Some(chat) = self.panel_target() {
+                    add(
+                        tr("新建会话终端", "New conversation terminal"),
+                        Op::Terminal(PanelPlace::Conversation(chat)),
+                    );
+                }
+                add(
+                    tr("新建 Dock 终端", "New dock terminal"),
+                    Op::Terminal(PanelPlace::Dock),
+                );
                 add(tr("添加项目文件夹…", "Add project folder…"), Op::Add);
                 add(
                     tr("刷新最近会话", "Refresh recent conversations"),
@@ -758,6 +821,60 @@ impl Desktop {
                     tr("终止任务并关闭终端", "Stop task and close terminal"),
                     Op::StopTerminal(k),
                 );
+            }
+            Menu::ConfirmChatPanels(k, how) => {
+                add(tr("取消", "Cancel"), Op::Cancel);
+                add(
+                    tr(
+                        "终止终端任务并关闭会话",
+                        "Stop terminal tasks and close conversation",
+                    ),
+                    Op::StopChatPanels(k, how),
+                );
+            }
+            Menu::SessionPanels(k) => {
+                if let Some(c) = self.chats.get(&k) {
+                    add(
+                        conversation::preview_title(),
+                        Op::SelectPanel(k, PanelTab::Preview),
+                    );
+                    for key in &c.panels.instances {
+                        add(
+                            self.panels[key].title(),
+                            Op::SelectPanel(k, PanelTab::Instance(*key)),
+                        );
+                    }
+                    let full = c.panels_full();
+                    add(
+                        if full {
+                            tr("还原会话面板", "Restore conversation panels")
+                        } else {
+                            tr("最大化会话面板", "Maximize conversation panels")
+                        },
+                        Op::SizePanels(k, full),
+                    );
+                }
+            }
+            Menu::ReturnPanel(key) => {
+                if self.panel_place(key) == Some(PanelPlace::Dock) {
+                    for (dock_index, dock) in self.layout.docks().into_iter().enumerate() {
+                        for (tab_index, &chat) in dock.tabs.iter().enumerate() {
+                            if self.is_open_chat(chat) {
+                                add(
+                                    &format!(
+                                        "{} {}.{} · {} · {}",
+                                        tr("标签", "Tab"),
+                                        dock_index + 1,
+                                        tab_index + 1,
+                                        self.title(chat),
+                                        self.chats[&chat].session.info.cwd.display()
+                                    ),
+                                    Op::ReturnPanel(key, chat),
+                                );
+                            }
+                        }
+                    }
+                }
             }
             Menu::ConfirmDelete(_) => {
                 add(tr("取消", "Cancel"), Op::Cancel);
@@ -867,7 +984,8 @@ impl Desktop {
             list = list.highlighted(self.menu_index.min(count - 1));
         }
         list = match m {
-            Menu::ConfirmDelete(_) | Menu::ConfirmTerminal(_) => list,
+            Menu::ConfirmDelete(_) | Menu::ConfirmTerminal(_) | Menu::ConfirmChatPanels(..) => list,
+            Menu::SessionPanels(_) => list.above(p, px(18.)),
             Menu::Project(_) => list.at(p),
             _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),
         };
@@ -912,6 +1030,15 @@ impl Desktop {
                     tr("任务仍在运行", "Task still running")
                 )),
                 size(w.rem_size() * 23., w.rem_size() * 3.),
+            );
+        } else if let Menu::ConfirmChatPanels(k, _) = m {
+            list = list.header(
+                div().p(px(10.)).child(format!(
+                    "{} · {}",
+                    self.title(k),
+                    tr("终端任务仍在运行", "Terminal tasks are still running")
+                )),
+                size(w.rem_size() * 25., w.rem_size() * 3.),
             );
         } else if matches!(m, Menu::ConfirmDelete(_)) {
             let path = self

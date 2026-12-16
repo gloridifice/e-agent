@@ -7,6 +7,7 @@ pub struct Chat {
     pub transcript: Transcript,
     pub viewport: Viewport,
     pub preview: PreviewPane,
+    pub(crate) panels: PanelArea,
     pub gallery: crate::ui::Gallery,
     pub motion: Motion,
 }
@@ -64,12 +65,8 @@ pub struct Viewport {
 pub struct PreviewPane {
     pub selected: Option<usize>,
     pub manual_preview: bool,
-    pub show_empty: bool,
     pub detail: ScrollHandle,
     pub prefs: Preview,
-    pub auto_hidden: bool,
-    pub last_width: f32,
-    pub full: bool,
     pub preview_scope: base::TextSelectionScopeId,
 }
 
@@ -114,14 +111,11 @@ impl Chat {
             preview: PreviewPane {
                 selected: None,
                 manual_preview: false,
-                show_empty: false,
                 detail: ScrollHandle::new(),
                 prefs,
-                auto_hidden: true,
-                last_width: 0.,
-                full: false,
                 preview_scope: base::TextSelectionScopeId::new(),
             },
+            panels: PanelArea::default(),
             gallery: Default::default(),
             motion: Motion {
                 old_title: None,
@@ -409,18 +403,36 @@ impl Chat {
             .and_then(|t| self.transcript.index.resolve(t))
     }
 
-    pub fn select(&mut self, idx: usize, force: bool) {
-        self.preview.select(&self.transcript.index, idx, force);
+    pub fn select(&mut self, idx: usize, reveal: bool) {
+        self.preview.select(&self.transcript.index, idx);
+        if reveal {
+            self.reveal_panels();
+        }
+    }
+    pub(crate) fn panels_collapsed(&self) -> bool {
+        self.preview.prefs.hidden
+            || self.panels.auto_hidden
+            || (self.panels.active == PanelTab::Preview
+                && self.preview.selected.is_none()
+                && !self.panels.show_empty)
+    }
+    pub(crate) fn panels_full(&self) -> bool {
+        self.panels.full
+            || (!self.panels_collapsed()
+                && self.panels.last_width < crate::ui::CHAT_MIN + crate::ui::PREVIEW_MIN)
+    }
+    pub(crate) fn reveal_panels(&mut self) {
+        self.preview.prefs.hidden = false;
+        self.panels.auto_hidden = false;
+        self.panels.show_empty = true;
     }
     pub fn toggle(&mut self) {
-        if self.preview.full {
-            self.preview.full = false;
+        if self.panels.full {
+            self.panels.full = false;
             return;
         }
-        self.preview.prefs.hidden = !(self.preview.prefs.hidden
-            || self.preview.auto_hidden
-            || (!self.preview.show_empty && self.preview.selected.is_none()));
-        self.preview.show_empty = true;
+        self.preview.prefs.hidden = !self.panels_collapsed();
+        self.panels.show_empty = true;
         if self.preview.selected.is_none()
             && let Some(i) = self
                 .transcript
@@ -430,12 +442,12 @@ impl Chat {
         {
             self.select(i, false);
         }
-        self.preview.auto_hidden = false;
+        self.panels.auto_hidden = false;
     }
 }
 
 impl PreviewPane {
-    fn select(&mut self, index: &Index, at: usize, force: bool) {
+    fn select(&mut self, index: &Index, at: usize) {
         let Some(stamp) = index.stamp(at) else { return };
         let token = index.token(at);
         if self.selected != Some(token) {
@@ -444,10 +456,6 @@ impl PreviewPane {
         }
         self.selected = Some(token);
         self.prefs.selected_history = stamp.key.history_sequence();
-        if force {
-            self.prefs.hidden = false;
-            self.auto_hidden = false;
-        }
     }
 
     pub(super) fn reconcile(
@@ -470,7 +478,7 @@ impl PreviewPane {
             if let Some(i) =
                 restored.filter(|&i| items.get(i).is_some_and(crate::content::previewable))
             {
-                self.select(index, i, false);
+                self.select(index, i);
             }
         }
         let latest = items.iter().rposition(crate::content::auto_preview);
@@ -478,7 +486,7 @@ impl PreviewPane {
             && let Some(i) = latest
             && inserted.iter().any(|range| range.contains(&i))
         {
-            self.select(index, i, false);
+            self.select(index, i);
         }
         if !self
             .selected
@@ -490,7 +498,7 @@ impl PreviewPane {
             self.prefs.selected_history = None;
             self.detail = ScrollHandle::new();
             if let Some(i) = latest {
-                self.select(index, i, false);
+                self.select(index, i);
             }
         }
     }
