@@ -1,4 +1,20 @@
-# Automated Pi demo recording
+# Automated demo recording
+
+## Windows desktop fixture
+
+Use a primary display with at least 1920 × 1080 logical pixels (for example, 3840 × 2160 at 200% scaling), Python 3.11+, FFmpeg with `gfxcapture` and `libx264`, and `ffprobe`. From the repository root:
+
+```powershell
+cargo build --release --locked -p e-desktop
+python -m pip install pillow pywin32
+python tools/record-desktop/record.py --output desktop-demo.mp4
+```
+
+Leave the demo window untouched. The [recorder](../../tools/record-desktop/record.py) uses isolated settings and the Ferra theme. It shows charts, code, a formula, a diff and parallel tasks, then selects GPT-5.5 and sends a follow-up. The fixture simulates the reply locally. The script checks the silent 19.5-second 1080p60 H.264 clip before publishing and refuses to overwrite an existing file or publish a clip of 10,000,000 bytes or more.
+
+Keep [the English fixture](../../tools/record-desktop/demo.en.json) in sync with [the bundled demo](../../crates/e-desktop/src/demo.json). The script compares structure and metadata before launch. After layout changes, check the sidebar rows, model picker and Send button: the script uses fixed logical coordinates.
+
+## Pi terminal session
 
 This Windows-first workflow drives a real Pi session in `e` with `tui-test` and exports an H.264 MP4 using FFmpeg. The default profile records two short conversations in sequence, waiting for the first answer to finish before submitting the second. It publishes only videos at or below 30 seconds. `--profile full` preserves the five-scene demonstration: a working answer and tool Preview, Reading, a saved model default effort, a letter-marked temporary model route, and native fork followed by the application resume picker. The recording uses an isolated synthetic Rust workspace and native session directory; it does not replay model output.
 

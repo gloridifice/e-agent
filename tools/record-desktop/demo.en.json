@@ -1,0 +1,103 @@
+[
+  {
+    "id": "demo-gallery",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "Image previews",
+    "route": {"backend":"codex","model":null},
+    "gallery": true
+  },
+  {
+    "id": "demo-charts",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "Tables & charts",
+    "route": {"backend":"codex","model":null},
+    "items": [
+      {"User":"Are builds getting faster? List the latest build times and plot the trend."},
+      {"Answer":{"text":"In these three sample builds, build time fell from **82 seconds** to **72 seconds**, down **12%**.\n\n| Build date | Total time (s) | Change (s) |\n| :--- | ---: | ---: |\n| 12-11 | 82 | — |\n| 12-12 | 75 | −7 |\n| 12-13 | 72 | −3 |\n\n```echart\n{\n  \"title\": \"Build time trend\",\n  \"mark\": \"line\",\n  \"data\": {\"values\": [\n    {\"date\": \"12-11\", \"seconds\": 82},\n    {\"date\": \"12-12\", \"seconds\": 75},\n    {\"date\": \"12-13\", \"seconds\": 72}\n  ]},\n  \"encoding\": {\n    \"x\": {\"field\": \"date\", \"type\": \"ordinal\"},\n    \"y\": {\"field\": \"seconds\", \"type\": \"quantitative\", \"title\": \"Seconds\"}\n  }\n}\n```","completed":"14:42"}}
+    ]
+  },
+  {
+    "id": "demo-tools",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "Preview multiple tool calls",
+    "route": {"backend":"codex","model":null},
+    "items": [
+      {"User":"Can you check how the tool call list collapses?"},
+      {"Tool":{"label":"bash rg -n 'fn rows|fn activity_row' crates/e-desktop/src","detail":"content/rows.rs:13:pub fn rows\ncontent.rs:212:fn activity_row"}},
+      {"Tool":{"label":"read src/content.rs","detail":"fn activity_row(…) -> Div"}},
+      {"Tool":{"label":"read src/content/rows.rs","detail":"const EDGE: usize = 3;"}},
+      {"Thinking":"Consecutive file reads share a row. I'll check whether folding counts rows or individual calls."},
+      {"Tool":{"label":"bash rg -n 'foldable_file|auto_preview' crates/e-desktop/src/content/rows.rs","detail":"24: if matches!(item, Item::Tool { .. })\n33: if auto_preview(item) {"}},
+      {"Tool":{"label":"read src/desktop.rs","detail":"pub fn toggle_fold(&mut self, index: usize)"}},
+      {"Tool":{"label":"read src/port.rs","detail":"pub enum ToolTiming { Unknown, Running, Finished(u64) }"}},
+      {"Tool":{"label":"bash rg 'EDGE|hidden' crates/e-desktop/src/content/rows.rs","detail":"const EDGE: usize = 3;\nlet hidden = run - EDGE * 2;"}},
+      {"Thinking":"I'll also check whether the original preview is still selectable after expanding the list."},
+      {"Tool":{"label":"read src/content/rows.rs","detail":"assert_eq!(folded[3].fold, Some(4));\nassert_eq!(folded[3].items, 3..8);"}},
+      {"Tool":{"label":"bash cargo test -p e-desktop only_closed_runs_fold","detail":"running 1 test\ntest content::rows::tests::only_closed_runs_fold_and_expanding_recovers_original_preview_indices ... ok"}},
+      {"Answer":{"text":"When tool calls and thinking span more than **6 consecutive rows**, only the first and last three rows stay visible after the reply appears. Consecutive file reads share a row, but you can still click each file to preview it.","completed":"14:36"}}
+    ]
+  },
+  {
+    "id": "demo-code-math",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "Code & formulas",
+    "route": {"backend":"codex","model":null},
+    "items": [
+      {"User":"How do I average the last three build times? Show the formula and a Rust example."},
+      {"Answer":{"text":"## Three-build rolling average\n\nLet $t_i$ be the time for build $i$. The last three builds took 82, 75 and 72 seconds, averaging **76.3 seconds**.\n\n$$\n\\bar{t} = \\frac{1}{3} \\sum_{i=1}^{3} t_i = \\frac{82 + 75 + 72}{3} \\approx 76.3\n$$\n\n```rust\nfn latest_mean(times: &[f64]) -> Option<f64> {\n    let [.., a, b, c] = times else { return None };\n    Some((a + b + c) / 3.0)\n}\n```\n\nPass `times` in chronological order. With fewer than three builds, the function returns `None`.\n\n```mermaid\nflowchart LR\n    A[Read build times] --> B[Take the last three]\n    B --> C[Calculate the mean]\n```","completed":"14:29"}}
+    ]
+  },
+  {
+    "id": "demo-memory",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "Memory usage",
+    "route": {"backend":"codex","model":{"provider":"openai","model":"gpt-5.5","reasoning_effort":"high"}},
+    "context": "36%/272k",
+    "items": [
+      {"User":"Plot memory usage over the last hour and compare how much each app is using now."},
+      {"Answer":{"text":"The system is using **22.1 GB** of 31.7 GB, about **70%**. These charts use sample data.\n\n```echart\n{\n  \"title\": \"Memory usage (GB)\",\n  \"mark\": \"line\",\n  \"data\": {\"values\": [\n    {\"time\":\"14:00\",\"gb\":16.2}, {\"time\":\"14:05\",\"gb\":16.5}, {\"time\":\"14:10\",\"gb\":16.1},\n    {\"time\":\"14:15\",\"gb\":18.4}, {\"time\":\"14:20\",\"gb\":19.2}, {\"time\":\"14:25\",\"gb\":18.7},\n    {\"time\":\"14:30\",\"gb\":21.8}, {\"time\":\"14:35\",\"gb\":24.0}, {\"time\":\"14:40\",\"gb\":23.6},\n    {\"time\":\"14:45\",\"gb\":21.6}, {\"time\":\"14:50\",\"gb\":21.9}, {\"time\":\"14:55\",\"gb\":21.7},\n    {\"time\":\"15:00\",\"gb\":22.1}\n  ]},\n  \"encoding\": {\"x\":{\"field\":\"time\"},\"y\":{\"field\":\"gb\"}}\n}\n```\n\n```echart\n{\n  \"title\": \"Current usage by app (GB)\",\n  \"mark\": \"bar\",\n  \"data\": {\"values\": [\n    {\"app\":\"Browser\",\"gb\":8}, {\"app\":\"Editor\",\"gb\":5.3}, {\"app\":\"Containers\",\"gb\":3.7},\n    {\"app\":\"Database\",\"gb\":2.4}, {\"app\":\"Terminal\",\"gb\":1.6}, {\"app\":\"Other\",\"gb\":1.1}\n  ]},\n  \"encoding\": {\"x\":{\"field\":\"app\"},\"y\":{\"field\":\"gb\"}}\n}\n```","completed":"14:18"}}
+    ]
+  },
+  {
+    "id": "demo-build-breakdown",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "Build breakdown",
+    "route": {"backend":"codex","model":null},
+    "items": [
+      {"User":"The latest build took 72 seconds. Which stage took the most time?"},
+      {"Answer":{"text":"Start with compilation. It took **41 seconds**, or **57%** of the total build time.\n\n```echart\n{\n  \"title\": \"Build time by stage on Dec 13 (seconds)\",\n  \"mark\": \"arc\",\n  \"data\": {\"values\": [\n    {\"stage\": \"Setup\", \"seconds\": 14},\n    {\"stage\": \"Compile\", \"seconds\": 41},\n    {\"stage\": \"Package\", \"seconds\": 17}\n  ]},\n  \"encoding\": {\n    \"color\": {\"field\": \"stage\", \"type\": \"nominal\"},\n    \"theta\": {\"field\": \"seconds\", \"type\": \"quantitative\"}\n  }\n}\n```","completed":"13:57"}}
+    ]
+  },
+  {"id":"search","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"Improve session search","route":{"backend":"codex","model":{"provider":"openai","model":"gpt-5.5","reasoning_effort":"high"}},"items":[
+    {"User":"Search session titles and project paths. Split queries on spaces and ignore case."},
+    {"Thinking":"I'll check the project paths and session index first, then cover queries with multiple terms."},
+    {"Answer":"I'll review the existing search logic and tests before changing the matching rules."},
+    {"Tool":{"label":"read search.rs","detail":"pub fn search(sessions: &[Session], query: &str) -> Vec<&Session> {\n    sessions.iter().filter(|s| s.title.contains(query)).collect()\n}"}},
+    {"Tool":{"label":"read tests.rs","detail":"#[test]\nfn search_across_projects() {\n    assert_eq!(search(&sessions, \"e-agent preview\").len(), 1);\n}"}},
+    {"Tool":{"label":"edit search.rs","detail":"diff --git a/src/session/search.rs b/src/session/search.rs\n--- a/src/session/search.rs\n+++ b/src/session/search.rs\n@@ -1,8 +1,17 @@\n use super::Session;\n \n pub fn search<'a>(\n     sessions: &'a [Session],\n     query: &str,\n ) -> Vec<&'a Session> {\n-    let q = query.to_lowercase();\n+    let terms: Vec<_> = query\n+        .split_whitespace()\n+        .map(str::to_lowercase)\n+        .collect();\n+\n     sessions.iter()\n-        .filter(|s| s.title.contains(&q))\n+        .filter(|s| matches(s, &terms))\n         .collect()\n }\n+\n+fn matches(s: &Session, terms: &[String]) -> bool {\n+    let title = s.title.to_lowercase();\n+    let path = s.path.to_lowercase();\n+    terms.iter().all(|t| title.contains(t) || path.contains(t))\n+}"}},
+    {"Tool":{"label":"bash cargo test session::","detail":"running 8 tests\ntest session::search ... ok\ntest session::project_path ... ok\n\ntest result: ok. 8 passed; 0 failed"}},
+    {"Answer":{"text":"Search now works across projects.\n\n- Matches **session titles** and **project paths** regardless of case.\n- Splits the query on spaces and requires every term to match.\n\nFor example, `e-agent preview` finds sessions with ‘Preview’ in the title under the e-agent project.\n\n✓ All 8 tests passed","completed":"13:45"}}
+  ]},
+  {"id":"render","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"Refactor message rendering","route":{"backend":"codex","model":null},"status":"Working","items":[{"User":"Can we update only the lines that change while a message is streaming?"},{"Tool":{"label":"read render.rs","timing":{"Finished":310},"detail":"pub fn refresh(cache: &mut Cache) {\n    cache.reflow_from(cache.last_stable);\n}"}},{"Answer":"Keep the layout of completed paragraphs and reflow from the last unfinished paragraph. Clear the cache when the window width changes."},{"Tool":{"label":"bash cargo check -p e-desktop","timing":"Running","detail":"Checking e-desktop"}},{"Tool":{"label":"bash cargo test -p e-tui streaming","timing":"Running","detail":"running streaming tests"}}]},
+  {
+    "id":"demo-waiting","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"Waiting for test results",
+    "route":{"backend":"codex","model":null},
+    "items":[{"User":"Have a subagent run the scrolling regression tests and report back when they finish."},{"Answer":{"text":"The regression tests are running. The subagent will report back when they finish.","completed":"13:42"}}],
+    "children":[
+      {"task":"scroll-regression","label":"Scrolling regression tests","backend":"pi","model":null,"started_unix_ms":0,"retrying":false}
+    ]
+  },
+  {
+    "id":"demo-children","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"Parallel agent checks",
+    "route":{"backend":"pi","model":null},
+    "items":[{"User":"Check the layout and keyboard navigation separately."},{"Answer":{"text":"Both checks are running. You can keep sending messages or stop either task independently.","completed":"13:30"}}],
+    "children":[
+      {"task":"layout","label":"Layout","backend":"pi","model":null,"started_unix_ms":0,"retrying":false},
+      {"task":"keyboard","label":"Keyboard","backend":"codex","model":null,"started_unix_ms":0,"retrying":false}
+    ]
+  },
+  {"id":"scroll","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"Fix Preview scrolling","route":{"backend":"pi","model":null},"status":"Blocked","items":[{"User":"Which panel should receive mouse wheel events?"},{"Answer":"The panel under the pointer, not the one with keyboard focus."}]},
+  {"id":"docs","cwd":"D:/MyProjects/Rust/doco","title":"Index multiple doc libraries","route":{"backend":"pi","model":null},"status":"Unread","items":[{"Answer":{"text":"The index is up to date. The current project appears first.","completed":"11:26"}}]},
+  {"id":"link","cwd":"D:/MyProjects/Rust/doco","title":"Check documentation links","route":{"backend":"pi","model":null},"items":[{"Answer":{"text":"All documentation links are valid.","completed":"09:08"}}]},
+  {"id":"theme","cwd":"D:/MyProjects/Rust/ferra-theme","title":"Adjust dark theme contrast","route":{"backend":"pi","model":null},"items":[{"User":"Reduce the contrast between the background and the dock slightly."}]}
+]
