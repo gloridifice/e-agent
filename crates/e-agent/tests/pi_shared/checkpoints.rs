@@ -5,6 +5,8 @@ const SUMMARY: &str = "Recovered decisions from the supplied prefix.";
 const REPLY: &str = "Fixture answer 雪";
 const PRIVATE_COMMAND: &str = "printf ignored # token PRIVATE_TAIL_OPERAND";
 const PRIVATE_OUTPUT: &str = "PRIVATE_TAIL_OUTPUT\nsecond line";
+const CODEX_TURN: &str = "Verify the previous agent's checkpoint";
+const CODEX_REPLY: &str = "Codex checkpoint receipt";
 
 pub(super) async fn check() {
     tokio::time::timeout(Duration::from_secs(45), run())
@@ -25,6 +27,7 @@ async fn run() {
             .arg(endpoint.state_dir())
             .env("EAGENT_CONFIG_DIR", tmp.path().join("config"))
             .env("EAGENT_ANTIGRAVITY_EXECUTABLE", &exe)
+            .env("EAGENT_CODEX_EXECUTABLE", &exe)
             .env("EAGENT_PI_EXECUTABLE", &exe)
             .kill_on_drop(true)
             .spawn()
@@ -227,7 +230,7 @@ async fn run() {
         .await,
         None
     );
-    wait_acy(&mut client).await;
+    wait_settled(&mut client).await;
     client.send(&ClientMessage::Detach).await.unwrap();
     drop(client);
     assert!(server.wait().await.unwrap().success());
@@ -260,7 +263,7 @@ async fn run() {
         })
         .await
         .unwrap();
-    let active_acy = wait_acy(&mut client).await;
+    let active_acy = wait_settled(&mut client).await;
     let model_inputs = fs::read_to_string(cwd.join("acy-wire")).unwrap();
     let inputs: Vec<Value> = model_inputs
         .lines()
@@ -313,13 +316,88 @@ async fn run() {
         inputs[1].as_str().unwrap().matches("new candidate").count(),
         1
     );
-    fs::write(cwd.join("return-pi"), []).unwrap();
     assert_eq!(
         act(
             &mut client,
             control.generation,
             2,
             active_acy,
+            Action::Submit {
+                text: CODEX_TURN.into(),
+                route: Route {
+                    backend: BackendId::Codex,
+                    model: None
+                },
+                delivery: PromptDelivery::AfterTurn,
+            }
+        )
+        .await,
+        None
+    );
+    let codex = wait_settled(&mut client).await;
+    let wire = fs::read_to_string(cwd.join("codex-wire")).unwrap();
+    for text in [
+        SUMMARY,
+        "Long turn 8",
+        "new candidate",
+        "after restart",
+        tool_id.as_deref().unwrap(),
+    ] {
+        assert_eq!(
+            wire.matches(text).count(),
+            1,
+            "Codex handoff lost or duplicated {text}"
+        );
+    }
+    assert!(!wire.contains("PRIVATE_TAIL_"));
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            3,
+            codex,
+            Action::NativeControl {
+                control: e_runtime::shared_session::NativeControl::Compact {
+                    instructions: String::new()
+                }
+            }
+        )
+        .await,
+        None
+    );
+    loop {
+        let next: ServerMessage = client
+            .recv()
+            .await
+            .unwrap()
+            .expect("Codex compaction lifecycle");
+        match next {
+            ServerMessage::Update {
+                update: Update::Failure(text),
+                ..
+            } => {
+                assert!(
+                    text.contains("No qualified tool-free inference route"),
+                    "{text}"
+                );
+                break;
+            }
+            ServerMessage::Update {
+                update: Update::Notice(text),
+                ..
+            } if text.starts_with("Conversation checkpoint saved") => {
+                panic!("Codex reported success without a qualified checkpoint")
+            }
+            _ => {}
+        }
+    }
+    fs::write(cwd.join("return-pi"), []).unwrap();
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            4,
+            codex,
             submit("return to Pi", PromptDelivery::AfterTurn)
         )
         .await,
@@ -375,7 +453,9 @@ async fn run() {
             "new candidate",
             "ACP receipt",
             "after restart",
-            "ACP receipt"
+            "ACP receipt",
+            CODEX_TURN,
+            CODEX_REPLY,
         ]
     );
     println!("Reused Pi's native summary, preserved failed capacity input, and reopened the checkpoint and complete tail");
@@ -394,7 +474,7 @@ async fn connect(endpoint: &Endpoint, server: &mut tokio::process::Child) -> Con
     }
 }
 
-async fn wait_acy(client: &mut Connection) -> Binding {
+async fn wait_settled(client: &mut Connection) -> Binding {
     let mut active = None;
     loop {
         match next(client).await {
@@ -567,6 +647,58 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                 }
             }
             _ => panic!("unexpected Pi request: {command}"),
+        }
+    }
+}
+
+pub(super) fn native_codex() {
+    let cwd = std::env::current_dir().unwrap();
+    let thread = "checkpoint-codex";
+    for line in io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let params = &request["params"];
+        let reply = |result| emit(json!({"id":request["id"],"result":result}));
+        let notice = |method, params| emit(json!({"method":method,"params":params}));
+        match request["method"].as_str().unwrap() {
+            "initialize" => reply(json!({"userAgent":"codex-fixture"})),
+            "initialized" => {}
+            "model/list" => reply(json!({"data":[]})),
+            "thread/start" => reply(json!({
+                "cwd":cwd,"model":"fixture-model","modelProvider":"test",
+                "approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"},
+                "thread":{"id":thread,"cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}
+            })),
+            "turn/start" => {
+                let prompt = params["input"][0]["text"].as_str().unwrap();
+                assert!(prompt.starts_with(CODEX_TURN));
+                fs::write("codex-wire", prompt).unwrap();
+                reply(json!({"turn":{"id":"ordinary","status":"inProgress","items":[]}}));
+                notice(
+                    "item/completed",
+                    json!({"threadId":thread,"turnId":"ordinary","item":{"id":"reply","type":"agentMessage","text":CODEX_REPLY}}),
+                );
+                notice(
+                    "turn/completed",
+                    json!({"threadId":thread,"turn":{"id":"ordinary","status":"completed","items":[]}}),
+                );
+            }
+            "thread/compact/start" => {
+                assert_eq!(params["threadId"], thread);
+                reply(json!({}));
+                notice(
+                    "turn/started",
+                    json!({"threadId":thread,"turn":{"id":"compact","status":"inProgress","items":[]}}),
+                );
+                notice(
+                    "item/completed",
+                    json!({"threadId":thread,"turnId":"compact","item":{"id":"receipt","type":"contextCompaction"}}),
+                );
+                notice(
+                    "turn/completed",
+                    json!({"threadId":thread,"turn":{"id":"compact","status":"completed","items":[]}}),
+                );
+            }
+            method => panic!("unexpected Codex request: {method}"),
         }
     }
 }
