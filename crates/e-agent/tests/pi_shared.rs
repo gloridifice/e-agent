@@ -47,6 +47,9 @@ async fn main() {
     let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--mode") => native_fixture(&args),
+        Some("app-server") if Path::new("checkpoint-fixture").is_file() => {
+            checkpoints::native_codex()
+        }
         Some("app-server") => codex_fixture(),
         Some("acp") => checkpoints::native_acy(),
         Some("checkpoints") => checkpoints::check().await,

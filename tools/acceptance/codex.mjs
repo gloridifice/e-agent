@@ -26,6 +26,7 @@ export async function runCodex(ctx) {
     prompt, reply: `codex-${index + 1}-${randomUUID().slice(0, 8)}`,
   }));
   let received = 0;
+  let compacted = false;
   let rejected = false;
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/responses') {
@@ -39,6 +40,14 @@ export async function runCodex(ctx) {
         if (body.length > 1024 * 1024) throw new Error('Oversized request');
       }
       const { input, model: requested, stream, tools } = JSON.parse(body);
+      if (received === turns.length) {
+        if (compacted || req.headers.authorization || requested !== model || stream !== true ||
+            !turns.every(turn => JSON.stringify(input).includes(turn.prompt))) {
+          throw new Error('Unexpected Codex compaction request');
+        }
+        compacted = true;
+        return respond(res, 'Synthetic Codex compaction summary');
+      }
       const exposed = JSON.stringify(tools);
       if (!exposed?.includes('e_history_search') || !exposed.includes('e_history_read')) {
         throw new Error('Shared history tools did not reach Codex inference');
@@ -101,4 +110,8 @@ supports_websockets = false
     if (rejected || received !== index + 1) throw new Error('Unexpected Codex request sequence');
     await ctx.step(`Codex turn ${received}: ${model} request verified and loopback reply rendered`);
   }
+  await ctx.submit('/compact');
+  await ctx.expect('no conversation checkpoint was saved', 30000);
+  if (rejected || !compacted || received !== turns.length) throw new Error('Codex did not finish the native control exactly once');
+  await ctx.step('Codex completed native compaction but did not claim an unqualified conversation checkpoint');
 }

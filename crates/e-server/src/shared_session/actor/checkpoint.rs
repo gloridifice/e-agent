@@ -31,8 +31,86 @@ impl Compaction {
 }
 
 impl Actor {
-    pub(super) async fn compact_conversation(&mut self) -> anyhow::Result<()> {
-        self.facts().check(Operation::Control)?;
+    pub(super) async fn advance_native_checkpoint(&mut self) {
+        if self.native_compaction.is_none()
+            || self.compaction.is_some()
+            || self.live.compacting()
+            || self.status != AgentStatus::Idle
+            || (self.backend == BackendId::Pi && !self.bindings.idle_confirmed())
+            || self.operations.control().is_some()
+            || !self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
+        {
+            return;
+        }
+        let evidence = self.native_compaction.take().expect("pending compaction");
+        if let Err(error) = self.native_checkpoint(evidence).await {
+            let _ = self.broadcast(Update::Failure(format!(
+                "Native compaction finished, but no conversation checkpoint was saved: {error}. Original history remains available."
+            )));
+        }
+    }
+
+    async fn native_checkpoint(
+        &mut self,
+        evidence: e_runtime::NativeCompaction,
+    ) -> anyhow::Result<()> {
+        let owner = self
+            .log
+            .as_ref()
+            .context("Missing application transcript")?
+            .task_parent()
+            .0;
+        let lease = self.lease.as_ref().context("Missing conversation lease")?;
+        let identity = evidence
+            .identity
+            .context("The completed native compaction has no stable receipt")?;
+        if !lease
+            .claim_native_compaction(owner.clone(), identity)
+            .await?
+        {
+            return Ok(());
+        }
+        if let Some(native) = evidence
+            .reusable
+            .filter(|native| native.text.len() <= MAX_SUMMARY_BYTES)
+        {
+            if let Ok(source) = lease
+                .native_compaction_source(owner.clone(), native.retained_user.clone())
+                .await
+            {
+                let prior_matches = match &native.prior {
+                    Some((id, text)) => match &source.previous {
+                        Some(cp) if cp.summary == *text => {
+                            lease
+                                .matches_native_checkpoint(owner.clone(), *id, cp.covered)
+                                .await?
+                        }
+                        _ => false,
+                    },
+                    None => true,
+                };
+                if prior_matches && context::matches_native_prefix(lease, &source, &native).await? {
+                    let cp = Checkpoint {
+                        covered: source.covered,
+                        summary: native.text,
+                    };
+                    context::prepare_with(
+                        lease,
+                        self.backend,
+                        Watermark::default(),
+                        source.observed,
+                        "",
+                        Some(&cp),
+                    )
+                    .await?;
+                    lease
+                        .commit_checkpoint(owner, source, cp.summary, Some(identity))
+                        .await?;
+                    self.checkpoint_saved();
+                    return Ok(());
+                }
+            }
+        }
         self.start_checkpoint(None).await
     }
 
@@ -55,7 +133,7 @@ impl Actor {
     async fn start_checkpoint(&mut self, submission: Option<u64>) -> anyhow::Result<()> {
         ensure!(
             self.backend == BackendId::Pi,
-            "Conversation compaction requires an attached Pi inference route"
+            "No qualified tool-free inference route is available on this binding"
         );
         let binding = self.binding().context("No active Pi binding")?;
         let owner = self
@@ -112,10 +190,12 @@ impl Actor {
                     let _ = self.broadcast(Update::Failure(message));
                 }
             }
-            None => {
-                let _ = self.broadcast(Update::Notice("Conversation checkpoint saved. New bindings can use it; original history remains available.".into()));
-            }
+            None => self.checkpoint_saved(),
         }
+    }
+
+    fn checkpoint_saved(&mut self) {
+        let _ = self.broadcast(Update::Notice("Conversation checkpoint saved. New bindings can use it; original history remains available.".into()));
     }
 
     pub(super) async fn checkpoint_text(&mut self, id: u64, text: Option<String>) -> bool {
@@ -182,7 +262,7 @@ impl Actor {
             )
             .await?;
             lease
-                .commit_checkpoint(job.owner, job.source, cp.summary)
+                .commit_checkpoint(job.owner, job.source, cp.summary, None)
                 .await?;
             Ok(None)
         }

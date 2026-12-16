@@ -104,7 +104,7 @@ pub(crate) struct Entry {
     pub id: RecordId,
     pub sequence: u64,
     agent: String,
-    kind: String,
+    pub(crate) kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -179,7 +179,7 @@ impl Conversation {
         self.request(move |db, id| {
             let mut query = db.sql.prepare(&format!(
                 "{SOURCE}
-                SELECT seq,id,agent,kind,tool,status,text,operation,shell FROM history
+                SELECT seq,id,agent,kind,tool,status,text,NULL AS operation,NULL AS shell FROM history
                 WHERE seq > ?2 AND seq <= ?3 ORDER BY seq LIMIT ?4"
             ))?;
             let records = query

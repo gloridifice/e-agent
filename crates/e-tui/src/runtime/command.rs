@@ -464,7 +464,11 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                 command.action,
                 CommandAction::Skill | CommandAction::Forward | CommandAction::Btw
             )
-        }) || (name == "compact" && active_frontend != crate::FrontendKind::Pi))
+        }) || (name == "compact"
+            && !matches!(
+                active_frontend,
+                crate::FrontendKind::Pi | crate::FrontendKind::Codex
+            )))
     {
         push_error(
             context.state,
@@ -537,13 +541,12 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
     if !frontend.has_legacy_controls()
         && (matches!(
             command.action,
-            CommandAction::New
-                | CommandAction::Resume
-                | CommandAction::Compact
-                | CommandAction::Effort
-        ) || (!application
-            && command.action == CommandAction::Model
-            && !raw_input.trim().is_empty()))
+            CommandAction::New | CommandAction::Resume | CommandAction::Effort
+        ) || (command.action == CommandAction::Compact
+            && !(application && frontend == crate::FrontendKind::Codex))
+            || (!application
+                && command.action == CommandAction::Model
+                && !raw_input.trim().is_empty()))
     {
         push_error(
             context.state,
@@ -727,6 +730,14 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
         }
         CommandAction::Compact => {
             let args = raw_input.trim();
+            if frontend == crate::FrontendKind::Codex && !args.is_empty() {
+                push_error(
+                    context.state,
+                    tr(context.language, "command.compact.codex_usage"),
+                );
+                outcome.restore_input = true;
+                return outcome;
+            }
             let mut parts = args.split_whitespace();
             match parts.next() {
                 Some("set-model") => {

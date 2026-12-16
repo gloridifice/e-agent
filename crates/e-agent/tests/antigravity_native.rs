@@ -489,7 +489,8 @@ fn server() {
                     for tool in [
                         json!({"sessionUpdate":"tool_call","toolCallId":"shell","kind":"execute","title":"Running shell","status":"in_progress"}),
                         json!({"sessionUpdate":"tool_call","toolCallId":"files","kind":"edit","title":"Edit files","locations":[{"path":"src/a.rs"}],"content":[{"type":"diff","path":"src/b.rs","oldText":"old","newText":"new"}],"status":"completed"}),
-                        json!({"sessionUpdate":"tool_call","toolCallId":"mcp","kind":"other","name":"mcp_fixture_inspect","_meta":{"is_mcp_tool_call":true},"title":"Inspect","rawInput":{"token":"private-marker"},"status":"completed"}),
+                        json!({"sessionUpdate":"tool_call","toolCallId":"mcp","kind":"other","name":"mcp_fixture_inspect","_meta":{"is_mcp_tool_call":true},"title":"Inspect","rawInput":{"token":"private-marker"},"status":"in_progress"}),
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"mcp","kind":"execute","status":"completed","rawInput":{"command":"echo fixture"}}),
                         json!({"sessionUpdate":"tool_call","toolCallId":"search","kind":"search","title":"Search","rawInput":{"query":"cargo profiles"},"status":"completed"}),
                         json!({"sessionUpdate":"tool_call_update","toolCallId":"shell","rawInput":{"CommandLine":"git status --short"}}),
                         json!({"sessionUpdate":"tool_call_update","toolCallId":"shell","status":"completed","content":[{"type":"content","content":{"type":"text","text":"fixture status"}}]}),

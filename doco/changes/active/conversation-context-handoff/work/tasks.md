@@ -12,15 +12,23 @@
   - Delivered: Separate controller review, scoped one-time grant, UTF-8 cursor validation, field and run isolation, and revocation on settlement, retirement and controller change. Adapters preserve original fields they expose, separately from display. Native permissions and OAuth eligibility remain independent.
 - [ ] 3.1 Produce and reuse a verified durable conversation compaction checkpoint
   - Dependencies: 1.2
-  - Acceptance: Explicit and real capacity-triggered compaction retain complete recent turns, fit the actual route, survive reopen, and fail without dispatch or data loss.
-  - Delivered: Explicit <code>/compact conversation</code> on Pi and automatic compaction for a confirmed transport overflow when switching from Pi. The isolated inference path receives the complete covered prefix, batches larger records without truncation, checks the prospective destination payload, and commits with compare-and-replace on the leased source.
-  - Blocked: No qualified pre-admission model-token budget or equivalent effective head is available on all routed backends. No qualified tool-free generation route is available when the source is not Pi. Transport fit is not model-window fit. See [pending qualification](implement.md#pending-qualification).
+  - Acceptance: <code>/compact</code> and native automatic compaction converge with qualified capacity compaction; reusable native summaries take no second inference. Duplicate, reordered, cancelled, failed, unshareable and split-turn results do not publish unsafe checkpoints. Original records and unsent input survive failure.
+  - Blocked: Effective pre-admission model-token accounting is not established by the installed metadata. No qualified isolated text inference is available on Codex, whose native completion lacks a shareable summary and cut. See [pending qualification](implement.md#pending-qualification).
 - [ ] 4.1 Run acceptance and synchronize current contracts
   - Dependencies: 1.1, 1.2, 2.1, 3.1
-  - Acceptance: Scoped regression tests, installed backend evidence, formatting and Clippy; current docs describe delivered contracts only.
+  - Acceptance: Pi automatic C1 → Codex receives C1 and its full tail → Codex compact C2 → Pi receives C2 and its full tail → reopen restores C2 → an admitted agent can still obtain separate authorization for a pre-C1 tool snapshot. Exercise manual instructions, duplicate/failure/no-boundary and capacity cases as well. Run scoped regressions, installed loopback, formatting and Clippy; synchronize only delivered contracts.
   - Blocked: Installed Antigravity ACP requires authentication for a live session. The OAuth and native review path was exercised with a controlled peer, not a credentialed installation. Model-window automation has not reached acceptance.
 
 ## Verification
+
+### Unified compaction follow-up
+
+- `cargo test -p e-agent --locked --test pi_shared -- checkpoints`: native Pi summary reused without a second request; a duplicate and a later no-boundary compaction did not replace it. The fixture also preserves an unsent input on failed transport-triggered inference and checks the exact tail after destination switch and cold reopen.
+- The `pi-route,codex` terminal modules passed with staged binaries (`e-accept-bSRrSX`). Installed Pi 1.10.0 reused both its manual summary with custom instructions and its automatic threshold summary. The loopback supplied synthetic token usage to trigger Pi's native policy; that does not establish an effective model budget before admission. Installed Codex 0.172.0 completed native <code>/compact</code> once and correctly reported no application checkpoint. The Pi companion still required controller approval before releasing a raw historical field.
+- The full `pi_shared` integration target passed after updating its control fixture: an unqualified native summary must not be sent to the separate title inference or change the existing title; model restoration and queued submission fences remain checked.
+- Scoped server `context` and `storage::tests` passed (5 and 14), Codex `shared-routes` passed, and server `architecture` passed (12). Workspace Clippy passed with warnings, and Doco mechanical checks passed with this change still active. A combined fixture also delivered the latest durable checkpoint and one redacted late tool summary to Codex. Codex completed native compaction without qualified C2 evidence; returning to Pi received the unchanged checkpoint and all later turns. The complete automatic Pi C1 → Codex C2 → Pi → cold-reopen acceptance has not passed.
+
+### Earlier delivery
 
 - `cargo test -p e-agent --test pi_shared --locked -- checkpoints`: passed. The protocol peers exercised explicit and transport-triggered compaction from Pi, UTF-8 fragments of an oversized source record, a failed summary preserving input and binding, cold reopen into Antigravity, and return to a sealed Pi file receiving only its exact uncovered delta. This also caught valid Pi startup title metadata incorrectly rejecting a resumed switch candidate.
 - `cargo test -p e-server --lib --locked context`: five passed. Includes full multibyte history and handoff admission setup beyond the old 256-record cap, stale checkpoint CAS rejection, fresh versus native-delta rendering, reopen, and Pi seal rejection on unchanged or compacted data. `cargo test -p e-server --lib --locked storage::tests`: 13 passed, including migrations, offline projections, application branches, and local snapshot links.

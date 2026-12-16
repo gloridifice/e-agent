@@ -1986,22 +1986,22 @@ impl Client {
                     title: (!title.is_empty()).then(|| title.to_owned()),
                 }
             }
-            AgentRequest::Command { line, images }
-                if images.is_empty()
-                    && line.split_whitespace().eq(["/compact", "conversation"]) =>
-            {
-                Action::CompactConversation
-            }
             AgentRequest::Command { line, images } => {
                 use e_runtime::shared_session::NativeControl;
-                if self.backend != BackendId::Pi || !images.is_empty() {
-                    self.error("Native resource controls currently require an attached Pi session and text-only arguments");
+                let compact = line.split_whitespace().next() == Some("/compact");
+                if !images.is_empty()
+                    || !(self.backend == BackendId::Pi
+                        || (self.backend == BackendId::Codex && compact))
+                {
+                    self.error(
+                        "This native resource control is not available on the attached backend",
+                    );
                     return Ok(());
                 }
                 let mut words = line.split_whitespace();
                 let control = match (words.next(), words.next()) {
                     (Some("/reload"), None) => NativeControl::Reload,
-                    (Some("/compact"), Some("set-model")) => {
+                    (Some("/compact"), Some("set-model")) if self.backend == BackendId::Pi => {
                         let Some((provider, model)) =
                             words.next().and_then(|route| route.split_once('/'))
                         else {

@@ -15,6 +15,7 @@ pub(crate) struct CompactionSource {
     pub observed: Watermark,
     pub covered: Watermark,
     pub previous: Option<Checkpoint>,
+    retained: Option<String>,
 }
 
 fn latest(sql: &rusqlite::Connection, id: &ConversationId) -> Result<Option<Checkpoint>> {
@@ -36,6 +37,7 @@ fn source(
     sql: &rusqlite::Connection,
     id: &ConversationId,
     binding: &BindingId,
+    retained: Option<&str>,
 ) -> Result<CompactionSource> {
     let observed = current_history(sql, id, binding)?;
     let unsettled: bool = sql.query_row(
@@ -47,19 +49,42 @@ fn source(
         return Err(Error::Conflict("Conversation has unsettled deliveries"));
     }
     let previous = latest(sql, id)?;
+    let before = if let Some(anchor) = retained {
+        let (count, first): (i64, Option<i64>) = sql.query_row(
+            "SELECT count(*), min(seq) FROM records WHERE conversation = ?1 AND binding = ?2
+             AND native_item = ?3 AND context_excluded = 0 AND json_extract(body, '$.kind') = 'user'",
+            params![id, binding, anchor], |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if count != 1 {
+            return Err(Error::Missing(
+                "The first retained native turn has no unique application anchor",
+            ));
+        }
+        first.expect("one retained user")
+    } else {
+        observed.0
+    };
     // Retain the newest entire enclosing run. A steering delivery is not a boundary.
     let covered = sql.query_row(
         "SELECT through_seq FROM conversation_turn_ends WHERE conversation = ?1 AND through_seq < ?2
          AND through_seq < (SELECT max(through_seq) FROM conversation_turn_ends WHERE conversation = ?1)
          ORDER BY through_seq DESC LIMIT 1",
-        params![id, observed.0], |r| r.get(0),
+        params![id, before], |r| r.get(0),
     ).optional()?.map(Watermark).filter(|cut| {
         *cut > previous.as_ref().map_or(Watermark::default(), |cp| cp.covered)
     }).ok_or(Error::Missing("No new verified prefix with a complete recent turn to retain"))?;
+    if retained.is_some() && sql.query_row(
+        "SELECT EXISTS (SELECT 1 FROM records WHERE conversation = ?1 AND seq > ?2 AND seq < ?3
+         AND context_excluded = 0 AND json_extract(body, '$.kind') IN ('user', 'assistant', 'tool_summary'))",
+        params![id, covered.0, before], |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::Conflict("Native retention is not aligned to complete application turns"));
+    }
     Ok(CompactionSource {
         observed,
         covered,
         previous,
+        retained: retained.map(str::to_owned),
     })
 }
 
@@ -69,8 +94,47 @@ impl Conversation {
     }
 
     pub(crate) async fn compaction_source(&self, binding: BindingId) -> Result<CompactionSource> {
-        self.request(move |db, id| source(&db.sql, id, &binding))
+        self.request(move |db, id| source(&db.sql, id, &binding, None))
             .await
+    }
+
+    pub(crate) async fn native_compaction_source(
+        &self,
+        binding: BindingId,
+        retained: String,
+    ) -> Result<CompactionSource> {
+        self.request(move |db, id| source(&db.sql, id, &binding, Some(&retained)))
+            .await
+    }
+
+    pub(crate) async fn claim_native_compaction(
+        &self,
+        binding: BindingId,
+        identity: [u8; 32],
+    ) -> Result<bool> {
+        self.request(move |db, id| {
+            let tx = db.sql.transaction_with_behavior(Immediate)?;
+            current_history(&tx, id, &binding)?;
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO native_compaction_receipts (conversation, binding, identity) VALUES (?, ?, ?)",
+                params![id, binding, identity],
+            )?;
+            tx.commit()?;
+            Ok(inserted == 1)
+        }).await
+    }
+
+    pub(crate) async fn matches_native_checkpoint(
+        &self,
+        binding: BindingId,
+        identity: [u8; 32],
+        covered: Watermark,
+    ) -> Result<bool> {
+        self.request(move |db, id| Ok(db.sql.query_row(
+            "SELECT EXISTS (SELECT 1 FROM native_compaction_receipts
+                            WHERE conversation = ? AND binding = ? AND identity = ? AND reused_through = ?)",
+            params![id, binding, identity, covered.0], |row| row.get(0),
+        )?)).await
     }
 
     pub(crate) async fn commit_checkpoint(
@@ -78,13 +142,14 @@ impl Conversation {
         binding: BindingId,
         expected: CompactionSource,
         summary: String,
+        reused: Option<[u8; 32]>,
     ) -> Result<()> {
         if summary.trim().is_empty() || summary.len() > MAX_SUMMARY_BYTES {
             return Err(Error::Invalid("Invalid generated conversation summary"));
         }
         self.request(move |db, id| {
             let tx = db.sql.transaction_with_behavior(Immediate)?;
-            let current = source(&tx, id, &binding)?;
+            let current = source(&tx, id, &binding, expected.retained.as_deref())?;
             if current.observed != expected.observed || current.covered != expected.covered
                 || current.previous.as_ref().map(|cp| cp.covered) != expected.previous.as_ref().map(|cp| cp.covered) {
                 return Err(Error::Conflict("Conversation changed during compaction"));
@@ -94,6 +159,14 @@ impl Conversation {
                  ON CONFLICT (conversation) DO UPDATE SET covered = excluded.covered, observed = excluded.observed, summary = excluded.summary",
                 params![id, current.covered.0, current.observed.0, summary],
             )?;
+            if let Some(identity) = reused {
+                if tx.execute(
+                    "UPDATE native_compaction_receipts SET reused_through = ? WHERE conversation = ? AND binding = ? AND identity = ? AND reused_through IS NULL",
+                    params![current.covered.0, id, binding, identity],
+                )? != 1 {
+                    return Err(Error::Conflict("Native compaction receipt changed"));
+                }
+            }
             tx.commit()?;
             Ok(())
         }).await

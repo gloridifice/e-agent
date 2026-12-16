@@ -197,13 +197,13 @@ async fn model_context_preserves_all_finalized_text_and_stops_before_oversize_de
     })
     .await?;
     assert!(matches!(
-        chat.commit_checkpoint(binding.clone(), stale, "stale".into())
+        chat.commit_checkpoint(binding.clone(), stale, "stale".into(), None)
             .await,
         Err(Error::Conflict("Conversation changed during compaction"))
     ));
     assert!(chat.context_checkpoint().await?.is_none());
     let source = chat.compaction_source(binding.clone()).await?;
-    chat.commit_checkpoint(binding, source, "Decisions from earlier turns".into())
+    chat.commit_checkpoint(binding, source, "Decisions from earlier turns".into(), None)
         .await?;
     drop(log);
     drop(chat);

@@ -529,6 +529,7 @@ async fn run(
     let mut input_anchor = None;
     let mut steering = Steering::default();
     let mut after_agent_events = None;
+    let mut last_compaction = None;
     let mut tool_payload = None;
     let mut materializing = None;
     let mut materializations = tokio::task::JoinSet::new();
@@ -681,6 +682,18 @@ async fn run(
                     }
                 }
                 let source = runtime.adapter.native_session_id().to_owned();
+                if runtime.adapter.shared_extension_ui && record.kind == "compaction_end" {
+                    use super::checkpoint::Completion;
+                    match super::checkpoint::completed(&record, runtime.adapter.compaction_location()).await {
+                        Some(Completion::Superseded) => continue,
+                        Some(Completion::Current(evidence)) => {
+                            if evidence.identity.is_some() && evidence.identity == last_compaction { continue; }
+                            last_compaction = evidence.identity;
+                            io.runtime_events.send(None, RuntimeEventKind::NativeCompaction(evidence)).await.map_err(|error| error.to_string())?;
+                        }
+                        None => {}
+                    }
+                }
                 if !super::side::is_control_record(&record) {
                     if runtime.adapter.shared_extension_ui {
                         tool_payload = match record.kind.as_str() {

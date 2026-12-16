@@ -3,6 +3,10 @@ use e_runtime::shared_session::Route;
 
 const SUMMARY: &str = "Recovered decisions from the supplied prefix.";
 const REPLY: &str = "Fixture answer 雪";
+const PRIVATE_COMMAND: &str = "printf ignored # token PRIVATE_TAIL_OPERAND";
+const PRIVATE_OUTPUT: &str = "PRIVATE_TAIL_OUTPUT\nsecond line";
+const CODEX_TURN: &str = "Verify the previous agent's checkpoint";
+const CODEX_REPLY: &str = "Codex checkpoint receipt";
 
 pub(super) async fn check() {
     tokio::time::timeout(Duration::from_secs(45), run())
@@ -23,6 +27,7 @@ async fn run() {
             .arg(endpoint.state_dir())
             .env("EAGENT_CONFIG_DIR", tmp.path().join("config"))
             .env("EAGENT_ANTIGRAVITY_EXECUTABLE", &exe)
+            .env("EAGENT_CODEX_EXECUTABLE", &exe)
             .env("EAGENT_PI_EXECUTABLE", &exe)
             .kill_on_drop(true)
             .spawn()
@@ -85,7 +90,11 @@ async fn run() {
             control.generation,
             20,
             pi,
-            Action::CompactConversation
+            Action::NativeControl {
+                control: e_runtime::shared_session::NativeControl::Compact {
+                    instructions: "conversation".into()
+                }
+            }
         )
         .await,
         None
@@ -93,6 +102,38 @@ async fn run() {
     while !matches!(next(&mut client).await, ServerMessage::Update { update: Update::Notice(text), .. } if text.starts_with("Conversation checkpoint saved"))
     {
     }
+    let unqualified = Action::NativeControl {
+        control: e_runtime::shared_session::NativeControl::Compact {
+            instructions: "no-boundary".into(),
+        },
+    };
+    assert_eq!(
+        act(&mut client, control.generation, 21, pi, unqualified).await,
+        None
+    );
+    loop {
+        let next: ServerMessage = client.recv().await.unwrap().expect("compaction lifecycle");
+        match next {
+            ServerMessage::Update {
+                update: Update::Failure(text),
+                ..
+            } => {
+                assert!(text.contains("No new verified prefix"), "{text}");
+                break;
+            }
+            ServerMessage::Update {
+                update: Update::Notice(text),
+                ..
+            } if text.starts_with("Conversation checkpoint saved") => {
+                panic!("unqualified or repeated compaction was saved")
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        !cwd.join("isolated-checkpoints").is_file(),
+        "reusable and boundary-free results took no additional inference"
+    );
     for index in 3..=8 {
         let text = format!(
             "Long turn {index}: {}",
@@ -189,7 +230,7 @@ async fn run() {
         .await,
         None
     );
-    wait_acy(&mut client).await;
+    wait_settled(&mut client).await;
     client.send(&ClientMessage::Detach).await.unwrap();
     drop(client);
     assert!(server.wait().await.unwrap().success());
@@ -222,7 +263,7 @@ async fn run() {
         })
         .await
         .unwrap();
-    let active_acy = wait_acy(&mut client).await;
+    let active_acy = wait_settled(&mut client).await;
     let model_inputs = fs::read_to_string(cwd.join("acy-wire")).unwrap();
     let inputs: Vec<Value> = model_inputs
         .lines()
@@ -233,9 +274,30 @@ async fn run() {
         cwd.join("fragment-complete").is_file(),
         "the entire oversized record reached isolated inference"
     );
-    let mut command_id = None;
+    let mut tool_id = None;
     for (input, text) in inputs.iter().zip(["new candidate", "after restart"]) {
         let input = input.as_str().unwrap();
+        let records: Vec<Value> = input
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let tools: Vec<_> = records
+            .iter()
+            .filter(|record| record["kind"] == "tool_summary")
+            .collect();
+        let [tool] = tools.as_slice() else {
+            panic!("a checkpoint tail must contain exactly one tool summary")
+        };
+        assert_eq!(tool["tool"], "Command");
+        assert_eq!(tool["status"], "failed");
+        assert_eq!(tool["text"], "Failed");
+        assert!(!input.contains("PRIVATE_TAIL_"));
+        assert!(tool.get("operation").is_none() && tool.get("shell").is_none());
+        assert_eq!(input.matches(tool["id"].as_str().unwrap()).count(), 1);
+        if let Some(previous) = tool_id.replace(tool["id"].as_str().unwrap().to_owned()) {
+            assert_eq!(previous, tool["id"].as_str().unwrap());
+        }
         assert!(input
             .split_once("\n\n<historical-reference>")
             .unwrap()
@@ -250,32 +312,93 @@ async fn run() {
         assert_eq!(input.matches("Long turn 8").count(), 1);
         assert!(input.contains(&format!("Long turn 8: {}", "雪".repeat(15000))));
         assert!(input.contains(REPLY));
-        let commands = input
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|record| record["operation"] == "command")
-            .collect::<Vec<_>>();
-        let [command] = commands.as_slice() else {
-            panic!("expected one post-checkpoint command")
-        };
-        assert_eq!(command["shell"], "bash");
-        assert_eq!(command["status"], "failed");
-        let id = command["id"].as_str().unwrap();
-        assert_eq!(input.matches(id).count(), 1);
-        assert_eq!(command_id.get_or_insert_with(|| id.to_owned()), id);
-        assert!(!input.contains("PRIVATE_FIXTURE"));
     }
     assert_eq!(
         inputs[1].as_str().unwrap().matches("new candidate").count(),
         1
     );
-    fs::write(cwd.join("return-pi"), []).unwrap();
     assert_eq!(
         act(
             &mut client,
             control.generation,
             2,
             active_acy,
+            Action::Submit {
+                text: CODEX_TURN.into(),
+                route: Route {
+                    backend: BackendId::Codex,
+                    model: None
+                },
+                delivery: PromptDelivery::AfterTurn,
+            }
+        )
+        .await,
+        None
+    );
+    let codex = wait_settled(&mut client).await;
+    let wire = fs::read_to_string(cwd.join("codex-wire")).unwrap();
+    for text in [
+        SUMMARY,
+        "Long turn 8",
+        "new candidate",
+        "after restart",
+        tool_id.as_deref().unwrap(),
+    ] {
+        assert_eq!(
+            wire.matches(text).count(),
+            1,
+            "Codex handoff lost or duplicated {text}"
+        );
+    }
+    assert!(!wire.contains("PRIVATE_TAIL_"));
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            3,
+            codex,
+            Action::NativeControl {
+                control: e_runtime::shared_session::NativeControl::Compact {
+                    instructions: String::new()
+                }
+            }
+        )
+        .await,
+        None
+    );
+    loop {
+        let next: ServerMessage = client
+            .recv()
+            .await
+            .unwrap()
+            .expect("Codex compaction lifecycle");
+        match next {
+            ServerMessage::Update {
+                update: Update::Failure(text),
+                ..
+            } => {
+                assert!(
+                    text.contains("No qualified tool-free inference route"),
+                    "{text}"
+                );
+                break;
+            }
+            ServerMessage::Update {
+                update: Update::Notice(text),
+                ..
+            } if text.starts_with("Conversation checkpoint saved") => {
+                panic!("Codex reported success without a qualified checkpoint")
+            }
+            _ => {}
+        }
+    }
+    fs::write(cwd.join("return-pi"), []).unwrap();
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            4,
+            codex,
             submit("return to Pi", PromptDelivery::AfterTurn)
         )
         .await,
@@ -307,26 +430,36 @@ async fn run() {
             _ => (),
         }
     }
-    let delta = fs::read_to_string(cwd.join("pi-delta")).unwrap();
-    let tail: Vec<Value> = delta
+    let inherited = fs::read_to_string(cwd.join("pi-inherited")).unwrap();
+    let tail: Vec<Value> = inherited
         .lines()
         .skip_while(|line| !line.starts_with('{'))
         .take_while(|line| line.starts_with('{'))
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert!(delta.starts_with("return to Pi\n\n<historical-reference>"));
+    assert!(inherited.starts_with("return to Pi\n\n<historical-reference>"));
+    assert_eq!(tail[0]["text"], SUMMARY);
+    assert!(tail[1]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Long turn 8:"));
+    assert_eq!(tail[2]["id"].as_str(), tool_id.as_deref());
+    assert_eq!(tail[3]["text"], REPLY);
     assert_eq!(
-        tail.iter()
+        tail[4..]
+            .iter()
             .map(|line| line["text"].as_str().unwrap())
             .collect::<Vec<_>>(),
         [
             "new candidate",
             "ACP receipt",
             "after restart",
-            "ACP receipt"
+            "ACP receipt",
+            CODEX_TURN,
+            CODEX_REPLY,
         ]
     );
-    println!("Held the oversized candidate, preserved the failed input, reopened the compacted prefix, and sent only the delta to sealed Pi");
+    println!("Reused Pi's native summary, preserved failed capacity input, and reopened the checkpoint and complete tail");
     client.send(&ClientMessage::Detach).await.unwrap();
     drop(client);
     assert!(server.wait().await.unwrap().success());
@@ -342,7 +475,7 @@ async fn connect(endpoint: &Endpoint, server: &mut tokio::process::Child) -> Con
     }
 }
 
-async fn wait_acy(client: &mut Connection) -> Binding {
+async fn wait_settled(client: &mut Connection) -> Binding {
     let mut active = None;
     loop {
         match next(client).await {
@@ -368,7 +501,11 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
         let _ = fs::write("pi-fixture-error", error.to_string());
     }));
     let cwd = std::env::current_dir().unwrap();
-    assert_eq!(resumed, cwd.join("return-pi").exists());
+    let returning = cwd.join("return-pi").exists();
+    assert!(
+        !resumed,
+        "an incompatible compacted Pi file must not resume"
+    );
     if !resumed {
         fs::write(
             session,
@@ -382,6 +519,8 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
     let model =
         json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":65536});
     let mut fragment: Option<(Value, usize)> = None;
+    let mut serial = 0u64;
+    let mut parent = None::<String>;
     for line in io::stdin().lock().lines() {
         let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let command = req["type"].as_str().unwrap();
@@ -408,12 +547,33 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             }
             "get_available_models" => reply(json!({"models":[model]})),
             "get_session_stats" => reply(json!({"sessionId":"checkpoints-pi","cost":0})),
+            "compact" => {
+                let (id, retained, summary, repeat) =
+                    match req["customInstructions"].as_str().unwrap() {
+                        "conversation" => ("c1", "u2", SUMMARY, 2),
+                        "no-boundary" => ("c2", "u1", "Do not publish this summary", 1),
+                        _ => panic!("unexpected custom instructions"),
+                    };
+                emit(json!({"type":"compaction_start", "reason":"manual"}));
+                let result =
+                    json!({"firstKeptEntryId":retained, "summary":summary, "tokensBefore":100});
+                let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
+                writeln!(file, "{}", json!({"type":"compaction", "id":id, "parentId":parent, "firstKeptEntryId":retained, "summary":summary})).unwrap();
+                parent = Some(id.into());
+                for _ in 0..repeat {
+                    emit(
+                        json!({"type":"compaction_end", "reason":"manual", "aborted":false, "result":result}),
+                    );
+                }
+                reply(result);
+            }
             "prompt" => {
                 let text = req["message"].as_str().unwrap();
                 if let Some(body) = text.strip_prefix("/__pie_btw_v1 ") {
                     let body: Value = serde_json::from_str(body).unwrap();
                     let summary = body["maxTokens"] == 2048;
                     if summary {
+                        fs::write("isolated-checkpoints", []).unwrap();
                         assert!(body["instruction"]
                             .as_str()
                             .unwrap()
@@ -453,36 +613,93 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                     );
                     reply(json!({"disposition":"handled"}));
                 } else {
-                    if resumed {
-                        fs::write("pi-delta", text).unwrap();
+                    if returning {
+                        fs::write("pi-inherited", text).unwrap();
                     } else {
                         assert!(!text.contains("<historical-reference>"));
                     }
+                    serial += 1;
+                    let user_id = format!("u{serial}");
+                    let assistant_id = format!("a{serial}");
+                    let user = json!({"role":"user","content":text,"timestamp":serial});
                     let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
                     writeln!(
                         file,
                         "{}",
-                        json!({"type":"message","message":{"role":"user","content":text}})
+                        json!({"type":"message","id":user_id,"parentId":parent,"message":user})
                     )
                     .unwrap();
-                    writeln!(file, "{}", json!({"type":"message","message":{"role":"assistant","content":[{"type":"text","text":REPLY}],"stopReason":"stop"}})).unwrap();
+                    writeln!(file, "{}", json!({"type":"message","id":assistant_id,"parentId":user_id,"message":{"role":"assistant","content":[{"type":"text","text":REPLY}],"stopReason":"stop"}})).unwrap();
+                    parent = Some(assistant_id);
                     drop(file);
                     reply(json!({"disposition":"started"}));
                     emit(json!({"type":"agent_start"}));
-                    emit(json!({"type":"message_end","message":{"role":"user","content":text}}));
+                    emit(json!({"type":"message_end","message":user}));
                     emit(json!({"type":"turn_start"}));
                     if text.starts_with("Long turn 8:") {
                         emit(
-                            json!({"type":"tool_execution_start","toolCallId":"late","toolName":"bash","args":{"command":"echo token=PRIVATE_FIXTURE_ARGUMENT"}}),
+                            json!({"type":"tool_execution_start","toolCallId":"tail-command","toolName":"bash","args":{"command":PRIVATE_COMMAND}}),
                         );
                         emit(
-                            json!({"type":"tool_execution_end","toolCallId":"late","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":"first line\nPRIVATE_FIXTURE_RESULT"}]}}),
+                            json!({"type":"tool_execution_end","toolCallId":"tail-command","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":PRIVATE_OUTPUT}],"details":{"exitCode":7}}}),
                         );
                     }
                     finish_pi_turn(REPLY);
                 }
             }
             _ => panic!("unexpected Pi request: {command}"),
+        }
+    }
+}
+
+pub(super) fn native_codex() {
+    let cwd = std::env::current_dir().unwrap();
+    let thread = "checkpoint-codex";
+    for line in io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let params = &request["params"];
+        let reply = |result| emit(json!({"id":request["id"],"result":result}));
+        let notice = |method, params| emit(json!({"method":method,"params":params}));
+        match request["method"].as_str().unwrap() {
+            "initialize" => reply(json!({"userAgent":"codex-fixture"})),
+            "initialized" => {}
+            "model/list" => reply(json!({"data":[]})),
+            "thread/start" => reply(json!({
+                "cwd":cwd,"model":"fixture-model","modelProvider":"test",
+                "approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"},
+                "thread":{"id":thread,"cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}
+            })),
+            "turn/start" => {
+                let prompt = params["input"][0]["text"].as_str().unwrap();
+                assert!(prompt.starts_with(CODEX_TURN));
+                fs::write("codex-wire", prompt).unwrap();
+                reply(json!({"turn":{"id":"ordinary","status":"inProgress","items":[]}}));
+                notice(
+                    "item/completed",
+                    json!({"threadId":thread,"turnId":"ordinary","item":{"id":"reply","type":"agentMessage","text":CODEX_REPLY}}),
+                );
+                notice(
+                    "turn/completed",
+                    json!({"threadId":thread,"turn":{"id":"ordinary","status":"completed","items":[]}}),
+                );
+            }
+            "thread/compact/start" => {
+                assert_eq!(params["threadId"], thread);
+                reply(json!({}));
+                notice(
+                    "turn/started",
+                    json!({"threadId":thread,"turn":{"id":"compact","status":"inProgress","items":[]}}),
+                );
+                notice(
+                    "item/completed",
+                    json!({"threadId":thread,"turnId":"compact","item":{"id":"receipt","type":"contextCompaction"}}),
+                );
+                notice(
+                    "turn/completed",
+                    json!({"threadId":thread,"turn":{"id":"compact","status":"completed","items":[]}}),
+                );
+            }
+            method => panic!("unexpected Codex request: {method}"),
         }
     }
 }

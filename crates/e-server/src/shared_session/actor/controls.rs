@@ -20,8 +20,10 @@ impl Actor {
     }
 
     pub(super) async fn native_control(&mut self, control: NativeControl) -> anyhow::Result<()> {
+        let codex = self.backend == BackendId::Codex;
         ensure!(
-            self.backend == BackendId::Pi,
+            self.backend == BackendId::Pi
+                || (codex && matches!(control, NativeControl::Compact { .. })),
             "Native controls are not supported on this backend"
         );
         self.facts().check(Operation::Control)?;
@@ -38,7 +40,15 @@ impl Actor {
                     ),
                     "Use the compaction model control to change its route"
                 );
-                format!("/compact {}", instructions.trim())
+                if codex {
+                    ensure!(
+                        instructions.trim().is_empty(),
+                        "Codex /compact does not accept custom instructions"
+                    );
+                    "/compact".into()
+                } else {
+                    format!("/compact {}", instructions.trim())
+                }
             }
             NativeControl::SetCompactionModel { provider, model } => {
                 ensure!(
@@ -69,11 +79,27 @@ impl Actor {
         self.broadcast(Update::Agent(AgentEvent::Session(
             SessionEvent::ControlPending(true),
         )))?;
-        self.dispatch(AgentRequest::CapturePromptState {
-            record_id: operation.0,
-        })
-        .await?;
+        if !codex {
+            self.dispatch(AgentRequest::CapturePromptState {
+                record_id: operation.0,
+            })
+            .await?;
+        }
         Ok(())
+    }
+
+    pub(super) fn finish_codex_control(&mut self, operation: Option<OperationId>) -> bool {
+        if self.backend == BackendId::Codex {
+            if let Some(control) = self
+                .operations
+                .control_mut()
+                .filter(|c| operation == Some(c.operation))
+            {
+                control.confirmed = true;
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn observe_control(&mut self, event: &AgentEvent) -> anyhow::Result<()> {
@@ -117,7 +143,7 @@ impl Actor {
             .operations
             .control()
             .is_some_and(|control| control.confirmed)
-            && self.bindings.idle_confirmed()
+            && (self.backend != BackendId::Pi || self.bindings.idle_confirmed())
             && self.status == AgentStatus::Idle
             && !self.live.compacting()
         {
@@ -130,6 +156,10 @@ impl Actor {
     }
 
     pub(super) async fn reconcile_control(&mut self) -> anyhow::Result<()> {
+        ensure!(
+            self.backend == BackendId::Pi,
+            "Wait for native Codex compaction to settle"
+        );
         let operation = self.dispatch(AgentRequest::Interrupt).await?;
         let control = self.operations.control_mut().expect("owned control");
         control.operation = operation;

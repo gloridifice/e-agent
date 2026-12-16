@@ -187,6 +187,15 @@ impl PiAdapter {
         &self.session_id
     }
 
+    pub(super) fn compaction_location(&self) -> Option<super::checkpoint::Location> {
+        Some(super::checkpoint::Location {
+            directory: self.session_root.clone(),
+            cwd: self.cwd.clone(),
+            file: self.last_attached_session.clone()?,
+            session: self.session_id.clone(),
+        })
+    }
+
     pub fn side_sessions_available(&self) -> bool {
         self.side_available && self.last_attached_session.is_some()
     }

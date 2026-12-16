@@ -546,7 +546,7 @@ pub(super) fn fixture(cwd: &str) {
                         .unwrap()
                         .contains("active parent run"));
                     super::update(
-                        json!({"sessionUpdate":"tool_call","toolCallId":"private-source","kind":"execute","status":"in_progress","rawInput":{"shell":"/bin/bash","command":"echo token=PRIVATE_COMMAND","data":SNAPSHOT_ARGUMENT}}),
+                        json!({"sessionUpdate":"tool_call","toolCallId":"private-source","kind":"execute","status":"in_progress","rawInput":{"data":SNAPSHOT_ARGUMENT,"shell":"/bin/bash","command":"echo ignored # token PRIVATE_COMMAND"}}),
                     );
                     super::update(
                         json!({"sessionUpdate":"tool_call_update","toolCallId":"private-source","status":"failed","rawOutput":SNAPSHOT_OUTPUT}),
@@ -593,12 +593,23 @@ pub(super) fn fixture(cwd: &str) {
                     let [source] = found["records"].as_array().unwrap().as_slice() else {
                         panic!("expected one source snapshot");
                     };
-                    let filtered = body(mcp.rpc(29, "tools/call", json!({"name":"e_history_search","arguments":{"kind":"tool_summary","operation":"command","shell":"bash","status":"failed"}})));
-                    assert_eq!(filtered["records"], found["records"]);
-                    assert_eq!(source["shell"], "bash");
-                    assert_eq!(source["operation"], "command");
-                    assert!(!found.to_string().contains("PRIVATE_"));
                     let record = &source["id"];
+                    assert_eq!(source["operation"], "command");
+                    assert_eq!(source["shell"], "bash");
+                    assert_eq!(source["status"], "failed");
+                    assert!(!found.to_string().contains("PRIVATE_"));
+                    assert!(source.get("text").is_none());
+                    for (request, shell) in [(29, "bash"), (30, "pwsh"), (31, "unknown")] {
+                        let found = body(mcp.rpc(request, "tools/call", json!({
+                            "name":"e_history_search","arguments":{"kind":"tool_summary","operation":"command","shell":shell,"status":"failed","limit":1}
+                        })));
+                        let rows = found["records"].as_array().unwrap();
+                        if shell == "bash" {
+                            assert_eq!(rows.as_slice(), std::slice::from_ref(source));
+                        } else {
+                            assert!(rows.is_empty(), "shell filter matched {shell}: {found}");
+                        }
+                    }
                     let result = body(read(
                         mcp,
                         21,
@@ -654,7 +665,7 @@ pub(super) fn fixture(cwd: &str) {
                                 args["arguments"]["text"].as_str().unwrap()
                             )
                             .unwrap(),
-                            json!({"shell":"/bin/bash","command":"echo token=PRIVATE_COMMAND","data":SNAPSHOT_ARGUMENT})
+                            json!({"data":SNAPSHOT_ARGUMENT,"shell":"/bin/bash","command":"echo ignored # token PRIVATE_COMMAND"})
                         );
                     }
                     super::update(

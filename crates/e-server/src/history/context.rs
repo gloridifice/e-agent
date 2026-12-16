@@ -83,6 +83,69 @@ pub(crate) async fn prepare_with(
     Ok(Some(context))
 }
 
+pub(crate) async fn matches_native_prefix(
+    chat: &Conversation,
+    source: &crate::storage::context::CompactionSource,
+    native: &e_runtime::NativeCompactionSummary,
+) -> Result<bool> {
+    let previous = source.previous.as_ref();
+    let mut after = previous.map_or(Watermark::default(), |cp| cp.covered);
+    let mut projected = Vec::new();
+    let mut bytes = 0usize;
+    while after < source.covered {
+        let records = chat.context_records(after, source.covered).await?;
+        let Some(last) = records.last() else {
+            break;
+        };
+        after = Watermark::from_sequence(last.entry.sequence)
+            .ok_or(Error::Invalid("invalid history sequence"))?;
+        for record in records {
+            bytes = bytes.saturating_add(record.body.len() + 1);
+            if bytes > text_limit(BackendId::Pi) {
+                return Ok(false);
+            }
+            projected.push(record);
+        }
+    }
+    if projected.len() < native.prefix.len() || native.prefix.is_empty() {
+        return Ok(false);
+    }
+    // A fresh handoff packages a contiguous earlier prefix in the first native user input.
+    let inherited = projected.len() - native.prefix.len();
+    let rest = &projected[inherited..];
+    let prefix_in_wire = inherited > 0 || (previous.is_some() && native.prior.is_none());
+    for (i, (record, message)) in rest.iter().zip(&native.prefix).enumerate() {
+        if record.entry.kind != if message.user { "user" } else { "assistant" } {
+            return Ok(false);
+        }
+        if i == 0 && prefix_in_wire {
+            if !message.user || native.prior.is_some() {
+                return Ok(false);
+            }
+            let through = Watermark::from_sequence(record.entry.sequence - 1)
+                .ok_or(Error::Invalid("invalid history sequence"))?;
+            let Some(handoff) = prepare_with(
+                chat,
+                BackendId::Pi,
+                Watermark::default(),
+                through,
+                &record.body,
+                previous,
+            )
+            .await?
+            else {
+                return Ok(false);
+            };
+            if handoff.prompt(BackendId::Pi, &record.body)? != message.text {
+                return Ok(false);
+            }
+        } else if record.body != message.text {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SummaryCursor {
     whole_through: Watermark,
