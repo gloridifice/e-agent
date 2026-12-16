@@ -39,7 +39,12 @@ pub fn rows(items: &[Item], expanded: &HashSet<usize>) -> Vec<Row> {
         if auto_preview(item) {
             run += 1;
         } else {
-            if run > EDGE * 2 && matches!(item, Item::Answer(_) | Item::TurnOutcome(_)) {
+            if run > EDGE * 2
+                && matches!(
+                    item,
+                    Item::Answer(_) | Item::TurnOutcome(_) | Item::ChildResult { .. }
+                )
+            {
                 let hidden = run - EDGE * 2;
                 let start = rows.len() - run + EDGE;
                 let end = rows.len() - EDGE;
@@ -96,6 +101,18 @@ mod tests {
         for boundary in [
             Item::Answer("done".into()),
             Item::TurnOutcome("failed".into()),
+            Item::ChildResult {
+                label: "Review".into(),
+                succeeded: true,
+                summary: "Done".into(),
+                command_log: None,
+            },
+            Item::ChildResult {
+                label: "WarmBuild".into(),
+                succeeded: false,
+                summary: "exit 101".into(),
+                command_log: Some("build.log".into()),
+            },
         ] {
             items.push(boundary);
             let folded = rows(&items, &closed);
