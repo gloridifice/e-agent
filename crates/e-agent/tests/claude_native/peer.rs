@@ -43,11 +43,15 @@ pub(super) fn run(args: &[String]) {
         if matches!(
             value["type"].as_str(),
             Some("user" | "system" | "assistant" | "stream_event" | "result")
-        ) {
+        ) && value.get("session_id").is_none()
+        {
             value["session_id"] = json!(session);
         }
         println!("{value}");
         io::stdout().flush().unwrap();
+    };
+    let stream = |event: Value| {
+        emit(json!({"type":"stream_event","parent_tool_use_id":null,"event":event}));
     };
     let response = |id: &Value, response: Value| {
         emit(
@@ -147,6 +151,31 @@ pub(super) fn run(args: &[String]) {
                 if scenario == "process-loss" {
                     process::exit(2);
                 }
+                let mid = format!("msg_e_{turn}");
+                let thinking = input == "continue after interrupt"
+                    || matches!(scenario, "unknown-system" | "foreign-thinking");
+                if thinking {
+                    emit(json!({"type":"system","subtype":"status","status":null}));
+                    stream(json!({"type":"message_start","message":{"id":mid}}));
+                    stream(
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+                    );
+                    let mut progress =
+                        json!({"type":"system","subtype":"thinking_tokens","tokens":3});
+                    match scenario {
+                        "unknown-system" => progress["subtype"] = json!("unknown_progress"),
+                        "foreign-thinking" => progress["session_id"] = json!("foreign-session"),
+                        _ => {}
+                    }
+                    emit(progress);
+                    stream(
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":super::PRIVATE_THINKING}}),
+                    );
+                    emit(json!({"type":"system","subtype":"thinking_tokens","tokens":6}));
+                    stream(
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":super::PRIVATE_THINKING}}),
+                    );
+                }
                 emit(
                     json!({"type":"user", "isReplay":true, "parent_tool_use_id":null,
                     "uuid":if scenario == "wrong-echo" {json!("other")} else {msg["uuid"].clone()}, "message":msg["message"]}),
@@ -160,19 +189,28 @@ pub(super) fn run(args: &[String]) {
                     );
                     continue;
                 }
-                let mid = format!("msg_e_{turn}");
-                for event in [
-                    json!({"type":"message_start","message":{"id":mid}}),
-                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":format!("progress {turn}")}}),
-                ] {
-                    emit(json!({"type":"stream_event","parent_tool_use_id":null,"event":event}));
+                if thinking {
+                    emit(
+                        json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"thinking","thinking":super::PRIVATE_THINKING,"signature":super::PRIVATE_THINKING}]}}),
+                    );
+                    stream(json!({"type":"content_block_stop","index":0}));
+                } else {
+                    stream(json!({"type":"message_start","message":{"id":mid}}));
                 }
+                let index = u64::from(thinking);
+                stream(
+                    json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
+                );
+                stream(
+                    json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":format!("progress {turn}")}}),
+                );
                 if input == "interrupt me" {
                     continue;
                 }
                 emit(
                     json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"text","text":format!("progress {turn} and final")}]}}),
                 );
+                stream(json!({"type":"content_block_stop","index":index}));
                 if input.starts_with("review ") {
                     let input =
                         json!({"file_path":cwd.join("owned.txt"),"content":"synthetic edit"});
