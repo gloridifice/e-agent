@@ -20,8 +20,6 @@ pub(super) fn strip(
         .flex_shrink_0()
         .gap(px(2.))
         .px(px(6.))
-        .border_t_1()
-        .border_color(rgb(colors.hover))
         .text_size(type_size(12.));
     if area.instances.is_empty() {
         bar = bar.child(
@@ -61,6 +59,18 @@ pub(super) fn strip(
                 })),
         );
     } else {
+        let highlights = crate::motion::SlidingHighlights::new(
+            ("panel-tab-highlights", chat),
+            Some(area.active),
+            w,
+        );
+        bar = bar.relative().child(highlights.paint(
+            rgb(colors.hover).opacity(NAV_HOVER),
+            rgb(colors.active),
+            px(radius.sm.into()),
+            Some(area.tabs.clone()),
+            true,
+        ));
         let scroll = area.tabs.clone();
         let mut tabs = row()
             .id(("session-panel-tabs", chat))
@@ -93,8 +103,8 @@ pub(super) fn strip(
         {
             let selected = area.active == tab;
             tabs = tabs.child(
-                row()
-                    .id(id)
+                highlights
+                    .item(tab, row().id(id))
                     .flex_shrink_0()
                     .max_w(px(140.))
                     .h(px(25.))
@@ -107,8 +117,6 @@ pub(super) fn strip(
                     } else {
                         colors.text_secondary
                     }))
-                    .when(selected, |el| el.bg(rgb(colors.active)))
-                    .when(!selected, |el| el.hover(|el| el.bg(rgb(colors.hover))))
                     .child(div().min_w_0().truncate().child(label.to_owned()))
                     .on_click(click(cx, move |s, w, cx| s.select_panel(chat, tab, w, cx))),
             );

@@ -591,10 +591,14 @@ impl Demo {
                     Event::State(key, r.activity()),
                 ]);
             }
-            Command::Interrupt(key) | Command::Decide(key, _, _) => {
+            Command::StopAll(key) | Command::Interrupt(key) | Command::Decide(key, _, _) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
                 };
+                if matches!(command, Command::StopAll(_)) {
+                    self.rows[i].children.clear();
+                    batch.push(self.rows[i].child_rows(key));
+                }
                 self.pending.remove(&i);
                 self.rows[i].status = Status::Idle;
                 let view = self.views.get_mut(&key).unwrap();

@@ -83,7 +83,9 @@ impl Desktop {
     fn settings_size(&self, w: &Window) -> (Pixels, Pixels, Pixels, bool) {
         let view = w.viewport_size();
         let width = px(900.).min(view.width - px(24.)).max(px(0.));
-        let height = px(700.).min(view.height - px(24.)).max(px(0.));
+        let height = px(700.)
+            .min(view.height - self.key_hint_height(w) - px(24.))
+            .max(px(0.));
         let compact = width < px(760.) || w.rem_size() > px(21.);
         let rail = if compact {
             px(58.)
@@ -102,11 +104,13 @@ impl Desktop {
         row()
             .absolute()
             .inset_0()
+            .pb(self.key_hint_height(w))
             .justify_center()
             .child(
                 div()
                     .absolute()
                     .inset_0()
+                    .bottom(self.key_hint_height(w))
                     .bg(rgb(0x000000).opacity(0.5 * t)),
             )
             .child(
@@ -239,6 +243,7 @@ impl Desktop {
 
     fn appearance(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let c = theme::colors(cx);
+        let hints = tr("显示快捷键提示栏", "Show keyboard shortcut hints");
         let rotate = tr("旋转附件卡片", "Rotate attachment cards");
         let align = tr("水平对齐附件编号", "Align attachment badges");
         let label = tr("减少动态效果", "Reduce motion");
@@ -260,6 +265,12 @@ impl Desktop {
             .flex_none()
             .gap(px(14.))
             .child(self.theme_picker(w, cx))
+            .child(
+                row().justify_between().min_h(px(28.)).child(hints).child(
+                    toggle("settings-key-hints", hints, self.show_key_hints, w, cx)
+                        .on_click(click(cx, |s, _, _| s.show_key_hints = !s.show_key_hints)),
+                ),
+            )
             .child(self.font_settings(narrow, w, cx))
             .child(
                 column()
@@ -641,11 +652,13 @@ impl Desktop {
         row()
             .absolute()
             .inset_0()
+            .pb(self.key_hint_height(w))
             .justify_center()
             .child(
                 div()
                     .absolute()
                     .inset_0()
+                    .bottom(self.key_hint_height(w))
                     .bg(rgb(0x000000).opacity(0.5 * progress))
                     .occlude()
                     .on_mouse_down(
@@ -664,6 +677,6 @@ impl Desktop {
                     .child(body)
                     .child(dialog_stroke(cx)),
             )
-            .when(page == 3, |root| root.children(self.shortcut_popup(cx)))
+            .when(page == 3, |root| root.children(self.shortcut_popup(w, cx)))
     }
 }

@@ -11,7 +11,7 @@ use e_runtime::{
         ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolActivity,
         ToolCapability, ToolItem, ToolReference,
     },
-    delegation_guidance::acp_prompt_with_instructions,
+    delegation_guidance::{acp_prompt_with_instructions, parent_orchestration_sections},
     tool_data::{literal_tool_path, literal_tool_text, ToolPreview, ToolPreviewPrimary},
     AgentEvent, AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey,
     ApprovalReview, ApprovalScope, BackendId, Capabilities, CommandEnvelope, LaunchRequest,
@@ -234,7 +234,7 @@ pub(crate) async fn run(
 
 async fn setup(
     transport: &mut Transport,
-    launch: LaunchRequest,
+    mut launch: LaunchRequest,
     permission_review: bool,
     (authenticate, managed_mcp_stdio): (bool, Option<Value>),
     endpoint: &RuntimeEndpoint,
@@ -242,14 +242,12 @@ async fn setup(
     let initialized = wire::Initialize::parse(
         exchange(transport, "initialize", wire::initialize(), None).await?,
     )?;
-    if authenticate {
-        if !initialized
+    let personal_oauth = authenticate
+        && initialized
             .auth_methods
             .iter()
-            .any(|method| method.id == "oauth-personal")
-        {
-            return Err(error(RuntimeErrorKind::Unsupported, "Experimental Antigravity delegation requires the native oauth-personal authentication method"));
-        }
+            .any(|method| method.id == "oauth-personal");
+    if personal_oauth {
         exchange(
             transport,
             "authenticate",
@@ -259,9 +257,18 @@ async fn setup(
         .await?;
     }
     let native = initialized.agent_capabilities.unwrap_or_default();
-    let managed_mcp = managed_mcp_stdio.is_some();
+    let managed_mcp = managed_mcp_stdio.is_some() && personal_oauth;
+    if managed_mcp {
+        launch
+            .system_guidance
+            .splice(..0, parent_orchestration_sections(None));
+    } else if managed_mcp_stdio.is_some() {
+        launch.host_mcp = None;
+        launch.system_guidance.insert(0, "In user-facing replies, prefer inline Markdown links for local files and web URLs. Use the exact filename as the label and the file path alone as its destination, without line or column suffixes. Put line/column descriptions outside the link.".into());
+    }
     let mut params = json!({"cwd":launch.cwd,"mcpServers":[]});
-    if let Some(stdio) = managed_mcp_stdio.filter(|_| !native.advertises_http_mcp()) {
+    if let Some(stdio) = managed_mcp_stdio.filter(|_| managed_mcp && !native.advertises_http_mcp())
+    {
         params["mcpServers"] = json!([stdio]);
     } else if let Some(mcp) = launch.host_mcp.as_ref().filter(|_| native.http_mcp()) {
         params["mcpServers"] = json!([{
@@ -586,9 +593,9 @@ impl Session {
             native_child_observation: Support::Unavailable("Only tool-call/batch labels are projected; child identity and settlement are not qualified".into()),
             native_child_control: Support::Unsupported,
             host_tools: if self.managed_mcp {
-                Support::Available { constraints: vec!["Experimental binding-scoped application MCP; managed calls require an admitted run".into()] }
+                Support::Available { constraints: vec!["Binding-scoped application MCP; managed calls require an admitted run".into()] }
             } else {
-                Support::Unavailable("Experimental application MCP is disabled for this session".into())
+                Support::Unavailable("Application MCP is unavailable for this session".into())
             },
             ..Capabilities::default()
         }

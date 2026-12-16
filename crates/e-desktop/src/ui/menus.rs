@@ -1,3 +1,4 @@
+use super::hints::ShortcutView;
 use super::*;
 use crate::{
     desktop::{ChatClose, PanelPlace, PanelTab},
@@ -99,11 +100,11 @@ impl Op {
             _ => false,
         }
     }
-    fn row(&self, label: String, s: &Desktop, cx: &App) -> PopupOption {
+    fn row(&self, label: String, s: &Desktop, w: &Window, cx: &App) -> PopupOption {
         let colors = crate::theme::colors(cx);
         let mut item = PopupOption::new(label);
         if let Some(keys) = self.shortcut(s) {
-            item = item.shortcut(keys);
+            item = item.with_keys(keys, w, cx);
         }
         if self.checked(s) {
             return item.icon(glyph(Glyph::Check, 15.).text_color(rgb(colors.accent)));
@@ -137,7 +138,11 @@ impl Op {
             Self::Preview(_) => A::TogglePreview,
             _ => return None,
         };
-        Some(s.shortcuts.hint(action))
+        (!s.shortcuts
+            .active
+            .bindings(e_frontend::key_mapping::Scope::Global, action)
+            .is_empty())
+        .then(|| s.shortcuts.hint(action))
     }
 }
 
@@ -161,19 +166,13 @@ pub(super) fn text_context(
     }
 }
 
-fn menu_label(text: String, shortcut: Option<String>, cx: &App) -> Div {
+fn menu_label(text: String, shortcut: String, w: &Window, cx: &App) -> Div {
     row()
         .flex_1()
         .min_w_0()
         .gap(px(12.))
         .child(div().flex_1().min_w_0().truncate().child(text))
-        .children(shortcut.map(|keys| {
-            div()
-                .flex_shrink_0()
-                .font(mono_font(cx))
-                .text_size(mono(cx, 13.))
-                .child(keys)
-        }))
+        .child(hints::menu_keys(&shortcut, w, cx).0)
 }
 
 use super::conversation::TOOL_HEIGHT as PICKER_HEIGHT;
@@ -439,7 +438,7 @@ impl Desktop {
             self.sync_current();
         }
     }
-    fn active_menu(&self) -> Option<Menu> {
+    pub(super) fn active_menu(&self) -> Option<Menu> {
         if self.text_menu.is_some() {
             Some(Menu::Text)
         } else {
@@ -958,7 +957,7 @@ impl Desktop {
         let (rows, actions): (Vec<_>, Vec<_>) = self
             .options(m, cx)
             .into_iter()
-            .map(|(label, op)| (op.row(label, self, cx), op))
+            .map(|(label, op)| (op.row(label, self, w, cx), op))
             .unzip();
         let count = rows.len();
         let opened = self.opened_menu;
@@ -1001,14 +1000,14 @@ impl Desktop {
                     )
                 })
                 .chain([
-                    (tr("滚轮缩放", "Wheel zoom"), "Ctrl + Scroll".into()),
+                    (tr("滚轮缩放", "Wheel zoom"), "Ctrl+Scroll".into()),
                     (tr("命令和技能", "Commands and skills"), "/".into()),
                     (tr("项目路径", "Project paths"), "@".into()),
                     (tr("接受补全", "Accept completion"), "Tab / Enter".into()),
                 ]);
             let height = (w.rem_size() * 29.).min(w.viewport_size().height * 0.75);
             list = list.header(column().id("shortcut-help").h(height).overflow_y_scroll().text_size(type_size(13.)).p(px(10.)).line_height(type_size(25.)).child(div().flex_none().child(tr("e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。\n单击链接复制目标，Ctrl+单击或双击打开安全链接。", "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand.\nClick a link to copy its target. Ctrl-click or double-click to open supported links.")))
-                .children(keys.map(|(label, shortcut)|row().h(type_size(25.)).flex_shrink_0().child(menu_label(label.into(),Some(shortcut),cx)))), size((w.rem_size()*32.).min(w.viewport_size().width*0.9),height));
+                .children(keys.map(|(label, shortcut)|row().h(type_size(25.)).flex_shrink_0().child(menu_label(label.into(),shortcut,w,cx)))), size((w.rem_size()*32.).min(w.viewport_size().width*0.9),height));
         }
         if matches!(m, Menu::Rename(_)) {
             list = list.header(

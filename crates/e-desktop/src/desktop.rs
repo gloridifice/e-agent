@@ -37,8 +37,15 @@ pub(crate) use panels::{MovablePanel, PanelArea, PanelPlace, PanelTab};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChatClose {
     Close,
-    Settle,
     Replace,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowAction {
+    Close,
+    Stop,
+    Hide,
+    Delete,
 }
 
 pub struct Desktop {
@@ -110,6 +117,7 @@ pub struct Desktop {
     pub opened_menu: Instant,
     pub system_reduced: bool,
     pub reduced: bool,
+    pub show_key_hints: bool,
     pub focus: FocusHandle,
     default_dir: PathBuf,
     next: Key,
@@ -344,6 +352,7 @@ impl Desktop {
             opened_menu: Instant::now(),
             system_reduced,
             reduced,
+            show_key_hints: initial.as_ref().is_none_or(|s| s.show_key_hints),
             focus,
             default_dir: cwd,
             next: 1,
@@ -424,7 +433,7 @@ impl Desktop {
             }
             if let Some(state) = c.session.settled {
                 settled.insert(c.session.info.id.clone(), state);
-            } else if c.composer.editor.is_some() {
+            } else if self.is_open_chat(key) {
                 tabs.insert(key, c.session.info.id.clone());
             }
             if c.preview.prefs != Preview::default() {
@@ -444,6 +453,7 @@ impl Desktop {
             terminal: self.shell.config(cx),
             aliases: self.aliases.clone(),
             reduced: self.reduced,
+            show_key_hints: self.show_key_hints,
             language: self.language,
             theme: crate::theme::selected(cx),
             typography: crate::typography::current(cx).clone(),
@@ -583,7 +593,7 @@ impl Desktop {
             .filter_map(|(&k, c)| (c.session.settled == Some(Settlement::Watching)).then_some(k))
             .collect();
         for k in watches {
-            if self.can_open() {
+            if self.can_open(cx) {
                 self.attach(k, w, cx);
             } else {
                 self.reveal(k);
@@ -705,7 +715,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.project_busy(&cwd) || !self.can_open() {
+        if self.project_busy(&cwd) || !self.can_open(cx) {
             return false;
         }
         if cwd.as_os_str().is_empty()
@@ -750,7 +760,7 @@ impl Desktop {
             .get(&self.current)
             .map_or_else(|| self.default_dir.clone(), |c| c.session.info.cwd.clone())
     }
-    fn can_open(&mut self) -> bool {
+    fn can_open(&mut self, cx: &App) -> bool {
         if !self.loaded {
             self.error = Some(
                 tr(
@@ -768,6 +778,25 @@ impl Desktop {
             .count()
             >= crate::port::MAX_OPEN_SESSIONS
         {
+            let idle = self.chats.iter().find_map(|(&k, c)| {
+                (!self.is_open_chat(k)
+                    && c.session.connected
+                    && !c.busy()
+                    && !self.deleting_temporary.contains(&k)
+                    && !c.session.info.id.is_empty()
+                    && c.composer.attachments.files.is_empty()
+                    && c.composer
+                        .editor
+                        .as_ref()
+                        .is_some_and(|e| e.read(cx).value().is_empty()))
+                .then_some(k)
+            });
+            if let Some(k) = idle
+                && self.dispatch(Command::Detach(k))
+            {
+                self.retire(k);
+                return true;
+            }
             self.error = Some(
                 tr(
                     "打开的会话过多，请先关闭其他会话",
@@ -822,6 +851,10 @@ impl Desktop {
         c.session.error = None;
         self.connect(key);
     }
+    fn reconnect(&mut self, key: Key) {
+        self.chats.get_mut(&key).unwrap().session.error = None;
+        self.connect(key);
+    }
     fn connect(&mut self, key: Key) {
         let s = &self.chats[&key].session.info;
         let cmd = Command::Attach {
@@ -868,8 +901,12 @@ impl Desktop {
             };
             let attach = c.composer.editor.is_none();
             let restore = c.session.settled.is_some();
+            let retry = !attach
+                && !self.is_open_chat(key)
+                && !c.session.connected
+                && c.session.error.is_some();
             let cwd = c.session.info.cwd.clone();
-            if self.project_busy(&cwd) || (attach && !self.can_open()) {
+            if self.project_busy(&cwd) || (attach && !self.can_open(cx)) {
                 cx.notify();
                 return;
             }
@@ -884,8 +921,10 @@ impl Desktop {
             }
             if attach {
                 self.attach(key, w, cx);
+            } else if retry {
+                self.reconnect(key);
             }
-            if attach || restore {
+            if !self.is_open_chat(key) {
                 self.tab_motion.open(key);
             }
             if self.history.get(self.position) != Some(&key) {
@@ -945,29 +984,57 @@ impl Desktop {
         }
         false
     }
-    pub fn settle(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
-        self.settle_chat(k, false, w, cx);
+    pub(crate) fn row_action(&self, k: Key) -> Option<RowAction> {
+        let c = self.chats.get(&k)?;
+        if c.session.settled.is_some() || self.deleting_temporary.contains(&k) {
+            return None;
+        }
+        Some(if self.is_open_chat(k) {
+            RowAction::Close
+        } else if c.busy() || c.session.stopping {
+            RowAction::Stop
+        } else if c.session.info.temporary {
+            RowAction::Delete
+        } else {
+            RowAction::Hide
+        })
     }
 
-    fn settle_chat(&mut self, k: Key, confirmed: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_queue(k) {
+    pub(crate) fn run_row_action(
+        &mut self,
+        k: Key,
+        action: RowAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.row_action(k) != Some(action) {
             return;
         }
-        let Some(c) = self.chats.get_mut(&k) else {
-            return;
-        };
-        if c.session.settled.is_some() || self.deleting_temporary.contains(&k) {
+        if action == RowAction::Close {
+            self.request_close(k, w, cx);
             return;
         }
-        if c.session.info.temporary {
-            if c.session.status.session_working()
-                || self.voice.active() == Some(k)
-                || c.session.decision.is_some()
-                || c.composer.pending.is_some()
-                || !c.session.waiting.is_empty()
-                || (c.composer.editor.is_some()
-                    && c.session.error.is_none()
-                    && (!c.session.connected || !c.session.controller))
+        let c = &self.chats[&k];
+        if action == RowAction::Stop {
+            if c.session.stopping {
+                return;
+            }
+            if c.composer.editor.is_none() {
+                if !self.can_open(cx) {
+                    return;
+                }
+                self.attach(k, w, cx);
+            } else if !c.session.connected && c.session.error.is_some() {
+                self.reconnect(k);
+            }
+            if self.dispatch(Command::StopAll(k)) {
+                self.chats.get_mut(&k).unwrap().session.stopping = true;
+            }
+            return;
+        }
+        if action == RowAction::Delete {
+            if self.voice.active() == Some(k)
+                || (c.composer.editor.is_some() && (!c.session.connected || !c.session.controller))
                 || !c.panels.instances.is_empty()
                 || self
                     .panels
@@ -989,29 +1056,15 @@ impl Desktop {
             }
             return;
         }
-        if self.confirm_chat_panels(k, ChatClose::Settle, confirmed, w, cx) {
+        let attached = c.composer.editor.is_some();
+        if attached && !c.session.connected && c.session.error.is_none() {
             return;
         }
-        let c = self.chats.get_mut(&k).unwrap();
-        if c.composer.editor.is_none() {
-            if c.session.status.session_working() {
-                if self.can_open() {
-                    self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Watching);
-                    self.attach(k, w, cx);
-                }
-            } else {
-                c.session.settled = Some(Settlement::Hidden);
-            }
-        } else if c.session.status.session_working()
-            || c.composer.pending.is_some()
-            || (!c.session.connected && c.session.error.is_none())
-        {
-            c.session.settled = Some(Settlement::Watching);
-            self.remove_chat_tab(k, w, cx);
-        } else if self.dispatch(Command::Detach(k)) {
+        if !attached || self.dispatch(Command::Detach(k)) {
             self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
-            self.remove_chat_tab(k, w, cx);
-            self.retire(k);
+            if attached {
+                self.retire(k);
+            }
         }
     }
 
@@ -1040,7 +1093,6 @@ impl Desktop {
     ) {
         match how {
             ChatClose::Close => self.close_chat(k, true, w, cx),
-            ChatClose::Settle => self.settle_chat(k, true, w, cx),
             ChatClose::Replace => {
                 self.replace_chat(k, true, w, cx);
             }
@@ -1063,12 +1115,10 @@ impl Desktop {
         if !self.is_open_chat(k)
             || self.editing_queue(k)
             || self.confirm_chat_panels(k, ChatClose::Close, confirmed, w, cx)
-            || !self.dispatch(Command::Detach(k))
         {
             return;
         }
         self.remove_chat_tab(k, w, cx);
-        self.retire(k);
     }
 
     fn remove_chat_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
@@ -1117,7 +1167,10 @@ impl Desktop {
         if let Some(c) = self.chats.remove(&k) {
             if !c.session.info.id.is_empty() {
                 let next = self.alloc();
-                self.chats.insert(next, c.retired());
+                let order = c.session.row_order.unwrap_or(k);
+                let mut retired = c.retired();
+                retired.session.row_order = Some(order);
+                self.chats.insert(next, retired);
                 for key in &mut self.history {
                     if *key == k {
                         *key = next;
@@ -1296,6 +1349,7 @@ impl Desktop {
                     | Directory(k, _)
                     | ContextUsage(k, _)
                     | Responding(k, _)
+                    | Compacting(k, _)
                     | State(k, _)
                     | Transcript(k, ..)
                     | Children(k, _)
@@ -1312,6 +1366,7 @@ impl Desktop {
                 let Some(c) = self.chats.get_mut(&k) else {
                     return;
                 };
+                let failed = matches!(other, Error(..) | Disconnected(..) | Rejected(..));
                 let watching = c.session.settled == Some(Settlement::Watching);
                 let blocked = matches!(
                     other,
@@ -1325,6 +1380,7 @@ impl Desktop {
                     Directory(_, directory) => c.session.directory = directory,
                     ContextUsage(_, usage) => c.session.context = usage,
                     Responding(_, responding) => c.session.responding = responding,
+                    Compacting(_, active) => c.session.compacting = active,
                     Route(_, route) => {
                         if c.composer.selection.as_ref() == Some(&route) {
                             c.composer.selection = None;
@@ -1499,6 +1555,14 @@ impl Desktop {
                     }
                     Error(_, msg) => c.session.error = Some(msg),
                     _ => unreachable!(),
+                }
+                if c.session.stopping {
+                    if failed {
+                        self.error = c.session.error.clone();
+                        c.session.stopping = false;
+                    } else if !c.busy() {
+                        c.session.stopping = false;
+                    }
                 }
                 if watching && (blocked || finished) {
                     if blocked {

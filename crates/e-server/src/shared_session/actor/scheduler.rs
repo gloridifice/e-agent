@@ -9,6 +9,7 @@ const MAX_QUEUED_PROMPTS: usize = 4;
 #[derive(Default)]
 pub(super) struct Scheduler {
     queue: Vec<Submission>,
+    pub interrupt_after_withdrawal: bool,
     last_id: u64,
     recovery: Option<Recovery>,
     flight: Option<Flight>,
@@ -243,6 +244,17 @@ impl Scheduler {
             }
             Undo::Edit { index, previous } => self.queue[index].text = previous,
         }
+    }
+
+    pub fn discard_waiting_tail(&mut self) -> bool {
+        if self.queue.len() <= 1 {
+            return false;
+        }
+        let head = self.queue[0].id;
+        self.queue.truncate(1);
+        self.timings.retain(|trace| trace.id == head);
+        self.deferred = self.deferred.filter(|id| *id == head);
+        true
     }
 
     pub fn cancellation(&self, id: u64) -> anyhow::Result<Cancellation> {

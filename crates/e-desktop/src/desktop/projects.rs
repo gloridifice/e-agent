@@ -49,7 +49,7 @@ impl Desktop {
             );
             return;
         }
-        let mut chats = self.chats.values().filter(|c| c.session.info.cwd == path);
+        let chats = self.chats.values().filter(|c| c.session.info.cwd == path);
         if chats.clone().any(|c| {
             c.composer.pending.is_some()
                 || !c.composer.attachments.files.is_empty()
@@ -65,8 +65,8 @@ impl Desktop {
                 )
                 .into(),
             );
-        } else if chats.any(|c| {
-            c.composer.editor.is_some() || c.session.connected || c.session.decision.is_some()
+        } else if self.chats.iter().any(|(&key, c)| {
+            c.session.info.cwd == path && (self.is_open_chat(key) || c.busy() || c.session.stopping)
         }) {
             self.error = Some(
                 tr(
@@ -75,8 +75,23 @@ impl Desktop {
                 )
                 .into(),
             );
-        } else if self.dispatch(Command::DeleteProject(path.clone())) {
-            self.deleting_project = Some(path);
+        } else {
+            let cached: Vec<_> = self
+                .chats
+                .iter()
+                .filter_map(|(&key, c)| {
+                    (c.session.info.cwd == path && c.composer.editor.is_some()).then_some(key)
+                })
+                .collect();
+            for key in cached {
+                if !self.dispatch(Command::Detach(key)) {
+                    return;
+                }
+                self.retire(key);
+            }
+            if self.dispatch(Command::DeleteProject(path.clone())) {
+                self.deleting_project = Some(path);
+            }
         }
     }
 

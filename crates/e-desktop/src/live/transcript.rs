@@ -23,6 +23,7 @@ use super::Decisions;
 use crate::i18n::tr;
 use crate::port::{
     Answer, Item, Queued, Section, Snapshot, ToolDetail, ToolTiming, TranscriptOrigin,
+    status::{Phase, Status},
     transcript::{Batch, Publisher},
 };
 
@@ -38,6 +39,7 @@ enum Id {
     Activity(String),
     Submission(u64),
     Retry(String),
+    Compaction(String),
     Fixed,
 }
 
@@ -288,6 +290,7 @@ impl Transcript {
                 bytes += match &row.item {
                     Item::Tool { label, detail, .. } => label.len() + detail.raw.len(),
                     Item::ChildResult { label, summary, .. } => label.len() + summary.len(),
+                    Item::Status(status) => status.reason.len(),
                     Item::Skill {
                         name,
                         message,
@@ -395,7 +398,7 @@ impl Transcript {
             && self.awaiting_model
             && !self.compacting()
             && !self.rows.iter().rev().any(|row| {
-                matches!(row.correlation, Id::Retry(_))
+                matches!(&row.item, Item::Status(s) if s.phase == Phase::Active)
                     || matches!(&row.item, Item::Tool { timing, .. } if timing.active())
             })
     }
@@ -403,11 +406,12 @@ impl Transcript {
     pub fn idle(&mut self) {
         let mut changed = self.awaiting_model;
         if std::mem::take(&mut self.pending_answer)
-            && let Some(row) = self
-                .rows
-                .iter_mut()
-                .rev()
-                .find(|row| !matches!(row.item, Item::Notice(_) | Item::ChildResult { .. }))
+            && let Some(row) = self.rows.iter_mut().rev().find(|row| {
+                !matches!(
+                    row.item,
+                    Item::Notice(_) | Item::Status(_) | Item::ChildResult { .. }
+                )
+            })
             && matches!(row.correlation, Id::Fixed)
             && matches!(row.item, Item::Answer(_))
             && let Item::Answer(answer) = row.change()
@@ -424,8 +428,13 @@ impl Transcript {
                 *timing = ToolTiming::Unknown;
                 changed = true;
             }
-            if matches!(row.correlation, Id::Retry(_)) {
-                row.correlation = Id::Fixed;
+            // A retry outcome can follow TurnEnd. Keep its identity for that update.
+            if matches!(row.correlation, Id::Retry(_))
+                && matches!(&row.item, Item::Status(s) if s.phase == Phase::Active)
+                && let Item::Status(s) = row.change()
+            {
+                s.phase = Phase::Unconfirmed;
+                changed = true;
             }
             if matches!(row.correlation, Id::Stream(..)) {
                 row.correlation = Id::Incomplete;
@@ -442,7 +451,13 @@ impl Transcript {
         self.extensions.clear();
         self.compacting = None;
         for row in &mut self.rows {
-            if matches!(row.correlation, Id::Activity(_)) {
+            if matches!(row.correlation, Id::Compaction(_))
+                && let Item::Status(s) = row.change()
+            {
+                s.phase = Phase::Unconfirmed;
+                row.correlation = Id::Fixed;
+            }
+            if matches!(row.correlation, Id::Activity(_) | Id::Retry(_)) {
                 row.correlation = Id::Fixed;
             }
         }
@@ -1024,49 +1039,112 @@ impl Transcript {
                 false,
                 None,
             ),
-            RetryScheduled {
-                id, retry, reason, ..
+            RetryScheduled { ref id, .. }
+            | RetryStarted { ref id, .. }
+            | RetryProgress { ref id, .. }
+            | RetryPaused { ref id, .. }
+            | RetryFinished { ref id, .. } => {
+                let key = Id::Retry(id.clone());
+                let mut status = self
+                    .locate(&key)
+                    .and_then(|i| match &self.rows[i].item {
+                        Item::Status(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| Status::new(Phase::Active, None));
+                let retry = status.retry.get_or_insert_default();
+                let previous = retry.wait.take();
+                let (phase, reason) = match fact {
+                    RetryScheduled {
+                        retry: n,
+                        max_retries,
+                        delay_ms,
+                        reason,
+                        ..
+                    } => {
+                        retry.wait = previous
+                            .filter(|(_, delay)| {
+                                retry.attempt == Some(n)
+                                    && delay_ms.is_none_or(|ms| *delay == Duration::from_millis(ms))
+                            })
+                            .or_else(|| {
+                                let delay = Duration::from_millis(delay_ms?);
+                                Some((Instant::now().checked_add(delay)?, delay))
+                            });
+                        retry.attempt = Some(n);
+                        retry.maximum = max_retries.or(retry.maximum);
+                        (Phase::Active, reason)
+                    }
+                    RetryStarted {
+                        retry: n, reason, ..
+                    } => {
+                        retry.attempt = Some(n);
+                        (Phase::Active, reason)
+                    }
+                    RetryProgress {
+                        state,
+                        retry: n,
+                        max_retries,
+                        remaining_secs,
+                        reason,
+                        ..
+                    } => {
+                        retry.attempt = Some(n);
+                        retry.maximum = Some(max_retries);
+                        let phase = match state {
+                            ActivityState::Waiting => {
+                                retry.wait = remaining_secs.and_then(|s| {
+                                    let delay = Duration::from_secs(s);
+                                    Some((Instant::now().checked_add(delay)?, delay))
+                                });
+                                Phase::Active
+                            }
+                            ActivityState::Running => Phase::Active,
+                            ActivityState::Success => Phase::Success,
+                            ActivityState::Failure => Phase::Failure,
+                            ActivityState::Cancelled => Phase::Cancelled,
+                        };
+                        (phase, reason)
+                    }
+                    RetryPaused { reason, .. } => (Phase::Stopped, reason),
+                    RetryFinished {
+                        outcome, reason, ..
+                    } => (
+                        match outcome {
+                            LifecycleOutcome::Success => Phase::Success,
+                            LifecycleOutcome::Failure => Phase::Failure,
+                            LifecycleOutcome::Cancelled => Phase::Cancelled,
+                        },
+                        reason,
+                    ),
+                    _ => unreachable!(),
+                };
+                if let Some(reason) = reason {
+                    status.reason = reason;
+                }
+                status.phase = if self.restoring && phase == Phase::Active {
+                    Phase::Unconfirmed
+                } else {
+                    phase
+                };
+                self.put(
+                    key,
+                    Item::Status(status),
+                    !matches!(phase, Phase::Active | Phase::Stopped),
+                );
             }
-            | RetryStarted {
-                id, retry, reason, ..
-            }
-            | RetryProgress {
-                id, retry, reason, ..
-            } => self.put(
-                Id::Retry(id),
-                Item::Notice(format!(
-                    "{} {retry} · {}",
-                    tr("重试", "Retry"),
-                    reason.unwrap_or_default()
-                )),
-                false,
-            ),
-            RetryPaused { id, reason } => self.put(
-                Id::Retry(id),
-                Item::Notice(format!(
-                    "{} · {}",
-                    tr("重试暂停", "Retry paused"),
-                    reason.unwrap_or_default()
-                )),
-                false,
-            ),
-            RetryFinished {
-                id,
-                outcome,
-                reason,
-                ..
-            } => self.put(
-                Id::Retry(id),
-                Item::Notice(format!(
-                    "{} · {outcome:?} {}",
-                    tr("重试结束", "Retry finished"),
-                    reason.unwrap_or_default()
-                )),
-                true,
-            ),
             CompactionStarted { id, .. } | AutoCompactionStarted { id } => {
-                self.compacting = Some(id);
-                self.notice(tr("正在压缩上下文", "Compacting context").into());
+                self.compacting = Some(id.clone());
+                let phase = if self.restoring {
+                    Phase::Unconfirmed
+                } else {
+                    Phase::Active
+                };
+                self.put(
+                    Id::Compaction(id),
+                    Item::Status(Status::new(phase, None)),
+                    false,
+                );
             }
             CompactionSummary { summary, .. }
             | GoalChanged { summary }
@@ -1078,8 +1156,15 @@ impl Transcript {
                 if self.compacting.as_ref() == Some(&id) {
                     self.compacting = None;
                 }
-                self.notice(
-                    error.unwrap_or_else(|| tr("上下文压缩完成", "Context compacted").into()),
+                let phase = if error.is_some() {
+                    Phase::Failure
+                } else {
+                    Phase::Success
+                };
+                self.put(
+                    Id::Compaction(id),
+                    Item::Status(Status::new(phase, error)),
+                    true,
                 );
             }
             WorkflowStarted { name, .. } => {
@@ -1119,6 +1204,63 @@ mod tests {
     use e_runtime::{agent::ToolCapability, tool_data::MutationHunk};
 
     use super::*;
+
+    #[test]
+    fn status_rows_keep_position_and_retry_metadata_across_turn_end() {
+        use TimelineFact::*;
+        let mut t = Transcript::default();
+        t.fact(AutoCompactionStarted { id: "a".into() });
+        t.fact(RetryScheduled {
+            id: "a".into(),
+            retry: 2,
+            max_retries: Some(5),
+            delay_ms: Some(15000),
+            reason: Some("timeout".into()),
+            step: None,
+            covered_turn_end: None,
+        });
+        let Item::Status(waiting) = &t.rows[1].item else {
+            panic!()
+        };
+        let (deadline, _) = waiting.retry.as_ref().unwrap().wait.unwrap();
+        let (count, info) = waiting.text(deadline - Duration::from_millis(13_900));
+        assert_eq!(count.as_deref(), Some("2/5"));
+        assert!(info.contains("00:14") && info.ends_with("timeout"));
+        t.fact(AutoCompactionFinished {
+            id: "a".into(),
+            error: None,
+        });
+        t.fact(RetryStarted {
+            id: "a".into(),
+            retry: 2,
+            step: None,
+            reason: None,
+        });
+        let Item::Status(running) = &t.rows[1].item else {
+            panic!()
+        };
+        assert_eq!(running.text(Instant::now()).1, "timeout");
+        t.fact(TurnEnd {
+            reason: None,
+            error_code: None,
+            error_message: None,
+        });
+        t.fact(RetryFinished {
+            id: "a".into(),
+            outcome: LifecycleOutcome::Success,
+            reason: None,
+            covered_turn_end: None,
+        });
+        let items = t.items(&Decisions::default());
+        let [Item::Status(compact), Item::Status(retry)] = items.as_slice() else {
+            panic!()
+        };
+        assert_eq!(compact.phase, Phase::Success);
+        assert_eq!(
+            retry.text(Instant::now()),
+            (Some("2/5".into()), tr("重试成功", "Retry succeeded").into())
+        );
+    }
 
     #[test]
     fn scoped_owners_survive_enrichment_but_not_binding_reuse() {

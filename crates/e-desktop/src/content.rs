@@ -10,6 +10,7 @@ mod rich;
 mod rows;
 pub use rows::{Row, rows};
 mod send;
+mod status;
 pub(crate) use reveal::Reveal;
 pub(crate) use rich::MarkdownWorkspace;
 pub(crate) use send::BubbleFrame;
@@ -52,7 +53,7 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
         Item::Skill { .. } => tr("技能调用", "Skill invocation"),
         Item::Answer(_) => tr("助手回复", "Assistant reply"),
         Item::Thinking(_) => tr("思考过程", "Thinking"),
-        Item::Notice(_) | Item::TurnOutcome(_) => tr("提示", "Notice"),
+        Item::Notice(_) | Item::Status(_) | Item::TurnOutcome(_) => tr("提示", "Notice"),
         Item::ChildResult { .. } => tr("子任务", "Subtask"),
         Item::Tool { label, .. } => {
             return code::heading(
@@ -74,6 +75,7 @@ pub fn text(item: &Item) -> &str {
         | Item::TurnOutcome(s) => s,
         Item::Skill { original, .. } => original,
         Item::ChildResult { summary, .. } => summary,
+        Item::Status(s) => &s.reason,
         Item::Tool { detail, .. } => &detail.raw,
     }
 }
@@ -496,6 +498,7 @@ pub fn transcript(
                         }),
                 );
             }
+            Item::Status(s) => stack = stack.child(status::row(s, window, cx)),
             Item::Notice(notice) | Item::TurnOutcome(notice) => {
                 stack = stack.child(
                     div()
@@ -536,6 +539,7 @@ pub fn transcript(
                         Item::User(_)
                             | Item::Skill { .. }
                             | Item::Notice(_)
+                            | Item::Status(_)
                             | Item::TurnOutcome(_)
                             | Item::ChildResult { .. }
                     )

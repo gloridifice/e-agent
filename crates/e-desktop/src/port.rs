@@ -12,6 +12,7 @@ use std::{
 };
 
 pub const MAX_OPEN_SESSIONS: usize = 64;
+pub mod status;
 pub mod transcript;
 
 pub type Key = u64;
@@ -221,6 +222,7 @@ pub enum Item {
         timing: ToolTiming,
     },
     Notice(String),
+    Status(status::Status),
     TurnOutcome(String),
     ChildResult {
         #[serde(skip)]
@@ -451,6 +453,7 @@ pub enum Command {
     Native(Key, String, Arc<Directory>, PromptDelivery),
     Edit(Key, Arc<Queued>, String),
     Interrupt(Key),
+    StopAll(Key),
     CancelChild(Key, String),
     TakeControl(Key),
     Decide(Key, u64, bool),
@@ -490,6 +493,7 @@ pub enum Event {
     Responding(Key, bool),
     Route(Key, Route),
     State(Key, Status),
+    Compacting(Key, bool),
     Transcript(Key, transcript::Batch),
     Children(Key, Vec<ChildRow>),
     Decision(Key, Option<(u64, String)>),

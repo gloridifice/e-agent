@@ -37,6 +37,7 @@ pub(super) struct Tasks {
     pub bridge: Option<(Binding, Bridge)>,
     pub aliases: Option<Snapshot>,
     pending_results: bool,
+    stopping: std::collections::HashSet<String>,
     started: bool,
 }
 
@@ -337,6 +338,20 @@ impl Actor {
             "Application task belongs to a different parent binding"
         );
         Ok(task)
+    }
+
+    pub(super) async fn stop_children(&mut self) -> anyhow::Result<()> {
+        let mut result = self.retire_pending_task_results().await;
+        let ids: Vec<_> = self.tasks.live.iter().map(|row| row.task.clone()).collect();
+        for id in ids {
+            match self.cancel_child(&id).await {
+                Ok(()) => {
+                    self.tasks.stopping.insert(id);
+                }
+                Err(error) => result = Err(error),
+            }
+        }
+        result
     }
 
     pub(super) async fn cancel_child(&mut self, task: &str) -> anyhow::Result<()> {
@@ -766,6 +781,7 @@ impl Actor {
             }
             Progress::Child(Ok((task, backend, result))) => {
                 let epoch = self.tasks.coordinator.settled(&task);
+                let stopped = self.tasks.stopping.remove(task.as_str());
                 let outcome = result?;
                 self.settle_child_status(
                     &task,
@@ -779,7 +795,7 @@ impl Actor {
                         if let Some(parent) = self
                             .task_parent()
                             .ok()
-                            .filter(|parent| Some(parent.epoch) == epoch)
+                            .filter(|parent| !stopped && Some(parent.epoch) == epoch)
                         {
                             // Another completion can reserve this row before its job is joined.
                             self.tasks
@@ -817,7 +833,9 @@ impl Actor {
     }
 
     pub(super) async fn offer_task_result(&mut self) -> anyhow::Result<()> {
-        if !self.tasks.pending_results || self.facts().check(super::Operation::OfferResult).is_err()
+        if !self.tasks.stopping.is_empty()
+            || !self.tasks.pending_results
+            || self.facts().check(super::Operation::OfferResult).is_err()
         {
             return Ok(());
         }

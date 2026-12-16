@@ -96,7 +96,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn shortcut_popup(&self, cx: &Cx) -> Option<OptionsPopup> {
+    pub(super) fn shortcut_popup(&self, w: &Window, cx: &Cx) -> Option<OptionsPopup> {
         let menu = self.shortcut_menu?;
         let (scope, action) = menu.field;
         let mut options = vec![
@@ -106,7 +106,7 @@ impl Desktop {
         for key in self.shortcuts.draft.bindings(scope, action) {
             options.push(
                 PopupOption::new(tr("移除快捷键", "Remove shortcut"))
-                    .shortcut(key.to_string())
+                    .with_keys(key.to_string(), w, cx)
                     .icon(Icon::new(Glyph::Close)),
             );
         }

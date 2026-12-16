@@ -210,7 +210,7 @@ impl Desktop {
         }
         let key = self.alloc();
         self.terminal_count += 1;
-        let tab = crate::ui::TerminalTab::new(
+        let (tab, exit) = crate::ui::TerminalTab::new(
             self.shell.config(cx),
             cwd,
             self.demo.then(|| self.default_dir.clone()),
@@ -220,6 +220,12 @@ impl Desktop {
         );
         self.panels.insert(key, MovablePanel::Terminal(tab));
         self.place_panel(key, place, w, cx);
+        cx.spawn_in(w, async move |desktop, cx| {
+            if exit.recv().await.is_ok() {
+                let _ = desktop.update_in(cx, |s, w, cx| s.shell_exited(key, w, cx));
+            }
+        })
+        .detach();
     }
 
     fn place_panel(&mut self, key: Key, place: PanelPlace, w: &mut Window, cx: &mut Context<Self>) {
@@ -282,6 +288,23 @@ impl Desktop {
         }
     }
 
+    fn shell_exited(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.panel_place(key) else {
+            return;
+        };
+        let owns_menu = matches!(self.menu,
+            Some((Menu::ConfirmTerminal(k) | Menu::ReturnPanel(k), _)) if k == key);
+        if owns_menu {
+            self.menu = None;
+        }
+        let restore = self.panels[&key].focus(cx).is_focused(w)
+            || (owns_menu && self.menu_terminal_focus == Some(key));
+        self.remove_panel(key, place, restore, w, cx);
+        if self.menu_terminal_focus == Some(key) {
+            self.menu_terminal_focus = self.menu.as_ref().and_then(|_| self.active_terminal());
+        }
+    }
+
     pub(crate) fn close_panel(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) {
         let Some(place) = self.panel_place(key) else {
             return;
@@ -296,9 +319,26 @@ impl Desktop {
         let inner_active = matches!(place, PanelPlace::Conversation(chat)
             if self.layout.dock(self.layout.focused()).is_some_and(|d| d.active == chat)
                 && self.chats[&chat].panels.active == PanelTab::Instance(key));
+        self.remove_panel(
+            key,
+            place,
+            restore_focus || dock_active || inner_active,
+            w,
+            cx,
+        );
+    }
+
+    fn remove_panel(
+        &mut self,
+        key: Key,
+        place: PanelPlace,
+        restore_focus: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.unplace_panel(key, place);
         self.panels.remove(&key);
-        if restore_focus || dock_active || inner_active {
+        if restore_focus {
             self.focus_active_surface(w, cx);
         }
         cx.notify();

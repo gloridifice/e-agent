@@ -162,6 +162,11 @@ impl Dictation {
     pub fn space_pending(&self) -> bool {
         self.space.is_some()
     }
+    pub(super) fn recording(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| !session.stopped)
+    }
     pub fn active(&self) -> Option<Key> {
         self.session.as_ref().map(|s| s.key)
     }

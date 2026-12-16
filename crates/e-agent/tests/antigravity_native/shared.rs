@@ -117,7 +117,6 @@ pub(super) async fn sharing() {
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
-        .env_remove("EAGENT_EXPERIMENTAL_AGY_DELEGATION")
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -416,9 +415,12 @@ pub(super) async fn sharing() {
     }
     for (id, action) in [
         (3, Action::CancelQueuedPrompt { submission: queued }),
-        (4, Action::Interrupt),
+        (4, submission("queued one")),
+        (5, submission("queued two")),
+        (6, Action::StopAll),
     ] {
         act(&mut c, control.generation, id, Some(binding), action).await;
+        let mut queued_count = None;
         let mut detached = false;
         let mut idle = false;
         loop {
@@ -427,6 +429,10 @@ pub(super) async fn sharing() {
                     update: Update::Binding(None),
                     ..
                 } => detached = true,
+                ServerMessage::Update {
+                    update: Update::Submissions(rows),
+                    ..
+                } => queued_count = Some(rows.len()),
                 ServerMessage::Update {
                     update:
                         Update::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle))),
@@ -448,7 +454,15 @@ pub(super) async fn sharing() {
                 _ => {}
             }
         }
-        assert_eq!((detached, idle), (id == 4, id == 4));
+        assert_eq!(
+            queued_count,
+            Some(match id {
+                4 => 1,
+                5 => 2,
+                _ => 0,
+            })
+        );
+        assert_eq!((detached, idle), (id == 6, id == 6));
     }
     assert_eq!(
         fs::read_to_string(cwd.join("wire")).unwrap(),
@@ -489,10 +503,7 @@ pub(super) async fn sharing() {
 }
 
 pub(super) fn fixture(cwd: &str) {
-    assert_eq!(
-        std::env::args().skip(1).collect::<Vec<_>>(),
-        ["acp", "--dangerously-skip-permissions"]
-    );
+    assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), ["acp"]);
     let mut wire = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -507,7 +518,7 @@ pub(super) fn fixture(cwd: &str) {
         match method {
             "initialize" => super::reply(
                 id,
-                json!({"protocolVersion":1,"agentCapabilities":{
+                json!({"protocolVersion":1,"authMethods":[{"id":"other"}],"agentCapabilities":{
                     "loadSession":true,"sessionCapabilities":{"list":{}},"_meta":{"antigravity":{"systemPrompt":{"append":true}}}
                 }}),
             ),
@@ -517,6 +528,10 @@ pub(super) fn fixture(cwd: &str) {
                     fs::canonicalize(cwd).unwrap()
                 );
                 assert_eq!(params["mcpServers"], json!([]));
+                let guidance = params["_meta"]["antigravity"]["systemPrompt"]["append"]
+                    .as_str()
+                    .unwrap();
+                assert!(guidance.contains("Markdown") && !guidance.contains("e_delegate"));
                 super::reply(id, json!({"sessionId":NATIVE,"cwd":cwd}));
             }
             "session/prompt" => {

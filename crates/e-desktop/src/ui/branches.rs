@@ -69,13 +69,20 @@ impl Branches {
         self.refresh = None;
     }
 
-    pub(super) fn watch(&mut self, paths: &[&PathBuf], w: &Window, cx: &mut Cx) {
-        if self.refresh.is_some() && self.paths.iter().eq(paths.iter().copied()) {
+    pub(super) fn watch(&mut self, paths: Vec<PathBuf>, w: &Window, cx: &mut Cx) {
+        if paths.is_empty() {
+            self.invalidate();
             return;
         }
-        self.paths = paths.iter().copied().cloned().collect();
-        let paths = self.paths.clone();
+        if self.refresh.is_some() && self.paths == paths {
+            return;
+        }
+        self.paths.clone_from(&paths);
         self.refresh = Some(cx.spawn_in(w, async move |view, cx| {
+            // Don't launch Git for headers that only pass through during a scroll.
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
             loop {
                 let mut values = HashMap::new();
                 for path in &paths {
@@ -97,9 +104,6 @@ impl Branches {
                     })
                     .is_err()
                 {
-                    break;
-                }
-                if paths.is_empty() {
                     break;
                 }
                 cx.background_executor()

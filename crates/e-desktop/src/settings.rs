@@ -78,6 +78,8 @@ pub struct Saved {
     pub hidden_projects: HashSet<PathBuf>,
     pub collapsed: HashSet<PathBuf>,
     pub reduced: bool,
+    #[serde(default = "show_hints_by_default")]
+    pub show_key_hints: bool,
     #[serde(flatten)]
     pub attachment_style: AttachmentStyle,
     #[serde(default)]
@@ -86,6 +88,10 @@ pub struct Saved {
     pub theme: crate::theme::Preset,
     #[serde(default)]
     pub typography: crate::typography::Typography,
+}
+
+fn show_hints_by_default() -> bool {
+    true
 }
 
 pub fn config_dir() -> Option<PathBuf> {
@@ -147,7 +153,7 @@ mod tests {
     use super::{Layout, Preview, Saved};
 
     #[test]
-    fn legacy_thumbnail_preference_survives_independent_card_settings() {
+    fn legacy_appearance_defaults_and_independent_preferences_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("desktop-v1.json");
         let legacy = serde_json::json!({
@@ -156,12 +162,16 @@ mod tests {
         });
         std::fs::write(&path, legacy.to_string()).unwrap();
         let mut saved = Saved::load(&path).unwrap();
+        assert!(saved.show_key_hints);
         assert!(!saved.attachment_style.thumbnails);
         assert!(saved.attachment_style.rotate_attachments);
         assert!(saved.attachment_style.align_attachment_badges);
+        saved.show_key_hints = false;
         saved.attachment_style.align_attachment_badges = false;
         saved.save(&path).unwrap();
-        let restored = Saved::load(&path).unwrap().attachment_style;
+        let restored = Saved::load(&path).unwrap();
+        assert!(!restored.show_key_hints);
+        let restored = restored.attachment_style;
         assert!(!restored.thumbnails);
         assert!(restored.rotate_attachments);
         assert!(!restored.align_attachment_badges);
