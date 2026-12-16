@@ -4,7 +4,7 @@ use e_runtime::{
     agent::AgentStatus, shared_session::Action, BackendId, Binding, Capabilities, Support,
 };
 
-use super::{Actor, LiveTranscript, SubmissionPhase};
+use super::{Actor, LiveTranscript};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Hold {
@@ -139,6 +139,10 @@ pub(super) fn implements(backend: BackendId, dsh_acp: bool, action: &Action) -> 
                 ));
     }
     match action {
+        Action::ResumeCallbacks => matches!(
+            backend,
+            BackendId::Pi | BackendId::Codex | BackendId::Antigravity
+        ),
         Action::DelegateCodex { .. } => backend == BackendId::Codex,
         Action::Delegate { .. } => matches!(backend, BackendId::Pi | BackendId::Codex),
         Action::DecideApproval { .. } => matches!(
@@ -185,7 +189,6 @@ pub(super) struct Facts {
     interrupting: bool,
     shell: bool,
     queued: bool,
-    reserved_head: bool,
     prompt: bool,
     steer: bool,
     control: bool,
@@ -214,14 +217,6 @@ impl Actor {
             interrupting: self.scheduler.interrupt_operation().is_some(),
             shell: self.operations.shell(),
             queued: !self.scheduler.is_empty(),
-            reserved_head: self.scheduler.head().is_some_and(|entry| {
-                matches!(
-                    entry.phase,
-                    SubmissionPhase::Preparing
-                        | SubmissionPhase::Configuring
-                        | SubmissionPhase::Uncertain
-                ) || (entry.phase == SubmissionPhase::Waiting && entry.display.is_some())
-            }),
             prompt: self.scheduler.prompt().is_some(),
             steer: self.scheduler.steer().is_some(),
             control: self.operations.control().is_some() || self.native_compaction.is_some(),
@@ -387,10 +382,11 @@ impl Facts {
                 if self.routing || self.interrupting {
                     return Err(Hold::Route);
                 }
-                if self.reserved_head {
+                self.settled()?;
+                if self.queued {
                     return Err(Hold::Queue);
                 }
-                self.settled()
+                Ok(())
             }
             Shutdown => {
                 if self.starting {

@@ -1268,6 +1268,19 @@ mod tests {
             })) if text == "hi"
         ));
 
+        let boundary = adapter.record(record(serde_json::json!({
+            "type":"message_update", "assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"hi"}
+        })));
+        assert!(matches!(
+            boundary.events.as_slice(),
+            [AgentEvent::Timeline(TimelineEvent::Append(
+                TimelineRecord {
+                    fact: TimelineFact::AwaitingModel,
+                    ..
+                }
+            ))]
+        ));
+
         let tool = adapter.record(record(serde_json::json!({
             "type":"tool_execution_start", "toolCallId":"c1", "toolName":"read",
             "args":{"path":"src/lib.rs"}

@@ -16,8 +16,8 @@ impl Default for ContextSettings {
 }
 
 pub const MAX_SNAPSHOT_ROWS: usize = 512;
-/// Live rows, fourteen live-state slots and three singleton collections.
-pub const MAX_SNAPSHOT_FRAMES: usize = MAX_SNAPSHOT_ROWS + 14 + 3;
+/// Live rows, fifteen live-state slots and three singleton collections.
+pub const MAX_SNAPSHOT_FRAMES: usize = MAX_SNAPSHOT_ROWS + 15 + 3;
 
 use serde::{Deserialize, Serialize};
 
@@ -178,6 +178,7 @@ pub enum Action {
     },
     Interrupt,
     StopAll,
+    ResumeCallbacks,
     DelegateCodex {
         brief: String,
     },
@@ -425,6 +426,7 @@ pub enum ServerMessage {
     },
     SnapshotChildTasks {
         tasks: Vec<ChildTaskStatus>,
+        callbacks_paused: bool,
     },
     SnapshotSubmissions {
         entries: Vec<Submission>,
@@ -528,6 +530,7 @@ pub enum Update {
     ChildDecisions(Vec<ChildDecision>),
     WorktreeCount(u32),
     ChildTask(ChildTaskStatus),
+    CallbacksPaused(bool),
     ChildSettled {
         task: String,
         label: String,

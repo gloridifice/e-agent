@@ -179,7 +179,7 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
                         assert_eq!(reported, Some(parent));
                         let mut active = Vec::new();
                         for _ in 0..state_events {
-                            if let ServerMessage::SnapshotChildTasks { tasks } =
+                            if let ServerMessage::SnapshotChildTasks { tasks, .. } =
                                 next(&mut client).await
                             {
                                 active.extend(tasks);

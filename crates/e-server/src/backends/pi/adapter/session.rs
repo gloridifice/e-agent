@@ -254,6 +254,9 @@ pub(super) fn live_message(adapter: &mut PiAdapter, message: &Value) -> AdapterO
                 output.merge(adapter.timeline(TimelineFact::UsageCost { usd_nanos }));
             }
             output.merge(adapter.timeline(fact));
+            if message["stopReason"] == "toolUse" {
+                output.merge(adapter.timeline(TimelineFact::AwaitingModel));
+            }
             output
         }
         // `tool_execution_end` carries the same result immediately

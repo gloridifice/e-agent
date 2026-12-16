@@ -323,9 +323,11 @@ pub(super) async fn background() {
     })
     .await
     .unwrap();
-    let callbacks = [1, 2]
-        .map(|i| fs::read_to_string(cwd.join(format!("callback-{i}"))).unwrap())
-        .join("\n");
+    let callbacks = fs::read_to_string(cwd.join("callback-1")).unwrap();
+    assert!(
+        !cwd.join("callback-2").exists(),
+        "compatible results should share one turn"
+    );
     assert!(callbacks.contains("callback-test") && callbacks.contains("Cancelled"));
     server.kill().await.unwrap();
 }
@@ -466,7 +468,7 @@ pub(super) async fn scoped_handoff() {
                 snapshot_parent = true;
             }
             ServerMessage::SnapshotChildDecisions { decisions } => children = Some(decisions),
-            ServerMessage::SnapshotChildTasks { tasks } => snapshot_tasks = Some(tasks),
+            ServerMessage::SnapshotChildTasks { tasks, .. } => snapshot_tasks = Some(tasks),
             _ => {}
         }
     }

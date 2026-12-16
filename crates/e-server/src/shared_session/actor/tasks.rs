@@ -37,6 +37,7 @@ pub(super) struct Tasks {
     pub bridge: Option<(Binding, Bridge)>,
     pub aliases: Option<Snapshot>,
     pending_results: bool,
+    pub(super) callbacks_paused: bool,
     stopping: std::collections::HashSet<String>,
     started: bool,
 }
@@ -51,7 +52,17 @@ impl Tasks {
     }
 
     pub(super) fn holds_shutdown(&self) -> bool {
-        self.pending_results || self.delivering() || self.coordinator.has_live_children()
+        (self.pending_results && !self.callbacks_paused)
+            || self.delivering()
+            || self.coordinator.has_live_children()
+    }
+
+    pub(super) fn has_callback_work(&self) -> bool {
+        self.pending_results
+            || self
+                .bridge
+                .as_ref()
+                .is_some_and(|(_, bridge)| self.coordinator.has_jobs_for(bridge.task_epoch()))
     }
 
     async fn refresh_results(
@@ -86,6 +97,7 @@ impl Tasks {
             return Ok(None);
         };
         self.delivery = Some(delivery);
+        self.refresh_results(lease, parent).await?;
         Ok(Some(prompt))
     }
 
@@ -100,9 +112,11 @@ impl Tasks {
     }
 
     fn command_callback(&self) -> Option<&TaskId> {
-        self.coordinator
-            .command_callback()
-            .or_else(|| self.delivery.as_ref().filter(|d| d.command).map(|d| &d.id))
+        self.coordinator.command_callback().or_else(|| {
+            self.delivery
+                .as_ref()
+                .and_then(NativeDelivery::command_callback)
+        })
     }
 
     pub(super) fn replace_parent(
@@ -116,6 +130,7 @@ impl Tasks {
         self.bridge = bridge.map(|bridge| (binding, bridge));
         self.aliases = aliases;
         self.pending_results = false;
+        self.callbacks_paused = false;
     }
 }
 
@@ -887,11 +902,23 @@ impl Actor {
             }
             Progress::ActivityChanged => return self.sync_child_activity(),
         }
+        if self.tasks.callbacks_paused && !self.tasks.has_callback_work() {
+            self.set_callbacks_paused(false)?;
+        }
         self.sync_child_decisions()
     }
 
+    pub(super) fn set_callbacks_paused(&mut self, paused: bool) -> anyhow::Result<()> {
+        if self.tasks.callbacks_paused != paused {
+            self.tasks.callbacks_paused = paused;
+            self.broadcast(Update::CallbacksPaused(paused))?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn offer_task_result(&mut self) -> anyhow::Result<()> {
-        if !self.tasks.stopping.is_empty()
+        if self.tasks.callbacks_paused
+            || !self.tasks.stopping.is_empty()
             || !self.tasks.pending_results
             || self.facts().check(super::Operation::OfferResult).is_err()
         {
@@ -973,6 +1000,7 @@ impl Actor {
             }
         }
         self.tasks.pending_results = false;
+        self.set_callbacks_paused(false)?;
         self.sync_child_decisions()
     }
 

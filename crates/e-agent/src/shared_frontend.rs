@@ -641,6 +641,7 @@ async fn new_client(
         events,
         children,
         child_tasks,
+        callbacks_paused,
         worktree_count,
         submissions,
         ..
@@ -693,6 +694,9 @@ async fn new_client(
         state.session.worktree_count = worktree_count;
         client.children.replace(children, &mut state);
         project_child_tasks(&mut state, child_tasks);
+        if callbacks_paused {
+            state.push_system_message(CALLBACKS_PAUSED);
+        }
     }
     client.notice(format!(
         "Shared {} session {conversation} · {} · F12: take control",
@@ -701,6 +705,9 @@ async fn new_client(
     ));
     Ok(client)
 }
+
+const CALLBACKS_PAUSED: &str =
+    "Background wake-ups paused. Send a message or use /tasks resume to continue.";
 
 fn project_child_tasks(state: &mut RuntimeState, tasks: impl IntoIterator<Item = ChildTaskStatus>) {
     let now = Instant::now();
@@ -969,6 +976,9 @@ impl Client {
             self.children.replace(attached.children, &mut state);
             state.session.worktree_count = attached.worktree_count;
             project_child_tasks(&mut state, attached.child_tasks);
+            if attached.callbacks_paused {
+                state.push_system_message(CALLBACKS_PAUSED);
+            }
         }
         if let Some(branch) = attachment.branch {
             let mut state = self.state.lock().unwrap();
@@ -1007,6 +1017,7 @@ impl Client {
             events,
             children,
             child_tasks,
+            callbacks_paused,
             worktree_count,
             submissions,
             ..
@@ -1049,6 +1060,9 @@ impl Client {
             self.children = ChildDecisions::default();
             self.children.replace(children, &mut state);
             project_child_tasks(&mut state, child_tasks);
+            if callbacks_paused {
+                state.push_system_message(CALLBACKS_PAUSED);
+            }
         }
         self.state.lock().unwrap().session.worktree_count = worktree_count;
         self.control = control;
@@ -1305,6 +1319,9 @@ impl Client {
                 }
                 .await
             }
+            AppTaskAction::Resume => {
+                return self.request(Some(Action::ResumeCallbacks), None).await
+            }
             AppTaskAction::Dismiss(task) => {
                 return self.request(Some(Action::DismissTask { task }), None).await;
             }
@@ -1519,6 +1536,8 @@ impl Client {
                         .replace(decisions, &mut self.state.lock().unwrap());
                 }
                 Update::SessionCreated(id) => self.notice(format!("New session: {id}")),
+                Update::CallbacksPaused(true) => self.notice(CALLBACKS_PAUSED),
+                Update::CallbacksPaused(false) => self.notice("Background wake-ups resumed."),
                 Update::ChildTask(task) => {
                     project_child_tasks(&mut self.state.lock().unwrap(), [task]);
                 }

@@ -27,6 +27,7 @@ pub(super) struct LiveState {
     mcp_available: Option<Wire>,
     mcp_reload_required: Option<Wire>,
     turn: Option<Wire>,
+    awaiting_model: Option<Wire>,
     retry: Option<Wire>,
     compaction: Option<(String, Wire)>,
     approval: Option<Wire>,
@@ -67,6 +68,7 @@ impl LiveState {
             AgentEvent::Interaction(InteractionEvent::Approval { .. }) => &mut self.approval,
             AgentEvent::Interaction(InteractionEvent::Question { .. }) => &mut self.question,
             AgentEvent::Timeline(TimelineEvent::Append(record)) => match &record.fact {
+                TimelineFact::AwaitingModel => &mut self.awaiting_model,
                 TimelineFact::TurnStart => {
                     self.clear_turn();
                     &mut self.turn
@@ -142,12 +144,29 @@ impl LiveState {
 
     fn clear_turn(&mut self) {
         self.turn = None;
+        self.awaiting_model = None;
         self.retry = None;
         self.rows.clear();
     }
 
+    fn put_tool(&mut self, id: &str, record: TimelineRecord) {
+        if let Some(previous) = self.rows.iter_mut().find(|row| tool(row, id)) {
+            *previous = record;
+        } else if self.rows.len() < MAX_ROWS {
+            self.rows.push(record);
+        }
+    }
+
     fn row(&mut self, record: &TimelineRecord, bytes: usize) {
         match metadata(record) {
+            TimelineFact::ToolPreparation { id, state, .. } => {
+                use e_runtime::agent::ActivityState;
+                if !matches!(state, ActivityState::Running | ActivityState::Waiting) {
+                    self.rows.retain(|row| !matches!(&row.fact, TimelineFact::ToolPreparation { id: active, .. } if active == id));
+                } else if bytes <= TOOL_BYTES {
+                    self.put_tool(id, record.clone());
+                }
+            }
             TimelineFact::ToolCall(call) => {
                 let mut record = record.clone();
                 if bytes > TOOL_BYTES {
@@ -160,16 +179,13 @@ impl LiveState {
                         call.summary.push('…');
                     }
                 }
-                if let Some(previous) = self.rows.iter_mut().find(|row| tool(row, &call.id)) {
-                    *previous = record;
-                } else if self.rows.len() < MAX_ROWS {
-                    self.rows.push(record);
-                }
+                self.put_tool(&call.id, record);
             }
             TimelineFact::ToolResult { activity_id, .. } => {
                 self.rows.retain(|row| !tool(row, activity_id));
             }
             TimelineFact::AssistantMessage { turn, step, .. } => {
+                self.awaiting_model = None;
                 self.rows.retain(|row| !chunk(row, *turn, *step));
             }
             TimelineFact::AssistantChunk {
@@ -179,6 +195,7 @@ impl LiveState {
                 step,
                 ..
             } => {
+                self.awaiting_model = None;
                 if let Some(previous) = self.rows.iter_mut().find(|row| chunk(row, *turn, *step)) {
                     if let TimelineFact::AssistantChunk {
                         text: old_text,
@@ -226,6 +243,7 @@ impl LiveState {
         events.extend(self.rows.iter().map(|record| {
             state_event(AgentEvent::Timeline(TimelineEvent::Append(record.clone())))
         }));
+        events.extend(self.awaiting_model.iter().cloned());
         events.extend(self.retry.iter().cloned());
         events.extend(self.compaction.iter().map(|(_, event)| event.clone()));
         if approval {
@@ -240,6 +258,7 @@ impl LiveState {
 
 fn tool(record: &TimelineRecord, id: &str) -> bool {
     matches!(metadata(record), TimelineFact::ToolCall(call) if call.id == id)
+        || matches!(metadata(record), TimelineFact::ToolPreparation { id: preparing, .. } if preparing == id)
 }
 
 pub(super) fn metadata(record: &TimelineRecord) -> &TimelineFact {

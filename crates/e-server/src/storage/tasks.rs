@@ -233,15 +233,24 @@ impl Conversation {
         binding: BindingId,
         epoch: i64,
     ) -> Result<Option<AppTask>> {
+        Ok(self.pending_task_results(binding, epoch, 1).await?.pop())
+    }
+
+    pub(crate) async fn pending_task_results(
+        &self,
+        binding: BindingId,
+        epoch: i64,
+        limit: u32,
+    ) -> Result<Vec<AppTask>> {
         self.request(move |db, id| {
-            Ok(db.sql.query_row(
+            let mut query = db.sql.prepare(
                 &format!("SELECT {COLUMNS}, workspace, {CHILD} FROM app_tasks WHERE conversation = ? AND parent_binding = ?
                     AND parent_epoch = ? AND child_state IN ('Completed', 'Failed', 'Cancelled')
                     AND delivery_state = 'Pending' AND dismissed_unix_ms IS NULL
                     AND parent_binding = (SELECT active_binding FROM conversations WHERE id = ?1 AND deleted = 0)
-                    ORDER BY updated_unix_ms, id LIMIT 1"),
-                params![id, binding, epoch], task_row,
-            ).optional()?)
+                    ORDER BY updated_unix_ms, id LIMIT ?"))?;
+            let rows = query.query_map(params![id, binding, epoch, limit], task_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         }).await
     }
 
@@ -401,20 +410,37 @@ impl Conversation {
         expected: TaskDeliveryState,
         next: TaskDeliveryState,
     ) -> Result<()> {
+        self.transition_task_deliveries(vec![task], expected, next)
+            .await
+    }
+
+    pub(crate) async fn transition_task_deliveries(
+        &self,
+        tasks: Vec<TaskId>,
+        expected: TaskDeliveryState,
+        next: TaskDeliveryState,
+    ) -> Result<()> {
         use TaskDeliveryState::*;
-        if !matches!(
-            (expected, next),
-            (Pending, Delivered | Unreconciled) | (Delivered, Consumed | Unreconciled)
-        ) {
+        if tasks.is_empty()
+            || !matches!(
+                (expected, next),
+                (Pending, Delivered | Unreconciled) | (Delivered, Consumed | Unreconciled)
+            )
+        {
             return Err(Error::Invalid("invalid task delivery transition"));
         }
         self.request(move |db, id| {
-            changed(db.sql.execute(
-                "UPDATE app_tasks SET delivery_state = ?, updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-                 WHERE conversation = ? AND id = ? AND delivery_state = ?
-                   AND child_state IN ('Completed', 'Failed', 'Cancelled')
-                   AND parent_binding = (SELECT active_binding FROM conversations WHERE id = ? AND deleted = 0)",
-                params![next, id, task, expected, id])?)
+            let tx = db.sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for task in tasks {
+                changed(tx.execute(
+                    "UPDATE app_tasks SET delivery_state = ?, updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+                     WHERE conversation = ? AND id = ? AND delivery_state = ? AND dismissed_unix_ms IS NULL
+                       AND child_state IN ('Completed', 'Failed', 'Cancelled')
+                       AND parent_binding = (SELECT active_binding FROM conversations WHERE id = ? AND deleted = 0)",
+                    params![next, id, task, expected, id])?)?;
+            }
+            tx.commit()?;
+            Ok(())
         }).await
     }
 

@@ -780,7 +780,7 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         .iter()
         .map(|child| (child.task.task.clone(), (child.task.clone(), child.waiting)));
     let slots = effects::slots(("children-motion", k), live, true, w, cx);
-    if slots.is_empty() {
+    if slots.is_empty() && !c.session.callbacks_paused {
         return None;
     }
     let colors = crate::theme::colors(cx);
@@ -793,6 +793,34 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         .flex_shrink_0()
         .px(px(8.))
         .text_size(type_size(12.));
+    if c.session.callbacks_paused {
+        rows = rows.child(
+            row()
+                .w_full()
+                .gap(px(8.))
+                .h(type_size(22.))
+                .text_color(rgb(colors.text_secondary))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(tr("后台结果不会自动唤醒会话", "Background wake-ups paused")),
+                )
+                .when(c.session.connected && c.session.controller, |line| {
+                    line.child(
+                        div()
+                            .id(("resume-callbacks", k))
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .text_color(rgb(colors.accent))
+                            .child(tr("继续处理", "Resume"))
+                            .on_click(click(cx, move |s, _, _| {
+                                s.dispatch(Command::ResumeCallbacks(k));
+                            })),
+                    )
+                }),
+        );
+    }
     for effects::SlotFrame {
         key: id,
         data: (task, waiting),

@@ -568,6 +568,7 @@ impl Demo {
                 key,
                 Err(tr("消息不在队列中", "Message no longer queued").into()),
             )),
+            Command::ResumeCallbacks(key) => batch.push(Event::CallbacksPaused(key, false)),
             Command::CancelChild(key, id) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;

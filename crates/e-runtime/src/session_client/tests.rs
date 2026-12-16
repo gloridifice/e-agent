@@ -91,7 +91,10 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
         })
     };
     let page = || history(Some(9), &[9, 11]);
-    let tasks = || ServerMessage::SnapshotChildTasks { tasks: vec![] };
+    let tasks = || ServerMessage::SnapshotChildTasks {
+        tasks: vec![],
+        callbacks_paused: false,
+    };
     let mut wrong = snapshot(0);
     if let ServerMessage::Attached { conversation, .. } = &mut wrong {
         *conversation = "other".into();
@@ -180,6 +183,7 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
                 }],
             },
             ServerMessage::SnapshotChildTasks {
+                callbacks_paused: true,
                 tasks: vec![ChildTaskStatus {
                     task: "child".into(),
                     label: "worker".into(),
@@ -212,6 +216,7 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
     .await?;
     assert_eq!(attachment.page.unwrap().entries.len(), 2);
     assert!(matches!(attachment.children.as_slice(), [decision] if decision.task == "child"));
+    assert!(attachment.callbacks_paused);
     assert!(matches!(attachment.child_tasks.as_slice(), [task] if task.started_unix_ms == 10));
     assert!(
         matches!(attachment.submissions.as_slice(), [entry] if entry.id == 40 && entry.phase == SubmissionPhase::Waiting)

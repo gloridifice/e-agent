@@ -25,6 +25,7 @@ impl EventProjector {
             event.fact,
             TimelineFact::UsageCost { .. }
                 | TimelineFact::ResponseMetrics { .. }
+                | TimelineFact::AwaitingModel
                 | TimelineFact::RunStarted
                 | TimelineFact::RunFinished
         ) {

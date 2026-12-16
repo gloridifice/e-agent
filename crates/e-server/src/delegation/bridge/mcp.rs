@@ -220,7 +220,7 @@ fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
         let mut status = task.clone();
         status["offset"] = json!({"type":"integer","minimum":0});
         tools.extend([
-            tool("e_command",if cfg!(windows){"Run a background PowerShell command. Continue work; do not poll. Completion wakes you."}else{"Run a background /bin/sh command. Continue work; do not poll. Completion wakes you."},json!({"command":{"type":"string"},"cwd":{"type":"string"},"timeout":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds"},"label":{"type":"string"}}),&["command"]),
+            tool("e_command",if cfg!(windows){"Run a background PowerShell command. Continue work; do not poll. Completion wakes you unless paused by the user."}else{"Run a background /bin/sh command. Continue work; do not poll. Completion wakes you unless paused by the user."},json!({"command":{"type":"string"},"cwd":{"type":"string"},"timeout":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds"},"label":{"type":"string"}}),&["command"]),
             tool("e_command_status","Read a command log by byte offset (default tail); do not poll.",status,&["task_id"]),
             tool("e_command_cancel","Cancel an owned background command.",task,&["task_id"]),
             tool("e_spawn_session","Only when the user explicitly requests a separate main session. Starts an independent conversation, no completion callback. Use agent and provider/model-id, or a saved model letter.",json!({"workspace":{"type":"string"},"agent":{"type":"string","enum":["pi","codex"]},"model":{"type":"string"},"reasoning_effort":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"}}),&["workspace","model","prompt"]),

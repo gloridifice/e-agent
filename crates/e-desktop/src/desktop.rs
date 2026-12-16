@@ -1401,6 +1401,7 @@ impl Desktop {
                     | State(k, _)
                     | Transcript(k, ..)
                     | Children(k, _)
+                    | CallbacksPaused(k, _)
                     | WorktreeCount(k, _)
                     | Decision(k, _)
                     | Route(k, _)
@@ -1426,6 +1427,7 @@ impl Desktop {
                 match other {
                     Control(_, b) => c.session.controller = b,
                     Children(_, rows) => c.session.children = rows,
+                    CallbacksPaused(_, paused) => c.session.callbacks_paused = paused,
                     WorktreeCount(_, count) => c.session.info.worktree_count = count,
                     Directory(_, directory) => c.session.directory = directory,
                     ContextUsage(_, usage) => c.session.context = usage,

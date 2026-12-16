@@ -45,6 +45,7 @@ pub struct Attachment {
     pub events: Vec<AgentEvent>,
     pub children: Vec<ChildDecision>,
     pub child_tasks: Vec<ChildTaskStatus>,
+    pub callbacks_paused: bool,
     pub submissions: Vec<Submission>,
 }
 
@@ -210,6 +211,7 @@ async fn preamble(
         events: Vec::new(),
         children: Vec::new(),
         child_tasks: Vec::new(),
+        callbacks_paused: false,
         submissions: Vec::new(),
     };
     let cursor = Cursor {
@@ -253,7 +255,11 @@ async fn preamble(
             {
                 children = Some(decisions)
             }
-            ServerMessage::SnapshotChildTasks { tasks: active } if tasks.is_none() => {
+            ServerMessage::SnapshotChildTasks {
+                tasks: active,
+                callbacks_paused,
+            } if tasks.is_none() => {
+                attachment.callbacks_paused = callbacks_paused;
                 tasks = Some(active)
             }
             ServerMessage::SnapshotSubmissions { entries } if submissions.is_none() => {

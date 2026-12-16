@@ -101,7 +101,7 @@ impl Delegation {
                 log,
             },
         );
-        let result = json!({"task_id":id,"status":"running","log":spec.log,"next":"Continue independent work. Do not poll; completion wakes this session."});
+        let result = json!({"task_id":id,"status":"running","log":spec.log,"next":"Continue independent work. Do not poll; completion wakes this session unless paused by the user."});
         let lease = lease.clone();
         self.jobs.spawn(async move {
             let outcome = run(&lease, spec, cancel, rx, pi, output).await;

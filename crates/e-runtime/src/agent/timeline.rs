@@ -114,6 +114,8 @@ pub enum TimelineFact {
         step: Option<u64>,
         usage: Option<TokenUsage>,
     },
+    /// Live wait after a completed output block, not a new turn or a transcript row.
+    AwaitingModel,
     /// Provider-reported price for the immediately following final assistant
     /// message. This is capture metadata and never a transcript surface.
     UsageCost {

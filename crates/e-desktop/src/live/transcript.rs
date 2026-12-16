@@ -844,7 +844,7 @@ impl Transcript {
     fn fact(&mut self, fact: TimelineFact) {
         use TimelineFact::*;
         match &fact {
-            TurnStart | CommandStarted { .. } | SubagentStarted { .. } => {
+            TurnStart | AwaitingModel | CommandStarted { .. } | SubagentStarted { .. } => {
                 self.awaiting_model = true
             }
             ToolCall(tool)
@@ -1465,6 +1465,53 @@ mod tests {
         assert_eq!(anchor.restore(&index), Some(1));
         assert_eq!(index.current(successor), Some(1));
         assert_eq!(items.len(), MAX_ITEMS + 1);
+    }
+
+    #[test]
+    fn markdown_block_hands_the_wait_to_tool_progress_without_an_extra_row() {
+        use TimelineFact::*;
+        let mut t = Transcript::default();
+        t.fact(TurnStart);
+        t.fact(AssistantChunk {
+            text: "**Checking**".into(),
+            reasoning: String::new(),
+            turn: Some(1),
+            step: Some(0),
+            usage: None,
+        });
+        assert!(!t.responding());
+        t.fact(AwaitingModel);
+        assert!(t.responding());
+        t.fact(ToolPreparation {
+            id: "read".into(),
+            name: "read".into(),
+            received_chars: 8,
+            state: ActivityState::Running,
+        });
+        t.fact(AssistantMessage {
+            text: "**Checking**".into(),
+            reasoning: String::new(),
+            content: vec![],
+            turn: Some(1),
+            step: Some(0),
+            usage: None,
+        });
+        t.fact(AwaitingModel);
+        assert!(!t.responding());
+        t.fact(CommandStarted {
+            id: "read".into(),
+            name: "read".into(),
+            args: None,
+        });
+        t.fact(CommandFinished {
+            id: "read".into(),
+            success: true,
+            text: None,
+        });
+        assert!(t.responding());
+        assert_eq!(t.items(&Decisions::default()).len(), 2);
+        t.fact(RunFinished);
+        assert!(!t.responding());
     }
 
     #[test]

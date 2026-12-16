@@ -282,6 +282,7 @@ pub(super) fn message_update(adapter: &mut PiAdapter, record: &RpcRecord) -> Ada
         return tool_preparation(adapter, delta, kind);
     }
     let (text, reasoning) = match kind {
+        Some("text_end" | "thinking_end") => return adapter.timeline(TimelineFact::AwaitingModel),
         Some("text_delta") => (delta.get("delta").and_then(Value::as_str).unwrap_or(""), ""),
         Some("thinking_delta") => ("", delta.get("delta").and_then(Value::as_str).unwrap_or("")),
         _ => return AdapterOutput::default(),

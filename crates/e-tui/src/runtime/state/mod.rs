@@ -61,6 +61,7 @@ pub use crate::{
 
 pub enum AppTaskAction {
     List,
+    Resume,
     Show(String),
     Dismiss(String),
     Cancel(String),

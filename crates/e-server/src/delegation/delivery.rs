@@ -41,31 +41,78 @@ impl SessionCallback {
             .await?;
         Ok(())
     }
+}
 
+/// A single native turn owns these ordered ledger rows. The leading task scopes
+/// its receipt and any commands started by that turn.
+pub(super) struct CallbackBatch {
+    ids: Vec<TaskId>,
+    command: bool,
+}
+
+impl CallbackBatch {
     pub(super) async fn reserve(
         lease: &Conversation,
         owner: &Parent,
-    ) -> anyhow::Result<Option<AppTask>> {
-        let Some(task) = lease
-            .pending_task_result(owner.binding.clone(), owner.epoch as i64)
-            .await?
-        else {
+    ) -> anyhow::Result<Option<(Self, Vec<AppTask>)>> {
+        const MAX_COMMANDS: u32 = 4;
+        const BATCH_BYTES: usize = 64 * 1024;
+        let mut tasks = lease
+            .pending_task_results(owner.binding.clone(), owner.epoch as i64, MAX_COMMANDS)
+            .await?;
+        let Some(head) = tasks.first() else {
             return Ok(None);
         };
+        let command = head.target_agent == "command";
+        let mut take = 1;
+        if command && head.parent_run.is_some() {
+            let mut bytes = result_prompt(head, true).len();
+            for task in tasks.iter().skip(1) {
+                if task.target_agent != "command" || task.parent_run != head.parent_run {
+                    break;
+                }
+                bytes += 1 + result_prompt(task, true).len();
+                if bytes > BATCH_BYTES {
+                    break;
+                }
+                take += 1;
+            }
+        }
+        tasks.truncate(take);
+        let ids: Vec<_> = tasks.iter().map(|t| t.id.clone()).collect();
         lease
-            .transition_task_delivery(
-                task.id.clone(),
+            .transition_task_deliveries(
+                ids.clone(),
                 TaskDeliveryState::Pending,
                 TaskDeliveryState::Delivered,
             )
             .await?;
-        Ok(Some(task))
+        Ok(Some((Self { ids, command }, tasks)))
+    }
+
+    pub(super) fn lead(&self) -> &TaskId {
+        &self.ids[0]
+    }
+
+    pub(super) fn command_callback(&self) -> Option<&TaskId> {
+        self.command.then(|| self.lead())
+    }
+
+    pub(super) async fn finish(&self, lease: &Conversation, consumed: bool) -> anyhow::Result<()> {
+        let state = if consumed {
+            TaskDeliveryState::Consumed
+        } else {
+            TaskDeliveryState::Unreconciled
+        };
+        lease
+            .transition_task_deliveries(self.ids.clone(), TaskDeliveryState::Delivered, state)
+            .await?;
+        Ok(())
     }
 }
 
 pub struct NativeDelivery {
-    pub(crate) id: TaskId,
-    pub(crate) command: bool,
+    batch: CallbackBatch,
     operation: Option<OperationId>,
     completed: bool,
     pub deadline: Instant,
@@ -78,14 +125,19 @@ impl NativeDelivery {
         owner: &Parent,
         managed: bool,
     ) -> anyhow::Result<Option<(Self, PromptInput)>> {
-        let Some(task) = SessionCallback::reserve(lease, owner).await? else {
+        let Some((batch, tasks)) = CallbackBatch::reserve(lease, owner).await? else {
             return Ok(None);
         };
-        let prompt = PromptInput::text(result_prompt(&task, managed));
+        let prompt = PromptInput::text(
+            tasks
+                .iter()
+                .map(|task| result_prompt(task, managed))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         Ok(Some((
             Self {
-                command: task.target_agent == "command",
-                id: task.id,
+                batch,
                 operation: None,
                 completed: false,
                 deadline: Instant::now() + Duration::from_secs(15 * 60),
@@ -93,6 +145,10 @@ impl NativeDelivery {
             },
             prompt,
         )))
+    }
+
+    pub(crate) fn command_callback(&self) -> Option<&TaskId> {
+        self.batch.command_callback()
     }
 
     pub fn dispatched(&mut self, operation: OperationId) {
@@ -140,14 +196,7 @@ impl NativeDelivery {
     }
 
     pub async fn finish(mut self, lease: &Conversation, consumed: bool) -> anyhow::Result<()> {
-        let state = if consumed {
-            TaskDeliveryState::Consumed
-        } else {
-            TaskDeliveryState::Unreconciled
-        };
-        lease
-            .transition_task_delivery(self.id, TaskDeliveryState::Delivered, state)
-            .await?;
+        self.batch.finish(lease, consumed).await?;
         self.timing.received(consumed);
         Ok(())
     }

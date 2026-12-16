@@ -754,9 +754,10 @@ impl Actor {
                     measure(&children)?;
                     state.push(Arc::new(children));
                 }
-                if !self.tasks.live.is_empty() {
+                if !self.tasks.live.is_empty() || self.tasks.callbacks_paused {
                     let tasks = ServerMessage::SnapshotChildTasks {
                         tasks: self.tasks.live.clone(),
+                        callbacks_paused: self.tasks.callbacks_paused,
                     };
                     measure(&tasks)?;
                     state.push(Arc::new(tasks));
@@ -908,6 +909,15 @@ impl Actor {
                             self.cancel_submission(submission).await
                         }
                         Action::StopAll => self.stop_all().await,
+                        Action::Interrupt => {
+                            // No native event can release a callback until this actor action returns.
+                            if self.act(Action::Interrupt).await?.is_some()
+                                && self.tasks.has_callback_work()
+                            {
+                                self.set_callbacks_paused(true)?;
+                            }
+                            Ok(())
+                        }
                         Action::Mcp { request } => self.mcp_request(client, request).await,
                         Action::AcquireLocalShell => {
                             self.require_no_local_shell()?;
@@ -1145,6 +1155,14 @@ impl Actor {
             }
             Action::CancelChild { task } => {
                 self.cancel_child(&task).await?;
+                return Ok(None);
+            }
+            Action::ResumeCallbacks => {
+                ensure!(
+                    self.tasks.callbacks_paused,
+                    "Background wake-ups are not paused"
+                );
+                self.set_callbacks_paused(false)?;
                 return Ok(None);
             }
             Action::DismissTask { task } => {
@@ -1916,6 +1934,7 @@ impl Actor {
                     self.scheduler.finish_flight();
                     self.record_consumed();
                     if self.operations.record().is_none() {
+                        self.set_callbacks_paused(false)?;
                         self.consumed_submission()?;
                     }
                 }

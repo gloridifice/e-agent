@@ -426,6 +426,7 @@ async fn run(
             | Command::Edit(key, ..)
             | Command::Interrupt(key)
             | Command::StopAll(key)
+            | Command::ResumeCallbacks(key)
             | Command::CancelChild(key, _)
             | Command::Decide(key, ..)
             | Command::Native(key, ..)
@@ -672,6 +673,7 @@ impl Client {
             events,
             children,
             child_tasks,
+            callbacks_paused,
             worktree_count,
             submissions,
             ..
@@ -750,6 +752,10 @@ impl Client {
         client.decisions.children(children);
         client.tasks_changed |= !child_tasks.is_empty();
         client.tasks = child_tasks;
+        client
+            .out
+            .send(Event::CallbacksPaused(key, callbacks_paused))
+            .await?;
         client.transcript.submissions(submissions);
         client
             .out
@@ -988,6 +994,7 @@ impl Client {
                 Some(Action::CancelChild { task })
             }
             Command::StopAll(_) => Some(Action::StopAll),
+            Command::ResumeCallbacks(_) => Some(Action::ResumeCallbacks),
             Command::Interrupt(_) => Some(
                 cancellable_submission(&self.transcript.queue)
                     .map_or(Action::Interrupt, |submission| Action::CancelQueuedPrompt {
@@ -1174,6 +1181,7 @@ impl Client {
                     self.barrier = false;
                     self.decisions.retire();
                     self.transcript.rebind(binding);
+                    self.out.send(Event::CallbacksPaused(key, false)).await?;
                 }
             }
             Update::Route(route) => {
@@ -1218,6 +1226,11 @@ impl Client {
                     self.tasks.push(task);
                 }
                 self.tasks_changed = true;
+            }
+            Update::CallbacksPaused(paused) => {
+                self.out
+                    .send(Event::CallbacksPaused(self.key, paused))
+                    .await?;
             }
             Update::ChildSettled {
                 task,

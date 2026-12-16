@@ -206,6 +206,7 @@ pub async fn serve(mut listener: Listener, charts: bool) -> anyhow::Result<Conne
         .await?;
     replacement
         .send(&ServerMessage::SnapshotChildTasks {
+            callbacks_paused: false,
             tasks: vec![ChildTaskStatus {
                 task: "child".into(),
                 label: "task".into(),

@@ -60,8 +60,10 @@ async fn main() {
         Some("controls") => controls::check().await,
         Some("convergence") => convergence::check().await,
         Some("receipts") => check_receipts().await,
+        Some("interrupt") => check_interrupt().await,
         None => {
             check_receipts().await;
+            check_interrupt().await;
             tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
                 .await
                 .expect("shared Pi queue timeout");
@@ -393,6 +395,189 @@ async fn queue_fixture(root: &Path) -> (Endpoint, tokio::process::Child, Connect
         project_approval: Some(false),
     };
     (endpoint, server, connection, target)
+}
+
+async fn check_interrupt() {
+    for resume in [
+        Some(submit("continue", PromptDelivery::Asap)),
+        Some(Action::ResumeCallbacks),
+        None,
+    ] {
+        tokio::time::timeout(Duration::from_secs(30), interrupted_callbacks(resume))
+            .await
+            .unwrap();
+    }
+    println!("Pi interrupt: existing and late results deferred until admission or explicit resume");
+}
+
+async fn interrupted_callbacks(resume: Option<Action>) {
+    let temp = tempfile::tempdir().unwrap();
+    let (endpoint, mut server, mut client, target) = queue_fixture(temp.path()).await;
+    client
+        .send(&ClientMessage::Attach { target })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        conversation,
+        control,
+        ..
+    } = next(&mut client).await
+    else {
+        panic!()
+    };
+    let generation = control.generation;
+    client
+        .send(&ClientMessage::Act {
+            generation,
+            id: 1,
+            binding: None,
+            action: submit("background", PromptDelivery::Asap),
+        })
+        .await
+        .unwrap();
+    let mut binding = None;
+    let mut completed = 0;
+    let mut started = 0;
+    while completed < 2 || started < 3 {
+        match next(&mut client).await {
+            ServerMessage::Update {
+                update: Update::Binding(b),
+                ..
+            } => binding = b,
+            ServerMessage::Update {
+                update: Update::SubmissionEcho { .. },
+                ..
+            } => {
+                fs::write(temp.path().join("workspace/admitted"), []).unwrap();
+            }
+            ServerMessage::Update {
+                update: Update::ChildTask(task),
+                ..
+            } if task.command_log.is_some() => started += 1,
+            ServerMessage::Update {
+                update:
+                    Update::ChildSettled {
+                        succeeded: true, ..
+                    },
+                ..
+            } => completed += 1,
+            _ => {}
+        }
+    }
+    let binding = binding.unwrap();
+    assert_eq!(
+        act(&mut client, generation, 2, binding, Action::Interrupt).await,
+        None
+    );
+    let mut idle = false;
+    while !idle || completed < 3 {
+        match next(&mut client).await {
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                        e_runtime::agent::AgentStatus::Idle,
+                    ))),
+                ..
+            } => idle = true,
+            ServerMessage::Update {
+                update:
+                    Update::ChildSettled {
+                        succeeded: true, ..
+                    },
+                ..
+            } => completed += 1,
+            _ => {}
+        }
+    }
+    // Round-trip a fresh snapshot after idle; never infer non-delivery from a short timer.
+    let mut observer = endpoint.connect().await.unwrap();
+    observer
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: conversation.clone(),
+                cursor: Some(unretained_cursor()),
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        mode: AttachMode::Snapshot { state_events, .. },
+        control: other,
+        ..
+    } = next(&mut observer).await
+    else {
+        panic!("expected a fresh snapshot")
+    };
+    let tasks = || {
+        Store::inspect_tasks(
+            Some(endpoint.state_dir().to_owned()),
+            ConversationId::parse(&conversation).unwrap(),
+            None,
+        )
+    };
+    let pending = tasks().await.unwrap();
+    assert_eq!(pending.len(), 3);
+    assert!(
+        pending
+            .iter()
+            .all(|t| t.delivery_state == TaskDeliveryState::Pending),
+        "interrupt spawned a callback"
+    );
+    assert!(matches!(
+        next(&mut observer).await,
+        ServerMessage::History { .. }
+    ));
+    let mut paused = false;
+    for _ in 0..state_events {
+        if let ServerMessage::SnapshotChildTasks {
+            callbacks_paused, ..
+        } = next(&mut observer).await
+        {
+            paused = callbacks_paused;
+        }
+    }
+    assert!(paused);
+    assert_rejected(
+        &mut observer,
+        other.generation,
+        1,
+        binding,
+        Action::ResumeCallbacks,
+        "Observer",
+    )
+    .await;
+    let Some(resume) = resume else {
+        observer.send(&ClientMessage::Detach).await.unwrap();
+        client.send(&ClientMessage::Detach).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(8), server.wait())
+            .await
+            .expect("paused results held idle shutdown")
+            .unwrap()
+            .success());
+        assert!(tasks()
+            .await
+            .unwrap()
+            .iter()
+            .all(|task| task.child_state == TaskChildState::Completed
+                && task.delivery_state == TaskDeliveryState::Unreconciled));
+        return;
+    };
+    assert_eq!(act(&mut client, generation, 3, binding, resume).await, None);
+    loop {
+        if matches!(next(&mut client).await, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(&record.fact, TimelineFact::AssistantMessage { text, .. } if text == "batch received"))
+        {
+            break;
+        }
+    }
+    while !tasks()
+        .await
+        .unwrap()
+        .iter()
+        .all(|t| t.delivery_state == TaskDeliveryState::Consumed)
+    {
+        tokio::task::yield_now().await;
+    }
+    server.kill().await.unwrap();
 }
 
 async fn queue_after_turn() {
@@ -814,6 +999,14 @@ async fn sharing(early_receipt: bool) {
         }
     }
     let session = session.expect("missing Pi native attachment");
+    loop {
+        if matches!(next(&mut a).await, ServerMessage::Update { update: Update::Agent(
+            AgentEvent::Timeline(TimelineEvent::Append(record))), .. }
+            if matches!(record.fact, TimelineFact::AwaitingModel))
+        {
+            break;
+        }
+    }
     let mut b = endpoint.connect().await.unwrap();
     b.send(&ClientMessage::Attach {
         target: AttachTarget::Existing {
@@ -829,6 +1022,7 @@ async fn sharing(early_receipt: bool) {
         binding: Some(binding),
         stream,
         sequence,
+        mode: AttachMode::Snapshot { state_events, .. },
         control: observer,
         ..
     } = next(&mut b).await
@@ -839,6 +1033,26 @@ async fn sharing(early_receipt: bool) {
     assert!(!observer.controller);
     assert!(
         matches!(next(&mut b).await, ServerMessage::History { entries, .. } if entries.iter().any(|entry| matches!(&entry.fact, HistoryFact::User(text) if text == "ordinary Pi fixture prompt")))
+    );
+    let mut streaming = false;
+    let mut waiting = false;
+    for _ in 0..state_events {
+        if let ServerMessage::SnapshotEvent {
+            event: AgentEvent::Timeline(TimelineEvent::Append(record)),
+        } = next(&mut b).await
+        {
+            match record.fact {
+                TimelineFact::AssistantChunk { text, .. } if text == "Pi fixture" => {
+                    streaming = true
+                }
+                TimelineFact::AwaitingModel => waiting = streaming,
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        waiting,
+        "a late join must restore the wait after the Markdown chunk"
     );
     let cursor = Cursor {
         stream,
@@ -1523,6 +1737,7 @@ fn native_fixture(args: &[String]) {
             "headless Pi must not own a frontend pane"
         );
     }
+    let mut late_command = None;
     let mut managed = None;
     let mut withdrawal = None;
     let steer_status = |id: &str, disposition: &str| {
@@ -1613,7 +1828,10 @@ fn native_fixture(args: &[String]) {
                         assert!(!args.iter().any(|arg| arg == "--session"));
                         assert!(text.contains("<historical-reference>"));
                     } else {
-                        assert!(matches!(text, "initial" | "second" | "continue"));
+                        assert!(matches!(
+                            text,
+                            "initial" | "second" | "continue" | "background"
+                        ));
                     }
                 } else {
                     writeln!(wire, "prompt").unwrap();
@@ -1633,6 +1851,30 @@ fn native_fixture(args: &[String]) {
                 );
                 emit(json!({"type":"turn_start"}));
                 if queue_fixture {
+                    if request["message"] == "background" {
+                        wait_for_file("admitted");
+                        let receiver = bridge.clone();
+                        std::thread::spawn(move || {
+                            let delivery = receiver.ok(json!({"action":"receive"}));
+                            assert_eq!(delivery["results"].as_array().unwrap().len(), 3);
+                            emit(json!({"type":"agent_start"}));
+                            emit(json!({"type":"turn_start"}));
+                            finish_pi_turn("batch received");
+                            receiver.ok(json!({"action":"receipt", "task_id":delivery["task_id"], "receipt":delivery["receipt"]}));
+                        });
+                        for command in ["one", "two", "late"] {
+                            let started = bridge.ok(
+                                json!({"action":"command", "call_id":command, "command":command}),
+                            );
+                            let result = json!({"action":"command_output", "task_id":started["task_id"], "output":command, "replace":true, "finished":true, "exit_code":0});
+                            if command == "late" {
+                                late_command = Some(result);
+                            } else {
+                                bridge.ok(result);
+                            }
+                        }
+                        continue;
+                    }
                     if request["message"] == "initial" {
                         emit(json!({"type":"compaction_start","reason":"threshold"}));
                         wait_for_file("release-compaction");
@@ -1642,11 +1884,23 @@ fn native_fixture(args: &[String]) {
                     finish_pi_turn("queue fixture finished");
                     continue;
                 }
+                emit(
+                    json!({"type":"message_update", "assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Pi fixture"}}),
+                );
+                emit(
+                    json!({"type":"message_update", "assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Pi fixture"}}),
+                );
                 wait_for_file("ask");
                 managed = Some(bridge.delegate());
                 emit(
                     json!({"type":"extension_ui_request","id":"confirm-1","method":"confirm","title":"Continue fixture?","message":"Exact native reason"}),
                 );
+            }
+            "abort" if late_command.is_some() => {
+                emit(json!({"type":"turn_end","message":{"stopReason":"aborted"}}));
+                emit(json!({"type":"agent_settled","aborted":true}));
+                reply(json!({}));
+                bridge.ok(late_command.take().unwrap());
             }
             "extension_ui_response" if request["id"] == "confirm-1" => {
                 assert_eq!(request["confirmed"], true);

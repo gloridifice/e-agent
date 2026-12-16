@@ -55,7 +55,6 @@ fn a_record_can_reconcile_itself_but_not_release_unrelated_work() {
         interrupting: false,
         shell: false,
         queued: true,
-        reserved_head: false,
         prompt: true,
         steer: false,
         control: false,
@@ -98,6 +97,10 @@ fn a_record_can_reconcile_itself_but_not_release_unrelated_work() {
     );
     assert_eq!(facts.check(Reload { unsettled: true }), Err(Hold::Tasks));
     assert_eq!(facts.check(Shutdown), Err(Hold::Tasks));
+    assert!(facts.check(OfferResult).is_ok());
+    facts.queued = true;
+    assert_eq!(facts.check(OfferResult), Err(Hold::Queue));
+    facts.queued = false;
     facts.delivery = true;
     assert_eq!(facts.check(Handoff(source)), Err(Hold::Delivery));
 }

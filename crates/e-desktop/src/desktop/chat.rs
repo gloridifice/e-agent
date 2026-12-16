@@ -30,6 +30,7 @@ pub struct SessionState {
     pub error: Option<String>,
     pub decision: Option<(u64, crate::port::DecisionReview)>,
     pub children: Vec<crate::port::ChildRow>,
+    pub callbacks_paused: bool,
 }
 
 #[derive(Default)]
@@ -104,6 +105,7 @@ impl Chat {
                 error: None,
                 decision: None,
                 children: Vec::new(),
+                callbacks_paused: false,
             },
             composer: Composer::default(),
             transcript: Transcript::default(),
@@ -205,6 +207,7 @@ impl SessionState {
     pub(super) fn disconnected(&mut self, error: String) {
         self.compacting = false;
         self.children.clear();
+        self.callbacks_paused = false;
         self.waiting.clear();
         self.error = Some(error);
         self.decision = None;
