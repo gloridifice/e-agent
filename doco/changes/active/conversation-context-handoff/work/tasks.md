@@ -12,12 +12,11 @@
   - Delivered: Separate controller review, scoped one-time grant, UTF-8 cursor validation, field and run isolation, and revocation on settlement, retirement and controller change. Adapters preserve original fields they expose, separately from display. Native permissions and OAuth eligibility remain independent.
 - [ ] 3.1 Produce and reuse a verified durable conversation compaction checkpoint
   - Dependencies: 1.2
-  - Acceptance: Explicit and real capacity-triggered compaction retain complete recent turns, fit the actual route, survive reopen, and fail without dispatch or data loss.
-  - Delivered: Explicit <code>/compact conversation</code> on Pi and automatic compaction for a confirmed transport overflow when switching from Pi. The isolated inference path receives the complete covered prefix, batches larger records without truncation, checks the prospective destination payload, and commits with compare-and-replace on the leased source.
-  - Blocked: No qualified pre-admission model-token budget or equivalent effective head is available on all routed backends. No qualified tool-free generation route is available when the source is not Pi. Transport fit is not model-window fit. See [pending qualification](implement.md#pending-qualification).
+  - Acceptance: <code>/compact</code> and native automatic compaction converge with qualified capacity compaction; reusable native summaries take no second inference. Duplicate, reordered, cancelled, failed, unshareable and split-turn results do not publish unsafe checkpoints. Original records and unsent input survive failure.
+  - Blocked: Effective pre-admission model-token accounting is not established by the installed metadata. See [pending qualification](implement.md#pending-qualification).
 - [ ] 4.1 Run acceptance and synchronize current contracts
   - Dependencies: 1.1, 1.2, 2.1, 3.1
-  - Acceptance: Scoped regression tests, installed backend evidence, formatting and Clippy; current docs describe delivered contracts only.
+  - Acceptance: Pi automatic C1 → Codex receives C1 and its full tail → Codex compact C2 → Pi receives C2 and its full tail → reopen restores C2 → an admitted agent can still obtain separate authorization for a pre-C1 tool snapshot. Exercise manual instructions, duplicate/failure/no-boundary and capacity cases as well. Run scoped regressions, installed loopback, formatting and Clippy; synchronize only delivered contracts.
   - Blocked: Installed Antigravity ACP requires authentication for a live session. The OAuth and native review path was exercised with a controlled peer, not a credentialed installation. Model-window automation has not reached acceptance.
 
 ## Verification
