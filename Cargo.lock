@@ -2255,7 +2255,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "e-agent"
-version = "2.2.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2285,7 +2285,7 @@ dependencies = [
 
 [[package]]
 name = "e-desktop"
-version = "2.2.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2332,7 +2332,7 @@ dependencies = [
 
 [[package]]
 name = "e-frontend"
-version = "2.2.0"
+version = "0.2.0"
 dependencies = [
  "bitflags 2.13.1",
  "serde",
@@ -2343,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "e-runtime"
-version = "2.2.0"
+version = "0.2.0"
 dependencies = [
  "pulldown-cmark",
  "rustix 1.1.4",
@@ -2357,7 +2357,7 @@ dependencies = [
 
 [[package]]
 name = "e-server"
-version = "2.2.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "e-tui"
-version = "2.2.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "base64-simd",

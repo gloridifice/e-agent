@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-16T09:01:02Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-16T09:01:02Z completed-at=2026-12-16T10:36:57Z archived-at=- -->
 # desktop-control-styles
 
 ## Purpose
@@ -12,4 +12,4 @@ Settings actions often look like labels. Local background overrides hide hover f
 The desktop style guide owns the visual conventions. No change to storage, theme file schema, commands, focus policy, web replica, terminal client or vendor code.
 
 ## Result
-Pending — not completed.
+Shared controls now use consistent geometry, semantic action fills and faint 2 px insets. Separate choices fade in place, while contiguous segments slide. Property rows reflow at narrow widths, step limits and disabled switches are inert, and the native gallery includes interactive state comparisons. Mock and gallery checks covered the bundled themes, both languages, reduced motion and 75–200% zoom. The desktop builds and 20 focused interaction and transcript tests passed.
