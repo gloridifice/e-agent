@@ -857,16 +857,7 @@ async fn assistant(events: &RuntimeEventSender, active: &mut Active, frame: &Val
 }
 
 fn tool_result(id: &str, state: ActivityState) -> TimelineFact {
-    TimelineFact::ToolResult {
-        activity_id: id.into(),
-        output: String::new(),
-        state,
-        output_truncated: false,
-        execution_metrics: None,
-        starts_thinking: false,
-        mutation_diff: None,
-        mutation_hunks: Vec::new(),
-    }
+    e_runtime::tool_observation::ToolResult::default().project(id.into(), state, false)
 }
 
 async fn timeline(events: &RuntimeEventSender, op: OperationId, fact: TimelineFact) -> Result<()> {

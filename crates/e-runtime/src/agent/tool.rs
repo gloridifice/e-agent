@@ -136,6 +136,8 @@ pub struct ToolItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolActivity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<crate::tool_observation::ToolMetadata>,
     pub id: String,
     pub capability: ToolCapability,
     pub label: String,

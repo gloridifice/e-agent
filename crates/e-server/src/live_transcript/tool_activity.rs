@@ -1,21 +1,25 @@
-use std::collections::HashMap;
-
-use e_runtime::{
-    agent::{ActivityState, TimelineFact, ToolActivity, ToolReference},
-    shared_session::{ToolFacts, ToolKind, ToolStatus},
-    tool_data::{literal_tool_text, ToolPreviewPrimary},
-};
-
 use crate::storage::{RecordContent, RunId};
+use e_runtime::{
+    agent::{ActivityState, TimelineFact},
+    shared_session::{ToolFacts, ToolKind, ToolStatus},
+    tool_observation::ToolMetadata,
+};
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Default)]
 pub(super) struct Activities {
     run: Option<RunId>,
-    calls: HashMap<String, Call>,
+    calls: HashMap<Key, Call>,
+    settled: VecDeque<Key>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Key {
+    Tool(String),
+    Nested(String),
+}
 struct Call {
-    operand: Option<(ToolKind, String)>,
+    metadata: Option<ToolMetadata>,
     label: String,
     blob: Option<String>,
     raw_blob: Option<String>,
@@ -24,25 +28,27 @@ struct Call {
 
 impl Activities {
     pub(super) fn link(&self, fact: &mut TimelineFact, run: Option<&RunId>) {
+        if self.run.as_ref() != run {
+            return;
+        }
         let TimelineFact::ToolSnapshot { fact, snapshot } = fact else {
             return;
         };
-        let TimelineFact::ToolResult {
-            activity_id,
-            execution_metrics,
-            ..
-        } = fact.as_mut()
-        else {
-            return;
+        let (key, metrics) = match fact.as_mut() {
+            TimelineFact::ToolResult {
+                activity_id,
+                execution_metrics,
+                ..
+            } => (Key::Tool(activity_id.clone()), execution_metrics.as_mut()),
+            TimelineFact::SubagentFinished { id, .. } => (Key::Nested(id.clone()), None),
+            _ => return,
         };
-        if let Some(call) = self
-            .calls
-            .get(activity_id)
-            .filter(|_| self.run.as_ref() == run)
-        {
-            snapshot.call.clone_from(&call.blob);
+        if let Some(call) = self.calls.get(&key) {
+            if snapshot.call.is_none() {
+                snapshot.call.clone_from(&call.blob);
+            }
             snapshot.raw_call.clone_from(&call.raw_blob);
-            if let Some(metrics) = execution_metrics {
+            if let Some(metrics) = metrics {
                 metrics
                     .duration_ms
                     .get_or_insert_with(|| call.started.elapsed().as_millis() as u64);
@@ -56,87 +62,118 @@ impl Activities {
         fact: &TimelineFact,
     ) -> Option<RecordContent> {
         if self.run.as_ref() != run {
-            self.calls.clear();
-            self.run = run.cloned();
+            *self = Self {
+                run: run.cloned(),
+                ..Default::default()
+            };
         }
         run?;
         let (fact, snapshot) = match fact {
             TimelineFact::ToolSnapshot { fact, snapshot } => (fact.as_ref(), Some(snapshot)),
             fact => (fact, None),
         };
-        match fact {
-            TimelineFact::ToolCall(call) if call.id.len() <= 256 => {
-                if self.calls.len() < 256 || self.calls.contains_key(&call.id) {
-                    let operand = display_operand(call);
-                    let mut label = call.label.clone();
-                    if let Some((_, arg)) = operand.as_ref().filter(|(_, arg)| !label.contains(arg))
-                    {
-                        label.push(' ');
-                        label.push_str(arg);
-                    }
-                    let started = self
-                        .calls
-                        .get(&call.id)
-                        .map_or_else(std::time::Instant::now, |c| c.started);
-                    let raw_blob = snapshot.and_then(|s| s.raw_call.clone()).or_else(|| {
-                        self.calls
-                            .get(&call.id)
-                            .and_then(|prior| prior.raw_blob.clone())
-                    });
-                    self.calls.insert(
-                        call.id.clone(),
-                        Call {
-                            operand,
-                            label,
-                            started,
-                            blob: snapshot.and_then(|s| s.call.clone()),
-                            raw_blob,
-                        },
-                    );
+        let (key, state, update) = match fact {
+            TimelineFact::ToolCall(call) | TimelineFact::SubagentStarted { activity: call, .. } => {
+                if call.id.is_empty() || call.id.len() > 256 {
+                    return None;
                 }
-                None
+                let key = if matches!(fact, TimelineFact::ToolCall(_)) {
+                    Key::Tool(call.id.clone())
+                } else {
+                    Key::Nested(call.id.clone())
+                };
+                if self.calls.len() >= 256 && !self.calls.contains_key(&key)
+                    || self.settled.contains(&key)
+                {
+                    return None;
+                }
+                let prior = self.calls.remove(&key);
+                let raw_blob = snapshot
+                    .and_then(|s| s.raw_call.clone())
+                    .or_else(|| prior.as_ref()?.raw_blob.clone());
+                self.calls.insert(
+                    key,
+                    Call {
+                        metadata: call.metadata.clone(),
+                        label: call.label.clone(),
+                        blob: snapshot.and_then(|s| s.call.clone()),
+                        raw_blob,
+                        started: prior.map_or_else(std::time::Instant::now, |c| c.started),
+                    },
+                );
+                return None;
             }
             TimelineFact::ToolResult {
                 activity_id, state, ..
-            } => {
-                let (status, outcome) = outcome(*state)?;
-                let mut call = self.calls.remove(activity_id);
-                let (kind, operand) = call
-                    .as_mut()
-                    .and_then(|c| c.operand.take())
-                    .map_or((ToolKind::Native, None), |(kind, operand)| {
-                        (kind, Some(operand))
-                    });
-                let facts = ToolFacts {
-                    kind,
-                    operand,
-                    status,
-                };
-                let tool = match kind {
-                    ToolKind::Command => "Command",
-                    ToolKind::Search => "Search",
-                    ToolKind::File => "File",
-                    ToolKind::Tool => "Tool",
-                    ToolKind::Native => "native tool",
-                };
-                let summary = facts.operand.as_ref().map_or_else(
-                    || outcome.to_owned(),
-                    |operand| format!("{operand} · {outcome}"),
-                );
-                Some(RecordContent::ToolSummary {
-                    facts,
-                    tool: tool.into(),
-                    summary,
-                    preview: snapshot.map(|s| {
-                        (
-                            call.map_or_else(|| tool.into(), |c| c.label),
-                            Box::new(s.clone()),
-                        )
-                    }),
-                })
-            }
-            _ => None,
+            } => (Key::Tool(activity_id.clone()), *state, None),
+            TimelineFact::SubagentFinished {
+                id, failed, update, ..
+            } => (
+                Key::Nested(id.clone()),
+                if *failed {
+                    ActivityState::Failure
+                } else {
+                    ActivityState::Success
+                },
+                update.as_deref(),
+            ),
+            _ => return None,
+        };
+        let (status, outcome) = outcome(state)?;
+        if self.settled.contains(&key) {
+            return None;
         }
+        let call = self.calls.remove(&key);
+        let (Key::Tool(id) | Key::Nested(id)) = &key;
+        if !id.is_empty() && id.len() <= 256 {
+            if self.settled.len() == 256 {
+                self.settled.pop_front();
+            }
+            self.settled.push_back(key);
+        }
+        let mut metadata = call.as_ref().and_then(|c| c.metadata.clone());
+        if let Some(next) = update.and_then(|u| u.metadata.as_ref()) {
+            if metadata
+                .as_ref()
+                .is_none_or(|old| old.operand.is_none() && next.operand.is_some())
+            {
+                metadata = Some(next.clone());
+            }
+        }
+        let operation = metadata.as_ref().map(|m| m.operation);
+        let kind = operation.map_or(ToolKind::Native, |op| op.kind());
+        let facts = ToolFacts {
+            operation,
+            kind,
+            status,
+            shell: metadata.as_ref().and_then(|m| m.shell.clone()),
+            operand: metadata.and_then(|m| m.operand),
+        };
+        let tool = match kind {
+            ToolKind::Command => "Command",
+            ToolKind::Search => "Search",
+            ToolKind::File => "File",
+            ToolKind::Tool => "Tool",
+            ToolKind::Native => "native tool",
+        };
+        let summary = facts.operand.as_ref().map_or_else(
+            || outcome.to_owned(),
+            |operand| format!("{operand} · {outcome}"),
+        );
+        let preview = snapshot.map(|s| {
+            let mut label = call.map_or_else(|| tool.into(), |c| c.label);
+            if let Some(arg) = facts.operand.as_ref().filter(|arg| !label.contains(*arg)) {
+                label.push(' ');
+                label.push_str(arg);
+            }
+            (label, Box::new(s.clone()))
+        });
+        Some(RecordContent::ToolSummary {
+            facts,
+            tool: tool.into(),
+            summary,
+            preview,
+        })
     }
 }
 
@@ -147,59 +184,4 @@ pub(super) fn outcome(state: ActivityState) -> Option<(ToolStatus, &'static str)
         ActivityState::Cancelled => (ToolStatus::Cancelled, "Cancelled"),
         _ => return None,
     })
-}
-
-fn display_operand(call: &ToolActivity) -> Option<(ToolKind, String)> {
-    let candidate = match call.preview.as_ref().map(|p| &p.primary) {
-        Some(
-            primary @ (ToolPreviewPrimary::Command { .. }
-            | ToolPreviewPrimary::Locations { .. }
-            | ToolPreviewPrimary::Location { .. }
-            | ToolPreviewPrimary::Search { .. }
-            | ToolPreviewPrimary::Named { .. }),
-        ) => {
-            let label = match primary {
-                ToolPreviewPrimary::Command { .. } => ToolKind::Command,
-                ToolPreviewPrimary::Search { .. } => ToolKind::Search,
-                ToolPreviewPrimary::Named { .. } => ToolKind::Tool,
-                _ => ToolKind::File,
-            };
-            (label, primary.activity_operand()?)
-        }
-        _ => match call.reference.as_ref()? {
-            ToolReference::Command { command } => {
-                (ToolKind::Command, command.lines().next()?.to_owned())
-            }
-            ToolReference::Path { path }
-            | ToolReference::Lines { path, .. }
-            | ToolReference::Diff {
-                path: Some(path), ..
-            } => (ToolKind::File, path.clone()),
-            ToolReference::SearchResult { query, .. } => (ToolKind::Search, query.clone()),
-            _ => return None,
-        },
-    };
-    let lower = candidate.1.to_ascii_lowercase();
-    if [
-        "authorization",
-        "bearer ",
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "api_key",
-        "api-key",
-        "apikey",
-        "private key",
-        "sk-",
-        "ghp_",
-        "xoxb-",
-        "://",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
-    {
-        return None;
-    }
-    Some((candidate.0, literal_tool_text(&candidate.1, 512, false)?))
 }

@@ -552,6 +552,10 @@ pub enum ToolStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<crate::tool_observation::Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
     pub kind: ToolKind,
     pub operand: Option<String>,
     pub status: ToolStatus,
@@ -559,11 +563,16 @@ pub struct ToolFacts {
 
 impl ToolFacts {
     pub fn valid(&self) -> bool {
-        self.operand.as_deref().is_none_or(|value| {
-            self.kind != ToolKind::Native
-                && value.len() <= 512
-                && crate::tool_data::literal_tool_text(value, 512, false).is_some()
-        })
+        self.operation.is_none_or(|op| op.kind() == self.kind)
+            && self.shell.as_deref().is_none_or(|shell| {
+                self.operation == Some(crate::tool_observation::Operation::Command)
+                    && crate::tool_observation::safe_shell(shell)
+            })
+            && self.operand.as_deref().is_none_or(|value| {
+                self.kind != ToolKind::Native
+                    && value.len() <= 512
+                    && crate::tool_data::literal_tool_text(value, 512, false).is_some()
+            })
     }
 }
 

@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 use e_runtime::{
     agent::{
         ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent, MessageSource,
-        SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolActivity, ToolCapability,
+        SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolCapability,
     },
     spawn_runtime, AgentEvent, AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField,
     ApprovalKey, ApprovalReview, ApprovalScope, Binding, Capabilities, HostMcpServer, OperationId,
@@ -110,6 +110,7 @@ struct Prompt {
 }
 
 struct Tool {
+    invocation: e_runtime::tool_observation::ToolInvocation,
     label: String,
     input: Option<Value>,
 }
@@ -402,47 +403,52 @@ async fn update(
                 .get("rawInput")
                 .filter(|value| value.to_string().len() <= 64 * 1024)
                 .cloned();
+            let invocation =
+                crate::native_acp::tool::call(update, input.as_ref().unwrap_or(&Value::Null), None)
+                    .invoke(id, ActivityState::Running);
             p.tools.insert(
                 id.into(),
                 Tool {
+                    invocation: invocation.clone(),
                     label: label.into(),
                     input,
                 },
             );
-            TimelineFact::ToolCall(ToolActivity {
-                id: id.into(),
-                capability: ToolCapability::Generic,
-                label: label.into(),
-                summary: label.into(),
-                state: ActivityState::Running,
-                reference: None,
-                items: Vec::new(),
-                preview: None,
-            })
+            invocation.fact()
         }
-        Some("tool_call_update")
-            if matches!(update["status"].as_str(), Some("completed" | "failed")) =>
-        {
-            let Some(id) = update["toolCallId"]
-                .as_str()
-                .filter(|id| p.tools.remove(*id).is_some())
+        Some("tool_call_update") => {
+            let state = match update["status"].as_str() {
+                Some("completed") => Some(ActivityState::Success),
+                Some("failed") => Some(ActivityState::Failure),
+                Some("cancelled") => Some(ActivityState::Cancelled),
+                _ => None,
+            };
+            let Some(id) = identifier(&update["toolCallId"]).filter(|id| p.tools.contains_key(*id))
             else {
+                if state.is_none() {
+                    return Ok(());
+                }
                 return Err(err("Unowned DSH ACP tool completion"));
             };
-            TimelineFact::ToolResult {
-                activity_id: id.into(),
-                output: String::new(),
-                state: if update["status"] == "completed" {
-                    ActivityState::Success
-                } else {
-                    ActivityState::Failure
-                },
-                output_truncated: false,
-                execution_metrics: None,
-                starts_thinking: false,
-                mutation_diff: None,
-                mutation_hunks: Vec::new(),
+            let tool = p.tools.get_mut(id).unwrap();
+            let next = crate::native_acp::tool::call(
+                update,
+                &update["rawInput"],
+                Some(&tool.invocation.call),
+            );
+            if next != tool.invocation.call {
+                tool.invocation.call = next;
+                let changed = tool.invocation.clone().fact();
+                admitted(ep, session, p).await?;
+                fact(ep, op, changed).await?;
             }
+            let Some(state) = state else { return Ok(()) };
+            p.tools.remove(id);
+            e_runtime::tool_observation::ToolResult {
+                exit_code: update["rawOutput"]["exitCode"].as_i64(),
+                ..Default::default()
+            }
+            .project(id.into(), state, false)
         }
         _ => return Ok(()),
     };

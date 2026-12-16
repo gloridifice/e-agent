@@ -647,17 +647,13 @@ impl LiveTranscript {
                 DshCapture::AfterEcho,
                 fact @ (TimelineFact::ToolCall(_)
                 | TimelineFact::ToolResult { .. }
+                | TimelineFact::SubagentStarted { .. }
+                | TimelineFact::SubagentFinished { .. }
                 | TimelineFact::ToolSnapshot { .. }),
-            ) => {
-                match self
-                    .activities
-                    .observe(Some(&observation.run), fact)
-                    .or_else(|| finalized_content(fact))
-                {
-                    Some(content) => content,
-                    None => return Ok(()),
-                }
-            }
+            ) => match self.activities.observe(Some(&observation.run), fact) {
+                Some(content) => content,
+                None => return Ok(()),
+            },
             (DshCapture::AfterEcho, TimelineFact::AssistantMessage { text, .. })
                 if !text.is_empty() =>
             {
@@ -1150,8 +1146,10 @@ impl LiveTranscript {
                         .or(self.pi_run.as_ref()),
                     fact,
                 )
-                .or_else(|| finalized_content(fact))
-            {
+                .or_else(|| match fact {
+                    TimelineFact::AssistantMessage { .. } => finalized_content(fact),
+                    _ => None,
+                }) {
                 Some(content) => content,
                 None => return Ok(()),
             },

@@ -255,6 +255,7 @@ mod tests {
     fn delegated_history_projects_only_safe_fields() {
         let records: Vec<_> = [
             TimelineFact::ToolCall(ToolActivity {
+                metadata: None,
                 id: "raw-tool-id".into(),
                 capability: ToolCapability::Command,
                 label: "raw-label".into(),

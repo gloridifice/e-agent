@@ -509,6 +509,7 @@ mod tests {
         let output = "\x1b]52;c;secret\x07\x1b[31m--- red\r\n+++ red\x1b[0m plain\x1b[2J\x1b[";
         let detail = crate::live::snapshot_detail(vec![
             TimelineFact::ToolCall(ToolActivity {
+                metadata: None,
                 id: "1".into(),
                 capability: ToolCapability::Command,
                 label: "bash".into(),
@@ -553,6 +554,7 @@ mod tests {
     fn snapshot_read_numbers_only_source_from_the_selected_line() {
         let detail = crate::live::snapshot_detail(vec![
             TimelineFact::ToolCall(ToolActivity {
+                metadata: None,
                 id: "1".into(),
                 capability: ToolCapability::Read,
                 label: "read".into(),

@@ -188,6 +188,8 @@ fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
         history.push(tool("e_history_search", "Find record IDs in this conversation, including older records. Returns metadata, never message bodies. Reuse next bounds with the same filters and order.", json!({
             "keyword":{"type":"string"}, "kind":{"type":"string","enum":["user","assistant","tool_summary"]},
             "tool":{"type":"string"}, "status":{"type":"string"}, "agent":{"type":"string"},
+            "operation":{"type":"string","enum":["read","write","edit","command","search","list","custom"]},
+            "shell":{"type":"string","description":"Lowercase shell name, e.g. bash, pwsh, powershell, or unknown"},
             "order":{"type":"string","enum":["asc","desc"]}, "limit":{"type":"integer","minimum":1,"maximum":32},
             "before":{"type":"integer","minimum":0}, "after":{"type":"integer","minimum":0}, "through":{"type":"integer","minimum":0}
         }), &[]));

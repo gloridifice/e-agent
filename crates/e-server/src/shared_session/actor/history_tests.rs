@@ -37,6 +37,7 @@ async fn oversized_history_keeps_the_newest_suffix_and_pages_without_skips() -> 
         kind: ToolKind::File,
         status: ToolStatus::Cancelled,
         operand: Some("a · b".into()),
+        ..Default::default()
     };
     for i in 0..5 {
         let preview = (i != 0).then(|| {

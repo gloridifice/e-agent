@@ -269,6 +269,7 @@ fn transient_response_indicator_hands_off_without_becoming_a_transcript_row() {
     };
     let tool = |id: &str| {
         TimelineFact::ToolCall(ToolActivity {
+            metadata: None,
             id: id.into(),
             capability: ToolCapability::Read,
             label: "read".into(),
