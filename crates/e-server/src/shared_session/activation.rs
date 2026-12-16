@@ -80,7 +80,7 @@ impl Plan {
                 Ok((Self::Pi(plan, bridge, aliases), worker))
             }
             BackendId::Antigravity => {
-                let bridge = Bridge::shared_mcp().await?;
+                let bridge = Bridge::shared_antigravity().await?;
                 let (plan, worker) = antigravity::Plan::open(
                     lease,
                     cwd,
@@ -154,6 +154,7 @@ impl Plan {
         current: Option<&ModelSelection>,
         continuation: Option<NativeContinuation>,
         shared_route: Option<String>,
+        input: &str,
     ) -> anyhow::Result<(
         LiveTranscript,
         Option<String>,
@@ -163,18 +164,20 @@ impl Plan {
         match self {
             Self::Codex(plan, bridge) => {
                 let (log, notice) = plan
-                    .commit(lease, attached, current, continuation, shared_route)
+                    .commit(lease, attached, current, continuation, shared_route, input)
                     .await?;
                 Ok((log, notice, Some(bridge), None))
             }
             Self::Pi(plan, bridge, aliases) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected Pi continuation event");
-                let (log, notice) = plan.commit(lease, attached, current, shared_route).await?;
+                let (log, notice) = plan
+                    .commit(lease, attached, current, shared_route, input)
+                    .await?;
                 Ok((log, notice, Some(bridge), Some(aliases)))
             }
             Self::Antigravity(plan, bridge) => {
                 let (log, notice) = plan
-                    .commit(lease, attached, current, continuation, shared_route)
+                    .commit(lease, attached, current, continuation, shared_route, input)
                     .await?;
                 Ok((log, notice, Some(bridge), None))
             }

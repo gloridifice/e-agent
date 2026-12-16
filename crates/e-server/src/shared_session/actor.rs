@@ -310,6 +310,12 @@ pub(super) async fn run(
             }
             Event::PiIdle => (),
             Event::Native(Some(event))
+                if actor.binding() == Some(event.binding)
+                    && actor
+                        .log
+                        .as_mut()
+                        .is_some_and(|log| log.is_history_tool_event(&event.kind)) => {}
+            Event::Native(Some(event))
                 if tool_preview::needs_write(&event)
                     && actor.binding() == Some(event.binding)
                     && actor.log.is_some() =>
@@ -1278,7 +1284,15 @@ impl Actor {
         Ok(())
     }
 
-    async fn dispatch(&mut self, mut request: AgentRequest) -> anyhow::Result<OperationId> {
+    async fn dispatch(&mut self, request: AgentRequest) -> anyhow::Result<OperationId> {
+        self.dispatch_from(request, false).await
+    }
+
+    async fn dispatch_from(
+        &mut self,
+        mut request: AgentRequest,
+        task_result: bool,
+    ) -> anyhow::Result<OperationId> {
         ensure!(
             !self.bindings.cleanup_unconfirmed(),
             "Native process cleanup could not be verified"
@@ -1309,6 +1323,8 @@ impl Actor {
         if self.backend == BackendId::Dsh && is_input {
             log.prepare_shared_dsh(operation, &mut request, !self.evidence.dsh_admission)
                 .await?;
+        } else if task_result {
+            log.prepare_task_result(operation, &mut request).await?;
         } else if let AgentRequest::Steer { prompt } = &request {
             log.prepare_steer(operation, prompt).await?;
         } else {
@@ -1357,7 +1373,14 @@ impl Actor {
             if let Some(capabilities) = self.bindings.observe(event)? {
                 let ready = self
                     .bindings
-                    .commit_preparation(self.lease.as_ref().expect("startup lease"))
+                    .commit_preparation(
+                        self.lease.as_ref().expect("startup lease"),
+                        &self
+                            .scheduler
+                            .head()
+                            .context("Startup submission retired")?
+                            .text,
+                    )
                     .await?;
                 self.install_binding(ready, capabilities).await?;
             }

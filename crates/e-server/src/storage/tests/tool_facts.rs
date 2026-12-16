@@ -1,5 +1,5 @@
 use super::*;
-use crate::history::{publish_handoff, record_json};
+use crate::history::{context, record_json};
 use e_runtime::{
     shared_session::{BranchPoint, ToolFacts, ToolKind, ToolStatus},
     tool_snapshot::ToolSnapshot,
@@ -86,7 +86,13 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
     drop(chat);
     drop(store);
     let sql = rusqlite::Connection::open(root.join("history.sqlite3"))?;
-    sql.execute_batch("ALTER TABLE records DROP COLUMN tool_facts; PRAGMA user_version=16;")?;
+    sql.execute_batch(
+        "ALTER TABLE records DROP COLUMN tool_facts;
+        ALTER TABLE records DROP COLUMN context_text;
+        ALTER TABLE records DROP COLUMN context_excluded;
+        ALTER TABLE bindings DROP COLUMN context_seal;
+        PRAGMA user_version=16;",
+    )?;
     let (readonly, version) = Database::open_read_only(Some(root.clone()))?;
     assert_eq!(version, 16);
     let legacy = tools(readonly.recent_records(&id, mark)?);
@@ -148,16 +154,19 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
         &local[legacy.len()..],
         &[(typed, true), (ToolFacts::default(), true)]
     );
-    let handoff = publish_handoff(&chat, mark, last).await?.unwrap();
+    let handoff = context::prepare(&chat, BackendId::Pi, mark, last, "continue")
+        .await?
+        .unwrap();
     assert_eq!(handoff.selected.len(), 2);
-    assert!(handoff.reference.contains("Completed"));
+    let prompt = handoff.prompt(BackendId::Pi, "continue")?;
+    assert!(prompt.contains("Completed"));
     for private in [
         "local · operand",
         "private-label",
         "tool_facts",
         "tool_preview",
     ] {
-        assert!(!handoff.reference.contains(private));
+        assert!(!prompt.contains(private));
     }
     let branch = ConversationId::random()?;
     chat.branch_history(

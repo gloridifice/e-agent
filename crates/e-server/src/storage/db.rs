@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -169,6 +169,13 @@ impl Database {
             }
             if version < 17 {
                 tx.execute_batch("ALTER TABLE records ADD COLUMN tool_facts TEXT;")?;
+            }
+            if version < 18 {
+                tx.execute_batch(
+                    "ALTER TABLE records ADD COLUMN context_text TEXT;
+                    ALTER TABLE records ADD COLUMN context_excluded INTEGER NOT NULL DEFAULT 0 CHECK (context_excluded IN (0, 1));
+                    ALTER TABLE bindings ADD COLUMN context_seal BLOB;",
+                )?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -595,8 +602,8 @@ impl Database {
             params![source, target, through],
         )?;
         tx.execute(
-            "INSERT INTO records (conversation, id, binding, run, body, centered_notice, tool_facts)
-             SELECT ?2, id, binding, run, body, centered_notice, tool_facts FROM records
+            "INSERT INTO records (conversation, id, binding, run, body, centered_notice, tool_facts, context_text, context_excluded)
+             SELECT ?2, id, binding, run, body, centered_notice, tool_facts, context_text, context_excluded FROM records
              WHERE conversation = ?1 AND seq <= ?3 ORDER BY seq",
             params![source, target, through],
         )?;
@@ -614,10 +621,21 @@ impl Database {
         Ok(editor)
     }
 
-    pub(super) fn append(&mut self, id: &ConversationId, record: Record) -> Result<Watermark> {
+    pub(super) fn append(
+        &mut self,
+        id: &ConversationId,
+        record: Record,
+        context_text: Option<String>,
+    ) -> Result<Watermark> {
         let dir = self.artifact_dir(id)?;
         let tx = self.sql.transaction_with_behavior(Immediate)?;
         let mark = append_record(&tx, &dir, id, record)?;
+        if let Some(text) = context_text {
+            tx.execute(
+                "UPDATE records SET context_text = ? WHERE seq = ?",
+                params![text, mark.0],
+            )?;
+        }
         tx.commit()?;
         Ok(mark)
     }
@@ -628,6 +646,7 @@ impl Database {
         operation: &OperationId,
         record: Record,
         model: Option<UsedModel>,
+        context_excluded: bool,
     ) -> Result<Watermark> {
         let dir = self.artifact_dir(id)?;
         let tx = self.sql.transaction_with_behavior(Immediate)?;
@@ -649,6 +668,12 @@ impl Database {
             ));
         }
         let mark = append_record(&tx, &dir, id, record)?;
+        if context_excluded {
+            tx.execute(
+                "UPDATE records SET context_excluded = 1 WHERE seq = ?",
+                [mark.0],
+            )?;
+        }
         if let Some(model) = model {
             tx.execute(
                 "INSERT INTO last_used_model (singleton, backend, provider, model) VALUES (1, ?, ?, ?)

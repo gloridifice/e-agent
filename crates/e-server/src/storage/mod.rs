@@ -1,5 +1,6 @@
 //! Application-owned history data. All SQLite and filesystem work runs on one bounded worker.
 mod access;
+pub(crate) mod context;
 mod db;
 mod environment;
 pub(crate) mod error;
@@ -606,13 +607,29 @@ impl Conversation {
     }
 
     pub async fn append(&self, record: Record) -> Result<Watermark> {
+        self.append_with_context(record, None).await
+    }
+
+    pub(crate) async fn append_with_context(
+        &self,
+        record: Record,
+        context_text: Option<String>,
+    ) -> Result<Watermark> {
         check_record(&record)?;
+        if let Some(full) = &context_text {
+            if !matches!(&record.content, RecordContent::Assistant { .. })
+                || full.len() <= MAX_TEXT_BYTES
+            {
+                return Err(Error::Invalid("invalid private assistant text"));
+            }
+        }
         if matches!(record.content, RecordContent::BindingChanged { .. }) {
             return Err(Error::Invalid(
                 "binding changes must be committed through activate",
             ));
         }
-        self.request(move |db, id| db.append(id, record)).await
+        self.request(move |db, id| db.append(id, record, context_text))
+            .await
     }
 
     pub(crate) async fn branch_choices(
@@ -655,10 +672,36 @@ impl Conversation {
         .await
     }
 
+    pub(crate) async fn native_context_seal(&self, binding: BindingId) -> Result<Option<[u8; 32]>> {
+        self.request(move |db, id| {
+            Ok(db.sql.query_row(
+                "SELECT context_seal FROM bindings WHERE conversation = ? AND id = ?",
+                params![id, binding],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
+    pub(crate) async fn save_native_context_seal(
+        &self,
+        binding: BindingId,
+        seal: Option<[u8; 32]>,
+    ) -> Result<()> {
+        self.request(move |db, id| {
+            db.sql.execute(
+                "UPDATE bindings SET context_seal = ? WHERE conversation = ? AND id = ?",
+                params![seal, id, binding],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn cover_current(&self, binding: BindingId) -> Result<()> {
         self.request(move |db, id| {
             let mark = db.watermark(id)?;
-            db.sql.execute("UPDATE bindings SET covered_seq = max(covered_seq, ?) WHERE conversation = ? AND id = ?", params![mark.0, id, binding])?;
+            db.sql.execute("UPDATE bindings SET covered_seq = max(covered_seq, ?), context_seal = NULL WHERE conversation = ? AND id = ?", params![mark.0, id, binding])?;
             Ok(())
         }).await
     }
@@ -835,15 +878,17 @@ impl Conversation {
 
     /// Commit authoritative input acceptance and its finalized user record together.
     pub async fn accept_input(&self, operation: OperationId, record: Record) -> Result<Watermark> {
-        self.accept_input_with_model(operation, record, None).await
+        self.accept_input_with_model(operation, record, None, false)
+            .await
     }
 
     /// Also record the exact model for this admission, if known.
-    pub async fn accept_input_with_model(
+    pub(crate) async fn accept_input_with_model(
         &self,
         operation: OperationId,
         record: Record,
         model: Option<UsedModel>,
+        context_excluded: bool,
     ) -> Result<Watermark> {
         check_record(&record)?;
         if !matches!(record.content, RecordContent::User { .. }) {
@@ -852,7 +897,7 @@ impl Conversation {
         if let Some(model) = &model {
             model.validate()?;
         }
-        self.request(move |db, id| db.accept_input(id, &operation, record, model))
+        self.request(move |db, id| db.accept_input(id, &operation, record, model, context_excluded))
             .await
     }
 

@@ -82,7 +82,7 @@ impl Plan {
         ]);
         let digest: [u8; 32] =
             Sha256::digest(serde_json::to_vec(&("codex", &cwd, profile))?).into();
-        let compatibility = format!("codex-v2:{digest:02x?}");
+        let compatibility = format!("codex-v3:{digest:02x?}");
         let watermark = lease.watermark().await?;
         let reuse = lease.bindings().await?.into_iter().find_map(|entry| {
             if fresh || entry.agent_instance != "codex" || entry.compatibility != compatibility {
@@ -104,6 +104,7 @@ impl Plan {
             .with_approval_review()
             .with_shared_steering();
         let mut system_guidance = shared_codex_orchestration_sections();
+        system_guidance.push(e_runtime::delegation_guidance::HISTORY_GUIDANCE.into());
         system_guidance.extend(chart_guidance.map(str::to_owned));
         if previous_workspace {
             system_guidance.push("This conversation has switched worktrees. Its current working directory is authoritative. Verify historical file references against the current checkout before acting.".into());
@@ -157,6 +158,7 @@ impl Plan {
         current: Option<&ModelSelection>,
         continuation: Option<NativeContinuation>,
         shared_route: Option<String>,
+        input: &str,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
         let cwd = Path::new(
             attached
@@ -196,13 +198,10 @@ impl Plan {
             Some((id, _)) => lease.covered(id.clone()).await?,
             None => Watermark::default(),
         };
-        let context = history::publish_handoff(lease, after, self.watermark)
-            .await?
-            .map(|export| ContextReference {
-                watermark: self.watermark,
-                export,
-                prepared: None,
-            });
+        let context =
+            history::context::prepare(lease, BackendId::Codex, after, self.watermark, input)
+                .await?
+                .map(ContextReference::new);
         LiveTranscript::attach_with_route(
             lease.clone(),
             BackendId::Codex,

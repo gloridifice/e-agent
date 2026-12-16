@@ -32,7 +32,7 @@ use super::{
 const CONTROL_LIMIT: Duration = Duration::from_secs(12);
 const PROMPT_LIMIT: Duration = Duration::from_secs(60 * 30);
 const CANCEL_LIMIT: Duration = Duration::from_secs(15);
-const MAX_TEXT: usize = 256 * 1024;
+pub(crate) const MAX_TEXT: usize = 256 * 1024;
 const MAX_OPEN_TOOLS: usize = 256;
 const MAX_PERMISSIONS: usize = 8;
 const NO_SETTLEMENT: &str = "Antigravity ACP did not verify that detached work has settled";
@@ -262,6 +262,9 @@ async fn setup(
         launch
             .system_guidance
             .splice(..0, parent_orchestration_sections(None));
+        launch
+            .system_guidance
+            .push(e_runtime::delegation_guidance::HISTORY_GUIDANCE.into());
     } else if managed_mcp_stdio.is_some() {
         launch.host_mcp = None;
         launch.system_guidance.insert(0, "In user-facing replies, prefer inline Markdown links for local files and web URLs. Use the exact filename as the label and the file path alone as its destination, without line or column suffixes. Put line/column descriptions outside the link.".into());

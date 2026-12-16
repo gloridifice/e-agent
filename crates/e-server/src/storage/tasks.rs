@@ -120,7 +120,7 @@ impl TaskTranscript {
         };
         super::check_record(&record)?;
         self.parent
-            .request(move |db, _| db.append(&child, record))
+            .request(move |db, _| db.append(&child, record, None))
             .await?;
         Ok(())
     }

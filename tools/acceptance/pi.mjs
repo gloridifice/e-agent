@@ -37,17 +37,51 @@ async function startPi(ctx) {
         assert(body.length <= 1024 * 1024, 'Oversized request');
       }
       const { messages, model, tools, max_tokens, max_completion_tokens } = JSON.parse(body);
-      const { content, role } = messages.at(-1);
-      assert.equal(role, 'user');
+      const last = messages.at(-1);
+      const { content, role } = last;
       const text = typeof content === 'string' ? content : content.map(part => part.text).join('');
       const title = (max_completion_tokens ?? max_tokens) === 48;
+      const lookup = role === 'user' && text === 'lookup the first turn';
+      if (lookup || role === 'tool') {
+        let name, args;
+        if (lookup) {
+          assert(tools.some(tool => tool.function.name === 'e_history_search'));
+          assert(tools.some(tool => tool.function.name === 'e_history_read'));
+          requests.push([model, text]);
+          name = 'e_history_search';
+          args = { keyword: 'first turn', kind: 'user', order: 'asc', limit: 1 };
+        } else if (last.tool_call_id === 'call_history_search') {
+          const { records } = JSON.parse(text);
+          assert.equal(records.length, 1);
+          assert.equal(records[0].kind, 'user');
+          assert(!Object.hasOwn(records[0], 'text'));
+          name = 'e_history_read';
+          args = { id: records[0].id };
+        } else {
+          assert.equal(last.tool_call_id, 'call_history_read');
+          assert.equal(JSON.parse(text).message.text, 'first turn');
+        }
+        if (name) {
+          const id = name.replace(/^e_/, 'call_');
+          const tool_calls = [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }];
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          for (const stop of [false, true]) {
+            const delta = stop ? {} : { role: 'assistant', tool_calls };
+            res.write(`data: ${JSON.stringify({ id: 'local', object: 'chat.completion.chunk', created: 123, model,
+              choices: [{ index: 0, delta, finish_reason: stop ? 'tool_calls' : null }] })}\n\n`);
+          }
+          return res.end('data: [DONE]\n\n');
+        }
+      } else {
+        assert.equal(role, 'user');
+      }
       if (title) {
         assert.equal(messages.length, 2, 'Title request included history');
         assert.equal(messages[0].role, 'system');
         assert.match(messages[0].content, /conversation title/i);
         assert.equal(tools?.length ?? 0, 0, 'Title request exposed tools');
         titles.push([model, text]);
-      } else {
+      } else if (role !== 'tool') {
         requests.push([model, text]);
       }
       const answer = title ? 'Acceptance title' : `Receipt-${requests.length}-${model}`;
@@ -61,6 +95,7 @@ async function startPi(ctx) {
       res.end('data: [DONE]\n\n');
     } catch (error) {
       requests.push(['invalid', error.message]);
+      ctx.step(`Pi loopback rejected a request: ${error.message}`);
       res.writeHead(400).end();
     }
   });
@@ -140,4 +175,5 @@ export async function route(ctx) {
   const { send } = await startPi(ctx);
   await send('alternate', 'temporary', 'temporary turn');
   await send('after override');
+  await send('lookup the first turn');
 }
