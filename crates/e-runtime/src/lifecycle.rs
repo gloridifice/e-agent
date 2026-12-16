@@ -286,6 +286,9 @@ pub enum RuntimeEventKind {
     SteeringAvailable,
     /// The adapter correlated the regular input with a native branch anchor.
     NativeInputAnchor(String),
+    /// Private completion evidence; never a frontend event or admission receipt.
+    NativeCompaction(NativeCompaction),
+    NativeControlFinished,
     PreparedBranch(Option<NativeContinuation>),
     /// The backend confirmed that this operation did not enter its steering queue.
     SteerDeferred,
@@ -294,6 +297,26 @@ pub enum RuntimeEventKind {
     /// The backend confirmed consumption of this operation in the enclosing run.
     SteerConsumed(crate::agent::TimelineRecord),
     Error(RuntimeError),
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeCompaction {
+    pub identity: Option<[u8; 32]>,
+    pub reusable: Option<NativeCompactionSummary>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeCompactionSummary {
+    pub text: String,
+    pub retained_user: String,
+    pub prior: Option<([u8; 32], String)>,
+    pub prefix: Vec<NativeCompactionText>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeCompactionText {
+    pub user: bool,
+    pub text: String,
 }
 
 /// Factory validation is synchronous; native startup belongs in the spawned

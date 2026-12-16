@@ -149,8 +149,14 @@ pub(super) fn implements(backend: BackendId, dsh_acp: bool, action: &Action) -> 
         Action::AnswerQuestions { .. } | Action::CancelQuestions { .. } => {
             matches!(backend, BackendId::Pi | BackendId::Codex)
         }
-        Action::AnswerConfirmation { .. } | Action::NativeControl { .. } => {
+        Action::AnswerConfirmation { .. } => backend == BackendId::Pi,
+        Action::NativeControl { control } => {
             backend == BackendId::Pi
+                || (backend == BackendId::Codex
+                    && matches!(
+                        control,
+                        e_runtime::shared_session::NativeControl::Compact { .. }
+                    ))
         }
         Action::Interrupt | Action::StopAll | Action::DismissTask { .. } => true,
         _ => false,
@@ -218,7 +224,9 @@ impl Actor {
             }),
             prompt: self.scheduler.prompt().is_some(),
             steer: self.scheduler.steer().is_some(),
-            control: self.operations.control().is_some() || self.compaction.is_some(),
+            control: self.operations.control().is_some()
+                || self.compaction.is_some()
+                || self.native_compaction.is_some(),
             record: self.operations.record().is_some(),
             mcp: self.operations.mcp().is_some(),
             compacting: self.live.compacting(),

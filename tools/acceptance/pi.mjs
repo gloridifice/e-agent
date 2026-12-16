@@ -43,7 +43,8 @@ async function startPi(ctx) {
       const text = typeof content === 'string' ? content : content.map(part => part.text).join('');
       const budget = max_completion_tokens ?? max_tokens;
       const title = budget === 48;
-      const summary = budget === 2048 && /Summarize the supplied conversation prefix/.test(messages[0].content);
+      const summary = /<conversation>/.test(text) && /summariz/i.test(messages[0].content);
+      assert(!/Summarize the supplied conversation prefix/.test(messages[0].content), 'Text-only native compaction required a second inference');
       const lookup = role === 'user' && ['lookup the first turn', 'review saved tool result', 'record a tool snapshot'].includes(text);
       if (lookup || role === 'tool') {
         let name, args;
@@ -98,21 +99,29 @@ async function startPi(ctx) {
         assert.equal(tools?.length ?? 0, 0, 'Title request exposed tools');
         titles.push([model, text]);
       } else if (summary) {
-        assert.equal(messages.length, 2, 'Compaction included native conversation history');
+        assert.equal(messages.length, 2, 'Compaction included raw conversation messages');
         assert.equal(tools?.length ?? 0, 0, 'Compaction request exposed tools');
-        const lines = text.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
-        assert.deepEqual(lines.map(line => line.text), ['first turn', 'Receipt-1-baseline', 'temporary turn', 'Receipt-2-temporary', 'after override', 'Receipt-3-baseline']);
-        assert(lines.every(line => /^[a-f0-9]{32}$/.test(line.id)), 'Original record references are missing');
+        if (summaries.length === 0) {
+          assert.match(text, /Additional focus: conversation/);
+          assert.match(text, /first turn/);
+          assert.doesNotMatch(text, /retained before compaction/);
+        } else {
+          assert.match(text, /Earlier turns resolved model routing/);
+          assert.match(text, /retained before compaction/);
+          assert.doesNotMatch(text, /trigger automatic compaction/);
+        }
         summaries.push(model);
       } else if (role !== 'tool') {
         requests.push([model, text]);
       }
+      const automatic = !summary && text === 'trigger automatic compaction now';
       const answer = title ? 'Acceptance title' : summary ? 'Earlier turns resolved model routing and confirmed restored defaults.' : `Receipt-${requests.length}-${model}`;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       for (const stop of [false, true]) {
         const delta = stop ? {} : { role: 'assistant', content: answer };
         const event = { id: 'local', object: 'chat.completion.chunk', created: 123, model,
-          choices: [{ index: 0, delta, finish_reason: stop ? 'stop' : null }] };
+          choices: [{ index: 0, delta, finish_reason: stop ? 'stop' : null }],
+          ...(stop ? { usage: { prompt_tokens: automatic ? 31000 : 100, completion_tokens: 6, total_tokens: automatic ? 31006 : 106 } } : {}) };
         res.write(`data: ${JSON.stringify(event)}\n\n`);
       }
       res.end('data: [DONE]\n\n');
@@ -134,9 +143,10 @@ async function startPi(ctx) {
   mkdirSync(path.join(dir, 'extensions'), { recursive: true });
   const provider = {
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'offline',
-    models: ['baseline', 'temporary'].map(id => ({ id, name: id })),
+    models: ['baseline', 'temporary'].map(id => ({ id, name: id, contextWindow: 32000, maxTokens: 2048 })),
   };
   writeFileSync(path.join(dir, 'models.json'), JSON.stringify({ providers: { acceptance: provider } }));
+  writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 8, reserveTokens: 2000 } }));
   writeFileSync(path.join(dir, 'extensions', 'local.js'), `
     import { writeFileSync } from 'node:fs';
     export default function (pi) {
@@ -201,13 +211,19 @@ export async function command(ctx) {
 
 export async function route(ctx) {
   const { send, summaries } = await startPi(ctx);
-  await send('alternate', 'temporary', 'temporary turn');
-  await send('after override');
-  await send('lookup the first turn');
+  await send('retained before compaction');
   await ctx.submit('/compact conversation');
   await ctx.expect('Conversation checkpoint saved');
   assert.deepEqual(summaries, ['baseline']);
-  ctx.step('Installed Pi generated a durable conversation checkpoint via a tool-free completion');
+  ctx.step('Installed Pi manual compaction reused the native summary and custom instructions');
+  await send('trigger automatic compaction now');
+  await ctx.expect('auto compacting complete with default model');
+  await ctx.until(text => text.split('Conversation checkpoint saved').length >= 3, 'second durable checkpoint');
+  assert.deepEqual(summaries, ['baseline', 'baseline']);
+  ctx.step('Installed Pi threshold compaction reused the second native summary');
+  await send('alternate', 'temporary', 'temporary turn');
+  await send('after override');
+  await send('lookup the first turn');
   await send('record a tool snapshot');
   await send('review saved tool result');
   ctx.step('Controller approved one saved raw result through the installed Pi companion');

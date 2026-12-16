@@ -3,6 +3,7 @@
 //! Native Pi RPC adapter and session lifecycle.
 
 pub mod adapter;
+mod checkpoint;
 mod compaction_store;
 mod companion;
 mod constrained_child;

@@ -102,7 +102,7 @@ pub(crate) struct Entry {
     pub id: RecordId,
     pub sequence: u64,
     agent: String,
-    kind: String,
+    pub(crate) kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

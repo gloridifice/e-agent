@@ -6,11 +6,13 @@ use std::{
 use e_runtime::{
     agent::*, delegation_guidance::codex_additional_context, AgentRequest, ApprovalField,
     ApprovalKey, BackendId, Capabilities, CommandEnvelope, HistoryExportRequest, LaunchRequest,
-    NativeContinuation, OperationId, PromptInput, PromptPart, RuntimeCommand, RuntimeEndpoint,
-    RuntimeError, RuntimeErrorKind::*, RuntimeEventKind, RuntimeEventSender, Support,
+    NativeCompaction, NativeContinuation, OperationId, PromptInput, PromptPart, RuntimeCommand,
+    RuntimeEndpoint, RuntimeError, RuntimeErrorKind::*, RuntimeEventKind, RuntimeEventSender,
+    Support,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::time::{sleep_until, timeout, Duration, Instant};
 
 use super::{
@@ -25,6 +27,13 @@ use super::{
     same_workspace,
     wire::{decode_value, fault, rejection, Frame, Id, Wire, MAX_FRAME, RPC_TIMEOUT},
 };
+
+fn compaction_item(item: &Value) -> Option<&str> {
+    (item["type"] == "contextCompaction")
+        .then(|| item["id"].as_str())
+        .flatten()
+        .filter(|id| protocol::valid_id(id))
+}
 
 const MAX_ITEMS: usize = 512;
 const RETIRED_TURNS: usize = 32;
@@ -119,6 +128,7 @@ struct Item {
     step: u64,
     state: ItemState,
     tool: Option<ToolActivity>,
+    compaction: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,6 +155,7 @@ impl Active {
                     step,
                     state: ItemState::Observed,
                     tool: None,
+                    compaction: false,
                 }))
             }
             _ => Err(fault("Codex turn exceeded its item ledger bound")),
@@ -469,6 +480,11 @@ impl Actor {
         };
         match command {
             AgentRequest::Input { prompt } => self.submit(wire, operation, prompt).await,
+            AgentRequest::Command { line, images }
+                if self.shared_steering && line == "/compact" && images.is_empty() =>
+            {
+                self.manual_compaction(wire, operation).await
+            }
             AgentRequest::Interrupt => self.interrupt(wire, operation).await,
             AgentRequest::Ping => {
                 self.interaction(Some(operation), InteractionEvent::Heartbeat)
@@ -597,6 +613,162 @@ impl Actor {
                 "This command has no qualified Codex implementation",
             )),
         }
+    }
+
+    async fn manual_compaction(
+        &mut self,
+        wire: &mut Wire,
+        op: OperationId,
+    ) -> Result<(), RuntimeError> {
+        if self.active.is_some()
+            || self.pending.is_some()
+            || self.interrupt.is_some()
+            || self.steer.is_some()
+        {
+            return Err(rejection("thread/compact/start (not idle)", -32600));
+        }
+        let label = format!("codex-compact:{}", op.0);
+        self.send(
+            Some(op),
+            AgentEvent::Timeline(TimelineEvent::Append(history::record(
+                TimelineFact::CompactionStarted {
+                    id: label.clone(),
+                    model_name: None,
+                },
+            ))),
+        )
+        .await?;
+        let result = timeout(Duration::from_secs(300), self.compact_exchange(wire))
+            .await
+            .map_err(|_| {
+                uncertain(
+                    "Codex did not confirm compaction settlement; the command was not replayed",
+                )
+            })??;
+        self.send(
+            Some(op),
+            AgentEvent::Timeline(TimelineEvent::Append(history::record(
+                TimelineFact::CompactionFinished {
+                    id: label,
+                    model_name: None,
+                    error: result.as_ref().err().map(|message| (*message).into()),
+                },
+            ))),
+        )
+        .await?;
+        if let Ok((turn, item)) = result {
+            self.compaction_completed(&turn, &item).await?;
+        }
+        self.output
+            .send(Some(op), RuntimeEventKind::NativeControlFinished)
+            .await
+    }
+
+    async fn compact_exchange(
+        &mut self,
+        wire: &mut Wire,
+    ) -> Result<Result<(String, String), &'static str>, RuntimeError> {
+        let request = wire
+            .request("thread/compact/start", json!({"threadId":self.thread}))
+            .await?;
+        let mut ack = false;
+        let mut turn_id = None::<String>;
+        let mut item_id = None::<String>;
+        let mut terminal = None;
+        loop {
+            match wire.read().await? {
+                Frame::Response { id, result } if id == request && !ack => match result {
+                    Ok(_) => ack = true,
+                    Err(-32602..=-32600) if turn_id.is_none() => {
+                        return Ok(Err("Codex rejected native compaction"))
+                    }
+                    Err(_) => {
+                        return Err(uncertain(
+                            "Codex did not confirm rejection of native compaction",
+                        ))
+                    }
+                },
+                Frame::Notification { method, params } if params["threadId"] == self.thread => {
+                    match method.as_str() {
+                        "turn/started" | "turn/completed" => {
+                            let scoped: ScopedTurn = decode_value(params)?;
+                            let id = scoped.turn.id;
+                            if !protocol::valid_id(&id) || self.retired_turns.contains(&id) {
+                                continue;
+                            }
+                            if method == "turn/started"
+                                && scoped.turn.status == TurnStatus::InProgress
+                                && turn_id.is_none()
+                            {
+                                turn_id = Some(id);
+                            } else if method == "turn/completed"
+                                && turn_id.as_ref() == Some(&id)
+                                && scoped.turn.status != TurnStatus::InProgress
+                            {
+                                for item in &scoped.turn.items {
+                                    if let Some(id) = compaction_item(item) {
+                                        match &item_id {
+                                            Some(expected) if expected != id => {
+                                                return Err(uncertain(
+                                                    "Conflicting Codex compaction item identities",
+                                                ))
+                                            }
+                                            _ => item_id = Some(id.into()),
+                                        }
+                                    }
+                                }
+                                terminal = Some(scoped.turn.status);
+                            }
+                        }
+                        "item/completed"
+                            if turn_id.as_deref() == params["turnId"].as_str()
+                                && turn_id.is_some() =>
+                        {
+                            if let Some(id) = compaction_item(&params["item"]) {
+                                match &item_id {
+                                    Some(expected) if expected != id => {
+                                        return Err(uncertain(
+                                            "Conflicting Codex compaction item identities",
+                                        ))
+                                    }
+                                    _ => item_id = Some(id.into()),
+                                }
+                            }
+                        }
+                        "thread/closed" => {
+                            return Err(uncertain("Codex closed the compacting thread"))
+                        }
+                        _ => {}
+                    }
+                }
+                Frame::Request { id, .. } => wire.refuse(id).await?,
+                _ => {}
+            }
+            if let Some(status) = terminal.filter(|_| ack) {
+                let turn = turn_id.take().expect("scoped terminal turn");
+                self.remember_turn(turn.clone());
+                return Ok(match (status, item_id) {
+                    (TurnStatus::Completed, Some(item)) => Ok((turn, item)),
+                    (TurnStatus::Completed, None) => {
+                        Err("Codex did not report a completed compaction item")
+                    }
+                    _ => Err("Codex compaction failed or was cancelled"),
+                });
+            }
+        }
+    }
+
+    async fn compaction_completed(&self, turn: &str, item: &str) -> Result<(), RuntimeError> {
+        let key = Sha256::digest(format!("codex\0{}\0{turn}\0{item}", self.thread));
+        self.output
+            .send(
+                None,
+                RuntimeEventKind::NativeCompaction(NativeCompaction {
+                    identity: Some(key.into()),
+                    reusable: None,
+                }),
+            )
+            .await
     }
 
     async fn set_model(
@@ -1497,7 +1669,21 @@ impl Actor {
                     .clone()
                     .unwrap_or_else(|| "Codex reported a failed turn".into())
             });
+        let incomplete_compactions = active
+            .items
+            .iter()
+            .filter(|(_, item)| item.compaction && item.state != ItemState::Completed)
+            .map(|(id, _)| format!("{}:{id}", active.id.as_deref().unwrap_or_default()))
+            .collect::<Vec<_>>();
         self.resolve_interaction("turn ended").await?;
+        for id in incomplete_compactions {
+            self.timeline(TimelineFact::CompactionFinished {
+                id,
+                model_name: None,
+                error: Some("Codex did not complete native compaction".into()),
+            })
+            .await?;
+        }
         self.timeline(TimelineFact::TurnEnd {
             reason: Some(status.label().into()),
             error_message,
@@ -1516,10 +1702,7 @@ impl Actor {
         .await?;
         self.status(AgentStatus::Idle).await?;
         if let Some(id) = self.active.take().and_then(|active| active.id) {
-            if self.retired_turns.len() == RETIRED_TURNS {
-                self.retired_turns.pop_front();
-            }
-            self.retired_turns.push_back(id);
+            self.remember_turn(id);
         }
         self.interrupt = None;
         if self.steer.take().is_some() {
@@ -1528,6 +1711,13 @@ impl Actor {
             ));
         }
         Ok(())
+    }
+
+    fn remember_turn(&mut self, id: String) {
+        if self.retired_turns.len() == RETIRED_TURNS {
+            self.retired_turns.pop_front();
+        }
+        self.retired_turns.push_back(id);
     }
 
     fn owns(&self, thread: &str, turn: &str) -> bool {
@@ -1577,6 +1767,29 @@ impl Actor {
         } else {
             ItemState::Started
         };
+        if self.shared_steering && compaction_item(&item).is_some() {
+            entry.compaction = true;
+            let owner = active
+                .id
+                .clone()
+                .ok_or_else(|| fault("Compaction item has no native turn"))?;
+            if completed {
+                self.compaction_completed(&owner, id).await?;
+                self.timeline(TimelineFact::CompactionFinished {
+                    id: key,
+                    model_name: None,
+                    error: None,
+                })
+                .await?;
+            } else {
+                self.timeline(TimelineFact::CompactionStarted {
+                    id: key,
+                    model_name: None,
+                })
+                .await?;
+            }
+            return Ok(());
+        }
         let tool = protocol::tool_call(&item, key.clone(), entry.tool.as_ref());
         let changed = tool.as_ref() != entry.tool.as_ref();
         if completed {

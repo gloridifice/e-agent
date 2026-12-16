@@ -93,6 +93,7 @@ struct Actor {
     title: String,
     text: text::Jobs,
     compaction: Option<checkpoint::Compaction>,
+    native_compaction: Option<e_runtime::NativeCompaction>,
     capacity_compaction_attempt: Option<u64>,
     history_access: history_access::Access,
     seed_draft: Option<String>,
@@ -390,6 +391,7 @@ pub(super) async fn run(
         }
         if let Err(error) = async {
             actor.settle_control()?;
+            actor.advance_native_checkpoint().await;
             actor.maybe_summarize();
             actor.advance_mcp().await?;
             actor.advance_record().await?;
@@ -612,6 +614,7 @@ impl Actor {
             operation: 0,
             text: text::Jobs::load(lease.as_ref()).await?,
             compaction: None,
+            native_compaction: None,
             capacity_compaction_attempt: None,
             history_access: Default::default(),
             lease,
@@ -830,7 +833,6 @@ impl Actor {
                         );
                     }
                     match action {
-                        Action::CompactConversation => self.compact_conversation().await,
                         Action::DecideApproval { key, decision }
                             if key.request_id.starts_with(history_access::KEY_PREFIX) =>
                         {
@@ -1091,8 +1093,7 @@ impl Actor {
             self.backend.name()
         );
         let request = match action {
-            Action::CompactConversation
-            | Action::StopAll
+            Action::StopAll
             | Action::Rename { .. }
             | Action::Refine { .. }
             | Action::AcquireLocalShell
@@ -1480,7 +1481,9 @@ impl Actor {
                 return Ok(());
             }
             RuntimeEventKind::Agent(AgentEvent::Compacted { summary }) => {
-                self.text.compacted(summary);
+                if self.backend != BackendId::Pi {
+                    self.text.compacted(summary);
+                }
                 return Ok(());
             }
             RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Title(_))) => return Ok(()),
@@ -1519,6 +1522,12 @@ impl Actor {
         }
         let operation = event.operation;
         match event.kind {
+            RuntimeEventKind::NativeCompaction(evidence) => {
+                self.native_compaction = Some(evidence);
+            }
+            RuntimeEventKind::NativeControlFinished => {
+                self.finish_codex_control(operation);
+            }
             RuntimeEventKind::NativeInputAnchor(anchor) => {
                 if let Some(log) = &mut self.log {
                     log.anchor_input(operation, anchor);
@@ -1896,6 +1905,13 @@ impl Actor {
                 }
             }
             RuntimeEventKind::Error(error) => {
+                if matches!(
+                    error.kind,
+                    RuntimeErrorKind::Rejected | RuntimeErrorKind::Unsupported
+                ) && self.finish_codex_control(operation)
+                {
+                    return self.broadcast(Update::Failure(error.to_string()));
+                }
                 if self.record_rejected(operation, &error).await? {
                     return Ok(());
                 }
@@ -2026,6 +2042,8 @@ impl Actor {
     }
 
     async fn retire(&mut self, error: &str) {
+        self.native_compaction = None;
+        self.end_checkpoint(Some(error));
         self.finish_start(Some(error));
         self.scheduler.take_recovery();
         if self.backend != BackendId::Dsh {

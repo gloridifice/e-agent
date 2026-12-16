@@ -85,7 +85,11 @@ async fn run() {
             control.generation,
             20,
             pi,
-            Action::CompactConversation
+            Action::NativeControl {
+                control: e_runtime::shared_session::NativeControl::Compact {
+                    instructions: "conversation".into()
+                }
+            }
         )
         .await,
         None
@@ -93,6 +97,38 @@ async fn run() {
     while !matches!(next(&mut client).await, ServerMessage::Update { update: Update::Notice(text), .. } if text.starts_with("Conversation checkpoint saved"))
     {
     }
+    let unqualified = Action::NativeControl {
+        control: e_runtime::shared_session::NativeControl::Compact {
+            instructions: "no-boundary".into(),
+        },
+    };
+    assert_eq!(
+        act(&mut client, control.generation, 21, pi, unqualified).await,
+        None
+    );
+    loop {
+        let next: ServerMessage = client.recv().await.unwrap().expect("compaction lifecycle");
+        match next {
+            ServerMessage::Update {
+                update: Update::Failure(text),
+                ..
+            } => {
+                assert!(text.contains("No new verified prefix"), "{text}");
+                break;
+            }
+            ServerMessage::Update {
+                update: Update::Notice(text),
+                ..
+            } if text.starts_with("Conversation checkpoint saved") => {
+                panic!("unqualified or repeated compaction was saved")
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        !cwd.join("isolated-checkpoints").is_file(),
+        "reusable and boundary-free results took no additional inference"
+    );
     for index in 3..=8 {
         let text = format!(
             "Long turn {index}: {}",
@@ -292,16 +328,23 @@ async fn run() {
             _ => (),
         }
     }
-    let delta = fs::read_to_string(cwd.join("pi-delta")).unwrap();
-    let tail: Vec<Value> = delta
+    let inherited = fs::read_to_string(cwd.join("pi-inherited")).unwrap();
+    let tail: Vec<Value> = inherited
         .lines()
         .skip_while(|line| !line.starts_with('{'))
         .take_while(|line| line.starts_with('{'))
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert!(delta.starts_with("return to Pi\n\n<historical-reference>"));
+    assert!(inherited.starts_with("return to Pi\n\n<historical-reference>"));
+    assert_eq!(tail[0]["text"], SUMMARY);
+    assert!(tail[1]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Long turn 8:"));
+    assert_eq!(tail[2]["text"], REPLY);
     assert_eq!(
-        tail.iter()
+        tail[3..]
+            .iter()
             .map(|line| line["text"].as_str().unwrap())
             .collect::<Vec<_>>(),
         [
@@ -311,7 +354,7 @@ async fn run() {
             "ACP receipt"
         ]
     );
-    println!("Held the oversized candidate, preserved the failed input, reopened the compacted prefix, and sent only the delta to sealed Pi");
+    println!("Reused Pi's native summary, preserved failed capacity input, and reopened the checkpoint and complete tail");
     client.send(&ClientMessage::Detach).await.unwrap();
     drop(client);
     assert!(server.wait().await.unwrap().success());
@@ -353,7 +396,11 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
         let _ = fs::write("pi-fixture-error", error.to_string());
     }));
     let cwd = std::env::current_dir().unwrap();
-    assert_eq!(resumed, cwd.join("return-pi").exists());
+    let returning = cwd.join("return-pi").exists();
+    assert!(
+        !resumed,
+        "an incompatible compacted Pi file must not resume"
+    );
     if !resumed {
         fs::write(
             session,
@@ -367,6 +414,8 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
     let model =
         json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":65536});
     let mut fragment: Option<(Value, usize)> = None;
+    let mut serial = 0u64;
+    let mut parent = None::<String>;
     for line in io::stdin().lock().lines() {
         let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let command = req["type"].as_str().unwrap();
@@ -393,12 +442,33 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             }
             "get_available_models" => reply(json!({"models":[model]})),
             "get_session_stats" => reply(json!({"sessionId":"checkpoints-pi","cost":0})),
+            "compact" => {
+                let (id, retained, summary, repeat) =
+                    match req["customInstructions"].as_str().unwrap() {
+                        "conversation" => ("c1", "u2", SUMMARY, 2),
+                        "no-boundary" => ("c2", "u1", "Do not publish this summary", 1),
+                        _ => panic!("unexpected custom instructions"),
+                    };
+                emit(json!({"type":"compaction_start", "reason":"manual"}));
+                let result =
+                    json!({"firstKeptEntryId":retained, "summary":summary, "tokensBefore":100});
+                let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
+                writeln!(file, "{}", json!({"type":"compaction", "id":id, "parentId":parent, "firstKeptEntryId":retained, "summary":summary})).unwrap();
+                parent = Some(id.into());
+                for _ in 0..repeat {
+                    emit(
+                        json!({"type":"compaction_end", "reason":"manual", "aborted":false, "result":result}),
+                    );
+                }
+                reply(result);
+            }
             "prompt" => {
                 let text = req["message"].as_str().unwrap();
                 if let Some(body) = text.strip_prefix("/__pie_btw_v1 ") {
                     let body: Value = serde_json::from_str(body).unwrap();
                     let summary = body["maxTokens"] == 2048;
                     if summary {
+                        fs::write("isolated-checkpoints", []).unwrap();
                         assert!(body["instruction"]
                             .as_str()
                             .unwrap()
@@ -438,23 +508,28 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                     );
                     reply(json!({"disposition":"handled"}));
                 } else {
-                    if resumed {
-                        fs::write("pi-delta", text).unwrap();
+                    if returning {
+                        fs::write("pi-inherited", text).unwrap();
                     } else {
                         assert!(!text.contains("<historical-reference>"));
                     }
+                    serial += 1;
+                    let user_id = format!("u{serial}");
+                    let assistant_id = format!("a{serial}");
+                    let user = json!({"role":"user","content":text,"timestamp":serial});
                     let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
                     writeln!(
                         file,
                         "{}",
-                        json!({"type":"message","message":{"role":"user","content":text}})
+                        json!({"type":"message","id":user_id,"parentId":parent,"message":user})
                     )
                     .unwrap();
-                    writeln!(file, "{}", json!({"type":"message","message":{"role":"assistant","content":[{"type":"text","text":REPLY}],"stopReason":"stop"}})).unwrap();
+                    writeln!(file, "{}", json!({"type":"message","id":assistant_id,"parentId":user_id,"message":{"role":"assistant","content":[{"type":"text","text":REPLY}],"stopReason":"stop"}})).unwrap();
+                    parent = Some(assistant_id);
                     drop(file);
                     reply(json!({"disposition":"started"}));
                     emit(json!({"type":"agent_start"}));
-                    emit(json!({"type":"message_end","message":{"role":"user","content":text}}));
+                    emit(json!({"type":"message_end","message":user}));
                     emit(json!({"type":"turn_start"}));
                     finish_pi_turn(REPLY);
                 }
