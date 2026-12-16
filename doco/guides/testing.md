@@ -132,6 +132,16 @@ cargo test --locked -p e-agent --no-default-features --test claude_native -- --r
 
 The first command launches the actual local service and a deterministic stdio peer. The second runs the [qualified native CLI](../specs/runtime-and-adapters.md#claude-code-native-binding) through the same service with an isolated home, workspace and loopback Anthropic Messages fixture. It checks context, streamed text, a native write review, interruption and unauthenticated diagnostics. Neither command needs a real credential or verifies hosted responses. Use the native executable (`.exe` on Windows), not a shell wrapper. Never send real prompts or credentials to the fixture.
 
+## Cursor compatibility gate
+
+```powershell
+cargo test --locked -p e-agent --no-default-features --test cursor_native
+```
+
+This runs a real service with a local ACP peer, not the hosted Cursor service. To check native startup separately, set `EAGENT_CURSOR_PROBE_EXECUTABLE` for the test process to the absolute path of the [official launcher](development.md#build-and-run) and append `-- --native-unauthenticated` to the command. The probe creates a credential-free profile and expects a sanitized refusal. Neither check proves account access.
+
+For hosted verification, use a separately authorized Cursor profile, disposable application state and an empty workspace specifically approved for persistent trust. Verify the directory before consenting. Use synthetic data for contextual turns, streaming, advertised model selection, a one-time tool review and cancellation. Check that the session settles, history reopens without dispatch and owned processes exit. Never use a project checkout for this check or copy native credentials into the test state.
+
 ## Terminal compatibility gate
 
 Binding defaults live in [`default_key_mapping.toml`](../../crates/e-frontend/assets/default_key_mapping.toml), not in this checklist. Use the [key mapping guide](key-mapping.md) to configure and reload overrides. Automated routing success does not establish physical shortcut delivery by every terminal.
