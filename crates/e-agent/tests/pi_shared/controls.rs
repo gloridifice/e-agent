@@ -331,17 +331,13 @@ async fn run() {
     fs::write(cwd.join("release-compact"), []).unwrap();
     let mut released = false;
     let mut echo = false;
-    let mut retitled = false;
     let mut idle = false;
-    while !retitled || !idle {
+    while !idle {
         match next(&mut client).await {
             ServerMessage::Update {
                 update: Update::Title(title),
                 ..
-            } => {
-                assert_eq!(title, "Next topic");
-                retitled = true;
-            }
+            } => panic!("an unqualified native summary changed the title to {title}"),
             ServerMessage::Update {
                 update: Update::Agent(AgentEvent::Session(SessionEvent::ControlPending(false))),
                 ..
@@ -1309,7 +1305,6 @@ pub(super) fn native(session: &Path) {
                 assert_eq!(current["id"], "fixture-model");
                 let title = match args["question"].as_str().unwrap() {
                     "initial" => "First topic",
-                    "decisions" => "Next topic",
                     other => panic!("unexpected title input: {other}"),
                 };
                 let status =
