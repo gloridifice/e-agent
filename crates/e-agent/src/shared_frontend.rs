@@ -20,7 +20,7 @@ use e_runtime::{
     shared_session::{
         cancellable_submission, Action, AttachTarget, BranchChoice, BranchContinuation,
         BranchPoint, ChildTaskStatus, Control, HistoryEntry, HistoryFact, Route, ServerMessage,
-        Submission, SubmissionPhase, SubmissionProgress, Update,
+        Submission, SubmissionPhase, SubmissionProgress, Update, WorkspaceTrustReview,
     },
     AgentEvent, BackendId, Binding, PromptInput,
 };
@@ -37,7 +37,7 @@ use e_tui::{
         ProductionTerminalEvents, RuntimeController, RuntimeState, RuntimeUiState,
         TerminalEventPort, TerminalFocus, TerminalOwner, TerminalRoute, TerminalUiState,
     },
-    ui::{Presentation, RenderOverlays, TerminalSize},
+    ui::{Presentation, RenderOverlays, TerminalSize, WorkspaceTrustView},
     AgentRequest, Config, EffectResult, FrontendKind, InteractionModel, Theme, ThemeFile, UiAction,
 };
 
@@ -775,6 +775,7 @@ struct Client {
     control: Control,
     binding: Option<Binding>,
     disconnected: Option<ResumePoint>,
+    workspace_trust: Option<(WorkspaceTrustReview, WorkspaceTrustView)>,
     pending: Option<Pending>,
     branch_reply: Option<tokio::sync::oneshot::Sender<anyhow::Result<BranchResult>>>,
     choosing_branch: bool,
@@ -837,6 +838,7 @@ impl Client {
             },
             binding: None,
             disconnected: None,
+            workspace_trust: None,
             pending: None,
             branch_reply: None,
             choosing_branch: false,
@@ -891,6 +893,7 @@ impl Client {
     }
 
     fn disconnect(&mut self) {
+        self.workspace_trust = None;
         if let Some(subscription) = self.subscription.take() {
             self.disconnected = Some(subscription.resume_point());
         }
@@ -1353,6 +1356,18 @@ impl Client {
                 pending.recovery = Some(owner.context("missing recovery owner")?);
                 self.state.lock().unwrap().starting_backend = false;
             }
+            ServerMessage::WorkspaceTrustRequired { review } => {
+                self.workspace_trust = Some((review, WorkspaceTrustView::default()));
+            }
+            ServerMessage::WorkspaceTrustWithdrawn { key } => {
+                if self
+                    .workspace_trust
+                    .as_ref()
+                    .is_some_and(|(review, _)| review.key == key)
+                {
+                    self.workspace_trust = None;
+                }
+            }
             ServerMessage::Reply { id, error } => {
                 if let Some(local_id) = self.mcp_replies.remove(&id) {
                     if let Some(error) = error {
@@ -1402,6 +1417,7 @@ impl Client {
                         self.notice(message);
                     }
                     if self.control.generation != control.generation {
+                        self.workspace_trust = None;
                         if self.confirming_recovery() {
                             self.pending = None;
                         }
@@ -1437,6 +1453,7 @@ impl Client {
                     }
                     let mut state = self.state.lock().unwrap();
                     if self.binding != binding {
+                        self.workspace_trust = None;
                         self.mcp_summaries.clear();
                         state.mcp = None;
                         state.mcp_reload_required = false;

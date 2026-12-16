@@ -3,7 +3,10 @@ use std::{io, sync::Arc};
 use super::{invalid, SessionClient};
 use crate::{
     mcp::{McpEvent, McpRequest},
-    shared_session::{Action, ClientMessage, Control, ServerMessage, Update},
+    shared_session::{
+        Action, ClientMessage, Control, ServerMessage, Update, WorkspaceTrustKey,
+        WorkspaceTrustReview,
+    },
     Binding,
 };
 
@@ -66,6 +69,7 @@ pub(super) struct Requests {
     binding: Option<Binding>,
     replies: Vec<Awaiting>,
     recovery: Option<u64>,
+    workspace_trust: Option<WorkspaceTrustKey>,
     shell: Option<(u64, u64)>,
     refinement: Option<u64>,
     mcp: Option<String>,
@@ -80,6 +84,7 @@ impl Requests {
             binding,
             replies: vec![],
             recovery: None,
+            workspace_trust: None,
             shell: None,
             refinement: None,
             mcp: None,
@@ -122,6 +127,11 @@ impl Requests {
             }
             Intent::Act(_) if self.recovery.is_some() => {
                 return Err(invalid("session recovery pending"))
+            }
+            Intent::Act(Action::DecideWorkspaceTrust { key, .. })
+                if self.workspace_trust != Some(key) =>
+            {
+                return Err(invalid("stale workspace trust decision"))
             }
             Intent::Act(action) => Some(action),
         };
@@ -202,6 +212,7 @@ impl Requests {
         };
         if changed {
             self.recovery = None;
+            self.workspace_trust = None;
             self.refinement = None;
             self.mcp = None;
         }
@@ -216,6 +227,22 @@ impl Requests {
             | ServerMessage::Branched { id, .. }
             | ServerMessage::BranchChoices { id, .. }
             | ServerMessage::RecoveryRequired { id } => *id,
+            ServerMessage::WorkspaceTrustRequired { review }
+                if self.control.controller
+                    && self.control.generation == review.generation
+                    && self.binding == review.source
+                    && self.workspace_trust.is_none()
+                    && WorkspaceTrustReview::reviewable_path(&review.workspace) =>
+            {
+                self.workspace_trust = Some(review.key);
+                return Ok(None);
+            }
+            ServerMessage::WorkspaceTrustWithdrawn { key } => {
+                if self.workspace_trust == Some(*key) {
+                    self.workspace_trust = None;
+                }
+                return Ok(None);
+            }
             ServerMessage::Refined { request, .. } if self.refinement == Some(*request) => {
                 self.refinement = None;
                 return Ok(None);
@@ -301,6 +328,15 @@ impl SessionClient {
         }
         self.requests.last_id = request.id;
         self.requests.recovery = None;
+        if matches!(
+            message,
+            ClientMessage::Act {
+                action: Action::DecideWorkspaceTrust { .. },
+                ..
+            }
+        ) {
+            self.requests.workspace_trust = None;
+        }
         if let Expected::Refine(id) = request.expected {
             self.requests.refinement = Some(id);
         }

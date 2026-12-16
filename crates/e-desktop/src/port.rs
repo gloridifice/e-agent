@@ -474,6 +474,11 @@ pub struct ChildRow {
     pub waiting: bool,
 }
 
+pub enum DecisionReview {
+    Standard(String),
+    WorkspaceTrust { workspace: String },
+}
+
 pub enum Event {
     Title(Key, String),
     Refined(Key, u64, Option<String>),
@@ -496,7 +501,7 @@ pub enum Event {
     Compacting(Key, bool),
     Transcript(Key, transcript::Batch),
     Children(Key, Vec<ChildRow>),
-    Decision(Key, Option<(u64, String)>),
+    Decision(Key, Option<(u64, DecisionReview)>),
     Queue(Key, Vec<Arc<Queued>>),
     Edited(Key, Result<String, String>),
     Accepted(Key),

@@ -3,6 +3,7 @@
 mod catalog;
 mod session;
 mod tools;
+mod trust;
 
 use std::{
     path::{Path, PathBuf},
@@ -10,61 +11,58 @@ use std::{
 };
 
 use e_runtime::{
-    spawn_runtime, BackendId, LaunchPolicy, LaunchRequest, RuntimeError, RuntimeErrorKind,
-    RuntimeFactory, RuntimeHandle,
+    spawn_runtime, LaunchPolicy, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
 };
-use tokio::process::Command;
+use tokio::{process::Command, sync::oneshot};
+
+use crate::native_acp::{ProcessError, Transport};
+pub(crate) use trust::{Retry, TrustProof};
 
 pub(crate) const EXECUTABLE_ENV: &str = "EAGENT_CURSOR_EXECUTABLE";
 const PROVIDER: &str = "cursor";
 const MISSING: &str = "Cursor Agent CLI not found; install the official Cursor Agent CLI or set EAGENT_CURSOR_EXECUTABLE to its absolute launcher path (not the Cursor IDE or Grok CLI)";
 const AUTH: &str = "Cursor Agent is not authenticated. Authenticate the native Cursor CLI outside e, then try a new send; e does not open a login flow";
 
-pub(crate) struct Factory(pub Option<PathBuf>);
-
-impl RuntimeFactory for Factory {
-    fn backend(&self) -> BackendId {
-        BackendId::Cursor
+pub(crate) fn open(
+    executable: Option<PathBuf>,
+    launch: LaunchRequest,
+) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
+    if !launch.cwd.is_absolute() || launch.cwd.to_str().is_none() {
+        return Err(error(
+            RuntimeErrorKind::Rejected,
+            "Cursor requires an absolute UTF-8 workspace path",
+        ));
     }
-
-    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
-        if !launch.cwd.is_absolute() || launch.cwd.to_str().is_none() {
-            return Err(error(
-                RuntimeErrorKind::Rejected,
-                "Cursor requires an absolute UTF-8 workspace path",
-            ));
-        }
-        if launch.continuation.is_some()
-            || !launch.host_tools.is_empty()
-            || launch.host_mcp.is_some()
-            || launch.policy != LaunchPolicy::NativeDefault
-        {
-            return Err(error(RuntimeErrorKind::Unsupported, "Cursor supports only fresh bindings with native policy and no application host tools"));
-        }
-        if launch.initial_route.as_ref().is_some_and(|route| {
-            route.provider != PROVIDER
-                || !identity(&route.model)
-                || route.reasoning_effort.is_some()
-        }) {
-            return Err(error(
-                RuntimeErrorKind::Rejected,
-                "Cursor requires an exact Cursor model ID without a separate effort",
-            ));
-        }
-        let executable = self
-            .0
-            .clone()
-            .or_else(|| std::env::var_os(EXECUTABLE_ENV).map(PathBuf::from));
-        if executable
-            .as_deref()
-            .is_some_and(|path| !valid_launcher(path))
-        {
-            return Err(error(RuntimeErrorKind::Rejected, "Use an absolute native Cursor Agent launcher path (cursor-agent.cmd or a native executable on Windows)"));
-        }
-        Ok(spawn_runtime(launch.binding, |endpoint| {
-            session::run(executable, launch, endpoint)
-        }))
+    if launch.continuation.is_some()
+        || !launch.host_tools.is_empty()
+        || launch.host_mcp.is_some()
+        || launch.policy != LaunchPolicy::NativeDefault
+    {
+        return Err(error(
+            RuntimeErrorKind::Unsupported,
+            "Cursor supports only fresh bindings with native policy and no application host tools",
+        ));
     }
+    if launch.initial_route.as_ref().is_some_and(|route| {
+        route.provider != PROVIDER || !identity(&route.model) || route.reasoning_effort.is_some()
+    }) {
+        return Err(error(
+            RuntimeErrorKind::Rejected,
+            "Cursor requires an exact Cursor model ID without a separate effort",
+        ));
+    }
+    let executable = executable.or_else(|| std::env::var_os(EXECUTABLE_ENV).map(PathBuf::from));
+    if executable
+        .as_deref()
+        .is_some_and(|path| !valid_launcher(path))
+    {
+        return Err(error(RuntimeErrorKind::Rejected, "Use an absolute native Cursor Agent launcher path (cursor-agent.cmd or a native executable on Windows)"));
+    }
+    let (review, retry) = oneshot::channel();
+    let worker = spawn_runtime(launch.binding, |endpoint| {
+        session::run(executable, launch, review, endpoint)
+    });
+    Ok((worker, retry))
 }
 
 fn error(kind: RuntimeErrorKind, msg: &'static str) -> RuntimeError {
@@ -114,37 +112,118 @@ fn discover() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-async fn command(executable: Option<PathBuf>, cwd: &Path) -> Result<Command, RuntimeError> {
-    let mut cmd = tokio::time::timeout(
-        Duration::from_secs(2),
+#[derive(Clone, PartialEq, Eq)]
+struct Launcher {
+    locator: PathBuf,
+    program: PathBuf,
+    package: Option<Package>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Package {
+    launcher: PathBuf,
+    entry: PathBuf,
+}
+
+impl Launcher {
+    fn resolve(executable: Option<PathBuf>) -> Option<Self> {
+        let path = executable.or_else(discover)?;
+        #[cfg(windows)]
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
+        {
+            return windows_package(&path);
+        }
+        Some(Self {
+            locator: path.clone(),
+            program: path,
+            package: None,
+        })
+    }
+
+    fn files(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.locator.as_path())
+            .chain(std::iter::once(self.program.as_path()).filter(|p| *p != self.locator))
+            .chain(
+                self.package
+                    .iter()
+                    .flat_map(|package| [package.launcher.as_path(), package.entry.as_path()]),
+            )
+    }
+
+    fn command(&self, cwd: &Path, trust: bool) -> Command {
+        let mut cmd = Command::new(&self.program);
+        if let Some(package) = &self.package {
+            cmd.arg(&package.entry)
+                .env("CURSOR_INVOKED_AS", "cursor-agent");
+        }
+        super::detach_pane_context(&mut cmd);
+        cmd.env_remove("GROK_BUILD_API_KEY")
+            .env_remove("XAI_API_KEY");
+        if trust {
+            cmd.arg("--trust");
+        }
+        cmd.arg("acp").current_dir(cwd);
+        cmd
+    }
+}
+
+async fn setup(
+    executable: Option<PathBuf>,
+    cwd: PathBuf,
+) -> Result<(Launcher, Option<trust::Target>), RuntimeError> {
+    tokio::time::timeout(
+        Duration::from_secs(5),
         tokio::task::spawn_blocking(move || {
-            let path = executable.or_else(discover)?;
-            #[cfg(windows)]
-            if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
-            {
-                return windows_package(&path);
-            }
-            Some(Command::new(path))
+            let launcher = Launcher::resolve(executable)?;
+            let target = trust::Target::capture(&cwd, &launcher);
+            Some((launcher, target))
         }),
     )
     .await
-    .ok()
-    .and_then(Result::ok)
-    .flatten()
-    .ok_or_else(|| error(RuntimeErrorKind::Transport, MISSING))?;
-    super::detach_pane_context(&mut cmd);
-    // The distributed Cursor CLI also recognizes the Grok Build key alias.
-    cmd.env_remove("GROK_BUILD_API_KEY")
-        .env_remove("XAI_API_KEY")
-        .arg("acp")
-        .current_dir(cwd);
-    Ok(cmd)
+    .map_err(|_| {
+        error(
+            RuntimeErrorKind::Transport,
+            "Timed out checking the Cursor Agent launcher",
+        )
+    })?
+    .map_err(|_| {
+        error(
+            RuntimeErrorKind::Transport,
+            "Could not check the Cursor Agent launcher",
+        )
+    })?
+    .ok_or_else(|| error(RuntimeErrorKind::Transport, MISSING))
+}
+
+fn spawn(cmd: Command) -> Result<Transport, RuntimeError> {
+    Transport::spawn(cmd).map_err(|failure| match failure {
+        ProcessError::Spawn(io) if io.kind() == std::io::ErrorKind::NotFound => {
+            error(RuntimeErrorKind::Transport, MISSING)
+        }
+        ProcessError::Spawn(_) => error(
+            RuntimeErrorKind::Transport,
+            "Cannot start Cursor Agent; verify the installed launcher and local execution policy",
+        ),
+        ProcessError::Own(_) => error(
+            RuntimeErrorKind::CleanupUnconfirmed,
+            "Could not establish ownership of the Cursor Agent process tree",
+        ),
+    })
+}
+
+async fn close(transport: Transport) -> Result<(), RuntimeError> {
+    transport.close().await.map_err(|_| {
+        error(
+            RuntimeErrorKind::CleanupUnconfirmed,
+            "Cursor Agent process cleanup could not be verified",
+        )
+    })
 }
 
 #[cfg(windows)]
-fn windows_package(launcher: &Path) -> Option<Command> {
+fn windows_package(launcher: &Path) -> Option<Launcher> {
     // Use the entry point of the official Windows package, not the installer
     // shim (which may promote updates or redirect to a different CLI).
     if !launcher.is_file() {
@@ -152,17 +231,20 @@ fn windows_package(launcher: &Path) -> Option<Command> {
     }
     let parent = launcher.parent()?;
     let package = |dir: &Path| {
-        if !dir.join("cursor-agent.cmd").is_file() {
-            return None;
-        }
+        let package_launcher = dir.join("cursor-agent.cmd");
         let node = dir.join("node.exe");
         let entry = dir.join("index.js");
-        if !node.is_file() || !entry.is_file() {
+        if !package_launcher.is_file() || !node.is_file() || !entry.is_file() {
             return None;
         }
-        let mut cmd = Command::new(node);
-        cmd.arg(entry).env("CURSOR_INVOKED_AS", "cursor-agent");
-        Some(cmd)
+        Some(Launcher {
+            locator: launcher.to_owned(),
+            program: node,
+            package: Some(Package {
+                launcher: package_launcher,
+                entry,
+            }),
+        })
     };
     if let Some(cmd) = package(parent) {
         return Some(cmd);

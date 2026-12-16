@@ -20,11 +20,15 @@ pub(super) struct Review {
     pub deny: Option<String>,
 }
 
+pub(super) fn call_id(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 4096)
+}
+
 pub(super) fn review(key: ApprovalKey, params: &Value) -> Option<Review> {
     let tool = &params["toolCall"];
-    tool["toolCallId"]
-        .as_str()
-        .filter(|id| super::identity(id))?;
+    call_id(&tool["toolCallId"])?;
     if tool["status"].as_str().is_some_and(|s| s != "pending") {
         return None;
     }

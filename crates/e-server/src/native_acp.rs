@@ -40,6 +40,10 @@ pub(crate) enum Frame {
 #[derive(Deserialize)]
 pub(crate) struct RpcError {
     pub code: i64,
+    #[serde(default)]
+    pub message: Value,
+    #[serde(default)]
+    pub data: Value,
 }
 
 impl Frame {
