@@ -142,6 +142,7 @@ In shared Pi sessions, Records retain ASAP/AfterTurn queue priority but wait for
 
 ## Native approval review
 
+- If Cursor refuses the workspace before a first send or handoff, the submitting controller can review the full execution directory in either frontend. Cursor can read files, execute code and remember trust for that directory and potentially its subdirectories. **Cancel** is the default (Enter or Esc). The unsent message stays visible without replacing newer edits. To **Trust and send**, press Shift+T in the terminal or click the dedicated button on Desktop. This is separate from tool approvals. Stopping a turn cannot undo trust already stored by Cursor.
 - An owned Codex, Antigravity, Claude Code or Cursor approval opens a blocking review. The Approval scope owns Approve, Deny, and review scrolling; Help remains available. A decision applies once to the displayed request on the current binding. Deny (Esc by default) is not a turn interrupt. After the review closes, the ordinary cancel action can interrupt the active turn.
 - Backend withdrawal, retirement, or failure clears the matching review without submitting a decision. Replacing a session MUST NOT carry approvals to its replacement.
 
