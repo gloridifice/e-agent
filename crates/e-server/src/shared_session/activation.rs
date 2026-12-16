@@ -24,7 +24,7 @@ pub(super) struct New {
 pub(super) enum Plan {
     Codex(codex::Plan, Bridge),
     Pi(pi::Plan, Bridge, Snapshot),
-    Antigravity(antigravity::Plan, Option<Bridge>),
+    Antigravity(antigravity::Plan, Bridge),
     Dsh(dsh::Plan, Option<Bridge>),
 }
 
@@ -80,13 +80,7 @@ impl Plan {
                 Ok((Self::Pi(plan, bridge, aliases), worker))
             }
             BackendId::Antigravity => {
-                let bridge = if std::env::var_os("EAGENT_EXPERIMENTAL_AGY_DELEGATION").as_deref()
-                    == Some(std::ffi::OsStr::new("1"))
-                {
-                    Some(Bridge::shared_mcp().await?)
-                } else {
-                    None
-                };
+                let bridge = Bridge::shared_mcp().await?;
                 let (plan, worker) = antigravity::Plan::open(
                     lease,
                     cwd,
@@ -94,7 +88,7 @@ impl Plan {
                     route,
                     binding,
                     previous_workspace,
-                    bridge.as_ref().map(Bridge::host_mcp),
+                    bridge.host_mcp(),
                     chart_guidance,
                 )
                 .await?;
@@ -182,7 +176,7 @@ impl Plan {
                 let (log, notice) = plan
                     .commit(lease, attached, current, continuation, shared_route)
                     .await?;
-                Ok((log, notice, bridge, None))
+                Ok((log, notice, Some(bridge), None))
             }
             Self::Dsh(plan, bridge) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected DSH continuation event");

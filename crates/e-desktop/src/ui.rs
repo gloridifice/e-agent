@@ -155,6 +155,16 @@ fn tool(
     g: Glyph,
     name: impl Into<SharedString>,
 ) -> IconButton {
+    tool_with_hover(w, cx, id, g, name, crate::theme::colors(cx).text)
+}
+fn tool_with_hover(
+    w: &mut Window,
+    cx: &App,
+    id: impl Into<ElementId>,
+    g: Glyph,
+    name: impl Into<SharedString>,
+    hover_ink: u32,
+) -> IconButton {
     let colors = crate::theme::colors(cx);
     let id = id.into();
     let (t, change) = hover(&id, w, cx);
@@ -163,7 +173,7 @@ fn tool(
         .color(rgb(colors.text).opacity(t * 0.31).into())
         .hover(bg.into())
         .active(rgb(colors.active).into())
-        .foreground(mix(colors.text_secondary, colors.text, t).into());
+        .foreground(mix(colors.text_secondary, hover_ink, t).into());
     let name = name.into();
     IconButton::new(id, g, name.clone())
         .icon_only(true)
@@ -822,11 +832,8 @@ impl Desktop {
                     let bg = mix(colors.panel, colors.active, a)
                         .blend(rgb(colors.hover).opacity(NAV_HOVER * over * (1. - a)));
                     let elapsed = c.session.working_seconds();
-                    let action_opacity = if c.session.settled.is_none() {
-                        over
-                    } else {
-                        0.
-                    };
+                    let row_action = self.row_action(key);
+                    let action_opacity = if row_action.is_some() { over } else { 0. };
                     let mut action = row()
                         .relative()
                         .flex_shrink_0()
@@ -844,7 +851,39 @@ impl Desktop {
                                 .child(elapsed_label(seconds)),
                         );
                     }
-                    if action_opacity > 0. {
+                    if let Some(op) = row_action
+                        && action_opacity > 0.
+                    {
+                        use crate::desktop::RowAction;
+                        let (icon, label, ink) = match op {
+                            RowAction::Close => {
+                                (Glyph::Minus, tr("关闭标签页", "Close tab"), colors.text)
+                            }
+                            RowAction::Stop => (
+                                Glyph::Pause,
+                                tr(
+                                    "中断主代理和所有子代理，取消排队消息",
+                                    "Interrupt all agents and cancel queued messages",
+                                ),
+                                colors.warning,
+                            ),
+                            RowAction::Hide => (
+                                Glyph::Close,
+                                tr(
+                                    "隐藏会话，可通过搜索找回",
+                                    "Hide conversation; find it again with search",
+                                ),
+                                colors.text,
+                            ),
+                            RowAction::Delete => (
+                                Glyph::Trash,
+                                tr(
+                                    "立即删除临时会话及工作区（不可撤销）",
+                                    "Permanently delete session and workspace now",
+                                ),
+                                colors.error,
+                            ),
+                        };
                         action = action.child(
                             row()
                                 .absolute()
@@ -852,29 +891,16 @@ impl Desktop {
                                 .h_full()
                                 .opacity(action_opacity)
                                 .child(
-                                    tool(
-                                        w,
-                                        cx,
-                                        ("settle", key),
-                                        Glyph::Minus,
-                                        if temporary {
-                                            tr(
-                                                "立即删除临时会话及工作区（不可撤销）",
-                                                "Permanently delete session and workspace now",
+                                    tool_with_hover(w, cx, ("settle", key), icon, label, ink)
+                                        .disabled(op == RowAction::Stop && c.session.stopping)
+                                        .map_button(|b| {
+                                            b.rounded(
+                                                (px(radius.md.into()) - PROJECT_INSET).max(px(0.)),
                                             )
-                                        } else {
-                                            tr(
-                                                "收起会话，可通过搜索找回",
-                                                "Hide conversation; find it again with search",
-                                            )
-                                        },
-                                    )
-                                    .map_button(|b| {
-                                        b.rounded(
-                                            (px(radius.md.into()) - PROJECT_INSET).max(px(0.)),
-                                        )
-                                    })
-                                    .on_click(click(cx, move |s, w, cx| s.settle(key, w, cx))),
+                                        })
+                                        .on_click(click(cx, move |s, w, cx| {
+                                            s.run_row_action(key, op, w, cx)
+                                        })),
                                 ),
                         );
                     }

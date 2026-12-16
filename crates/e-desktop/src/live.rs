@@ -116,9 +116,13 @@ async fn run(
         let command = tokio::select! {
             _ = out.closed() => break,
             command = inbox.recv() => match command { Ok(command) => command, Err(_) => break },
-            Some(result) = workers.join_next(), if !workers.is_empty() => {
+            Some(result) = workers.join_next_with_id(), if !workers.is_empty() => {
                 match result {
-                    Ok(key) => { peers.remove(&key); }
+                    Ok((id, key)) => {
+                        if peers.get(&key).is_some_and(|(_, handle)| handle.id() == id) {
+                            peers.remove(&key);
+                        }
+                    }
                     Err(error) if error.is_cancelled() => {}
                     Err(error) => { out.send(Event::Error(None, error.to_string())).await?; }
                 }
@@ -269,7 +273,7 @@ async fn run(
                 route,
                 existing,
             } => {
-                if peers.len() >= crate::port::MAX_OPEN_SESSIONS {
+                if peers.len() >= crate::port::MAX_OPEN_SESSIONS && !peers.contains_key(&key) {
                     out.send(Event::Disconnected(
                         key,
                         tr(
@@ -331,6 +335,7 @@ async fn run(
             | Command::Resync(key, _)
             | Command::Edit(key, ..)
             | Command::Interrupt(key)
+            | Command::StopAll(key)
             | Command::CancelChild(key, _)
             | Command::Decide(key, ..)
             | Command::Native(key, ..)
@@ -883,6 +888,7 @@ impl Client {
                 }
                 Some(Action::CancelChild { task })
             }
+            Command::StopAll(_) => Some(Action::StopAll),
             Command::Interrupt(_) => Some(
                 cancellable_submission(&self.transcript.queue)
                     .map_or(Action::Interrupt, |submission| Action::CancelQueuedPrompt {

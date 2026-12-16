@@ -345,6 +345,14 @@ pub(super) async fn run(
             actor.maybe_summarize();
             actor.advance_mcp().await?;
             actor.advance_record().await?;
+            if actor.scheduler.interrupt_after_withdrawal && actor.scheduler.steer().is_none() {
+                actor.scheduler.interrupt_after_withdrawal = false;
+                if actor.status != AgentStatus::Idle {
+                    if let Err(error) = actor.act(Action::Interrupt).await {
+                        actor.broadcast(Update::Failure(error.to_string()))?;
+                    }
+                }
+            }
             actor.offer_task_result().await?;
             actor.dispatch_queued().await
         }
@@ -798,6 +806,7 @@ impl Actor {
                         Action::CancelQueuedPrompt { submission } => {
                             self.cancel_submission(submission).await
                         }
+                        Action::StopAll => self.stop_all().await,
                         Action::Mcp { request } => self.mcp_request(client, request).await,
                         Action::AcquireLocalShell => {
                             self.require_no_local_shell()?;
@@ -946,6 +955,41 @@ impl Actor {
         self.backend == BackendId::Antigravity && self.live.settlement_unconfirmed()
     }
 
+    async fn stop_all(&mut self) -> anyhow::Result<()> {
+        ensure!(
+            eligibility::implements(self.backend, self.uses_dsh_acp(), &Action::StopAll),
+            "This backend does not support interruption"
+        );
+        if self.scheduler.discard_waiting_tail() {
+            self.publish_queue()?;
+        }
+        let children = self.stop_children().await;
+        if let Some(head) = self
+            .scheduler
+            .head()
+            .filter(|_| self.operations.record().is_none())
+        {
+            if head.phase != SubmissionPhase::CancellingSteer {
+                self.cancel_submission(head.id).await?;
+            }
+            if self.scheduler.steer().is_some() {
+                self.scheduler.interrupt_after_withdrawal = true;
+                return children;
+            }
+        }
+        if self.scheduler.interrupt_operation().is_some() {
+            return children;
+        }
+        if self.status != AgentStatus::Idle
+            || self.antigravity_work_unconfirmed()
+            || self.operations.record().is_some()
+            || self.operations.control().is_some()
+        {
+            self.act(Action::Interrupt).await?;
+        }
+        children
+    }
+
     async fn act(&mut self, action: Action) -> anyhow::Result<Option<OperationId>> {
         ensure!(
             eligibility::implements(self.backend, self.uses_dsh_acp(), &action),
@@ -953,7 +997,8 @@ impl Actor {
             self.backend.name()
         );
         let request = match action {
-            Action::Rename { .. }
+            Action::StopAll
+            | Action::Rename { .. }
             | Action::Refine { .. }
             | Action::AcquireLocalShell
             | Action::Branch { .. }

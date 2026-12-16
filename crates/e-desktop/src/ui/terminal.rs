@@ -29,7 +29,8 @@ impl TerminalTab {
         number: usize,
         w: &mut Window,
         cx: &mut Cx,
-    ) -> Self {
+    ) -> (Self, async_channel::Receiver<()>) {
+        let (exited, exit) = async_channel::bounded(1);
         let title = format!("{} · {number}", shell.label());
         let dir = cwd.clone();
         let view = cx.new(|cx: &mut Context<Screen>| {
@@ -40,7 +41,7 @@ impl TerminalTab {
                     .spawn(async move {
                         let (program, args) = shell.command()?;
                         let dir = demo_dir.filter(|_| !dir.is_dir()).unwrap_or(dir);
-                        Pty::open(program, args, dir, 80, 24)
+                        Pty::open(program, args, dir, 80, 24, exited)
                     })
                     .await;
                 let Ok(Some(output)) = view.update(cx, |s, cx| {
@@ -85,14 +86,13 @@ impl TerminalTab {
                         .await;
                 }
                 let _ = view.update(cx, |s, cx| {
-                    s.pty = None;
-                    s.notice = Some(tr("终端已退出", "Terminal exited").into());
+                    s.notice = Some(tr("终端输出已断开", "Terminal output disconnected").into());
                     cx.notify();
                 });
             }));
             screen
         });
-        Self { title, cwd, view }
+        (Self { title, cwd, view }, exit)
     }
 
     pub fn busy(&self, cx: &App) -> bool {

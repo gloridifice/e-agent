@@ -29,7 +29,9 @@ use yummy_gpui::kit::{self, component::TitleBar, *};
 
 assets::icon_assets!(
     ExtraIcons,
-    [TextCursor, Keyboard, RotateCcw, Terminal, Pencil]
+    [
+        TextCursor, Keyboard, RotateCcw, Terminal, Pencil, Pause, Trash
+    ]
 );
 
 macro_rules! key_icon {

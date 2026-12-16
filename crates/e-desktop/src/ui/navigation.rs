@@ -26,6 +26,9 @@ impl Desktop {
                 }
             }
         }
+        for keys in groups.values_mut() {
+            keys.sort_by_key(|key| self.chats[key].session.row_order.unwrap_or(*key));
+        }
         groups
     }
 

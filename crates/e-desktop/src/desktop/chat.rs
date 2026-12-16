@@ -15,7 +15,9 @@ pub struct Chat {
 pub struct SessionState {
     pub info: Session,
     pub status: Status,
+    pub stopping: bool,
     pub compacting: bool,
+    pub row_order: Option<Key>,
     pub settled: Option<Settlement>,
     work_since: Instant,
     work_elapsed: Duration,
@@ -87,7 +89,9 @@ impl Chat {
             session: SessionState {
                 info,
                 status,
+                stopping: false,
                 compacting: false,
+                row_order: None,
                 settled: None,
                 work_since: Instant::now(),
                 work_elapsed: Duration::ZERO,
@@ -131,11 +135,19 @@ impl Chat {
         }
     }
 
+    pub fn busy(&self) -> bool {
+        self.session.status.session_working()
+            || self.session.status == Status::Blocked
+            || !self.session.children.is_empty()
+            || !self.session.waiting.is_empty()
+            || self.session.decision.is_some()
+            || self.composer.pending.is_some()
+    }
+
     pub(super) fn retired(self) -> Self {
-        let status = if self.session.status == Status::Blocked {
-            Status::Blocked
-        } else {
-            Status::Idle
+        let status = match self.session.status {
+            Status::Blocked | Status::Unread => self.session.status,
+            _ => Status::Idle,
         };
         let mut next = Self::new(self.session.info, status, self.preview.prefs);
         next.session.settled = self.session.settled;

@@ -45,6 +45,7 @@ impl Pty {
         cwd: PathBuf,
         cols: u16,
         rows: u16,
+        exited: async_channel::Sender<()>,
     ) -> Result<(Self, async_channel::Receiver<Vec<u8>>)> {
         let pair = native_pty_system().openpty(size(cols, rows))?;
         let mut reader = pair.master.try_clone_reader()?;
@@ -135,7 +136,10 @@ impl Pty {
                 if matches!(child.try_wait(), Ok(None)) {
                     let _ = child.kill();
                 }
-                let _ = child.wait();
+                // Descendants can keep the output pipe open after the shell exits.
+                if child.wait().is_ok() {
+                    let _ = exited.try_send(());
+                }
             })?;
         Ok((pty, receiver))
     }
@@ -167,17 +171,20 @@ impl Pty {
 async fn cmd_with_mixed_path_separators_stays_interactive() {
     let dir = tempfile::tempdir().unwrap();
     let program = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+    let (exited, exit) = async_channel::bounded(1);
     let (pty, output) = Pty::open(
         program.into_os_string(),
         vec!["/d".into(), "/q".into()],
         dir.path().into(),
         80,
         24,
+        exited,
     )
     .unwrap();
     pty.write(b"echo test-%TERM%\rexit\r".to_vec()).unwrap();
     let mut bytes = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), async {
+        exit.recv().await.unwrap();
         while let Ok(chunk) = output.recv().await {
             bytes.extend(chunk);
         }

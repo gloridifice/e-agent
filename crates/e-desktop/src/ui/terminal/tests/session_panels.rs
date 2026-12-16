@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
-    desktop::{ChatClose, PanelPlace, PanelTab},
+    desktop::{ChatClose, PanelPlace, PanelTab, RowAction},
     i18n::Language,
     port::{Event, Item, Key, Session, Status, TranscriptOrigin, transcript::Publisher},
-    settings::{Saved, Settlement},
+    settings::Saved,
     shell::ShellKind,
     ui::Menu,
 };
@@ -190,6 +190,59 @@ fn await_condition(
 }
 
 #[gpui::test]
+fn shell_exit_closes_only_its_current_tab(cx: &mut TestAppContext) {
+    let app = Fixture::open(cx, "");
+    let chat = app.first;
+    app.update(cx, |s, w, cx| s.activate(chat, None, w, cx));
+    app.press(cx, "ctrl-t");
+    let first = app.shell_key(chat, cx);
+    app.press(cx, "ctrl-t");
+    let second = app.shell_key(chat, cx);
+    app.command(cx, "exit 7");
+    await_condition(cx, |cx| {
+        cx.update(|cx| !app.view.read(cx).panels.contains_key(&second))
+    });
+    app.update(cx, |s, w, cx| {
+        assert_eq!(s.focused_terminal(w, cx), Some(first));
+        s.move_panel(first, PanelPlace::Dock, w, cx);
+    });
+    app.press(cx, "ctrl-shift-t");
+    let other = cx.update(|cx| app.view.read(cx).current);
+    app.screen(first, cx)
+        .update(cx, |s, _| s.write(b"exit\r".to_vec()));
+    await_condition(cx, |cx| {
+        cx.update(|cx| !app.view.read(cx).panels.contains_key(&first))
+    });
+    app.update(cx, |s, w, cx| {
+        assert_eq!(s.focused_terminal(w, cx), Some(other));
+        assert!(s.layout.docks().iter().all(|d| !d.tabs.contains(&first)));
+    });
+    app.command(cx, "exit");
+    await_condition(cx, |cx| cx.update(|cx| app.view.read(cx).panels.is_empty()));
+    app.update(cx, |s, _, _| {
+        assert_eq!(s.current, chat);
+        assert_eq!(s.chats[&chat].panels.active, PanelTab::Preview);
+    });
+}
+
+#[gpui::test]
+fn failed_shell_launch_keeps_the_error_tab(cx: &mut TestAppContext) {
+    let app = Fixture::open(cx, "");
+    app.update(cx, |s, w, cx| {
+        s.activate(app.first, None, w, cx);
+        let missing = app.root.path().join("missing-shell.exe");
+        s.shell.executable.update(cx, |e, cx| {
+            e.set_value(missing.display().to_string(), w, cx)
+        });
+    });
+    app.press(cx, "ctrl-t");
+    let key = app.shell_key(app.first, cx);
+    let screen = app.screen(key, cx);
+    await_condition(cx, |cx| cx.update(|cx| screen.read(cx).notice.is_some()));
+    assert_eq!(app.shell_key(app.first, cx), key);
+}
+
+#[gpui::test]
 fn session_panel_focus_selection_transfer_and_persistence(cx: &mut TestAppContext) {
     let app = Fixture::open(cx, "");
     let (a, b) = (app.first, app.second);
@@ -357,14 +410,14 @@ fn session_panel_focus_selection_transfer_and_persistence(cx: &mut TestAppContex
     });
     app.commands.close();
     app.press(&mut visual, "ctrl-w");
-    app.update(&mut visual, |s, w, cx| {
-        assert!(s.is_open_chat(b));
-        assert_eq!(s.chats[&b].panels.instances, [z, y]);
-        assert_eq!(s.focused_terminal(w, cx), Some(y));
+    app.update(&mut visual, |s, _, _| {
         assert!(
-            s.error.is_some(),
-            "failed detach leaves the chat and its shells intact"
+            !s.is_open_chat(b),
+            "tab closure does not require the driver"
         );
+        assert!(s.matches(b, ""));
+        assert!(s.chats[&b].panels.instances.is_empty());
+        assert_eq!(s.panel_place(dock_shell), Some(PanelPlace::Dock));
     });
 }
 
@@ -402,19 +455,19 @@ fn session_panels_cancel_busy_close_and_protect_temporary_workspaces(cx: &mut Te
     app.press(cx, "enter"); // Cancel is the default.
     app.update(cx, |s, w, cx| {
         assert_eq!(s.focused_terminal(w, cx), Some(key));
-        s.settle(b, w, cx);
-        assert!(s.error.is_some());
+        s.run_row_action(b, RowAction::Delete, w, cx);
+        assert!(s.is_open_chat(b));
         s.move_panel(key, PanelPlace::Dock, w, cx);
-        s.settle(b, w, cx);
-        assert!(
-            app.commands.is_empty(),
-            "both locations block temporary deletion"
-        );
-        s.request_close(b, w, cx);
+        s.run_row_action(b, RowAction::Close, w, cx);
+        s.run_row_action(b, RowAction::Delete, w, cx);
+        assert!(s.error.is_some());
         assert!(s.panel_place(key) == Some(PanelPlace::Dock));
         assert!(!s.is_open_chat(b));
     });
-    assert!(matches!(app.commands.try_recv(), Ok(Command::Detach(k)) if k == b));
+    assert!(
+        app.commands.is_empty(),
+        "a dock terminal blocks temporary deletion"
+    );
     app.update(cx, |s, w, cx| {
         s.move_panel(key, PanelPlace::Conversation(b), w, cx);
         assert_eq!(
@@ -428,19 +481,20 @@ fn session_panels_cancel_busy_close_and_protect_temporary_workspaces(cx: &mut Te
         .try_send(Event::State(a, Status::Working))
         .unwrap();
     cx.run_until_parked();
-    app.update(cx, |s, w, cx| s.settle(a, w, cx));
-    assert!(cx.update(|cx| matches!(app.view.read(cx).menu, Some((Menu::ConfirmChatPanels(k, ChatClose::Settle), _)) if k == a)));
+    app.update(cx, |s, w, cx| s.run_row_action(a, RowAction::Close, w, cx));
+    assert!(cx.update(|cx| matches!(app.view.read(cx).menu, Some((Menu::ConfirmChatPanels(k, ChatClose::Close), _)) if k == a)));
     app.press(cx, "down");
     app.press(cx, "enter");
     app.update(cx, |s, _, _| {
         assert!(s.panels.is_empty());
         assert!(!s.is_open_chat(a));
-        assert!(s.chats[&a].session.settled == Some(Settlement::Watching));
+        assert!(s.matches(a, ""));
+        assert_eq!(s.chats[&a].session.status, Status::Working);
         assert!(s.chats[&a].panels.instances.is_empty());
     });
     assert!(
         weak.upgrade().is_none(),
-        "settling releases the owning screen and PTY"
+        "closing releases the owning screen and PTY"
     );
     assert!(
         app.commands.is_empty(),

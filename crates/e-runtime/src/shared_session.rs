@@ -149,6 +149,7 @@ pub enum Action {
         submission: u64,
     },
     Interrupt,
+    StopAll,
     DelegateCodex {
         brief: String,
     },

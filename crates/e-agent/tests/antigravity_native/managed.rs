@@ -51,7 +51,6 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"));
     cmd.arg("--state-dir")
         .arg(endpoint.state_dir())
-        .env("EAGENT_EXPERIMENTAL_AGY_DELEGATION", "1")
         .env_remove("E_TEST_MANAGED_AGY_LAUNCHER")
         .kill_on_drop(true);
     if let Some(agy) = &live {

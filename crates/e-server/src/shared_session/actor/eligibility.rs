@@ -130,6 +130,7 @@ pub(super) fn implements(backend: BackendId, dsh_acp: bool, action: &Action) -> 
                 && matches!(
                     action,
                     Action::Interrupt
+                        | Action::StopAll
                         | Action::DecideApproval { .. }
                         | Action::CancelChild { .. }
                         | Action::RespondToChild { .. }
@@ -146,7 +147,7 @@ pub(super) fn implements(backend: BackendId, dsh_acp: bool, action: &Action) -> 
         Action::AnswerConfirmation { .. } | Action::NativeControl { .. } => {
             backend == BackendId::Pi
         }
-        Action::Interrupt | Action::DismissTask { .. } => true,
+        Action::Interrupt | Action::StopAll | Action::DismissTask { .. } => true,
         _ => false,
     }
 }
