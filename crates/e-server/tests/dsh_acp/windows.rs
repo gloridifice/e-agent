@@ -320,6 +320,19 @@ async fn fixture() {
     let original = client.binding.expect("active DSH ACP binding");
     let second = client.submit("approval").await;
     assert_eq!(client.reply(second).await, None);
+    let message = client.receive_until(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolCall(call) if call.id == "one-tool"))).await;
+    let Some(TimelineFact::ToolSnapshot { fact: call, .. }) = fact(&message) else {
+        unreachable!()
+    };
+    let TimelineFact::ToolCall(call) = call.as_ref() else {
+        unreachable!()
+    };
+    assert_eq!(call.label, "pwsh");
+    assert_eq!(call.summary, "exact-request");
+    assert_eq!(
+        call.metadata.as_ref().unwrap().shell.as_deref(),
+        Some("pwsh")
+    );
     let key = client.approval("exact-request").await;
     let wrong = ApprovalKey {
         binding: Binding {
@@ -795,7 +808,7 @@ fn peer() {
                     "first" | "replacement" => message(&format!("answer-{input}")),
                     "approval" => {
                         update(
-                            json!({"sessionUpdate":"tool_call","title":"reviewed-tool","toolCallId":"one-tool","rawInput":{"argument":"exact-request"}}),
+                            json!({"sessionUpdate":"tool_call","title":"reviewed-tool","toolCallId":"one-tool","kind":"execute","rawInput":{"command":"exact-request","shell":"pwsh.exe"}}),
                         );
                         out(
                             json!({"id":"ask-once","method":"session/request_permission","params":{"sessionId":session,"toolCall":{"toolCallId":"one-tool"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),

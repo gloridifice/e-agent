@@ -16,12 +16,23 @@ pub(super) fn activity(id: String, tool: &str, input: &Value) -> Option<ToolActi
     let path = |key| {
         text(input, key).filter(|path| path.len() <= 1024 && !path.chars().any(char::is_control))
     };
-    let targets = Targets::one(path("file_path"));
+    let mut targets = Targets::one(path("file_path"));
     let call = match tool {
-        "Read" => ToolCall::Read {
-            targets,
-            view: false,
-        },
+        "Read" => {
+            targets.lines = input["offset"].as_u64().filter(|n| *n > 0).map(|start| {
+                e_runtime::tool_data::LineSelection {
+                    start: start as usize,
+                    end: input["limit"]
+                        .as_u64()
+                        .filter(|n| *n > 0)
+                        .map(|n| start.saturating_add(n - 1) as usize),
+                }
+            });
+            ToolCall::Read {
+                targets,
+                view: false,
+            }
+        }
         "Write" => ToolCall::Write(targets),
         "Edit" => ToolCall::Edit {
             targets,

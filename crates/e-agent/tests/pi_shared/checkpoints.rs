@@ -233,6 +233,7 @@ async fn run() {
         cwd.join("fragment-complete").is_file(),
         "the entire oversized record reached isolated inference"
     );
+    let mut command_id = None;
     for (input, text) in inputs.iter().zip(["new candidate", "after restart"]) {
         let input = input.as_str().unwrap();
         assert!(input
@@ -249,6 +250,20 @@ async fn run() {
         assert_eq!(input.matches("Long turn 8").count(), 1);
         assert!(input.contains(&format!("Long turn 8: {}", "雪".repeat(15000))));
         assert!(input.contains(REPLY));
+        let commands = input
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|record| record["operation"] == "command")
+            .collect::<Vec<_>>();
+        let [command] = commands.as_slice() else {
+            panic!("expected one post-checkpoint command")
+        };
+        assert_eq!(command["shell"], "bash");
+        assert_eq!(command["status"], "failed");
+        let id = command["id"].as_str().unwrap();
+        assert_eq!(input.matches(id).count(), 1);
+        assert_eq!(command_id.get_or_insert_with(|| id.to_owned()), id);
+        assert!(!input.contains("PRIVATE_FIXTURE"));
     }
     assert_eq!(
         inputs[1].as_str().unwrap().matches("new candidate").count(),
@@ -456,6 +471,14 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                     emit(json!({"type":"agent_start"}));
                     emit(json!({"type":"message_end","message":{"role":"user","content":text}}));
                     emit(json!({"type":"turn_start"}));
+                    if text.starts_with("Long turn 8:") {
+                        emit(
+                            json!({"type":"tool_execution_start","toolCallId":"late","toolName":"bash","args":{"command":"echo token=PRIVATE_FIXTURE_ARGUMENT"}}),
+                        );
+                        emit(
+                            json!({"type":"tool_execution_end","toolCallId":"late","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":"first line\nPRIVATE_FIXTURE_RESULT"}]}}),
+                        );
+                    }
                     finish_pi_turn(REPLY);
                 }
             }

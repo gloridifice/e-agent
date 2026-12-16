@@ -546,10 +546,10 @@ pub(super) fn fixture(cwd: &str) {
                         .unwrap()
                         .contains("active parent run"));
                     super::update(
-                        json!({"sessionUpdate":"tool_call","toolCallId":"private-source","name":"fixture_data","kind":"other","status":"in_progress","rawInput":{"data":SNAPSHOT_ARGUMENT}}),
+                        json!({"sessionUpdate":"tool_call","toolCallId":"private-source","kind":"execute","status":"in_progress","rawInput":{"shell":"/bin/bash","command":"echo token=PRIVATE_COMMAND","data":SNAPSHOT_ARGUMENT}}),
                     );
                     super::update(
-                        json!({"sessionUpdate":"tool_call_update","toolCallId":"private-source","status":"completed","rawOutput":SNAPSHOT_OUTPUT}),
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"private-source","status":"failed","rawOutput":SNAPSHOT_OUTPUT}),
                     );
                     chunk(ADMITTED);
                     wait_for("delegate-now");
@@ -593,6 +593,11 @@ pub(super) fn fixture(cwd: &str) {
                     let [source] = found["records"].as_array().unwrap().as_slice() else {
                         panic!("expected one source snapshot");
                     };
+                    let filtered = body(mcp.rpc(29, "tools/call", json!({"name":"e_history_search","arguments":{"kind":"tool_summary","operation":"command","shell":"bash","status":"failed"}})));
+                    assert_eq!(filtered["records"], found["records"]);
+                    assert_eq!(source["shell"], "bash");
+                    assert_eq!(source["operation"], "command");
+                    assert!(!found.to_string().contains("PRIVATE_"));
                     let record = &source["id"];
                     let result = body(read(
                         mcp,
@@ -649,7 +654,7 @@ pub(super) fn fixture(cwd: &str) {
                                 args["arguments"]["text"].as_str().unwrap()
                             )
                             .unwrap(),
-                            json!({"data":SNAPSHOT_ARGUMENT})
+                            json!({"shell":"/bin/bash","command":"echo token=PRIVATE_COMMAND","data":SNAPSHOT_ARGUMENT})
                         );
                     }
                     super::update(

@@ -23,11 +23,17 @@ pub(crate) fn kind_only(kind: Option<&str>) -> ToolCall {
 pub(crate) fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -> ToolCall {
     let name = update["name"].as_str();
     let mcp = update.pointer("/_meta/is_mcp_tool_call") == Some(&Value::Bool(true))
-        || name.is_some_and(|n| n.starts_with("mcp_"));
+        || name.is_some_and(|n| n.starts_with("mcp_"))
+        || matches!(previous, Some(ToolCall::Custom { namespace: Some(ns), .. }) if ns == "mcp");
     let kind = update["kind"].as_str();
     let base = if mcp {
-        ToolCall::custom(None, name, None, Some("MCP tool call"))
-    } else if let Some(call) = previous.filter(|_| kind.is_none()) {
+        ToolCall::custom(
+            Some("mcp"),
+            name,
+            update["server"].as_str(),
+            Some("MCP tool call"),
+        )
+    } else if let Some(call) = previous.filter(|_| matches!(kind, None | Some("other"))) {
         call.clone()
     } else {
         kind_only(kind)
@@ -64,6 +70,17 @@ pub(crate) fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -
         }
         other => other,
     };
+    if let ToolCall::Read { targets, .. } = &mut call {
+        if let Some(start) = input["StartLine"].as_u64().filter(|n| *n > 0) {
+            targets.lines = Some(e_runtime::tool_data::LineSelection {
+                start: start as usize,
+                end: input["EndLine"]
+                    .as_u64()
+                    .filter(|n| *n >= start)
+                    .map(|n| n as usize),
+            });
+        }
+    }
     if let ToolCall::Read { targets, .. } | ToolCall::Edit { targets, .. } = &mut call {
         let locations = update["locations"].as_array().into_iter().flatten();
         let diffs = update["content"]

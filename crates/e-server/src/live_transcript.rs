@@ -1016,7 +1016,7 @@ impl LiveTranscript {
     }
 
     pub(crate) fn is_history_tool_event(&mut self, event: &e_runtime::RuntimeEventKind) -> bool {
-        use e_runtime::{agent::ToolCapability, tool_data::ToolPreviewPrimary, RuntimeEventKind};
+        use e_runtime::RuntimeEventKind;
         if self.backend == BackendId::Dsh {
             return false;
         }
@@ -1025,20 +1025,10 @@ impl LiveTranscript {
             | RuntimeEventKind::CapturedTool { record, .. } => record,
             _ => return false,
         };
-        let named = |name: &str| {
-            ["e_history_search", "e_history_read"].iter().any(|tool| {
-                name == *tool
-                    || name.strip_prefix("mcp__e-agent__") == Some(*tool)
-                    || name.strip_prefix("mcp_e-agent_") == Some(*tool)
-                    || name.strip_prefix("mcp_e_agent_") == Some(*tool)
-            })
-        };
         match &record.fact {
             TimelineFact::ToolCall(call) => {
                 let history = self.history_tools.contains(&call.id)
-                    || matches!(&call.capability, ToolCapability::Custom { namespace, name } if namespace == "pi" && named(name))
-                    || matches!(call.preview.as_ref().map(|preview| &preview.primary),
-                        Some(ToolPreviewPrimary::Named { tool, server }) if server.as_deref().is_none_or(|name| name == "e-agent") && named(tool));
+                    || call.metadata.as_ref().is_some_and(|m| m.history_lookup);
                 if history {
                     self.history_tools.insert(call.id.clone());
                 }

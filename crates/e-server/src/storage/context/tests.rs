@@ -85,6 +85,31 @@ async fn history_pages_are_scoped_and_do_not_authorize_snapshot_access() -> anyh
     let second = append(&origin.id, tool(None))?;
     let second_id = second.id.clone();
     chat.append(second).await?;
+    let mut bash = None;
+    for shell in ["bash", "pwsh", "powershell", "unknown", "elvish"] {
+        let command = append(
+            &origin.id,
+            RecordContent::ToolSummary {
+                tool: "Command".into(),
+                summary: "Failed".into(),
+                facts: ToolFacts {
+                    kind: e_runtime::shared_session::ToolKind::Command,
+                    operation: Some(e_runtime::tool_observation::Operation::Command),
+                    shell: Some(shell.into()),
+                    operand: None,
+                    status: ToolStatus::Failed,
+                },
+                preview: None,
+            },
+        )?;
+        if shell == "bash" {
+            bash = Some(command.id.clone());
+        }
+        chat.append(command).await?;
+    }
+    let id = chat.id().clone();
+    drop(chat);
+    let chat = store.acquire(id).await?;
     chat.add_binding(active.clone()).await?;
     chat.activate(
         Some(origin.id.clone()),
@@ -92,6 +117,20 @@ async fn history_pages_are_scoped_and_do_not_authorize_snapshot_access() -> anyh
         RecordId::random()?,
     )
     .await?;
+    let commands = chat.agent_history_search(active.id.clone(), serde_json::from_value(json!({
+        "kind":"tool_summary", "tool":"command", "operation":"command", "shell":"bash", "status":"failed", "agent":"pi", "limit":1
+    }))?).await?;
+    assert_eq!(commands["records"][0]["id"], json!(bash.unwrap()));
+    assert_eq!(commands["records"][0]["shell"], "bash");
+    assert!(commands["next"].is_null());
+    let unknown = chat
+        .agent_history_search(
+            active.id.clone(),
+            serde_json::from_value(json!({"shell":"unknown"}))?,
+        )
+        .await?;
+    assert_eq!(unknown["records"].as_array().unwrap().len(), 1);
+    assert_eq!(unknown["records"][0]["operation"], "command");
     let first = chat.agent_history_search(active.id.clone(), serde_json::from_value(json!({
         "keyword": "NEEDLE", "kind": "tool_summary", "tool": "search", "status": "completed", "agent": "pi",
         "order": "asc", "limit": 1
@@ -99,7 +138,7 @@ async fn history_pages_are_scoped_and_do_not_authorize_snapshot_access() -> anyh
     assert_eq!(first["records"][0]["id"], json!(item_id));
     assert!(!first.to_string().contains("Found"));
     let next = chat.agent_history_search(active.id.clone(), serde_json::from_value(json!({
-        "after": first["next"]["after"], "through": first["next"]["through"], "order": "asc", "limit": 1
+        "after": first["next"]["after"], "through": first["next"]["through"], "order": "asc", "limit": 1, "tool": "search"
     }))?).await?;
     assert_eq!(next["records"][0]["id"], json!(second_id));
     assert!(next["next"].is_null());

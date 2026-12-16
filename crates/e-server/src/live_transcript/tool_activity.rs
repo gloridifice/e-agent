@@ -147,7 +147,9 @@ impl Activities {
             kind,
             status,
             shell: metadata.as_ref().and_then(|m| m.shell.clone()),
-            operand: metadata.and_then(|m| m.operand),
+            operand: metadata.as_ref().and_then(|m| {
+                e_runtime::tool_data::literal_tool_text(m.operand.as_deref()?, 512, false)
+            }),
         };
         let tool = match kind {
             ToolKind::Command => "Command",
@@ -162,7 +164,11 @@ impl Activities {
         );
         let preview = snapshot.map(|s| {
             let mut label = call.map_or_else(|| tool.into(), |c| c.label);
-            if let Some(arg) = facts.operand.as_ref().filter(|arg| !label.contains(*arg)) {
+            if let Some(arg) = metadata
+                .as_ref()
+                .and_then(|m| m.operand.as_ref())
+                .filter(|arg| **arg != label)
+            {
                 label.push(' ');
                 label.push_str(arg);
             }
