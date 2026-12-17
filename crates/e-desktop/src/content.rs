@@ -395,7 +395,7 @@ fn activity_row(
 pub fn transcript(
     reveal: &Reveal,
     chat: &crate::desktop::Chat,
-    rows: &[Row],
+    row_index: Option<usize>,
     deck: &crate::ui::Deck,
     flight: Option<&BubbleFrame>,
     window: &mut Window,
@@ -420,7 +420,19 @@ pub fn transcript(
         .text_size(type_size(15.))
         .text_color(rgb(colors.message))
         .line_height(type_size(27.));
-    for row in rows {
+    let rows = &chat.transcript.rows;
+    let visible = row_index.map_or(0..rows.len(), |i| i..i + 1);
+    let margin = |neighbor: Option<&Row>, prose_gap: f32| match neighbor
+        .map(|row| &items[row.items.start])
+    {
+        Some(Item::Thinking(_) | Item::Tool { .. }) => 0.,
+        Some(Item::Answer(_)) => prose_gap + ACTIVITY_GROUP_MARGIN,
+        _ => ACTIVITY_GROUP_MARGIN,
+    };
+    for index in visible {
+        let row = &rows[index];
+        let activity_top = || px(margin(rows[..index].last(), 6.));
+        let activity_bottom = || px(margin(rows.get(index + 1), 8.));
         let range = &row.items;
         let i = range.start;
         let token = chat.transcript.index.token(i);
@@ -455,6 +467,8 @@ pub fn transcript(
             stack = stack.child(
                 div()
                     .id(("fold", token))
+                    .mt(activity_top())
+                    .mb(activity_bottom())
                     .when(matches!(fold, Fold::Tools { .. }), |el| {
                         el.font(mono_font(cx))
                             .text_color(rgb(colors.message_secondary))
@@ -684,15 +698,6 @@ pub fn transcript(
                 }
             }
             Item::Thinking(_) | Item::Tool { .. } => {
-                let margin = |neighbor: Option<&Item>, prose_gap: f32| match neighbor {
-                    Some(Item::Thinking(_) | Item::Tool { .. }) => 0.,
-                    Some(Item::Answer(_)) => prose_gap + ACTIVITY_GROUP_MARGIN,
-                    _ => ACTIVITY_GROUP_MARGIN,
-                };
-                let visible =
-                    |item: &&Item| !matches!(item, Item::Thinking(s) if s.trim().is_empty());
-                let before = items[..i].iter().rev().find(visible);
-                let after = items[range.end..].iter().find(visible);
                 stack = stack.child(
                     activity_row(
                         reveal,
@@ -705,8 +710,8 @@ pub fn transcript(
                         cx,
                     )
                     .opacity(opacity)
-                    .mt(px(margin(before, 6.)))
-                    .mb(px(margin(after, 8.))),
+                    .mt(activity_top())
+                    .mb(activity_bottom()),
                 );
                 if let Some(gallery) = chat.gallery.render(&items[range.clone()], window, cx) {
                     stack = stack.child(div().pl(activity_text_inset(cx)).child(gallery));

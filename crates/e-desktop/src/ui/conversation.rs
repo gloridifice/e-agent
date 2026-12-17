@@ -654,9 +654,8 @@ impl ChatFrame {
                     ),
             );
         } else if !footer || first {
-            let rows =
-                row_index.map_or(c.transcript.rows.as_slice(), |i| &c.transcript.rows[i..=i]);
-            let transcript = content::transcript(reveal, c, rows, deck, flight.as_ref(), w, cx);
+            let transcript =
+                content::transcript(reveal, c, row_index, deck, flight.as_ref(), w, cx);
             stack = stack.child(column().flex_shrink_0().child(transcript));
         }
         if !footer {
