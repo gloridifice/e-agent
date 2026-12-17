@@ -17,17 +17,17 @@ default-members = ["crates/e-agent"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT or Apache-2.0"
 repository = "https://github.com/gloridifice/e"
 homepage = "https://github.com/gloridifice/e"
 
 [workspace.dependencies]
-e-frontend = { version = "=0.2.0", path = "crates/e-frontend" }
-e-runtime = { version = "=0.2.0", path = "crates/e-runtime" }
-e-server = { version = "=0.2.0", path = "crates/e-server" }
-e-tui = { version = "=0.2.0", path = "crates/e-tui", default-features = false }
+e-frontend = { version = "=0.2.1", path = "crates/e-frontend" }
+e-runtime = { version = "=0.2.1", path = "crates/e-runtime" }
+e-server = { version = "=0.2.1", path = "crates/e-server" }
+e-tui = { version = "=0.2.1", path = "crates/e-tui", default-features = false }
 
 [workspace.metadata.release]
 allow-branch = ["master"]
