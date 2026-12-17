@@ -1086,9 +1086,11 @@ fn composer(
                     svg()
                         .path(mic.path())
                         .size(px(16.))
-                        .when(voice.is_some(), |icon| {
-                            icon.text_color(rgb(colors.link_hover))
-                        })
+                        .text_color(rgb(if voice.is_some() {
+                            colors.link_hover
+                        } else {
+                            colors.text_secondary
+                        }))
                         .when(processing && !cx.reduce_motion(), |icon| {
                             icon.with_timed_transformation(TimedTransformation::rotation(
                                 Duration::from_millis(1200),
