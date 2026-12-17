@@ -620,6 +620,7 @@ impl Desktop {
                     .when(over > 0., |action| {
                         let folder = path.clone();
                         action
+                            .occlude()
                             .when(!temporary, |action| {
                                 let copy_path = folder.clone();
                                 action
