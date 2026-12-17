@@ -4,7 +4,13 @@ use std::{
 };
 
 use anyhow::{ensure, Context};
-use e_runtime::shared_session::{Control, Cursor, FrontendPresence, ServerMessage, Update};
+use e_runtime::{
+    agent::InteractionEvent,
+    shared_session::{
+        ChildDecision, ChildReview, Control, Cursor, FrontendPresence, ServerMessage, Update,
+    },
+    AgentEvent, ApprovalKey,
+};
 use tokio::sync::mpsc;
 
 use super::{measure, Watermark, Wire};
@@ -22,6 +28,23 @@ struct Peer {
 enum Replay {
     Shared(Wire),
     Control,
+    Approval(ApprovalKey),
+    Children(Vec<(String, DecisionId)>),
+}
+
+#[derive(PartialEq)]
+enum DecisionId {
+    Approval(ApprovalKey),
+    Question(String),
+}
+
+impl DecisionId {
+    fn of(child: &ChildDecision) -> Self {
+        match &child.review {
+            ChildReview::Approval { review, .. } => Self::Approval(review.key.clone()),
+            ChildReview::Questions { request_id, .. } => Self::Question(request_id.clone()),
+        }
+    }
 }
 
 pub(super) enum Start {
@@ -160,30 +183,64 @@ impl SubscriptionSet {
         })
     }
 
+    pub(super) fn replay(
+        &self,
+        client: u64,
+        sequence: u64,
+        approval: Option<&AgentEvent>,
+        children: &[ChildDecision],
+        initial: &mut Vec<Wire>,
+    ) {
+        let base = self.replay_base();
+        let control = self.control(client);
+        for (index, (item, _)) in self
+            .replay
+            .iter()
+            .enumerate()
+            .skip((sequence - base) as usize)
+        {
+            let update = match item {
+                Replay::Shared(wire) => {
+                    initial.push(wire.clone());
+                    continue;
+                }
+                Replay::Approval(key) => match approval {
+                    Some(
+                        event @ AgentEvent::Interaction(InteractionEvent::Approval {
+                            review: Some(review),
+                            ..
+                        }),
+                    ) if review.key == *key => Update::Agent(event.clone()),
+                    // Preserve the sequence with the same current role as the attachment.
+                    _ => Update::Control(control),
+                },
+                Replay::Children(ids) => Update::ChildDecisions(
+                    children
+                        .iter()
+                        .filter(|child| {
+                            ids.iter().any(|(task, id)| {
+                                *task == child.task && *id == DecisionId::of(child)
+                            })
+                        })
+                        .cloned()
+                        .collect(),
+                ),
+                Replay::Control => Update::Control(control),
+            };
+            initial.push(Arc::new(ServerMessage::Update {
+                sequence: base + index as u64 + 1,
+                update,
+            }));
+        }
+    }
+
     pub(super) fn register(
         &mut self,
         client: u64,
         charts: bool,
         out: mpsc::Sender<Wire>,
-        sequence: u64,
         before: Option<Watermark>,
-        initial: &mut Vec<Wire>,
     ) {
-        let base = self.replay_base();
-        let control = self.control(client);
-        initial.extend(
-            self.replay
-                .iter()
-                .enumerate()
-                .skip((sequence - base) as usize)
-                .map(|(index, (item, _))| match item {
-                    Replay::Shared(wire) => wire.clone(),
-                    Replay::Control => Arc::new(ServerMessage::Update {
-                        sequence: base + index as u64 + 1,
-                        update: Update::Control(control),
-                    }),
-                }),
-        );
         self.peers.insert(
             client,
             Peer {
@@ -256,9 +313,26 @@ impl SubscriptionSet {
 
     pub(super) fn broadcast(&mut self, update: Update) -> anyhow::Result<(Wire, usize)> {
         let sequence = self.next_sequence()?;
+        let pending = match &update {
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                review: Some(review),
+                ..
+            })) => Some(Replay::Approval(review.key.clone())),
+            Update::ChildDecisions(decisions) => Some(Replay::Children(
+                decisions
+                    .iter()
+                    .map(|child| (child.task.clone(), DecisionId::of(child)))
+                    .collect(),
+            )),
+            _ => None,
+        };
         let wire = Arc::new(ServerMessage::Update { sequence, update });
         let size = measure(&wire)?;
-        self.remember(sequence, Replay::Shared(wire.clone()), size);
+        self.remember(
+            sequence,
+            pending.unwrap_or_else(|| Replay::Shared(wire.clone())),
+            size,
+        );
         self.peers
             .retain(|_, peer| peer.out.try_send(wire.clone()).is_ok());
         self.clear_abandoned_control();
@@ -308,8 +382,8 @@ fn desktop_guidance_follows_only_the_live_controller() {
     let (terminal, _terminal_rx) = mpsc::channel(8);
     let (desktop, desktop_rx) = mpsc::channel(8);
     for (client, charts, out) in [(1, false, terminal), (2, true, desktop)] {
-        let join = peers.prepare(client, None).unwrap();
-        peers.register(client, charts, out, join.sequence, None, &mut vec![]);
+        peers.prepare(client, None).unwrap();
+        peers.register(client, charts, out, None);
         assert!(!peers.desktop_controller());
     }
     peers.take_control(2).unwrap();

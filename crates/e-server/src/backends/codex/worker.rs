@@ -1430,6 +1430,16 @@ impl Actor {
                     }
                 }
             }
+            "thread/settings/updated" if params["threadId"] == self.thread => {
+                let settings = &params["threadSettings"];
+                if self.current.as_ref().is_some_and(|current| {
+                    settings["modelProvider"] != current.provider
+                        || settings["model"] != current.model
+                        || settings["effort"].as_str() != current.reasoning_effort.as_deref()
+                }) {
+                    return Err(uncertain("Codex changed the confirmed route outside a model request; the binding was retired"));
+                }
+            }
             "thread/closed"
                 if params.get("threadId").and_then(Value::as_str) == Some(&self.thread) =>
             {
@@ -1768,6 +1778,15 @@ impl Actor {
         } else {
             ItemState::Started
         };
+        if item["type"] == "subAgentActivity" {
+            return self
+                .output
+                .send(
+                    Some(active.operation),
+                    RuntimeEventKind::NativeCollaboration,
+                )
+                .await;
+        }
         if self.shared_steering && compaction_item(&item).is_some() {
             entry.compaction = true;
             let owner = active

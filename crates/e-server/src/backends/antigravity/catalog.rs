@@ -82,7 +82,6 @@ impl Selection {
         self.choices
             .iter()
             .find(|choice| choice.id == combined)
-            .or_else(|| self.choices.iter().find(|choice| choice.id == model))
             .map(|choice| choice.id.as_str())
     }
 
@@ -163,10 +162,17 @@ impl Catalog {
         let mode = config_selection(options, "mode");
         let effort = config_selection(options, "thought_level");
         if self.exact_variants {
-            if let (Some(variants), Some(model), Some(effort)) = (&mut self.model, &model, &effort)
-            {
-                if let Some(id) = variants.variant_for(&model.current, &effort.current) {
+            if let Some(variants) = &mut self.model {
+                let current = model
+                    .as_ref()
+                    .zip(effort.as_ref())
+                    .and_then(|(model, effort)| {
+                        variants.variant_for(&model.current, &effort.current)
+                    });
+                if let Some(id) = current {
                     variants.current = id.to_owned();
+                } else {
+                    self.model = None;
                 }
             }
         } else if model.is_some()
@@ -312,6 +318,26 @@ impl Catalog {
         }
         Ok(())
     }
+}
+
+#[test]
+fn combined_route_needs_an_advertised_variant_after_config_update() {
+    let options = |model: &str| {
+        [
+            json!({"id":"model","type":"select","currentValue":model,"options":[{"value":model,"name":"Model"}]}),
+            json!({"id":"thought_level","type":"select","currentValue":"high","options":[{"value":"high","name":"High"}]}),
+        ]
+    };
+    let mut catalog = Catalog::from_setup(&json!({
+        "models":{"currentModelId":"m-high","availableModels":[{"modelId":"m-high","name":"M"},{"modelId":"n-high","name":"N"},{"modelId":"unknown","name":"Bare model"}]},
+        "configOptions":options("m")
+    }));
+    catalog.apply_config(&options("n"));
+    let selected = catalog.route().unwrap();
+    assert_eq!(selected.model, "n-high");
+    catalog.apply_config(&options("unknown"));
+    assert!(!catalog.confirms(&selected));
+    assert!(catalog.route().is_none());
 }
 
 fn config_selection(options: &[Value], category: &str) -> Option<Selection> {

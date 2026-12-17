@@ -273,7 +273,8 @@ struct Active {
     auth_error: bool,
     message: Option<Message>,
     step_base: u64,
-    emitted_bytes: usize,
+    display_bytes: usize,
+    received_bytes: usize,
     tools: HashMap<String, Tool>,
     review: Option<Pending>,
 }
@@ -281,6 +282,7 @@ struct Active {
 struct Message {
     id: String,
     next_final: u64,
+    streamed: HashMap<u64, usize>,
     stopped: bool,
 }
 struct Tool {
@@ -328,15 +330,17 @@ impl Active {
             self.message = Some(Message {
                 id: id.into(),
                 next_final: 0,
+                streamed: HashMap::new(),
                 stopped: false,
             });
         }
         Ok(self.message.as_mut().expect("message initialized"))
     }
 
-    fn count_text(&mut self, text: &str) -> Result<()> {
-        self.emitted_bytes = self.emitted_bytes.saturating_add(text.len());
-        if self.emitted_bytes > MAX_TURN_TEXT {
+    fn count_text(&mut self, text: &str, replaced: usize) -> Result<()> {
+        self.received_bytes = self.received_bytes.saturating_add(text.len());
+        self.display_bytes = (self.display_bytes - replaced).saturating_add(text.len());
+        if self.display_bytes > MAX_TURN_TEXT || self.received_bytes > 2 * MAX_TURN_TEXT {
             return Err(error(
                 RuntimeErrorKind::Uncertain,
                 "Claude Code turn output exceeded the display bound; native work was not retried",
@@ -397,7 +401,7 @@ impl Session {
                 self.active = Some(Active {
                     op, turn: self.turn, input_id: id, input: input.into(), admission: Instant::now() + ADMISSION_LIMIT,
                     initialized: false, admitted: false, interrupted: None, terminal: None, native_error: false, auth_error: false,
-                    message: None, step_base: 0, emitted_bytes: 0, tools: HashMap::new(), review: None,
+                    message: None, step_base: 0, display_bytes: 0, received_bytes: 0, tools: HashMap::new(), review: None,
                 });
                 Ok(())
             }
@@ -419,8 +423,13 @@ impl Session {
                     return self.reject(op, error(RuntimeErrorKind::Rejected, "Claude Code approval is no longer pending")).await;
                 };
                 let allowed = decision == ApprovalDecision::Approve
-                    && tools::review(&self.cwd, key, &pending.request, text(&pending.request,"tool_name").unwrap_or_default()).await.is_some();
-                decision_reply(pipe, &pending.id, allowed.then(|| pending.request["input"].clone())).await
+                    && tools::review(&self.cwd, key.clone(), &pending.request, text(&pending.request,"tool_name").unwrap_or_default()).await.is_some();
+                decision_reply(pipe, &pending.id, allowed.then(|| pending.request["input"].clone())).await?;
+                self.emit(None, AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })).await?;
+                if decision == ApprovalDecision::Approve && !allowed {
+                    self.emit(None, AgentEvent::Interaction(crate::backends::review_declined("the Claude Code file target could not be revalidated"))).await?;
+                }
+                Ok(())
             }
             RuntimeCommand::Agent(AgentRequest::ModelGet | AgentRequest::Ping) if self.active.is_none() => self.catalog(Some(op)).await,
             RuntimeCommand::Agent(AgentRequest::ModelSet { provider, model, reasoning_effort }) if self.active.is_none() => {
@@ -643,14 +652,32 @@ impl Session {
                 .then_some((active.op, tool_id, tool.name.as_str()))
             });
         let Some((op, tool_id, tool)) = pending else {
-            return decision_reply(pipe, id, None).await;
+            decision_reply(pipe, id, None).await?;
+            if let Some(active) = self.active.as_ref().filter(|a| a.interrupted.is_none()) {
+                self.emit(
+                    Some(active.op),
+                    AgentEvent::Interaction(crate::backends::review_declined(
+                        "Claude Code requested an unsupported or unmatched interaction",
+                    )),
+                )
+                .await?;
+            }
+            return Ok(());
         };
         let key = ApprovalKey {
             binding: self.events.binding(),
             request_id: id.into(),
         };
         let Some(review) = tools::review(&self.cwd, key, request, tool).await else {
-            return decision_reply(pipe, id, None).await;
+            decision_reply(pipe, id, None).await?;
+            return self
+                .emit(
+                    Some(op),
+                    AgentEvent::Interaction(crate::backends::review_declined(
+                        "Claude Code did not provide a safe, complete in-workspace file review",
+                    )),
+                )
+                .await;
         };
         let capability = if tool == "Edit" {
             e_runtime::agent::ToolCapability::Edit
@@ -782,14 +809,15 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
                 .ok_or_else(invalid)?;
             let message = active
                 .message
-                .as_ref()
+                .as_mut()
                 .filter(|m| !m.stopped)
                 .ok_or_else(invalid)?;
             if index < message.next_final {
                 return Err(invalid());
             }
             let value = text(&event["delta"], "text").ok_or_else(invalid)?;
-            active.count_text(value)?;
+            *message.streamed.entry(index).or_default() += value.len();
+            active.count_text(value, 0)?;
             timeline(
                 events,
                 active.op,
@@ -831,12 +859,13 @@ async fn assistant(events: &RuntimeEventSender, active: &mut Active, frame: &Val
             return Err(invalid());
         }
         message.next_final += 1;
+        let streamed = message.streamed.remove(&index).unwrap_or_default();
         match text(block, "type") {
             Some("text")
                 if active.interrupted.is_none() && frame["aborted"].as_bool() != Some(true) =>
             {
                 let value = text(block, "text").ok_or_else(invalid)?;
-                active.count_text(value)?;
+                active.count_text(value, streamed)?;
                 timeline(
                     events,
                     active.op,

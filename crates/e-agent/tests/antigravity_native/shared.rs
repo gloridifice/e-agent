@@ -156,6 +156,7 @@ pub(super) async fn sharing() {
     let mut attached = None;
     let mut binding = None;
     let mut replied = false;
+    let mut echoes = 0;
     loop {
         match next(&mut a).await {
             ServerMessage::Update {
@@ -190,14 +191,28 @@ pub(super) async fn sharing() {
                 update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
                 ..
             } => {
+                assert!(
+                    !matches!(record.fact, TimelineFact::UserMessage { .. }),
+                    "uncorrelated duplicate bubble"
+                );
                 if let TimelineFact::AssistantChunk { text, .. } = record.fact {
                     assert_eq!(text, START, "a foreign native session's chunk was accepted");
                     break;
                 }
             }
+            ServerMessage::Update {
+                update: Update::SubmissionEcho { record, .. },
+                ..
+            } => {
+                assert!(
+                    matches!(record.fact, TimelineFact::UserMessage { text, .. } if text == INPUT)
+                );
+                echoes += 1;
+            }
             _ => {}
         }
     }
+    assert_eq!(echoes, 1);
     assert!(replied);
     assert_eq!(attached.as_deref(), Some(NATIVE));
     let binding = binding.unwrap();
@@ -220,7 +235,7 @@ pub(super) async fn sharing() {
     );
     assert!(
         matches!(next(&mut b).await, ServerMessage::History { entries, .. }
-        if entries.iter().any(|entry| matches!(&entry.fact, HistoryFact::User(text) if text == INPUT)))
+        if entries.iter().filter(|entry| matches!(&entry.fact, HistoryFact::User(text) if text == INPUT)).count() == 1)
     );
     let mut mid_turn = false;
     for _ in 0..state_events {

@@ -200,6 +200,22 @@ async fn lifecycle() {
             if matches!(&record.fact, TimelineFact::ToolResult { activity_id, output, .. }
                 if activity_id == "shell" && output == "fixture status"))
     }).await;
+    until(&mut runtime, |e| match &e.kind {
+        RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error {
+            code,
+            message,
+        })) => {
+            assert_eq!(code, "native-review-declined");
+            assert!(!message.contains("private-marker"));
+            true
+        }
+        RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { .. })) => {
+            panic!("offered an incomplete file review")
+        }
+        _ => false,
+    })
+    .await;
+    until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { review: Some(r), .. })) if r.action == ApprovalAction::FileChange && r.fields.iter().any(|f| f.value.contains("end-of-file")))).await;
     let allow = approval(&mut runtime, "tail-sentinel").await;
     decision(&runtime, 2, allow.clone(), ApprovalDecision::Approve).await;
     withdrawn(&mut runtime, &allow).await;
@@ -498,11 +514,41 @@ fn server() {
                         update(tool);
                     }
                 }
+                if full {
+                    let body = format!("{}end-of-file", "a".repeat(34_000));
+                    for (id, input, content) in [
+                        (
+                            "missing-target",
+                            json!({"Overwrite":true,"private-marker":1}),
+                            json!([]),
+                        ),
+                        (
+                            "conflicting-target",
+                            json!({"Path":"C:/a.html","Content":body}),
+                            json!([{"type":"diff","path":"/C:/a.html","newText":body}]),
+                        ),
+                        (
+                            "full-file",
+                            json!({"Path":"a.html","Content":body}),
+                            json!([{"type":"diff","path":"a.html","newText":body}]),
+                        ),
+                    ] {
+                        emit(
+                            json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":"fixture-session","toolCall":{"toolCallId":id,"title":"Write file","kind":"edit","rawInput":input,"content":content},"options":[{"optionId":"a","kind":"allow_once","name":"Write once"}]}}),
+                        );
+                    }
+                    update(
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"full-file","status":"cancelled"}),
+                    );
+                }
                 permission(
                     "perm-1",
                     &cwd,
                     &format!("echo {} tail-sentinel", "details ".repeat(220)),
                 );
+            }
+            None if id == "missing-target" || id == "conflicting-target" || id == "full-file" => {
+                assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");
             }
             None if id == "perm-1" => {
                 assert_eq!(msg["result"]["outcome"]["optionId"], "one");

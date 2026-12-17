@@ -558,6 +558,11 @@ fn classify_file_call(
         if let e_runtime::tool_data::ToolPreviewPrimary::Locations { paths, omitted } =
             &preview.primary
         {
+            if !activity.summary.is_empty()
+                && preview.primary.activity_operand().as_deref() != Some(&activity.summary)
+            {
+                return Some((action, activity.summary.clone()));
+            }
             let first = crate::agent::tool::workspace_relative_path(paths.first()?, workspace);
             let summary = match (paths.len() - 1, *omitted) {
                 (_, true) => format!("{first} (+more)"),

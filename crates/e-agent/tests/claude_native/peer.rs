@@ -210,14 +210,21 @@ pub(super) fn run(args: &[String]) {
                 stream(
                     json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
                 );
-                stream(
-                    json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":format!("progress {turn}")}}),
-                );
+                let (parts, part, suffix) = if input == "long streamed answer" {
+                    (17, "x".repeat(16 * 1024), " revised")
+                } else {
+                    (1, format!("progress {turn}"), " and final")
+                };
+                for _ in 0..parts {
+                    stream(
+                        json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":part}}),
+                    );
+                }
                 if input == "interrupt me" {
                     continue;
                 }
                 emit(
-                    json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"text","text":format!("progress {turn} and final")}]}}),
+                    json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"text","text":part.repeat(parts) + suffix}]}}),
                 );
                 stream(json!({"type":"content_block_stop","index":index}));
                 if input.starts_with("review ") {

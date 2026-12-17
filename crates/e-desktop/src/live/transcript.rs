@@ -671,7 +671,14 @@ impl Transcript {
         if let Some(operand) = tool
             .preview
             .as_ref()
-            .and_then(|p| p.primary.activity_operand())
+            .and_then(|p| match &p.primary {
+                e_runtime::tool_data::ToolPreviewPrimary::Locations { .. }
+                    if !tool.summary.is_empty() =>
+                {
+                    Some(tool.summary.clone())
+                }
+                _ => p.primary.activity_operand(),
+            })
             .or_else(|| tool.reference.as_ref().and_then(operand))
             .or_else(|| {
                 let mut paths = tool
@@ -947,8 +954,18 @@ impl Transcript {
             } => {
                 self.idle();
                 let outcome = error_message.or(error_code).or_else(|| {
-                    (reason.as_deref() == Some("cancelled"))
-                        .then(|| tr("已中断", "Interrupted").into())
+                    use e_runtime::agent::TurnStop;
+                    let label = match TurnStop::from_reason(reason.as_deref()?)? {
+                        TurnStop::Cancelled | TurnStop::Interrupted => tr("已中断", "Interrupted"),
+                        TurnStop::TokenLimit => {
+                            tr("达到模型输出长度上限", "Model output limit reached")
+                        }
+                        TurnStop::RequestLimit => {
+                            tr("达到本轮请求次数上限", "Turn request limit reached")
+                        }
+                        TurnStop::Refused => tr("模型拒绝了请求", "The model declined the request"),
+                    };
+                    Some(label.into())
                 });
                 if let Some(text) = outcome {
                     self.fixed(Item::TurnOutcome(text));
@@ -1211,6 +1228,31 @@ mod tests {
     use e_runtime::{agent::ToolCapability, tool_data::MutationHunk};
 
     use super::*;
+
+    #[test]
+    fn native_turn_stops_have_one_explanation_but_success_is_quiet() {
+        for reason in [
+            "interrupted",
+            "max_tokens",
+            "max_turn_requests",
+            "refusal",
+            "end_turn",
+        ] {
+            let mut t = Transcript::default();
+            t.fact(TimelineFact::TurnStart);
+            t.fact(TimelineFact::TurnEnd {
+                reason: Some(reason.into()),
+                error_code: None,
+                error_message: None,
+            });
+            let items = t.items(&Decisions::default());
+            if reason == "end_turn" {
+                assert!(items.is_empty());
+            } else {
+                assert!(matches!(items.as_slice(), [Item::TurnOutcome(text)] if !text.is_empty()));
+            }
+        }
+    }
 
     #[test]
     fn status_rows_keep_position_and_retry_metadata_across_turn_end() {

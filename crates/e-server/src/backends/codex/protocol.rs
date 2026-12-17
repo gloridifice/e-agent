@@ -387,6 +387,11 @@ pub(crate) fn tool_call(
                 for change in changes.iter().take(16) {
                     if let Some(path) = change["path"].as_str() {
                         targets.add(path, change["diff"].as_str(), 16);
+                        if change["kind"]["type"] == "update" {
+                            if let Some(to) = change["kind"]["move_path"].as_str() {
+                                targets.move_to(path, to, 16);
+                            }
+                        }
                     }
                 }
             }
@@ -466,20 +471,31 @@ pub(crate) fn tool_result(
         Some("interrupted" | "cancelled") => ActivityState::Cancelled,
         _ => return None,
     };
-    let raw = item["aggregatedOutput"]
-        .as_str()
-        .or_else(|| (!tail.is_empty()).then_some(tail));
+    // An explicitly empty aggregate may withhold the streamed text.
+    let aggregate = item["aggregatedOutput"].as_str();
+    let withheld = aggregate == Some("") && !tail.is_empty();
+    let raw = aggregate.or_else(|| (!tail.is_empty()).then_some(tail));
     let (output, truncated) = text_tail(raw.unwrap_or_default(), 32 * 1024);
     Some(
         ToolResult {
             output: raw.map(|_| output.to_owned()),
-            truncated: truncated || streaming_truncated,
+            truncated: truncated || streaming_truncated || withheld,
             exit_code: item["exitCode"].as_i64(),
             duration_ms: item["durationMs"].as_u64(),
             ..Default::default()
         }
         .project(activity_id, state, false),
     )
+}
+
+#[test]
+fn tool_contract_explicit_empty_aggregate_does_not_republish_streamed_text() {
+    let item =
+        serde_json::json!({"type":"commandExecution","status":"completed","aggregatedOutput":""});
+    let result = tool_result(&item, "cmd".into(), "private", false);
+    assert!(
+        matches!(result, Some(TimelineFact::ToolResult { output, output_truncated: true, .. }) if output.is_empty())
+    );
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {

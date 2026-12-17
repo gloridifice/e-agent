@@ -26,12 +26,9 @@ pub fn project(event: &TimelineRecord, language: Language) -> Option<LifecyclePr
             error_message,
             error_code,
         } => {
+            use e_runtime::agent::TurnStop;
+            let stop = reason.as_deref().and_then(TurnStop::from_reason);
             let outcome = match reason.as_deref() {
-                Some("aborted" | "cancelled") => Some(block(
-                    event,
-                    &crate::i18n::tr(language, "lifecycle.aborted"),
-                    DisplayTone::Dim,
-                )),
                 Some("error") | Some("failed")
                     if reason.as_deref() == Some("error") || error_message.is_some() =>
                 {
@@ -47,23 +44,24 @@ pub fn project(event: &TimelineRecord, language: Language) -> Option<LifecyclePr
                     &crate::i18n::tr(language, "lifecycle.blocked"),
                     DisplayTone::Dim,
                 )),
-                Some("interrupted") => Some(block(
-                    event,
-                    &crate::i18n::tr(language, "lifecycle.interrupted"),
-                    DisplayTone::Warning,
-                )),
-                Some("max-tokens") => Some(block(
-                    event,
-                    &crate::i18n::tr(language, "lifecycle.max_tokens"),
-                    DisplayTone::Warning,
-                )),
-                _ => None,
+                _ => stop.map(|stop| {
+                    let key = match stop {
+                        TurnStop::Cancelled => "lifecycle.aborted",
+                        TurnStop::Interrupted => "lifecycle.interrupted",
+                        TurnStop::TokenLimit => "lifecycle.max_tokens",
+                        TurnStop::RequestLimit => "lifecycle.request_limit",
+                        TurnStop::Refused => "lifecycle.refusal",
+                    };
+                    let tone = if stop == TurnStop::Cancelled {
+                        DisplayTone::Dim
+                    } else {
+                        DisplayTone::Warning
+                    };
+                    block(event, &crate::i18n::tr(language, key), tone)
+                }),
             };
             Some(LifecycleProjection::TurnEnd {
-                cancelled: matches!(
-                    reason.as_deref(),
-                    Some("aborted" | "interrupted" | "cancelled")
-                ),
+                cancelled: matches!(stop, Some(TurnStop::Cancelled | TurnStop::Interrupted)),
                 outcome,
             })
         }
@@ -83,6 +81,36 @@ pub fn project(event: &TimelineRecord, language: Language) -> Option<LifecyclePr
         | TimelineFact::StepEnd { .. }
         | TimelineFact::Audit { .. } => Some(LifecycleProjection::Ignore),
         _ => None,
+    }
+}
+
+#[test]
+fn native_limits_and_refusal_are_not_cancellations_or_silent_successes() {
+    for reason in [
+        "max-tokens",
+        "max_tokens",
+        "length",
+        "max_turn_requests",
+        "refusal",
+    ] {
+        let event = TimelineRecord {
+            sequence: Some(1),
+            time_ms: None,
+            surface: None,
+            source_sequences: vec![],
+            fact: TimelineFact::TurnEnd {
+                reason: Some(reason.into()),
+                error_message: None,
+                error_code: None,
+            },
+        };
+        for language in Language::ALL {
+            assert!(
+                matches!(project(&event, language), Some(LifecycleProjection::TurnEnd {
+                cancelled: false, outcome: Some(DisplayItem::Block(row)),
+            }) if row.tone == DisplayTone::Warning && !row.content.starts_with("lifecycle."))
+            );
+        }
     }
 }
 

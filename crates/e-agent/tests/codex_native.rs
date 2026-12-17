@@ -106,6 +106,7 @@ async fn main() {
         shared_routes::run().await;
         shared_mcp::run().await;
         lifecycle().await;
+        unsolicited_route_change().await;
         continuation_and_policy().await;
         parent_context().await;
         shared_session_handoff().await;
@@ -1010,6 +1011,11 @@ async fn lifecycle() {
     let shell = activity(&mut runtime, "turn:cmd").await;
     assert_eq!(shell.summary, "git status --short");
     until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(&r.fact, TimelineFact::ToolResult { activity_id, output, .. } if activity_id == "turn:cmd" && output == "fixture-only result"))).await;
+    until(&mut runtime, |e| {
+        e.operation == Some(OperationId(2))
+            && matches!(e.kind, RuntimeEventKind::NativeCollaboration)
+    })
+    .await;
     let named = activity(&mut runtime, "turn:mcp").await;
     assert_eq!(named.summary, "inspect · fixture-server");
     assert!(matches!(named.preview.unwrap().primary,
@@ -1018,8 +1024,15 @@ async fn lifecycle() {
     let search = activity(&mut runtime, "turn:search").await;
     assert_eq!(search.summary, "cargo profiles");
     let file = activity(&mut runtime, "turn:patch").await;
-    assert_eq!(file.summary, "fixture.txt (+1)");
-    assert_eq!(file.items[1].label, "other.txt");
+    assert_eq!(file.summary, "fixture.txt → renamed.txt (+1)");
+    assert!(file
+        .preview
+        .as_ref()
+        .unwrap()
+        .name
+        .contains("fixture.txt → renamed.txt"));
+    assert_eq!(file.items[1].label, "renamed.txt");
+    assert_eq!(file.items[2].label, "other.txt");
     let file = approval(&mut runtime, ApprovalAction::FileChange, "+new-content").await;
     agent(
         &runtime,
@@ -1111,6 +1124,17 @@ async fn lifecycle() {
     std::fs::remove_file(interrupt_gate).unwrap();
     input(&runtime, 11, "fixture-uncertain").await;
     until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Error(err) if err.kind == RuntimeErrorKind::Uncertain)).await;
+    assert!(runtime.shutdown().await.is_err());
+}
+
+async fn unsolicited_route_change() {
+    let mut runtime = factory().open(launch()).unwrap();
+    until(&mut runtime, |e| {
+        matches!(e.kind, RuntimeEventKind::Ready(_))
+    })
+    .await;
+    input(&runtime, 1, "fixture-route-drift").await;
+    until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Error(err) if err.kind == RuntimeErrorKind::Uncertain && err.to_string().contains("route"))).await;
     assert!(runtime.shutdown().await.is_err());
 }
 
@@ -1560,6 +1584,14 @@ fn server() {
             }
             Some("turn/start") => {
                 let text = p["input"][0]["text"].as_str().unwrap();
+                if text == "fixture-route-drift" {
+                    reply(id, json!({"turn":turn("inProgress")}));
+                    notify(
+                        "thread/settings/updated",
+                        json!({"threadId":thread,"threadSettings":{"modelProvider":"test","model":"other-model","effort":"high"}}),
+                    );
+                    continue;
+                }
                 if text == "fixture-background" {
                     reply(id, json!({"turn":turn("inProgress")}));
                     notify("turn/started", scoped(&thread, "inProgress"));
@@ -1792,6 +1824,7 @@ fn server() {
                         json!({"threadId":thread,"turnId":"turn","item":{"id":"cmd","type":"commandExecution","command":"git status --short","status":"completed","exitCode":0}}),
                     );
                     for item in [
+                        json!({"id":"child","type":"subAgentActivity","agentPath":"root/child","agentThreadId":"child-thread","kind":"started"}),
                         json!({"id":"mcp","type":"mcpToolCall","tool":"inspect","server":"fixture-server","arguments":{"password":"private-marker"},"status":"completed"}),
                         json!({"id":"search","type":"webSearch","action":{"type":"search","queries":["cargo profiles"]}}),
                     ] {
@@ -1802,7 +1835,7 @@ fn server() {
                     }
                     notify(
                         "item/started",
-                        json!({"threadId":thread,"turnId":"turn","item":{"id":"patch","type":"fileChange","changes":[{"path":"fixture.txt","kind":{"type":"update"},"diff":"-old\n+new-content"},{"path":"other.txt","kind":{"type":"update"},"diff":"-another\n+change"}]}}),
+                        json!({"threadId":thread,"turnId":"turn","item":{"id":"patch","type":"fileChange","changes":[{"path":"fixture.txt","kind":{"type":"update","move_path":"renamed.txt"},"diff":"-old\n+new-content"},{"path":"other.txt","kind":{"type":"update"},"diff":"-another\n+change"}]}}),
                     );
                     emit(
                         json!({"id":101,"method":"item/fileChange/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"patch"}}),

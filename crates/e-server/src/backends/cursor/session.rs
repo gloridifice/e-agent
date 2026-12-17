@@ -26,7 +26,9 @@ use super::{
 const CONTROL: Duration = Duration::from_secs(20);
 const TURN: Duration = Duration::from_secs(30 * 60);
 const STOP: Duration = Duration::from_secs(15);
-pub(crate) const TEXT_LIMIT: usize = 256 * 1024;
+pub(crate) const MAX_PROMPT_TEXT: usize = 1024 * 1024;
+const SEGMENT_BYTES: usize = 256 * 1024;
+const MAX_TURN_TEXT: usize = 8 * SEGMENT_BYTES;
 const TOOL_LIMIT: usize = 256;
 
 pub(super) async fn run(
@@ -240,7 +242,7 @@ struct Prompt {
     cancel: bool,
     original: Option<String>,
     text: String,
-    retained: usize,
+    received: usize,
     segment: u64,
     tools: HashMap<String, (ToolInvocation, Option<i64>)>,
 }
@@ -270,7 +272,7 @@ impl Session {
                     let op = command.operation;
                     let result = match command.command {
                         RuntimeCommand::Agent(AgentRequest::Input { prompt }) if self.turn.is_none() => {
-                            match prompt.plain_text().filter(|s| !s.trim().is_empty() && s.len() <= TEXT_LIMIT) {
+                            match prompt.plain_text().filter(|s| !s.trim().is_empty() && s.len() <= MAX_PROMPT_TEXT) {
                                 Some(text) => self.prompt(transport, out, op, text, guidance).await,
                                 None => Err(error(Kind::Rejected, "Cursor requires one nonempty bounded text prompt")),
                             }
@@ -366,7 +368,7 @@ impl Session {
             cancel: false,
             original: Some(text.into()),
             text: String::new(),
-            retained: 0,
+            received: 0,
             segment: 0,
             tools: HashMap::new(),
         });
@@ -531,7 +533,6 @@ impl Session {
         if method != "session/request_permission"
             || params["sessionId"].as_str() != Some(&self.id)
             || self.turn.as_ref().is_none_or(|p| p.cancel)
-            || self.decision.is_some()
         {
             return transport.send(&refuse(id, method, params)).await;
         }
@@ -545,8 +546,21 @@ impl Session {
             binding: out.binding(),
             request_id: format!("cursor-{}", self.decision_seq),
         };
-        let Some(review) = tools::review(key, &params) else {
-            return transport.send(&tools::permission(id, None)).await;
+        let review = if self.decision.is_some() {
+            Err("another Cursor permission is pending")
+        } else {
+            match tools::review(key, &params) {
+                Ok(review) if p.closed(&review.tool_id) => Err("the Cursor tool already ended"),
+                result => result,
+            }
+        };
+        let review = match review {
+            Ok(review) => review,
+            Err(reason) => {
+                transport.send(&tools::permission(id, None)).await?;
+                return interaction(out, p.operation, crate::backends::review_declined(reason))
+                    .await;
+            }
         };
         let event = InteractionEvent::Approval {
             id: review.fields.key.request_id.clone(),
@@ -601,12 +615,13 @@ impl Session {
         key: &ApprovalKey,
         decision: ApprovalDecision,
     ) -> Result<(), RuntimeError> {
-        if self
-            .decision
-            .as_ref()
-            .is_none_or(|d| d.review.fields.key != *key)
-            || self.turn.as_ref().is_none_or(|p| p.cancel)
-        {
+        if self.decision.as_ref().is_none_or(|d| {
+            d.review.fields.key != *key
+                || self
+                    .turn
+                    .as_ref()
+                    .is_none_or(|p| p.cancel || p.closed(&d.review.tool_id))
+        }) {
             return Err(error(
                 Kind::Rejected,
                 "Cursor approval request is no longer active",
@@ -681,6 +696,16 @@ impl Session {
                             .await?;
                     }
                 } else {
+                    if matches!(
+                        update["status"].as_str(),
+                        Some("completed" | "failed" | "cancelled")
+                    ) && self
+                        .decision
+                        .as_ref()
+                        .is_some_and(|d| update["toolCallId"] == d.review.tool_id)
+                    {
+                        self.withdraw(transport, out, None).await?;
+                    }
                     self.admit(out).await?;
                     self.turn
                         .as_mut()
@@ -697,7 +722,7 @@ impl Session {
 
 fn in_band_failure(text: &str) -> Option<RuntimeError> {
     // Cursor emits request failures as a dedicated text chunk and can then
-    // return end_turn. This is not a successful answer or definitive rejection.
+    // return end_turn. Never assemble a diagnostic from separate answer chunks.
     let body = text.strip_prefix("\n\n")?;
     if body == "Please sign in to continue" || body.starts_with("Error: [unauthenticated]") {
         return Some(error(Kind::Uncertain, AUTH));
@@ -716,29 +741,45 @@ fn in_band_failure(text: &str) -> Option<RuntimeError> {
 }
 
 impl Prompt {
-    async fn chunk(&mut self, out: &RuntimeEventSender, text: &str) -> Result<(), RuntimeError> {
-        let mut end = text.len().min(TEXT_LIMIT - self.retained);
-        while !text.is_char_boundary(end) {
-            end -= 1;
+    fn closed(&self, id: &str) -> bool {
+        self.tools.get(id).is_some_and(|(tool, _)| {
+            !matches!(tool.state, ActivityState::Running | ActivityState::Waiting)
+        })
+    }
+
+    async fn chunk(
+        &mut self,
+        out: &RuntimeEventSender,
+        mut text: &str,
+    ) -> Result<(), RuntimeError> {
+        self.received = self.received.saturating_add(text.len());
+        if self.received > MAX_TURN_TEXT {
+            self.finish_segment(out).await?;
+            return Err(error(Kind::Uncertain, "Cursor turn output exceeded the display bound; the response is incomplete and was not retried"));
         }
-        if end == 0 {
-            return Ok(());
+        while !text.is_empty() {
+            let end = text.floor_char_boundary((SEGMENT_BYTES - self.text.len()).min(text.len()));
+            if end == 0 {
+                self.finish_segment(out).await?;
+                continue;
+            }
+            let (part, rest) = text.split_at(end);
+            self.text.push_str(part);
+            timeline(
+                out,
+                self.operation,
+                TimelineFact::AssistantChunk {
+                    text: part.into(),
+                    reasoning: String::new(),
+                    turn: Some(self.id),
+                    step: Some(self.segment),
+                    usage: None,
+                },
+            )
+            .await?;
+            text = rest;
         }
-        let text = &text[..end];
-        self.text.push_str(text);
-        self.retained += text.len();
-        timeline(
-            out,
-            self.operation,
-            TimelineFact::AssistantChunk {
-                text: text.into(),
-                reasoning: String::new(),
-                turn: Some(self.id),
-                step: Some(self.segment),
-                usage: None,
-            },
-        )
-        .await
+        Ok(())
     }
 
     async fn finish_segment(&mut self, out: &RuntimeEventSender) -> Result<(), RuntimeError> {

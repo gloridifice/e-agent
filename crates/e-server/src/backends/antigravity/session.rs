@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     time::Duration,
 };
@@ -33,6 +33,7 @@ const PROMPT_LIMIT: Duration = Duration::from_secs(60 * 30);
 const CANCEL_LIMIT: Duration = Duration::from_secs(15);
 pub(crate) const MAX_TEXT: usize = 256 * 1024;
 const MAX_OPEN_TOOLS: usize = 256;
+const MAX_SETTLED_TOOLS: usize = 4096;
 const MAX_PERMISSIONS: usize = 8;
 const NO_SETTLEMENT: &str = "Antigravity ACP did not verify that detached work has settled";
 
@@ -100,7 +101,7 @@ struct Session {
     prompt: Option<Prompt>,
     next_turn: u32,
     tools: HashMap<String, (ToolInvocation, ToolResult)>,
-    settled: VecDeque<String>,
+    settled: HashSet<String>,
     permissions: VecDeque<PendingPermission>,
     retired_permissions: VecDeque<Value>,
     next_permission: u64,
@@ -383,7 +384,7 @@ async fn setup(
         prompt: None,
         next_turn: 0,
         tools: HashMap::new(),
-        settled: VecDeque::new(),
+        settled: HashSet::new(),
         permissions: VecDeque::new(),
         retired_permissions: VecDeque::new(),
         next_permission: 1,
@@ -425,7 +426,7 @@ async fn setup(
             .enumerate()
             .map(|(step, (user, text))| {
                 record(if user {
-                    user_fact(text)
+                    user_fact(text, None)
                 } else {
                     TimelineFact::AssistantMessage {
                         text,
@@ -1047,7 +1048,7 @@ impl Session {
                     },
                 )
                 .await?;
-                timeline(endpoint, operation, user_fact(user)).await?;
+                timeline(endpoint, operation, user_fact(user, Some("user".into()))).await?;
                 timeline(endpoint, operation, TimelineFact::RunStarted).await?;
                 timeline(endpoint, operation, TimelineFact::TurnStart).await?;
             }
@@ -1356,18 +1357,7 @@ impl Session {
                 if operation.is_some() {
                     self.admit(endpoint).await?;
                 }
-                if let Some(tool_id) = update.get("toolCallId").and_then(Value::as_str) {
-                    if matches!(
-                        update.get("status").and_then(Value::as_str),
-                        Some("completed" | "failed")
-                    ) {
-                        self.withdraw_matching(transport, endpoint, |pending| {
-                            pending.tool_id == tool_id
-                        })
-                        .await?;
-                    }
-                }
-                self.tool(endpoint, operation, &update).await?;
+                self.tool(transport, endpoint, operation, &update).await?;
             }
             "plan" => {
                 if operation.is_some() {
@@ -1399,7 +1389,14 @@ impl Session {
                         )
                     })?;
                 let previous = self.catalog.mode.as_ref().map(|mode| mode.current.clone());
+                let had_model = self.catalog.model.is_some();
                 self.catalog.apply_config(config);
+                if had_model && self.catalog.model.is_none() {
+                    return Err(error(
+                        RuntimeErrorKind::Uncertain,
+                        "Antigravity no longer confirms the active model; the binding was retired",
+                    ));
+                }
                 if let Some(mode) = self
                     .catalog
                     .mode
@@ -1452,6 +1449,7 @@ impl Session {
 
     async fn tool(
         &mut self,
+        transport: &mut Transport,
         endpoint: &RuntimeEndpoint,
         operation: Option<OperationId>,
         update: &Value,
@@ -1472,7 +1470,7 @@ impl Session {
                 self.publish_uncertainty(endpoint, None).await?;
             }
         }
-        if self.settled.iter().any(|seen| seen == id) {
+        if self.settled.contains(id) {
             return Ok(());
         }
         let status = update["status"].as_str();
@@ -1482,6 +1480,10 @@ impl Session {
             Some("cancelled") => Some(ActivityState::Cancelled),
             _ => None,
         };
+        if terminal.is_some() {
+            self.withdraw_matching(transport, endpoint, |pending| pending.tool_id == id)
+                .await?;
+        }
         let (previous, mut result) = self
             .tools
             .remove(id)
@@ -1555,10 +1557,13 @@ impl Session {
         result.duration_ms = raw["durationMs"].as_u64().or(result.duration_ms);
         result.truncated |= raw["truncated"] == true;
         if let Some(state) = terminal {
-            if self.settled.len() == MAX_OPEN_TOOLS {
-                self.settled.pop_front();
+            if self.settled.len() == MAX_SETTLED_TOOLS {
+                return Err(error(
+                    RuntimeErrorKind::Uncertain,
+                    "Antigravity exceeded the tool identity limit for this turn",
+                ));
             }
-            self.settled.push_back(id.to_owned());
+            self.settled.insert(id.to_owned());
             self.tool_timeline(
                 endpoint,
                 operation,
@@ -1615,12 +1620,23 @@ impl Session {
             return refuse(transport, id, method).await;
         };
         let operation = Some(operation);
+        if params["sessionId"] != self.id
+            || self.prompt.as_ref().is_some_and(|p| p.cancel.is_some())
+        {
+            return refuse(transport, id, method).await;
+        }
         let request: Permission = match wire::decode(params, "permission request") {
             Ok(request) => request,
             Err(_) => {
-                return transport
+                transport
                     .send(&rpc_error(id, -32602, "Invalid ACP permission request"))
-                    .await
+                    .await?;
+                return interaction(
+                    endpoint,
+                    operation,
+                    crate::backends::review_declined("invalid Antigravity permission request"),
+                )
+                .await;
             }
         };
         if self.permissions.iter().any(|pending| pending.id == id)
@@ -1630,17 +1646,6 @@ impl Session {
                 RuntimeErrorKind::Uncertain,
                 "Antigravity repeated a recent permission request ID",
             ));
-        }
-        if request.session_id != self.id
-            || !request.valid_options()
-            || request.is_question()
-            || self.permissions.len() == MAX_PERMISSIONS
-            || self
-                .prompt
-                .as_ref()
-                .is_some_and(|prompt| prompt.cancel.is_some())
-        {
-            return transport.send(&wire::permission_response(&id, None)).await;
         }
         let key = ApprovalKey {
             binding: endpoint.events.binding(),
@@ -1652,10 +1657,19 @@ impl Session {
                 "Antigravity permission ID limit",
             )
         })?;
-        let Some((review, allowed_once)) =
-            approval_review(&request, key.clone()).zip(single_option(&request, "allow_once"))
-        else {
-            return transport.send(&wire::permission_response(&id, None)).await;
+        let (review, allowed_once) = match self.review(&request, &key) {
+            Ok(review) => review,
+            Err(reason) => {
+                transport
+                    .send(&wire::permission_response(&id, None))
+                    .await?;
+                return interaction(
+                    endpoint,
+                    operation,
+                    crate::backends::review_declined(reason),
+                )
+                .await;
+            }
         };
         self.admit(endpoint).await?;
         let pending = PendingPermission {
@@ -1683,6 +1697,44 @@ impl Session {
         Ok(())
     }
 
+    fn review<'a>(
+        &self,
+        request: &'a Permission,
+        key: &ApprovalKey,
+    ) -> Result<(ApprovalReview, &'a PermissionOption), &'static str> {
+        let tool = &request.tool_call;
+        if request.session_id != self.id
+            || self.settled.contains(&tool.tool_call_id)
+            || tool
+                .status
+                .as_deref()
+                .is_some_and(|s| !matches!(s, "pending" | "in_progress"))
+        {
+            return Err("the Antigravity tool is no longer pending");
+        }
+        if request.is_question() || self.permissions.len() == MAX_PERMISSIONS {
+            return Err("unsupported Antigravity interaction or permission queue full");
+        }
+        let allowed = single_option(request, "allow_once")
+            .filter(|_| request.valid_options())
+            .ok_or("Antigravity did not offer an unambiguous one-time permission")?;
+        if tool.kind.as_deref() == Some("execute")
+            && tool
+                .raw_input
+                .as_ref()
+                .and_then(working_directory)
+                .is_none()
+        {
+            return Err("Antigravity did not provide an absolute command working directory");
+        }
+        let review = approval_review(request, key.clone())
+            .ok_or("Antigravity review is incomplete or contains conflicting evidence")?;
+        if !review.is_reviewable(tool.title.as_deref().unwrap_or_default()) {
+            return Err("Antigravity review exceeds the display limit or contains unsafe text");
+        }
+        Ok((review, allowed))
+    }
+
     async fn publish_permission(&self, endpoint: &RuntimeEndpoint) -> Result<(), RuntimeError> {
         if let Some(front) = self.permissions.front() {
             interaction(endpoint, front.operation, front.event.clone()).await?;
@@ -1700,7 +1752,11 @@ impl Session {
         let pending = self
             .permissions
             .front()
-            .filter(|pending| &pending.key == key && self.update_operation() == pending.operation)
+            .filter(|pending| {
+                &pending.key == key
+                    && self.update_operation() == pending.operation
+                    && !self.settled.contains(&pending.tool_id)
+            })
             .ok_or_else(|| {
                 error(
                     RuntimeErrorKind::Rejected,
@@ -1788,6 +1844,11 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
         return None;
     }
     let input = tool.raw_input.as_ref()?;
+    let args = input.as_object()?;
+    if args.is_empty() || args.len() > 128 || tool.locations.len() > 128 || tool.content.len() > 128
+    {
+        return None;
+    }
     let mut fields = Vec::new();
     let mut push = |label: &str, value: &str| {
         fields.push(ApprovalField {
@@ -1795,28 +1856,88 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
             value: value.into(),
         })
     };
+    let mut repeated_body = false;
     let action = match tool.kind.as_deref()? {
         "execute" => {
             let command = command_line(input)?;
-            let cwd = ["cwd", "Cwd", "WorkingDirectory", "workingDirectory"]
-                .into_iter()
-                .find_map(|key| input.get(key).and_then(Value::as_str))?;
-            if !std::path::Path::new(cwd).is_absolute() || command.trim().is_empty() {
+            let cwd = working_directory(input)?;
+            if command.trim().is_empty() {
                 return None;
             }
             push("Command line", command);
             push("Working directory", cwd);
             ApprovalAction::Command
         }
-        "edit" | "delete" | "move" => ApprovalAction::FileChange,
-        "read" | "search" | "fetch" | "other" => ApprovalAction::Permission,
+        kind @ ("edit" | "delete" | "move") => {
+            let path = consistent_text(
+                input,
+                &["Path", "path", "file_path", "AbsolutePath", "TargetFile"],
+            )?;
+            let body = consistent_text(input, &["Content", "content", "newText", "FileContent"])?;
+            if path.is_some_and(|p| p.trim().is_empty()) {
+                return None;
+            }
+            let mut diff = false;
+            for change in tool.content.iter().filter(|c| c["type"] == "diff") {
+                let target = change["path"].as_str().filter(|p| !p.trim().is_empty())?;
+                let after = change["newText"].as_str()?;
+                if kind != "edit"
+                    || path.is_some_and(|p| p != target)
+                    || body.is_some_and(|b| b != after)
+                {
+                    return None;
+                }
+                diff = true;
+            }
+            repeated_body = diff && path.is_some() && body.is_some();
+            let to = consistent_text(input, &["Destination", "destination", "NewPath", "newPath"])?;
+            for location in &tool.locations {
+                let affected = location["path"].as_str()?;
+                if Some(affected) != path
+                    && Some(affected) != to
+                    && !tool
+                        .content
+                        .iter()
+                        .any(|entry| entry["type"] == "diff" && entry["path"] == affected)
+                {
+                    return None;
+                }
+            }
+            let complete = match kind {
+                "edit" => to.is_none() && (diff || (path.is_some() && body.is_some())),
+                "delete" => to.is_none() && path.is_some() && body.is_none(),
+                "move" => {
+                    let destination = to?;
+                    body.is_none() && !destination.trim().is_empty() && destination != path?
+                }
+                _ => false,
+            };
+            if !complete {
+                return None;
+            }
+            ApprovalAction::FileChange
+        }
+        "read" => {
+            if let Some(path) = consistent_text(
+                input,
+                &["Path", "path", "file_path", "AbsolutePath", "TargetFile"],
+            )? {
+                if path.trim().is_empty() || tool.locations.iter().any(|l| l["path"] != path) {
+                    return None;
+                }
+            } else if tool.locations.is_empty()
+                || tool
+                    .locations
+                    .iter()
+                    .any(|l| l["path"].as_str().is_none_or(|p| p.trim().is_empty()))
+            {
+                return None;
+            }
+            ApprovalAction::Permission
+        }
+        "search" | "fetch" | "other" => ApprovalAction::Permission,
         _ => return None,
     };
-    let args = input.as_object()?;
-    if args.is_empty() || args.len() > 128 || tool.locations.len() > 128 || tool.content.len() > 128
-    {
-        return None;
-    }
     for (key, value) in args {
         push(
             &format!("Argument {key}"),
@@ -1833,11 +1954,17 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
     for content in &tool.content {
         match content.get("type")?.as_str()? {
             "diff" => {
-                push("Diff path", content.get("path")?.as_str()?);
+                let path = content.get("path")?.as_str()?;
+                push("Diff path", path);
                 if let Some(old) = content.get("oldText").filter(|v| !v.is_null()) {
                     push("Before", old.as_str()?);
                 }
-                push("After", content.get("newText")?.as_str()?);
+                let after = content.get("newText")?.as_str()?;
+                if repeated_body {
+                    push("After", "Identical to the file content argument above");
+                } else {
+                    push("After", after);
+                }
             }
             "content" => push("Tool context", wire::text(content.get("content")?)?),
             _ => return None,
@@ -1851,7 +1978,7 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
         reason: single_option(request, "allow_once").map(|option| option.name.clone()),
         child_task: None,
     };
-    review.is_reviewable(label).then_some(review)
+    Some(review)
 }
 
 fn reviewable(text: &str, max: usize) -> bool {
@@ -1863,16 +1990,37 @@ fn reviewable(text: &str, max: usize) -> bool {
         })
 }
 
+fn consistent_text<'a>(input: &'a Value, keys: &[&str]) -> Option<Option<&'a str>> {
+    let mut value = None;
+    for field in keys.iter().filter_map(|key| input.get(key)) {
+        let text = field.as_str()?;
+        if value.is_some_and(|v| v != text) {
+            return None;
+        }
+        value = Some(text);
+    }
+    Some(value)
+}
+
+fn working_directory(input: &Value) -> Option<&str> {
+    consistent_text(
+        input,
+        &["cwd", "Cwd", "WorkingDirectory", "workingDirectory"],
+    )?
+    .filter(|cwd| std::path::Path::new(cwd).is_absolute())
+}
+
 fn command_line(input: &Value) -> Option<&str> {
-    [
-        "CommandLine",
-        "commandLine",
-        "command_line",
-        "command",
-        "cmd",
-    ]
-    .iter()
-    .find_map(|key| input.get(key).and_then(Value::as_str))
+    consistent_text(
+        input,
+        &[
+            "CommandLine",
+            "commandLine",
+            "command_line",
+            "command",
+            "cmd",
+        ],
+    )?
 }
 
 fn capability(kind: Option<&str>) -> ToolCapability {
@@ -1979,11 +2127,11 @@ fn build_prompt(prompt: PromptInput, images: bool) -> Result<(Vec<Value>, String
     Ok((blocks, display))
 }
 
-fn user_fact(text: String) -> TimelineFact {
+fn user_fact(text: String, source_kind: Option<String>) -> TimelineFact {
     TimelineFact::UserMessage {
         content: vec![ContentBlock::Text(text.clone())],
         text,
-        source_kind: None,
+        source_kind,
         source: Default::default(),
     }
 }

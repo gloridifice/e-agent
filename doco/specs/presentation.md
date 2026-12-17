@@ -97,6 +97,9 @@ The desktop draws native charts in the resolved theme. Block copy returns the or
 
 ## Event surfaces
 
+- Desktop and terminal show one live explanation for interruption, model output limits, turn request limits or refusal. Keep ordinary success quiet and do not repeat an error already covered by retry. The raw stop reason travels with the live turn. Cold history shows the saved interruption or failure outcome without guessing a more specific cause.
+- A finalized text block replaces its own streamed deltas for display accounting. If a response exceeds a segment bound, continue in another segment or report the incomplete output explicitly. Never present a silently clipped prefix as a complete answer.
+
 - Every visible normalized event MUST project through `ActivityRow`, `TranscriptBlock`, `ContentCard`, or `InputAccessory` before rendering.
 - `TimelineModel` MUST own the sole transcript store and projector. Production render paths MUST NOT add provider/event-specific top-level surfaces.
 - Surface replacement MUST remove the shadowed owner and insert the replacement at its original position. History prepend MUST NOT revive shadowed content or regress newer page state.

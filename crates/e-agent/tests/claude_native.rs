@@ -401,9 +401,16 @@ async fn owned_turns() {
         })
         .await
         .unwrap();
-    assert!(
-        matches!(next(&mut observer).await, ServerMessage::Attached { control, binding, .. } if !control.controller && binding == client.binding)
-    );
+    let ServerMessage::Attached {
+        control,
+        binding,
+        stream,
+        ..
+    } = next(&mut observer).await
+    else {
+        panic!("observer failed to attach")
+    };
+    assert!(!control.controller && binding == client.binding);
     assert!(
         matches!(next(&mut observer).await, ServerMessage::History { entries, .. } if entries.iter().any(|e| matches!(&e.fact, HistoryFact::User(text) if text == "review first")))
     );
@@ -415,7 +422,6 @@ async fn owned_turns() {
         .await,
         review
     );
-    drop(observer);
     let id = client
         .action(Action::DecideApproval {
             key: review.key.clone(),
@@ -424,6 +430,56 @@ async fn owned_turns() {
         .await;
     assert_eq!(client.reply(id).await, None);
     client.turn(None, false).await;
+    let mut withdrawn = Vec::new();
+    find(&mut observer, |m| match agent(m) {
+        Some(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })) => {
+            withdrawn.push(key);
+            None
+        }
+        Some(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle))) => Some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(withdrawn.as_slice(), std::slice::from_ref(&review.key));
+    drop(observer);
+    for cursor in [
+        None,
+        Some(Cursor {
+            stream,
+            sequence: progress,
+            before: None,
+        }),
+    ] {
+        let mut late = endpoint.connect().await.unwrap();
+        late.send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: client.conversation.clone(),
+                cursor,
+            },
+        })
+        .await
+        .unwrap();
+        let mut cleared = false;
+        find(&mut late, |frame| {
+            assert!(!serde_json::to_string(&frame)
+                .unwrap()
+                .contains("synthetic edit"));
+            match agent(frame) {
+                Some(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key }))
+                    if key == review.key =>
+                {
+                    assert!(!cleared);
+                    cleared = true;
+                    None
+                }
+                Some(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle))) if cleared => {
+                    Some(())
+                }
+                _ => None,
+            }
+        })
+        .await;
+    }
     assert!(!cwd.join("owned.txt").exists());
     let id = client
         .action(Action::DecideApproval {
@@ -651,20 +707,19 @@ async fn owned_turns() {
         TcpStream::connect(before_handoff).await.is_err(),
         "committed handoff retained the Claude process tree"
     );
-    let id = client
-        .action(Action::Submit {
-            text: "return to Claude".into(),
-            route: Route {
-                backend: BackendId::Claude,
-                model: Some(ModelSelection {
-                    provider: "claude".into(),
-                    model: "claude-fixture-2".into(),
-                    reasoning_effort: None,
-                }),
-            },
-            delivery: PromptDelivery::AfterTurn,
-        })
-        .await;
+    let with_model = |text: &str| Action::Submit {
+        text: text.into(),
+        route: Route {
+            backend: BackendId::Claude,
+            model: Some(ModelSelection {
+                provider: "claude".into(),
+                model: "claude-fixture-2".into(),
+                reasoning_effort: None,
+            }),
+        },
+        delivery: PromptDelivery::AfterTurn,
+    };
+    let id = client.action(with_model("return to Claude")).await;
     assert_eq!(client.reply(id).await, None);
     client.bind().await;
     client.turn(Some("progress 1 and final"), false).await;
@@ -672,6 +727,11 @@ async fn owned_turns() {
         inspection.last_used_model().await.unwrap().unwrap().model,
         "claude-fixture-2"
     );
+    let id = client.action(with_model("long streamed answer")).await;
+    assert_eq!(client.reply(id).await, None);
+    client
+        .turn(Some(&format!("{} revised", "x".repeat(272 * 1024))), false)
+        .await;
     drop(client);
     assert!(timeout(WAIT, server_process.wait())
         .await

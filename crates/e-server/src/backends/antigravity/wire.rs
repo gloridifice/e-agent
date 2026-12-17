@@ -162,6 +162,7 @@ pub(crate) struct Permission {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PermissionTool {
     pub tool_call_id: String,
+    pub status: Option<String>,
     pub title: Option<String>,
     pub kind: Option<String>,
     pub raw_input: Option<Value>,

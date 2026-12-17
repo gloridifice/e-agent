@@ -149,6 +149,7 @@ pub struct ToolMetadata {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Targets {
     paths: Vec<(String, Option<String>)>,
+    moves: Vec<(String, String)>,
     pub lines: Option<LineSelection>,
     pub omitted: bool,
 }
@@ -160,6 +161,20 @@ impl Targets {
         for (path, diff) in update.paths {
             self.add(&path, diff.as_deref(), limit);
         }
+        for (from, to) in update.moves {
+            self.move_to(&from, &to, limit);
+        }
+    }
+    pub fn move_to(&mut self, from: &str, to: &str, limit: usize) {
+        self.add(to, None, limit);
+        if from == to || !self.paths().any(|p| p == from) || !self.paths().any(|p| p == to) {
+            return;
+        }
+        if let Some((_, dest)) = self.moves.iter_mut().find(|(src, _)| src == from) {
+            to.clone_into(dest);
+        } else {
+            self.moves.push((from.into(), to.into()));
+        }
     }
     pub fn one(path: Option<&str>) -> Self {
         let mut targets = Self::default();
@@ -167,6 +182,9 @@ impl Targets {
             targets.add(path, None, 1);
         }
         targets
+    }
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.paths.iter().map(|(path, _)| path.as_str())
     }
     pub fn add(&mut self, path: &str, diff: Option<&str>, limit: usize) {
         let Some(path) = literal_tool_path(path) else {
@@ -449,6 +467,7 @@ impl ToolInvocation {
         let mut reference = None;
         let mut items = Vec::new();
         let mut summary = None;
+        let mut preview_name = None;
         let mut operand = None;
         let (label, primary) = match self.call {
             ToolCall::Command {
@@ -542,6 +561,22 @@ impl ToolInvocation {
                     }
                     _ => unreachable!(),
                 };
+                if let Some((from, to)) = targets.moves.first() {
+                    let mut text = format!("{from} → {to}");
+                    if targets.omitted {
+                        text.push_str(" (+more)");
+                    } else if targets.paths.len() > 2 {
+                        text.push_str(&format!(" (+{})", targets.paths.len() - 2));
+                    }
+                    operand = Some(text);
+                    let moves = targets
+                        .moves
+                        .iter()
+                        .map(|(from, to)| format!("{from} → {to}"))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    preview_name = Some(format!("{label} · {moves}"));
+                }
                 for (index, (path, diff)) in targets.paths.iter().enumerate() {
                     let item = match diff {
                         Some(diff) => ToolReference::Diff {
@@ -612,7 +647,7 @@ impl ToolInvocation {
             capability,
             summary,
             preview: primary.map(|primary| ToolPreview {
-                name: label.clone(),
+                name: preview_name.unwrap_or_else(|| label.clone()),
                 primary,
                 secondary: None,
             }),

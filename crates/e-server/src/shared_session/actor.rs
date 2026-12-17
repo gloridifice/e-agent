@@ -28,8 +28,8 @@ use tokio::{
 use crate::{
     live_transcript::LiveTranscript,
     storage::{
-        Conversation, ConversationId, GitCheckout, LocalRecord, RecordContent, Store, TaskId,
-        UsedModel, Watermark, DEFAULT_CONVERSATION_TITLE, MAX_TEXT_BYTES,
+        Conversation, ConversationId, GitCheckout, LocalRecord, RecordContent, RunOutcome, Store,
+        TaskId, UsedModel, Watermark, DEFAULT_CONVERSATION_TITLE, MAX_TEXT_BYTES,
     },
     worktrees,
 };
@@ -698,6 +698,7 @@ impl Actor {
             control,
             start,
         } = self.update_subscriptions(|peers| peers.prepare(client, cursor.as_ref()))?;
+        let reviewing = self.approval.is_some() || self.history_access.reviewing();
         let (before, mode, binding, mut initial) = match start {
             Start::Resume { before } => {
                 let before = match (before, &self.lease) {
@@ -734,10 +735,7 @@ impl Actor {
                         entries.retain(|entry| entry.sequence != notice.sequence);
                     }
                 }
-                let mut state = self.live.events(
-                    self.approval.is_some() || self.history_access.reviewing(),
-                    self.question.is_some(),
-                );
+                let mut state = self.live.events(reviewing, self.question.is_some());
                 if !self.tasks.decisions.is_empty() {
                     let children = ServerMessage::SnapshotChildDecisions {
                         decisions: self.tasks.decisions.clone(),
@@ -791,8 +789,15 @@ impl Actor {
         };
         measure(&attached)?;
         initial.insert(0, Arc::new(attached));
-        self.subscriptions
-            .register(client, charts, out, sequence, before, &mut initial);
+        let approval = self.live.pending_approval().filter(|_| reviewing);
+        self.subscriptions.replay(
+            client,
+            sequence,
+            approval,
+            &self.tasks.decisions,
+            &mut initial,
+        );
+        self.subscriptions.register(client, charts, out, before);
         Ok(initial)
     }
 
@@ -1631,6 +1636,17 @@ impl Actor {
             RuntimeEventKind::Agent(AgentEvent::Mcp(mcp)) => {
                 self.observe_mcp(event.binding, mcp)?
             }
+            RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error {
+                code,
+                message,
+            })) if code == crate::backends::REVIEW_DECLINED
+                && matches!(
+                    self.backend,
+                    BackendId::Antigravity | BackendId::Claude | BackendId::Cursor
+                ) =>
+            {
+                return self.broadcast(Update::Notice(message));
+            }
             RuntimeEventKind::Agent(mut event) => {
                 let is_pi = self.backend == BackendId::Pi;
                 self.observe_record(&event).await?;
@@ -2195,6 +2211,12 @@ async fn page(
                 LocalRecord::Captured(record) => match record.content {
                     RecordContent::User { text } => HistoryFact::User(text),
                     RecordContent::Assistant { text } => HistoryFact::Assistant(text),
+                    RecordContent::RunOutcome {
+                        outcome: RunOutcome::Interrupted,
+                    } => HistoryFact::Notice("Interrupted".into()),
+                    RecordContent::RunOutcome {
+                        outcome: RunOutcome::Failed,
+                    } => HistoryFact::Notice("Turn failed".into()),
                     RecordContent::ToolSummary {
                         tool,
                         summary,

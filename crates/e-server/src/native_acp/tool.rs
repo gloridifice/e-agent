@@ -46,6 +46,37 @@ pub(crate) fn classification(update: &Value, previous: Option<&ToolCall>) -> Too
     }
 }
 
+fn display_key(path: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) {
+        let drive = path.strip_prefix('/').unwrap_or(path);
+        if matches!(drive.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+        {
+            return drive.replace('/', "\\").into();
+        }
+    }
+    path.into()
+}
+
+#[test]
+fn tool_contract_sparse_acp_locations_keep_distinct_targets() {
+    use e_runtime::agent::ActivityState;
+    use serde_json::json;
+    let first = call(
+        &json!({"kind":"edit"}),
+        &json!({"Path":"C:/src/a.rs"}),
+        None,
+    );
+    let update = json!({
+        "locations":[{"path":r"C:\src\a.rs"},{"path":"D:/src/a.rs"}],
+        "content":[{"type":"diff","path":"/C:/src/a.rs"}]
+    });
+    let projected = call(&update, &Value::Null, Some(&first))
+        .invoke("edit", ActivityState::Running)
+        .project();
+    assert_eq!(projected.items[0].label, "C:/src/a.rs");
+    assert_eq!(projected.items.len(), if cfg!(windows) { 2 } else { 4 });
+}
+
 pub(crate) fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -> ToolCall {
     let name = update["name"].as_str();
     let mcp = is_mcp(update, previous);
@@ -105,25 +136,34 @@ pub(crate) fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -
             });
         }
     }
+    call = call.enriched(previous, 32);
     if let ToolCall::Read { targets, .. } | ToolCall::Edit { targets, .. } = &mut call {
+        let mut seen: std::collections::HashSet<String> = targets
+            .paths()
+            .map(|path| display_key(path).into_owned())
+            .collect();
         let locations = update["locations"].as_array().into_iter().flatten();
         let diffs = update["content"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|v| v["type"] == "diff");
-        for (i, entry) in locations.chain(diffs).take(33).enumerate() {
-            if i == 32 {
+        let argument = field(&["path", "Path", "file_path", "AbsolutePath", "TargetFile"]);
+        for (index, entry) in locations.chain(diffs).take(33).enumerate() {
+            if index == 32 {
                 targets.omitted = true;
                 break;
             }
-            if let Some(path) = entry["path"].as_str() {
+            if let Some(path) = entry["path"]
+                .as_str()
+                .filter(|p| seen.insert(display_key(p).into_owned()))
+            {
                 targets.add(path, None, 32);
             }
         }
-        if let Some(path) = field(&["path", "file_path", "AbsolutePath", "TargetFile"]) {
+        if let Some(path) = argument.filter(|p| !seen.contains(display_key(p).as_ref())) {
             targets.add(path, None, 32);
         }
     }
-    call.enriched(previous, 32)
+    call
 }

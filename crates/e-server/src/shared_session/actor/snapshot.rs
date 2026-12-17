@@ -66,6 +66,15 @@ impl LiveState {
                 &mut self.mcp_reload_required
             }
             AgentEvent::Interaction(InteractionEvent::Approval { .. }) => &mut self.approval,
+            AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key }) => {
+                if matches!(self.approval.as_deref(), Some(ServerMessage::SnapshotEvent {
+                    event: AgentEvent::Interaction(InteractionEvent::Approval { id, review, .. })
+                }) if review.as_ref().map_or(id == &key.request_id, |r| r.key == *key))
+                {
+                    self.approval = None;
+                }
+                return;
+            }
             AgentEvent::Interaction(InteractionEvent::Question { .. }) => &mut self.question,
             AgentEvent::Timeline(TimelineEvent::Append(record)) => match &record.fact {
                 TimelineFact::AwaitingModel => &mut self.awaiting_model,
@@ -219,6 +228,13 @@ impl LiveState {
                 }
             }
             _ => (),
+        }
+    }
+
+    pub(super) fn pending_approval(&self) -> Option<&AgentEvent> {
+        match self.approval.as_deref()? {
+            ServerMessage::SnapshotEvent { event } => Some(event),
+            _ => None,
         }
     }
 

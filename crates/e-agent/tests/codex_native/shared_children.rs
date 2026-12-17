@@ -865,6 +865,12 @@ pub(super) async fn scoped_handoff() {
                 panic!("expected a replay or retirement update");
             };
             match update {
+                Update::ChildDecisions(decisions) => {
+                    assert!(decisions.is_empty(), "retired child review was replayed")
+                }
+                Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval { .. })) => {
+                    panic!("retired parent review was replayed")
+                }
                 Update::ChildSettled {
                     task,
                     label,

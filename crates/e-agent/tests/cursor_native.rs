@@ -431,6 +431,7 @@ async fn complete_conversation() -> anyhow::Result<()> {
     assert!(
         matches!(first, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(&record.fact, TimelineFact::AssistantChunk { text, .. } if text == "Before "))
     );
+    peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Notice(message), .. } if message.contains("automatically declined") && !message.contains("secret"))).await;
     let key = peer.approval().await;
     let req = peer
         .act(Action::DecideApproval {
@@ -498,6 +499,16 @@ async fn complete_conversation() -> anyhow::Result<()> {
     assert_eq!(fs::read_to_string(cwd.join("prompts"))?.lines().count(), 3);
     fs::write(cwd.join("release-stop"), [])?;
     peer.finish("cancelled").await;
+    let retired = peer.approval().await;
+    peer.until(|m| matches!(m, ServerMessage::Update {update: Update::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })), ..} if key == &retired)).await;
+    let stale = peer
+        .act(Action::DecideApproval {
+            key: retired,
+            decision: ApprovalDecision::Approve,
+        })
+        .await;
+    peer.ack(stale, false).await;
+    fs::write(cwd.join("checked-withdrawal"), [])?;
     peer.finish("end_turn").await;
     assert_eq!(
         fs::read_to_string(cwd.join("prompts"))?,
@@ -534,6 +545,16 @@ async fn complete_conversation() -> anyhow::Result<()> {
         .iter()
         .any(|e| matches!(&e.fact, HistoryFact::Assistant(text) if text == "after tool")));
     assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::Assistant(text) if text == "remembered: synthetic orange")));
+    assert!(entries.iter().any(|entry| matches!(&entry.fact, HistoryFact::Assistant(text) if text.ends_with("🦀After cancellation\n\nError: 示例"))));
+    assert_eq!(
+        entries
+            .iter()
+            .filter(
+                |entry| matches!(&entry.fact, HistoryFact::Notice(text) if text == "Interrupted")
+            )
+            .count(),
+        1
+    );
     for status in [
         e_runtime::shared_session::ToolStatus::Completed,
         e_runtime::shared_session::ToolStatus::Failed,
@@ -1211,6 +1232,12 @@ fn fixture(trust: bool) {
                         });
                         tool("tool_call", "pending");
                         event(
+                            json!({"id":"conflict-path","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"file","title":"Delete `a.txt`","kind":"edit","locations":[{"path":"b.txt"}]},"options":[{"optionId":"once","kind":"allow_once"}]}}),
+                        );
+                        event(
+                            json!({"id":"conflict","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":TOOL,"title":"`echo synthetic`","kind":"execute","rawInput":{"command":"secret"}},"options":[{"optionId":"once","kind":"allow_once"}]}}),
+                        );
+                        event(
                             json!({"id":"question-fallback","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"other","title":"Choose an answer","kind":"other","status":"pending"},"options":[{"optionId":"only-option","kind":"allow_once","name":"Option"}]}}),
                         );
                         event(
@@ -1243,6 +1270,11 @@ fn fixture(trust: bool) {
                         end(id, "end_turn");
                     }
                     "after stop" => {
+                        prompt = Some(id.clone());
+                        event(
+                            json!({"id":"expired","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":TOOL,"title":"`echo synthetic`","kind":"execute"},"options":[{"optionId":"once","kind":"allow_once"}]}}),
+                        );
+                        tool("tool_call_update", "completed");
                         update(
                             json!({"sessionUpdate":"tool_call","toolCallId":"mcp-call","kind":"execute","status":"in_progress","_meta":{"is_mcp_tool_call":true},"name":"mcp_example_read","rawInput":{"command":"never expose"}}),
                         );
@@ -1252,8 +1284,6 @@ fn fixture(trust: bool) {
                         update(
                             json!({"sessionUpdate":"tool_call_update","toolCallId":"mcp-call","status":"completed"}),
                         );
-                        chunk("After cancellation");
-                        end(id, "end_turn");
                     }
                     "native diagnostic" => {
                         chunk("\n\nError: private diagnostic");
@@ -1280,7 +1310,8 @@ fn fixture(trust: bool) {
                         assert!(!memory, "fresh binding restored fixture-native context");
                         assert!(
                             text.contains("<historical-reference>")
-                                && text.contains("remembered: synthetic orange"),
+                                && text.contains("remembered: synthetic orange")
+                                && text.contains("🦀After cancellation"),
                             "fresh binding had no handoff reference"
                         );
                         fs::write(cwd.join("history-reference"), []).unwrap();
@@ -1308,7 +1339,21 @@ fn fixture(trust: bool) {
                     end(&prompt, "cancelled");
                 });
             }
-            None if id == "question-fallback" => {
+            None if id == "expired" => {
+                assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");
+                while !cwd.join("checked-withdrawal").exists() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                for _ in 0..15 {
+                    chunk(&"x".repeat(16 * 1024));
+                }
+                chunk(&"y".repeat(16 * 1024 - 1));
+                chunk("🦀After cancellation");
+                chunk("\n\n");
+                chunk("Error: 示例");
+                end(&prompt.take().unwrap(), "end_turn");
+            }
+            None if id == "question-fallback" || id == "conflict" || id == "conflict-path" => {
                 assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled")
             }
             None if id == "unexpected-fs" => assert_eq!(msg["error"]["code"], -32601),

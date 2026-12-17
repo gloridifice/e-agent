@@ -30,6 +30,7 @@ pub(super) fn observed_collaboration(event: &e_runtime::RuntimeEventKind) -> boo
             ToolCapability::Custom { namespace, name } if namespace == "codex" && name == "collaboration"))
     };
     match event {
+        RuntimeEventKind::NativeCollaboration => true,
         RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
             records, ..
         })) => records.iter().any(collaboration),

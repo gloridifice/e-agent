@@ -8,6 +8,15 @@ pub mod pi;
 #[cfg(test)]
 mod tool_contract;
 
+pub(crate) const REVIEW_DECLINED: &str = "native-review-declined";
+
+fn review_declined(reason: &'static str) -> e_runtime::agent::InteractionEvent {
+    e_runtime::agent::InteractionEvent::Error {
+        code: REVIEW_DECLINED.into(),
+        message: format!("Permission automatically declined: {reason}. No approval was granted."),
+    }
+}
+
 fn detach_pane_context(command: &mut tokio::process::Command) {
     for key in [
         "HERDR_ENV",

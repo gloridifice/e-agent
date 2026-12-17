@@ -1105,15 +1105,18 @@ impl LiveTranscript {
                 error_message,
                 ..
             } => {
-                self.outcome = match reason.as_deref() {
-                    Some("interrupted" | "aborted" | "cancelled") => Some(RunOutcome::Interrupted),
-                    Some(
-                        "failed" | "error" | "length" | "max_tokens" | "max_turn_requests"
-                        | "refusal",
-                    ) => Some(RunOutcome::Failed),
-                    Some("completed" | "stop" | "end_turn") => Some(RunOutcome::Completed),
-                    _ if error_message.is_some() => Some(RunOutcome::Failed),
-                    _ => None,
+                use e_runtime::agent::TurnStop;
+                self.outcome = match reason.as_deref().and_then(TurnStop::from_reason) {
+                    Some(TurnStop::Interrupted | TurnStop::Cancelled) => {
+                        Some(RunOutcome::Interrupted)
+                    }
+                    Some(_) => Some(RunOutcome::Failed),
+                    None => match reason.as_deref() {
+                        Some("failed" | "error") => Some(RunOutcome::Failed),
+                        Some("completed" | "stop" | "end_turn") => Some(RunOutcome::Completed),
+                        _ if error_message.is_some() => Some(RunOutcome::Failed),
+                        _ => None,
+                    },
                 };
                 if self.backend == BackendId::Dsh {
                     if let (Some(run), Some(outcome)) = (self.pi_run.take(), self.outcome.take()) {

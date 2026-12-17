@@ -280,6 +280,8 @@ pub enum RuntimeEventKind {
     HistoryExport(crate::HistoryExport),
     CapabilitiesChanged(Capabilities),
     HostTool(HostToolRequest),
+    /// Native collaboration was observed, without a qualified child settlement fence.
+    NativeCollaboration,
     /// Live native retry status for the owning turn, not a transcript event.
     Retrying(bool),
     /// The current run demonstrated the native correlation required for steering.

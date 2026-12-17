@@ -61,6 +61,28 @@ pub struct RetryStep {
     pub step: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnStop {
+    Cancelled,
+    Interrupted,
+    TokenLimit,
+    RequestLimit,
+    Refused,
+}
+
+impl TurnStop {
+    pub fn from_reason(reason: &str) -> Option<Self> {
+        Some(match reason {
+            "cancelled" | "aborted" => Self::Cancelled,
+            "interrupted" => Self::Interrupted,
+            "length" | "max_tokens" | "max-tokens" => Self::TokenLimit,
+            "max_turn_requests" => Self::RequestLimit,
+            "refusal" => Self::Refused,
+            _ => return None,
+        })
+    }
+}
+
 /// Accept only bounded, single-line display text from a provider's message field.
 pub fn retry_reason(message: Option<&str>) -> Option<String> {
     let text: String = message?
