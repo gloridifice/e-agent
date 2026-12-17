@@ -35,7 +35,7 @@ export function Label({ value }: { value: Activity }) {
   const detail = parts.join(' ')
   return (
     <>
-      <b>{value.thinking ? t('思考', 'Thinking') : verb}</b>{' '}
+      <b>{value.thinking ? t('thinking') : verb}</b>{' '}
       {value.thinking ? value.detail.replace(/\s+/g, ' ') : isFile(value) ? detail.split(/[\\/]/).at(-1) : detail}
     </>
   )
@@ -105,7 +105,7 @@ export function Activities({
           <div key={row[0].index}>
             {fold && i === 3 && (
               <button className="fold" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-                … {expanded ? t('收起', 'Collapse') : t(`展开 ${count} 行`, `Show ${count} rows`)}
+                … {expanded ? t('collapse') : t('showRows').replace('{n}', String(count))}
               </button>
             )}
             {appear && (

@@ -10,7 +10,8 @@ import {
   type PointerEvent,
 } from 'react'
 import { Check, CircleAlert, CircleCheck, Copy, LoaderCircle, Pencil, X } from 'lucide-react'
-import { busy, translate, type Session, type Agent } from './simulation'
+import { busy, type Session, type Agent } from './simulation'
+import { translate } from './i18n'
 
 const marks = import.meta.glob('../../../crates/e-desktop/assets/agents/*.svg', {
   eager: true,
@@ -96,10 +97,10 @@ export function CopyButton({ text, image }: { text?: string; image?: string }) {
       className="copy icon"
       title={
         result === 'error'
-          ? t('无法复制，请检查剪贴板权限', 'Clipboard unavailable')
+          ? t('clipboard')
           : result
-            ? t('已复制', 'Copied')
-            : t('复制', 'Copy')
+            ? t('copied')
+            : t('copy')
       }
       onClick={copy}
     >

@@ -1,6 +1,7 @@
 body {
   margin: 0;
-  background: #232225;
+  background: #1b1a1d;
+  overflow: hidden;
 }
 noscript a {
   color: #ffbc96;
@@ -12,11 +13,8 @@ noscript a {
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
-  display: grid;
-  justify-items: center;
-  align-content: center;
-  grid-template-rows: minmax(0, min(75dvh, 100dvh - var(--button-height) - 3 * var(--gutter))) var(--button-height);
-  gap: var(--gutter);
+  position: relative;
+  isolation: isolate;
   font:
     14px/1.5 eInter,
     'Microsoft YaHei UI',
@@ -24,13 +22,93 @@ noscript a {
     sans-serif;
   color-scheme: dark;
   color: var(--ink);
+}
+.scene {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  transition:
+    opacity 450ms ease,
+    transform 700ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s;
+}
+.scene[inert] {
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(3%) scale(0.965);
+  transition:
+    opacity 360ms ease,
+    transform 520ms cubic-bezier(0.4, 0, 0.2, 1),
+    visibility 0s 520ms;
+}
+.scene.tide[inert] {
+  transform: translateY(-4%) scale(1.05);
+}
+.demo {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  grid-template-rows: minmax(0, min(80dvh, 100dvh - var(--button-height) - 3 * var(--gutter))) var(
+      --button-height
+    );
+  gap: var(--gutter);
   background: var(--page);
+}
+.demo:not([inert]) .demo-stage {
+  animation: rise 760ms cubic-bezier(0.18, 0.84, 0.24, 1) both;
+}
+@keyframes rise {
+  from {
+    transform: translateY(9dvh) scale(0.93);
+    opacity: 0;
+  }
 }
 .home[data-theme='light'] {
   color-scheme: light;
 }
-.product {
+.demo-stage {
   width: clamp(min(1152px, 94vw), 80vw, 1800px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.demo-note {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  padding: 0 6px clamp(4px, 1dvh, 12px);
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.language-picker {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.language-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.language-picker:hover,
+.language-picker:focus-within {
+  color: var(--peach, var(--primary));
+}
+.language-picker:focus-within {
+  outline: 1px solid;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.product {
   min-height: 0;
   border-radius: 16px;
   overflow: hidden;
@@ -53,9 +131,7 @@ noscript a {
   display: flex;
   gap: 14px;
 }
-.actions :is(button, a),
-.install button,
-.install a {
+.actions :is(button, a) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -71,168 +147,86 @@ noscript a {
   transition:
     background-color 0.15s,
     color 0.15s;
-}
-.actions :is(button, a) {
   height: 100%;
   min-width: 128px;
   padding: 0 22px;
   font-weight: 600;
 }
-.actions button {
+.actions .install-link {
   background: var(--primary);
   color: var(--on-primary);
 }
-.actions button:hover {
+.actions .install-link:hover {
   background: color-mix(in srgb, var(--primary) 88%, var(--ink));
 }
 .actions a {
   background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--line);
 }
-.actions a:hover,
-.install button:hover {
+.actions a:hover {
   background: color-mix(in srgb, var(--ink) 8%, var(--raised));
 }
-.actions :focus-visible,
-.install :focus-visible {
+.actions :focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 3px;
 }
-.install {
-  padding: 0;
-  border-radius: 18px;
-  width: min(640px, calc(100vw - 32px));
-  max-height: calc(100dvh - 36px);
-  border: 1px solid var(--line);
-  color: var(--ink);
-  background: var(--inside);
-  box-shadow: 0 24px 72px #0004;
-  overscroll-behavior: contain;
-}
-.install::backdrop {
-  background: #11101580;
-  backdrop-filter: blur(4px);
-}
-.install > div {
-  padding: clamp(18px, 3vw, 28px);
-}
-.install header,
-.install footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.install header button {
-  width: 30px;
-  height: 30px;
-  color: var(--secondary);
-}
-.install h1,
-.install h2,
-.install pre {
-  margin: 0;
-}
-.install h1 {
-  font-size: 20px;
-}
-.install h2 {
-  font-size: 15px;
-}
-.install p {
-  line-height: 1.75;
-  color: var(--secondary);
-  margin: 6px 0 16px;
-}
-.platforms {
-  display: flex;
-  padding: 4px;
-  background: var(--window);
-  border-radius: 12px;
-  margin: 20px 0 24px;
-}
-.platforms button {
-  flex: 1;
-  height: 34px;
-  color: var(--secondary);
-}
-.platforms button[aria-pressed='true'] {
-  background: var(--raised);
-  color: var(--primary);
-  box-shadow:
-    0 1px 5px #0001,
-    inset 0 0 0 1px color-mix(in srgb, var(--ink) 6%, transparent);
-}
-.commands {
-  display: grid;
-  gap: 10px;
-  padding: 14px;
-  background: var(--window);
-  border-radius: 12px;
-}
-.commands pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: all;
-}
-.commands code {
-  font:
-    12px/1.8 eMono,
-    Consolas,
-    monospace;
-}
-.commands button {
-  font-size: 12px;
-  padding: 6px 10px;
-  background: var(--raised);
-  justify-self: end;
-}
-.install footer {
-  margin-top: 20px;
-}
-.install a {
-  color: var(--primary);
-  gap: 4px;
-  font-size: 13px;
-}
-.install a:hover {
-  text-decoration: underline;
-}
 @media (min-width: 901px) and (max-height: 850px) {
-  .home {
+  .demo {
     --gutter: clamp(16px, 10dvh - 54px, 32px);
-    grid-template-rows: minmax(0, min(640px, 100dvh - var(--button-height) - 3 * var(--gutter))) var(
+    grid-template-rows: minmax(0, min(684px, 100dvh - var(--button-height) - 3 * var(--gutter))) var(
         --button-height
       );
   }
 }
 @media (max-width: 900px), (max-height: 680px) {
-  .home {
+  .demo {
     --gutter: clamp(10px, 2.6dvh, 24px);
     grid-template-rows: minmax(0, 1fr) var(--button-height);
     padding: var(--gutter) 0;
   }
-  .product {
+  .demo-stage {
     width: 96vw;
   }
 }
-@media (max-width: 520px) {
-  .home {
-    padding-top: 10px;
+@media (max-width: 580px) {
+  .demo {
+    padding-top: 6px;
+  }
+  .demo-note {
+    font-size: 12px;
   }
   .actions {
-    gap: 10px;
+    gap: clamp(4px, 1.8vw, 10px);
   }
   .actions :is(a, button) {
-    min-width: min(116px, 44vw);
-    padding-inline: 14px;
+    min-width: min(116px, 30vw);
+    padding-inline: 10px;
+    gap: 5px;
+  }
+  .actions button:is(.back, .next) {
+    min-width: 40px;
+  }
+  .actions button span,
+  .github-link svg:last-child {
+    display: none;
   }
 }
+.actions :is(.back, .next) {
+  background: none;
+  color: var(--secondary);
+}
+.actions :is(.back, .next):hover {
+  color: var(--ink);
+  background: var(--raised);
+}
 @media (prefers-reduced-motion: reduce) {
-  .actions :is(button, a),
-  .install button,
-  .install a {
+  .scene,
+  .scene[inert],
+  .demo:not([inert]) .demo-stage {
+    animation: none;
+    transition: none;
+  }
+  .actions :is(button, a) {
     transition: none;
   }
 }

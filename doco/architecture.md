@@ -56,7 +56,7 @@ Desktop requests [temporary workspace allocation and deletion](specs/configurati
 
 ## Static desktop demo
 
-The [static homepage](../website/src/main.tsx) hosts the demo, owns display preferences and provides installation instructions. The [browser replica](../website/replica/src/DesktopReplica.tsx) is an isolated presentation of the desktop mock, not a service client. At build time it consumes the desktop fixture, gallery, fonts, agent marks and theme presets. It renders its own controls and simulates replies in component-local memory. No native workspace, conversation storage or agent connection is available to it. See [preview and build](guides/development.md#static-desktop-demo).
+The [static homepage](../website/src/main.tsx) presents the [Tide cover](../website/ferra/Tide.tsx), interactive demo and [product details](../website/ferra/Detail.tsx) in a single viewport. It owns display preferences and links to GitHub Releases for installation. Details distinguish recorded native measurements from interactive examples, which can select a sample session without replacing the mounted workspace. The [browser replica](../website/replica/src/DesktopReplica.tsx) is an isolated presentation of the desktop mock, not a service client. At build time it consumes the desktop fixture, gallery, fonts, agent marks and theme presets. It renders its own controls and simulates replies in component-local memory. No native workspace, conversation storage or agent connection is available to it. See [preview and build](guides/development.md#static-desktop-demo).
 
 ## Desktop speech
 

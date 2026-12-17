@@ -1,11 +1,7 @@
 import data from '../../../crates/e-desktop/src/demo.json'
 
-export type Language = 'zh-CN' | 'en'
-export type Translate = (zh: string, en: string) => string
-export const translate =
-  (lang: Language): Translate =>
-  (zh, en) =>
-    lang === 'en' ? en : zh
+import { translate, type Language, type Translate } from './i18n'
+
 const files = import.meta.glob('../../../crates/e-desktop/assets/gallery/*', {
   eager: true,
   import: 'default',
@@ -65,20 +61,14 @@ export const busy = (s: Session) => s.status === 'Working' || !!s.children?.leng
 
 function gallery(input: string, t: Translate): Item[] {
   const read = (name: string): Item => ({ Tool: { label: `Read ${name}`, detail: name, image: samples[name] } })
-  const help = t(
-    '发送 **1–6** 切换图片数量，发送 **异常** 测试跳过缺失或超限的图片，发送 **卸载** 追加长消息。',
-    'Send **1–6** to choose a count, **errors** for missing and oversized files, or **unload** to append a long message.',
-  )
+  const help = t('galleryHelp')
   if (input === '异常' || input === 'errors')
     return [
       read('missing.png'),
       read(photos[0]),
       read('oversized.jpg'),
       {
-        Answer: t(
-          '三次读取中，只有 **train.jpg** 应显示预览。',
-          'Only **train.jpg** should be visible after these three reads.',
-        ),
+        Answer: t('onlyTrain'),
       },
     ]
   if (input === '卸载' || input === 'unload') {
@@ -88,14 +78,7 @@ function gallery(input: string, t: Translate): Item[] {
     ).join('\n')
     return [
       {
-        Answer:
-          '```text\n' +
-          report +
-          '\n```\n\n' +
-          t(
-            '较远的图片已卸载，只保留读取记录。发送 **6** 可重新读图。',
-            'Older photos were unloaded. Send **6** to read them again.',
-          ),
+        Answer: '```text\n' + report + '\n```\n\n' + t('unloaded'),
       },
     ]
   }
@@ -103,8 +86,7 @@ function gallery(input: string, t: Translate): Item[] {
   return [
     ...photos.slice(0, Number(input)).map(read),
     {
-      Answer:
-        t('点击图片放大，悬停后可复制原图。', 'Click to zoom or hover to copy the full image.') + '\n\n' + help,
+      Answer: t('zoomHint') + '\n\n' + help,
     },
   ]
 }
@@ -112,7 +94,7 @@ function session(row: Fixture, t: Translate, now: number): Session {
   const items =
     row.gallery && !row.items?.length
       ? [
-          { User: t('把这组旅行插画排在一起，看看效果。', 'Show the travel illustrations together.') },
+          { User: t('showIllustrations') },
           ...gallery('6', t),
         ]
       : (row.items ?? [])
@@ -164,12 +146,7 @@ function send(s: Session, t: Translate, now: number): Session {
     items.push(...gallery(input, t))
     return { ...next, items, preview: items.findLastIndex((i) => !!activity(i)) }
   }
-  const pending = [
-    t('已收到。', 'Received. '),
-    t('这是模拟回复，', 'This demo reply lets you test '),
-    t('可用于检查流式显示、', 'streaming, session switching, '),
-    t('切换会话和后台完成提示。', 'and background completion notifications.'),
-  ]
+  const pending = [t('received'), t('demoReply'), t('streaming'), t('notifications')]
   return { ...next, items: [...items, { Answer: '' }], status: 'Working', pending }
 }
 
@@ -194,7 +171,7 @@ export function update(state: Workspace, a: Action): Workspace {
       const id = `new-${rows.length}`
       const t = translate(a.lang)
       const row = session(
-        { id, cwd: a.cwd, title: t('新会话', 'New conversation'), route: { backend: 'codex', model: null } },
+        { id, cwd: a.cwd, title: t('untitled'), route: { backend: 'codex', model: null } },
         t,
         a.now,
       )

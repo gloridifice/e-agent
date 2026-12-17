@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpRight, Download } from 'lucide-react'
+import { ArrowDown, ArrowUp } from 'lucide-react'
+import { Tide } from '../ferra/Tide'
 import * as themes from 'desktop:themes'
 import { DesktopReplica } from '../replica/src/DesktopReplica'
-import { translate, type Language } from '../replica/src/simulation'
-import { InstallDialog, repository } from './InstallDialog'
+import { initialLanguage, LanguagePicker, replicaLanguage, siteText, type Language } from './language'
+import { GitHubLink, InstallLink } from './links'
 import './home.css'
 
 function preference(key: string) {
@@ -21,21 +22,58 @@ function remember(key: string, value: string) {
     // The workspace also works when the browser blocks storage.
   }
 }
-function initialLanguage(): Language {
-  const saved = preference('language')
-  if (saved === 'zh-CN' || saved === 'en') return saved
-  const preferred = navigator.languages.find((code) => /^(zh|en)(-|$)/i.test(code)) ?? navigator.language
-  return /^zh\b/i.test(preferred) ? 'zh-CN' : 'en'
+
+function scrollsInsideDemo(target: Element, delta: number) {
+  const product = target.closest('.product')
+  if (!product) return false
+  if (target.closest('.tabs, .viewer, .popup, textarea, input')) return true
+  for (let el: Element | null = target; el && el !== product; el = el.parentElement) {
+    if (el.scrollHeight <= el.clientHeight) continue
+    const style = getComputedStyle(el)
+    if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') continue
+    // The transcript is bottom-anchored, with negative scrollTop above the tail.
+    const top = style.flexDirection === 'column-reverse' ? el.clientHeight - el.scrollHeight : 0
+    const position = el.scrollTop - top
+    if (delta < 0 ? position > 1 : position < el.scrollHeight - el.clientHeight - 1) return true
+  }
+  return false
 }
 
 function Home() {
-  const [language, setLanguage] = useState(initialLanguage)
+  const [language, setLanguage] = useState(() => initialLanguage(preference('language')))
+  function changeLanguage(value: Language) {
+    setLanguage(value)
+    remember('language', value)
+  }
+  const picker = <LanguagePicker language={language} change={changeLanguage} />
   const [theme, setTheme] = useState<keyof typeof themes>(() =>
     preference('theme') === 'light' ? 'light' : 'ferra',
   )
-  const install = useRef<HTMLDialogElement>(null)
-  const frame = useRef<HTMLDivElement>(null)
-  const t = translate(language)
+  const swipe = useRef<React.Touch | null>(null)
+  const [scene, setScene] = useState<'cover' | 'demo' | 'details'>('cover')
+  const previous = useRef<'cover' | 'demo'>('cover')
+  const wheel = useRef({ last: 0, distance: 0, captured: false })
+  const [launch, setLaunch] = useState<{ session?: string; image?: string }>()
+  const home = useRef<HTMLDivElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  const demo = scene === 'demo'
+  function openDemo(session?: string, image?: string) {
+    if (scene === 'cover') opener.current = home.current?.querySelector('.scroll-cue:focus') ?? null
+    setLaunch({ session, image })
+    setScene('demo')
+  }
+  function openDetails() {
+    previous.current = demo ? 'demo' : 'cover'
+    if (!demo) opener.current = document.activeElement as HTMLElement
+    setScene('details')
+  }
+  function turnPage(distance: number) {
+    if (demo) {
+      if (distance > 0) openDetails()
+      else setScene('cover')
+    } else if (scene === 'cover' ? distance > 0 : distance < 0) openDemo()
+  }
+  const t = siteText(language)
   const c = themes[theme].colors
   const colors = {
     '--page': theme === 'ferra' ? c.panel : c.surface,
@@ -46,42 +84,116 @@ function Home() {
     '--line': c.border,
     '--raised': c.surface,
     '--window': c.background,
-    '--inside': c.panel,
   } as CSSProperties
   useLayoutEffect(() => {
     document.documentElement.lang = language
   }, [language])
   useLayoutEffect(() => {
-    frame.current?.querySelector<HTMLElement>('.e-replica')?.focus({ preventScroll: true })
-  }, [])
+    const target = demo ? '.e-replica' : scene === 'details' ? '.feature-index .index-toggle' : null
+    const element = target ? home.current?.querySelector<HTMLElement>(target) : opener.current
+    element?.focus({ preventScroll: true })
+  }, [demo, scene])
+
+  useLayoutEffect(() => {
+    const root = home.current!
+    const gesture = wheel.current
+    function navigate(event: WheelEvent) {
+      const { deltaMode, deltaX, deltaY, timeStamp } = event
+      if (
+        event.target instanceof HTMLSelectElement ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        Math.abs(deltaX) >= Math.abs(deltaY)
+      )
+        return
+      if (timeStamp - gesture.last > 160 || gesture.distance * deltaY <= 0) {
+        gesture.distance = 0
+        gesture.captured = demo && scrollsInsideDemo(event.target as Element, deltaY)
+      }
+      gesture.last = timeStamp
+      gesture.distance += deltaY * (deltaMode === 1 ? 16 : deltaMode === 2 ? innerHeight : 1)
+      if (gesture.captured || Math.abs(gesture.distance) < 28) return
+      // Keep trackpad momentum from advancing through both scenes in one swipe.
+      gesture.captured = true
+      event.preventDefault()
+      turnPage(gesture.distance)
+    }
+    // Read the pane position before native scrolling, not after a wheel step reaches the top.
+    root.addEventListener('wheel', navigate, { passive: false })
+    return () => root.removeEventListener('wheel', navigate)
+  }, [scene])
 
   return (
-    <div className="home" data-theme={theme} style={colors}>
-      <div className="product" ref={frame}>
-        <DesktopReplica
-          showDiff
-          theme={theme}
-          language={language}
-          onLanguageChange={(value) => {
-            setLanguage(value)
-            remember('language', value)
-          }}
-          onThemeChange={(value) => {
-            setTheme(value)
-            remember('theme', value)
-          }}
-        />
-      </div>
-      <div className="actions">
-        <button type="button" aria-haspopup="dialog" onClick={() => install.current?.showModal()}>
-          <Download aria-hidden size={17} />
-          {t('安装方式', 'Install')}
-        </button>
-        <a href={repository} target="_blank" rel="noopener noreferrer">
-          GitHub <ArrowUpRight aria-hidden size={17} />
-        </a>
-      </div>
-      <InstallDialog dialog={install} t={t} />
+    <div
+      className="home"
+      data-theme={theme}
+      style={colors}
+      ref={home}
+      onTouchStart={(event) => {
+        swipe.current =
+          event.touches.length === 1 && !(event.target as Element).closest('.product')
+            ? event.touches[0]
+            : null
+      }}
+      onTouchEnd={(event) => {
+        const start = swipe.current
+        swipe.current = null
+        if (!start) return
+        const end = event.changedTouches[0]
+        const distance = start.clientY - end.clientY
+        if (Math.abs(distance) > Math.max(50, Math.abs(start.clientX - end.clientX))) turnPage(distance)
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && !document.fullscreenElement)
+          setScene(scene === 'details' ? previous.current : 'cover')
+      }}
+    >
+      <Tide
+        t={t}
+        language={replicaLanguage(language)}
+        picker={picker}
+        active={scene === 'cover'}
+        showDetails={scene === 'details'}
+        onDetails={openDetails}
+        onClose={() => setScene(previous.current)}
+        onDemo={openDemo}
+      />
+      <section className="scene demo" inert={!demo} aria-label={t('demo')}>
+        <div className="demo-stage">
+          <div className="demo-note">
+            <span id="simulation-note">{t('simulation')}</span>
+            {picker}
+          </div>
+          <div className="product" role="group" aria-describedby="simulation-note">
+            {launch && (
+              <DesktopReplica
+                showDiff
+                launch={launch}
+                theme={theme}
+                language={replicaLanguage(language)}
+                onLanguageChange={changeLanguage}
+                onThemeChange={(value) => {
+                  setTheme(value)
+                  remember('theme', value)
+                }}
+              />
+            )}
+          </div>
+        </div>
+        <div className="actions">
+          <button type="button" className="back" onClick={() => setScene('cover')} aria-label={t('back')}>
+            <ArrowUp aria-hidden size={17} />
+            <span>{t('home')}</span>
+          </button>
+          <InstallLink t={t} />
+          <GitHubLink />
+          <button type="button" className="next" onClick={openDetails} aria-label={t('product')}>
+            <span>{t('details')}</span>
+            <ArrowDown aria-hidden size={17} />
+          </button>
+        </div>
+      </section>
     </div>
   )
 }

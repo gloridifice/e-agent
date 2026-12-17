@@ -9,7 +9,7 @@ import type { Fixture } from './replica/src/simulation'
 const desktop = resolve(import.meta.dirname, '../crates/e-desktop')
 const assets = resolve(desktop, 'assets')
 const logo = resolve(import.meta.dirname, '../readme/logo.png')
-const fixture = resolve(desktop, 'src/demo.json')
+const fixtures = [resolve(desktop, 'src/demo.json'), resolve(import.meta.dirname, '../tools/record-desktop/demo.en.json')]
 
 // Only bundled answers can contain diagrams. Keep the layout engine out of the browser.
 function diagrams(rows: Fixture[], c: Record<string, string>) {
@@ -44,7 +44,7 @@ const themes = ['ferra', 'light'].map((name) => resolve(assets, `themes/${name}.
 
 export default defineConfig({
   base: './',
-  server: { fs: { allow: [import.meta.dirname, assets, fixture, logo] } },
+  server: { fs: { allow: [import.meta.dirname, assets, ...fixtures, logo] } },
   plugins: [
     react(),
     {
@@ -54,8 +54,10 @@ export default defineConfig({
       },
       load(id) {
         if (id !== '\0desktop:themes') return
-        this.addWatchFile(fixture)
-        const rows: Fixture[] = JSON.parse(readFileSync(fixture, 'utf8'))
+        const rows = fixtures.flatMap((file): Fixture[] => {
+          this.addWatchFile(file)
+          return JSON.parse(readFileSync(file, 'utf8'))
+        })
         const presets = themes.map((file) => {
           this.addWatchFile(file)
           const preset = parse(readFileSync(file, 'utf8'))

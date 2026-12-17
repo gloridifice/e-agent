@@ -44,12 +44,12 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
         <div className="child task" key={child.task}>
           <LoaderCircle className="spin" />
           <span className="task-label">{child.label}</span>
-          <span className="task-model">{child.model || `${child.backend} · ${t('默认', 'Default')}`}</span>
+          <span className="task-model">{child.model || `${child.backend} · ${t('default')}`}</span>
           <Clock start={s.started} />
-          <span>{child.retrying ? t('重试中', 'Retrying') : t('运行中', 'Running')}</span>
+          <span>{child.retrying ? t('retrying') : t('running')}</span>
           <button
             className="icon"
-            title={`${t('停止子代理', 'Stop child agent')}: ${child.label}`}
+            title={`${t('stopChild')}: ${child.label}`}
             onClick={() => change({ children: s.children?.filter((c) => c.task !== child.task) })}
           >
             <Square />
@@ -58,20 +58,17 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
       ))}
       {blocked && (
         <div className="child error">
-          {t('等待操作', 'Needs attention')}
-          <button onClick={stop}>{t('结束等待', 'Dismiss')}</button>
+          {t('attention')}
+          <button onClick={stop}>{t('dismiss')}</button>
         </div>
       )}
       <div className="composer">
         <textarea
           ref={input}
           rows={1}
-          aria-label={t('消息', 'Message')}
+          aria-label={t('message')}
           value={s.draft}
-          placeholder={t(
-            'Enter / Ctrl+Enter 发送 · Shift+Enter 换行',
-            'Enter / Ctrl+Enter to send · Shift+Enter for a new line',
-          )}
+          placeholder={t('sendHint')}
           onChange={(e) => change({ draft: e.target.value })}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -81,11 +78,11 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
           }}
         />
         <div className="toolbar">
-          <button className="icon" title={t('新建', 'New')} onClick={menu('add')}>
+          <button className="icon" title={t('new')} onClick={menu('add')}>
             <Plus />
           </button>
           <i />
-          <button className="pick-model" title={t('选择模型', 'Select model')} onClick={menu('model')}>
+          <button className="pick-model" title={t('chooseModel')} onClick={menu('model')}>
             <AgentIcon agent={s.agent} />
             <span>{s.model ?? s.agent}</span>
             <ChevronDown />
@@ -98,12 +95,12 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
           )}
           <span className="grow" />
           {s.context && <small>{s.context}</small>}
-          <button className="icon mic" disabled title={t('模拟模式不使用麦克风', 'Microphone disabled in demo')}>
+          <button className="icon mic" disabled title={t('noMic')}>
             <Mic />
           </button>
           <button
             className="send"
-            title={working ? t('停止', 'Stop') : t('发送', 'Send')}
+            title={working ? t('stop') : t('send')}
             onClick={() => {
               if (working) stop()
               else send()
@@ -197,7 +194,7 @@ export function Conversation(props: Props) {
                 return streaming ? (
                   <div key={group.index} className="child">
                     <LoaderCircle className="spin" />
-                    {t('正在回复…', 'Responding…')}
+                    {t('responding')}
                   </div>
                 ) : null
               const more = s.items[group.index + 1]
@@ -219,7 +216,7 @@ export function Conversation(props: Props) {
         {back && (
           <button
             className="bottom"
-            title={t('回到底部', 'Jump to bottom')}
+            title={t('jumpBottom')}
             onClick={() =>
               scroller.current?.scrollTo({
                 top: 0,
@@ -234,7 +231,7 @@ export function Conversation(props: Props) {
       {selected && !expanded && (
         <Divider
           collapsed={!previewWidth}
-          name={t('调整预览', 'Resize preview')}
+          name={t('resizePreview')}
           onToggle={toggle}
           onDelta={(dx) => {
             if (!narrow) {
@@ -247,17 +244,17 @@ export function Conversation(props: Props) {
       {selected && previewWidth > 0 && (
         <section className="preview" style={{ width: previewWidth }}>
           <div className="preview-head">
-            <span>{selected.thinking ? t('思考过程', 'Thinking') : <Label value={selected} />}</span>
+            <span>{selected.thinking ? t('thinking') : <Label value={selected} />}</span>
             <CopyButton text={selected.detail} />
             <button
               className="icon"
-              title={expanded ? t('还原', 'Restore') : t('最大化', 'Maximize')}
+              title={expanded ? t('restore') : t('maximize')}
               onClick={() => (narrow ? toggle() : setFull(!full))}
             >
               {expanded ? <Minimize /> : <Maximize />}
             </button>
             {narrow && (
-              <button className="icon" title={t('关闭', 'Close')} onClick={toggle}>
+              <button className="icon" title={t('close')} onClick={toggle}>
                 <X />
               </button>
             )}

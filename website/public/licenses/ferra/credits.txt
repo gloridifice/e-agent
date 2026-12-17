@@ -1,0 +1,17 @@
+e Desktop / Ferra — Tide
+
+Stormy Ocean Waves Crashing on Rocks by Magda Ehlers, Pexels 37604242
+https://www.pexels.com/video/stormy-ocean-waves-crashing-on-rocks-37604242/
+https://www.pexels.com/license/
+Adapted for the Ferra visual study: stabilization, horizon leveling, luminance
+conversion and a feathered loop. The original source file is not included.
+
+Duck artwork and Ferris line treatment from the e Desktop Tide film.
+Ferris (Flat) by Karen Rustad Tölva, CC0, https://rustacean.net/
+
+Instrument Serif and Pinyon Script: SIL Open Font License, see the
+accompanying license files.
+
+The native measurements are from the Ferra visual study (2026-12-17),
+e Desktop c86a06fe19be2e8baede7c29cbbaa68d9a86fa6b. The interactive
+examples use mock sessions and are not measurements of the browser demo.

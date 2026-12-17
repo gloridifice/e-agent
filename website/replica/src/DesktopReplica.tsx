@@ -25,7 +25,8 @@ import {
 } from 'lucide-react'
 import * as themes from 'desktop:themes'
 import logo from '../../../readme/logo.png'
-import { initial, update, busy, translate, models, type Language, type Agent, type Session } from './simulation'
+import { initial, update, busy, models, type Agent, type Session } from './simulation'
+import { languages, languageNames, translate, type Language } from './i18n'
 import { Palette } from './RichText'
 import { AgentIcon, Clock, Divider, Locale, Menu, Status, useWidth, type Anchor, type Popup } from './controls'
 import { Conversation } from './Conversation'
@@ -44,12 +45,14 @@ export function DesktopReplica({
   onLanguageChange: setLang,
   onThemeChange: setTheme,
   showDiff = false,
+  launch,
 }: {
   theme: keyof typeof themes
   language: Language
   onThemeChange: (theme: keyof typeof themes) => void
   onLanguageChange: (language: Language) => void
   showDiff?: boolean
+  launch?: { session?: string; image?: string }
 }) {
   const t = useMemo(() => translate(lang), [lang])
   const [state, dispatch] = useReducer(update, { language: lang, showDiff }, initial)
@@ -112,6 +115,20 @@ export function DesktopReplica({
     const project = rows.find((s) => s.id === id)?.cwd
     setCollapsed((old) => old.filter((p) => p !== project))
   }
+  useLayoutEffect(() => {
+    if (!launch?.session) return
+    const row = rows.find((s) => s.id === launch.session)
+    if (!row) return
+    setQuery('')
+    setScale(1)
+    setZoom(launch.image)
+    open(row.id)
+    const diff = row.items.findIndex((item) => 'Tool' in item && item.Tool.detail.startsWith('diff --git'))
+    if (diff >= 0) {
+      dispatch({ type: 'change', id: row.id, patch: { preview: diff, hidden: false } })
+      setFull(true)
+    }
+  }, [launch])
   const close = (id: string, settle = false) => {
     dispatch({ type: settle ? 'settle' : 'close', id })
     setFull(false)
@@ -160,11 +177,11 @@ export function DesktopReplica({
     )
   }
   const menus = {
-    settings: t('设置', 'Settings'),
-    file: t('文件', 'File'),
-    edit: t('编辑', 'Edit'),
-    view: t('视图', 'View'),
-    help: t('帮助', 'Help'),
+    settings: t('settings'),
+    file: t('file'),
+    edit: t('edit'),
+    view: t('view'),
+    help: t('help'),
   }
   const providers = Object.keys(models) as Agent[]
   function options(name: Popup) {
@@ -172,35 +189,34 @@ export function DesktopReplica({
       case 'settings':
         return (
           <>
-            {action('简体中文', () => setLang('zh-CN'), '', lang === 'zh-CN')}
-            {action('English', () => setLang('en'), '', lang === 'en')}
+            {languages.map((code) => action(languageNames[code], () => setLang(code), '', lang === code))}
             <hr />
             {action('Ferra', () => setTheme('ferra'), '', theme === 'ferra')}
-            {action(t('浅色', 'Light'), () => setTheme('light'), '', theme === 'light')}
+            {action(t('light'), () => setTheme('light'), '', theme === 'light')}
           </>
         )
       case 'file':
       case 'add':
         return (
           <>
-            {action(t('新建会话', 'New conversation'), () => create())}
-            {action(t('新建临时会话', 'New temporary conversation'), () => create(''))}
-            {current && action(t('关闭标签页', 'Close tab'), () => close(active))}
+            {action(t('newChat'), () => create())}
+            {action(t('newTemporary'), () => create(''))}
+            {current && action(t('closeTab'), () => close(active))}
           </>
         )
       case 'edit':
         return (
           <>
-            {action(t('搜索会话', 'Search conversations'), focusSearch, 'Ctrl+K')}
-            {current && action(t('清空输入', 'Clear draft'), () => change({ draft: '' }))}
+            {action(t('searchChats'), focusSearch, 'Ctrl+K')}
+            {current && action(t('clearDraft'), () => change({ draft: '' }))}
           </>
         )
       case 'project':
         return (
           <>
-            {action(t('搜索会话', 'Search conversations'), focusSearch, 'Ctrl+K')}
-            {action(t('展开所有项目', 'Expand projects'), () => setCollapsed([]))}
-            {action(t('折叠所有项目', 'Collapse projects'), () => setCollapsed(projects))}
+            {action(t('searchChats'), focusSearch, 'Ctrl+K')}
+            {action(t('expandProjects'), () => setCollapsed([]))}
+            {action(t('collapseProjects'), () => setCollapsed(projects))}
           </>
         )
       case 'tabs':
@@ -210,9 +226,9 @@ export function DesktopReplica({
       case 'view':
         return (
           <>
-            {action(t('项目', 'Projects'), toggleSide, '', show)}
-            {current && current.preview >= 0 && action(t('预览', 'Preview'), togglePreview, '', !current.hidden)}
-            {action(t('恢复默认布局', 'Reset layout'), () => {
+            {action(t('projects'), toggleSide, '', show)}
+            {current && current.preview >= 0 && action(t('preview'), togglePreview, '', !current.hidden)}
+            {action(t('resetLayout'), () => {
               setSidebar(undefined)
               setSideWidth(undefined)
               setFull(false)
@@ -223,21 +239,16 @@ export function DesktopReplica({
       case 'help':
         return (
           <div className="guide">
-            <b>e Desktop · {t('模拟数据', 'Demo data')}</b>
+            <b>e Desktop · {t('demoData')}</b>
+            <p>{t('local')}</p>
             <p>
-              {t(
-                '仅在此页面模拟回复，不会连接智能体。刷新页面可重置。',
-                'Replies are simulated locally. Reload to reset.',
-              )}
-            </p>
-            <p>
-              Ctrl+K　{t('搜索会话', 'Search conversations')}
+              Ctrl+K　{t('searchChats')}
               <br />
-              Ctrl+L　{t('选择模型', 'Choose model')}
+              Ctrl+L　{t('chooseModel')}
               <br />
-              Shift+Enter　{t('换行', 'New line')}
+              Shift+Enter　{t('newLine')}
               <br />
-              Esc　{t('返回 / 停止', 'Back / stop')}
+              Esc　{t('backStop')}
             </p>
           </div>
         )
@@ -261,7 +272,7 @@ export function DesktopReplica({
             <div>
               {[undefined, ...models[provider]].map((model) =>
                 action(
-                  model ?? t('默认', 'Default'),
+                  model ?? t('default'),
                   () => change({ agent: provider, model, effort: model ? 'high' : undefined }),
                   '',
                   current?.agent === provider && current.model === model,
@@ -335,7 +346,7 @@ export function DesktopReplica({
                 {name === 'settings' ? <Settings /> : menus[name]}
               </button>
             ))}
-            <small>{t('模拟数据', 'Demo data')}</small>
+            <small>{t('demoData')}</small>
             <div className="window-icons" aria-hidden>
               <Minus />
               <Square />
@@ -346,15 +357,15 @@ export function DesktopReplica({
             {show && (
               <>
                 {compact && (
-                  <button className="scrim" aria-label={t('关闭项目', 'Close projects')} onClick={toggleSide} />
+                  <button className="scrim" aria-label={t('closeProjects')} onClick={toggleSide} />
                 )}
                 <aside className="dock sidebar" style={{ width: side }}>
                   <header>
                     <img src={logo} alt="e" />
-                    <button title={t('隐藏项目', 'Hide projects')} onClick={toggleSide}>
+                    <button title={t('hideProjects')} onClick={toggleSide}>
                       <PanelLeft />
                     </button>
-                    <button title={t('项目菜单', 'Project menu')} onClick={menu('project')}>
+                    <button title={t('projectMenu')} onClick={menu('project')}>
                       <Ellipsis />
                     </button>
                   </header>
@@ -362,12 +373,12 @@ export function DesktopReplica({
                     <Search />
                     <input
                       ref={search}
-                      placeholder={t('搜索会话', side < 265 ? 'Search' : 'Search conversations')}
+                      placeholder={t(side < 265 ? 'search' : 'searchChats')}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                     />
                     {query ? (
-                      <button title={t('清空', 'Clear')} onClick={() => setQuery('')}>
+                      <button title={t('clear')} onClick={() => setQuery('')}>
                         <X />
                       </button>
                     ) : (
@@ -375,8 +386,8 @@ export function DesktopReplica({
                     )}
                   </label>
                   <div className="projects">
-                    {t('项目', 'Projects')}
-                    <button onClick={menu('project')} title={t('项目操作', 'Project actions')}>
+                    {t('projects')}
+                    <button onClick={menu('project')} title={t('projectActions')}>
                       <Folder />
                     </button>
                   </div>
@@ -397,9 +408,9 @@ export function DesktopReplica({
                             >
                               <ChevronDown />
                               <Folder />
-                              <span>{cwd ? cwd.split(/[\\/]/).at(-1) : t('临时会话', 'Temporary sessions')}</span>
+                              <span>{cwd ? cwd.split(/[\\/]/).at(-1) : t('temporary')}</span>
                             </button>
-                            <button title={t('新建会话', 'New conversation')} onClick={() => create(cwd)}>
+                            <button title={t('newChat')} onClick={() => create(cwd)}>
                               <Plus />
                             </button>
                           </div>
@@ -413,7 +424,7 @@ export function DesktopReplica({
                                     {busy(s) && <Clock start={s.started} />}
                                   </button>
                                   <button
-                                    title={t('收起会话', 'Settle conversation')}
+                                    title={t('settle')}
                                     onClick={() => close(s.id, true)}
                                   >
                                     <Minus />
@@ -426,13 +437,13 @@ export function DesktopReplica({
                       )
                     })}
                     {!visible.length && (
-                      <p className="empty">{t('没有匹配的会话', 'No matching conversations')}</p>
+                      <p className="empty">{t('noMatches')}</p>
                     )}
                   </div>
                 </aside>
                 {!compact && (
                   <Divider
-                    name={t('调整项目栏', 'Resize projects')}
+                    name={t('resizeProjects')}
                     onToggle={toggleSide}
                     onDelta={(dx) => {
                       setSidebar(side + dx >= 150)
@@ -445,7 +456,7 @@ export function DesktopReplica({
             <main className="dock center">
               <header>
                 {!show && (
-                  <button title={t('显示项目', 'Show projects')} onClick={toggleSide}>
+                  <button title={t('showProjects')} onClick={toggleSide}>
                     <PanelLeft />
                   </button>
                 )}
@@ -463,25 +474,25 @@ export function DesktopReplica({
                           <Status row={s} />
                           <span>{s.title}</span>
                         </button>
-                        <button title={t('关闭标签页', 'Close tab')} onClick={() => close(id)}>
+                        <button title={t('closeTab')} onClick={() => close(id)}>
                           <X />
                         </button>
                       </div>
                     )
                   })}
                 </div>
-                <button title={t('新建会话', 'New conversation')} onClick={() => create()}>
+                <button title={t('newChat')} onClick={() => create()}>
                   <Plus />
                 </button>
                 <span className="grow" />
                 <button
-                  title={t('预览', 'Preview')}
+                  title={t('preview')}
                   disabled={!current || current.preview < 0}
                   onClick={togglePreview}
                 >
                   <PanelRight />
                 </button>
-                <button title={t('标签页', 'Tabs')} disabled={!tabs.length} onClick={menu('tabs')}>
+                <button title={t('tabs')} disabled={!tabs.length} onClick={menu('tabs')}>
                   <Ellipsis />
                 </button>
               </header>
@@ -504,7 +515,7 @@ export function DesktopReplica({
               ) : (
                 <button className="empty" onClick={() => create()}>
                   <Plus />
-                  {t('新建会话', 'New conversation')}
+                  {t('newChat')}
                 </button>
               )}
             </main>
@@ -522,13 +533,13 @@ export function DesktopReplica({
               onWheel={(e) => setScale((v) => Math.max(0.5, Math.min(6, v - e.deltaY * 0.002)))}
               onClick={() => setZoom(undefined)}
             >
-              <button autoFocus className="icon" title={t('关闭', 'Close')} onClick={() => setZoom(undefined)}>
+              <button autoFocus className="icon" title={t('close')} onClick={() => setZoom(undefined)}>
                 <X />
               </button>
               <img
                 src={zoom}
                 className={scale > 1 ? 'magnified' : ''}
-                alt={t('原图', 'Full image')}
+                alt={t('fullImage')}
                 style={{ transform: `scale(${scale})` }}
                 onClick={(e) => {
                   e.stopPropagation()
