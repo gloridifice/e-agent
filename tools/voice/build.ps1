@@ -8,10 +8,22 @@ $sha256 = '2ed08b1b475e8b1ee90555c64c1bcd55e65639a2876bdb14cbd01f913690ee45'
 $TargetDir = [IO.Path]::GetFullPath($TargetDir, $PWD.Path)
 $native = Join-Path $TargetDir "native-$([guid]::NewGuid())"
 
+function Invoke-VoiceStep([Diagnostics.ProcessStartInfo]$StartInfo, [string]$Step, [int]$Minutes) {
+    Write-Host "[voice] $Step ($Minutes minute limit)"
+    $StartInfo.UseShellExecute = $false
+    $process = [Diagnostics.Process]::Start($StartInfo)
+    try {
+        if (!$process.WaitForExit($Minutes * 60000)) {
+            $process.Kill($true)
+            $process.WaitForExit()
+            throw "${Step} timed out"
+        }
+        if ($process.ExitCode) { throw "${Step} failed (exit $($process.ExitCode))" }
+    } finally { $process.Dispose() }
+}
+
 function Build-Engine([string]$Engine) {
-    Write-Host "[voice] Building $Engine (15 minute limit)"
     $start = [Diagnostics.ProcessStartInfo]::new((Get-Command cargo -CommandType Application).Source)
-    $start.UseShellExecute = $false
     $start.WorkingDirectory = $PSScriptRoot
     $start.Environment['SHERPA_ONNX_LIB_DIR'] = "$native/$archive/lib"
     $start.Environment['CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS'] = '-C target-feature=+crt-static'
@@ -19,15 +31,7 @@ function Build-Engine([string]$Engine) {
     foreach ($arg in 'build', '--locked', '--release', '--features', $Engine, '--target', $target, '--target-dir', $TargetDir) {
         $start.ArgumentList.Add($arg)
     }
-    $process = [Diagnostics.Process]::Start($start)
-    try {
-        if (!$process.WaitForExit(900000)) {
-            $process.Kill($true)
-            $process.WaitForExit()
-            throw "Voice engine build timed out: $Engine"
-        }
-        if ($process.ExitCode) { throw "Voice engine build failed: $Engine" }
-    } finally { $process.Dispose() }
+    Invoke-VoiceStep $start "Building $Engine" 15
     Copy-Item "$TargetDir/$target/release/e-voice.exe" "$Out/e-voice-$Engine.exe" -Force
 }
 
@@ -41,9 +45,12 @@ try {
         if ($LASTEXITCODE -or (Get-FileHash $download).Hash -ne $sha256) { throw 'Sherpa native archive download or digest check failed' }
         Move-Item $download $path -Force
     }
-    Write-Host '[voice] Extracting verified Sherpa-ONNX libraries'
-    & "$env:SystemRoot/System32/tar.exe" -xf $path -C $native
-    if ($LASTEXITCODE -or !(Test-Path "$native/$archive/lib")) { throw 'Cannot extract Sherpa native libraries' }
+    $extract = [Diagnostics.ProcessStartInfo]::new('python.exe')
+    foreach ($arg in '-I', '-m', 'tarfile', '--filter', 'data', '-e', $path, $native) {
+        $extract.ArgumentList.Add($arg)
+    }
+    Invoke-VoiceStep $extract 'Extracting verified Sherpa-ONNX libraries' 5
+    if (!(Test-Path -LiteralPath "$native/$archive/lib" -PathType Container)) { throw 'Missing Sherpa native libraries' }
     Build-Engine whisper
     Build-Engine sensevoice
 } finally {

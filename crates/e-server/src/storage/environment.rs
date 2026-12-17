@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 #[cfg(windows)]
-use super::{root, Error, Result};
+use super::Error;
+use super::{root, Result};
 #[cfg(windows)]
 use std::{fs, path::Path};
 
