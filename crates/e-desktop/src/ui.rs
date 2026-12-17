@@ -151,11 +151,7 @@ fn open_workspace(path: &std::path::Path, cx: &mut App) {
 }
 
 fn elapsed_label(seconds: u64) -> String {
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
-    }
+    e_runtime::format_duration_ms(seconds.saturating_mul(1_000))
 }
 fn drafted(c: &crate::desktop::Chat, cx: &App) -> bool {
     c.session.status == Status::Idle
@@ -884,7 +880,7 @@ impl Desktop {
                             cx,
                         ));
                     } else if let Some(seconds) = elapsed {
-                        action = action.child(
+                        action = action.w_auto().min_w(px(48.)).child(
                             div()
                                 .mr(px(5.))
                                 .font(mono_font(cx))

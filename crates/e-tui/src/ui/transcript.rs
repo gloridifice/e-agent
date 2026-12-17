@@ -108,7 +108,10 @@ fn activity_row_parts(
                 .map(|started| started.elapsed().as_millis() as u64)
         });
         if let Some(duration_ms) = duration_ms {
-            metadata.push_str(&format!(" · {:.1}s", duration_ms as f64 / 1000.0));
+            metadata.push_str(&format!(
+                " · {}",
+                e_runtime::format_duration_ms(duration_ms)
+            ));
         }
     }
     let metadata =

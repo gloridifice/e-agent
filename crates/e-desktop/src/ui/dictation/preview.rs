@@ -92,7 +92,7 @@ impl VoicePreview {
                     .font(mono_font(cx))
                     .text_size(mono(cx, 12.))
                     .text_color(coral)
-                    .child(format!("{:02}:{:02}", seconds / 60, seconds % 60)),
+                    .child(elapsed_label(seconds)),
             )
             .child(
                 canvas(

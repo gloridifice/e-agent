@@ -45,9 +45,11 @@ pub(crate) async fn show(
             .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
         {
             details.push_str(&format!(
-                "\nExit: {} · {} ms\nLog: {}\n{}",
+                "\nExit: {} · {}\nLog: {}\n{}",
                 result["exit_code"],
-                result["elapsed_ms"],
+                result["elapsed_ms"]
+                    .as_u64()
+                    .map_or_else(|| "--".into(), e_runtime::format_duration_ms),
                 result["log"].as_str().unwrap_or_default(),
                 result["output"].as_str().unwrap_or_default()
             ));

@@ -232,8 +232,9 @@ async fn run(
         summary["output"] = json!("Output exceeds callback limit; read the log");
     }
     let preview = format!(
-        "{} · {elapsed} ms · {}",
+        "{} · {} · {}",
         code.map_or_else(|| state.as_str().to_owned(), |n| format!("exit {n}")),
+        e_runtime::format_duration_ms(elapsed),
         spec.log.display()
     );
     delivery::SessionCallback {

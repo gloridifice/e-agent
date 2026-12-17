@@ -427,7 +427,13 @@ pub fn format_history_export(
             .and_then(|finish| finish.duration)
             .map_or_else(
                 || "unknown".into(),
-                |duration| format!("{}ms ({:?})", duration.duration_ms, duration.source),
+                |duration| {
+                    format!(
+                        "{} ({:?})",
+                        e_runtime::format_duration_ms(duration.duration_ms),
+                        duration.source
+                    )
+                },
             );
         let lines = call
             .finish

@@ -138,11 +138,7 @@ fn elapsed(call: &ExecutionCall) -> String {
     let Some(duration) = call.finish.as_ref().and_then(|finish| finish.duration) else {
         return "--".into();
     };
-    if duration.duration_ms < 1_000 {
-        format!("{}ms", duration.duration_ms)
-    } else {
-        format!("{:.2}s", duration.duration_ms as f64 / 1_000.0)
-    }
+    e_runtime::format_duration_ms(duration.duration_ms)
 }
 
 fn clip_width(text: &str, width: usize) -> String {
@@ -876,8 +872,7 @@ fn timeline_row(index: usize, width: usize, document: &TimelineDocument, theme: 
                             .duration
                             .filter(|duration| duration.duration_ms > 0)
                         {
-                            usage_details
-                                .push(format!("{:.2}s", duration.duration_ms as f64 / 1_000.0));
+                            usage_details.push(e_runtime::format_duration_ms(duration.duration_ms));
                         }
                     }
                 }

@@ -1742,7 +1742,7 @@ fn chinese_transcript_localizes_tool_metadata() {
     let mut activity =
         crate::display::ActivityRow::root(DisplayId::correlated("tool", "localized"), "bash");
     activity.output_lines = Some(2);
-    activity.duration_ms = Some(1200);
+    activity.duration_ms = Some(65_000);
     state
         .transcript
         .append(DisplayItem::Activity(activity), None);
@@ -1770,7 +1770,7 @@ fn chinese_transcript_localizes_tool_metadata() {
         "line metadata is not localized: {flat}"
     );
     assert!(
-        flat.contains("·1.2s") && !flat.contains("耗时"),
+        flat.contains("·1m5s") && !flat.contains("耗时"),
         "duration should render without a label: {flat}"
     );
 }

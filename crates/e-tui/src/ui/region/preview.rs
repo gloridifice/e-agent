@@ -797,7 +797,7 @@ fn metrics_text(metrics: &ToolMetrics, language: Language) -> String {
         ],
     );
     if let Some(duration_ms) = metrics.duration_ms {
-        text.push_str(&format!(", {:.1}s", duration_ms as f64 / 1000.0));
+        text.push_str(&format!(", {}", e_runtime::format_duration_ms(duration_ms)));
     }
     text
 }

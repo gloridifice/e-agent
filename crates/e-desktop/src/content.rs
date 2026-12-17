@@ -386,7 +386,7 @@ fn activity_row(
                 .flex_none()
                 .ml(px(8.))
                 .text_color(rgb(colors.activity_detail))
-                .child(format!("{:.1}s", duration.as_secs_f64())),
+                .child(e_runtime::format_duration_ms(duration.as_millis() as u64)),
         );
     }
     row
