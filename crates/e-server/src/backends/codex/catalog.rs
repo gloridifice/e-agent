@@ -42,6 +42,75 @@ pub(crate) async fn discover(
     result
 }
 
+pub(crate) async fn usage(cwd: &Path) -> Option<Vec<crate::usage::Window>> {
+    let exe = super::CodexFactory::default()
+        .probe_executable(cwd)
+        .await
+        .ok()?;
+    let mut wire = Wire::spawn(&exe, cwd).ok()?;
+    let result = timeout(MODEL_DISCOVERY_TIMEOUT, async {
+        wire.initialize(true).await?;
+        wire.exchange("account/rateLimits/read", json!({})).await
+    })
+    .await;
+    wire.shutdown().await.ok()?;
+    windows(&result.ok()?.ok()?)
+}
+
+fn windows(data: &serde_json::Value) -> Option<Vec<crate::usage::Window>> {
+    let mut windows = Vec::new();
+    let mut append = |id: &str, limits: &serde_json::Value| {
+        let group = if id == "codex" { "" } else { id };
+        for key in ["primary", "secondary"] {
+            let w = &limits[key];
+            if let (Some(used), Some(minutes)) =
+                (w["usedPercent"].as_f64(), w["windowDurationMins"].as_u64())
+            {
+                windows.extend(crate::usage::Window::new(
+                    group,
+                    minutes.try_into().unwrap_or_default(),
+                    100. - used,
+                    w["resetsAt"]
+                        .as_i64()
+                        .and_then(|t| chrono::DateTime::from_timestamp(t, 0)),
+                ));
+            }
+        }
+    };
+    if let Some(map) = data["rateLimitsByLimitId"]
+        .as_object()
+        .filter(|m| !m.is_empty())
+    {
+        for (id, limits) in map {
+            append(id, limits);
+        }
+    } else {
+        append("", data.get("rateLimits")?);
+    }
+    Some(windows)
+}
+
+#[test]
+fn usage_reports_only_advertised_windows_without_duplicating_the_default_bucket() {
+    let week = json!({"windowDurationMins":10080, "usedPercent":17});
+    let weekly = json!({"primary":week, "secondary":null});
+    let both = json!({"primary":{"windowDurationMins":300,"usedPercent":96}, "secondary":week});
+    for (payload, expected) in [
+        (json!({"rateLimits":weekly}), vec![(10080, 83)]),
+        (
+            json!({"rateLimits":both, "rateLimitsByLimitId":{"codex":both}}),
+            vec![(300, 4), (10080, 83)],
+        ),
+    ] {
+        let actual = windows(&payload)
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.minutes, w.remaining))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+}
+
 async fn probe(wire: &mut Wire) -> Result<Vec<ModelProvider>, RuntimeError> {
     wire.initialize(true).await?;
     let listed: Providers = decode_value(wire.exchange("modelProvider/list", json!({})).await?)?;

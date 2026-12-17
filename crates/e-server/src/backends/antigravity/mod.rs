@@ -65,8 +65,13 @@ impl AntigravityFactory {
     /// suffixes are part of the model ID, not separate effort settings. At launch,
     /// an explicit effort requires a matching option reported by the ACP session.
     pub async fn discover_models(&self, cwd: &Path) -> Result<Vec<ModelProvider>, RuntimeError> {
+        let executable = self.probe_executable(cwd).await?;
+        catalog::from_tsv(&transport::query(&executable, cwd, &["models"]).await?)
+    }
+
+    async fn probe_executable(&self, cwd: &Path) -> Result<std::path::PathBuf, RuntimeError> {
         validate_workspace(cwd)?;
-        let executable = match self.executable.clone() {
+        match self.executable.clone() {
             Some(executable) => Some(executable),
             None => tokio::time::timeout(
                 std::time::Duration::from_secs(2),
@@ -91,8 +96,7 @@ impl AntigravityFactory {
                 RuntimeErrorKind::Transport,
                 "Native agy executable was not located",
             )
-        })?;
-        catalog::from_tsv(&transport::list_models(&executable, cwd).await?)
+        })
     }
 
     /// Opt in only for clients that show complete approval details, obtain
@@ -177,6 +181,61 @@ impl RuntimeFactory for AntigravityFactory {
 
 fn error(kind: RuntimeErrorKind, text: impl Into<String>) -> RuntimeError {
     RuntimeError::new(kind, text)
+}
+
+pub(crate) async fn usage(cwd: &Path) -> Option<Vec<crate::usage::Window>> {
+    let exe = AntigravityFactory::new().probe_executable(cwd).await.ok()?;
+    let output = transport::query(&exe, cwd, &["usage", "--json"])
+        .await
+        .ok()?;
+    windows(&serde_json::from_slice(&output).ok()?)
+}
+
+fn windows(data: &serde_json::Value) -> Option<Vec<crate::usage::Window>> {
+    if data["status"] != "SUCCESS" || data["command"]["name"] != "usage" {
+        return None;
+    }
+    let mut windows = Vec::new();
+    for group in data.pointer("/command/data/groups")?.as_array()? {
+        for b in group["buckets"].as_array()? {
+            let minutes = match b["window"].as_str()? {
+                "weekly" => 10080,
+                "5h" => 300,
+                _ => continue,
+            };
+            windows.extend(crate::usage::Window::new(
+                group["name"].as_str()?,
+                minutes,
+                b["remaining_fraction"].as_f64()? * 100.,
+                b["reset_time"].as_str().and_then(|t| t.parse().ok()),
+            ));
+        }
+    }
+    Some(windows)
+}
+
+#[test]
+fn usage_preserves_group_fraction_and_ignores_the_epoch_reset_sentinel() {
+    let response = serde_json::json!({"status":"SUCCESS", "command":{"name":"usage", "data":{"groups":[
+        {"name":"Gemini", "buckets":[{"window":"weekly", "remaining_fraction":0.9588, "reset_time":"2026-12-23T01:59:29Z"}]},
+        {"name":"Other", "buckets":[{"window":"5h", "remaining_fraction":1.0, "reset_time":"1970-01-01T00:00:00Z"}]}
+    ]}}});
+    let rows = windows(&response).unwrap();
+    let actual = rows
+        .iter()
+        .map(|w| {
+            (
+                w.group.as_str(),
+                w.minutes,
+                w.remaining,
+                w.resets_at.is_some(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [("Gemini", 10080, 96, true), ("Other", 300, 100, false)]
+    );
 }
 
 fn validate_workspace(cwd: &Path) -> Result<(), RuntimeError> {

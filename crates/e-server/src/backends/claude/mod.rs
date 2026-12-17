@@ -9,7 +9,7 @@ mod session;
 mod tools;
 mod transport;
 
-pub(crate) use session::discover_models;
+pub(crate) use session::{discover_models, usage};
 pub(crate) use transport::MAX_FRAME as MAX_CONTEXT_FRAME;
 
 const VERSION: &str = "2.1.185";

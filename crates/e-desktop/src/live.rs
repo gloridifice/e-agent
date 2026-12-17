@@ -53,6 +53,38 @@ pub(crate) use transcript::snapshot_detail;
 
 type Models = (BackendId, Vec<ModelProvider>);
 
+#[derive(Default)]
+struct UsageProbes {
+    cwd: Option<PathBuf>,
+    jobs: JoinSet<(BackendId, Option<Vec<e_server::usage::Window>>)>,
+    active: HashMap<BackendId, tokio::task::AbortHandle>,
+}
+
+impl AgentLifecycle for UsageProbes {
+    fn register(&mut self, id: BackendId) {
+        if e_server::usage::SUPPORTED.contains(&id) && !self.active.contains_key(&id) {
+            self.schedule(id, Duration::ZERO);
+        }
+    }
+
+    fn unregister(&mut self, id: BackendId) {
+        if let Some(handle) = self.active.remove(&id) {
+            handle.abort();
+        }
+    }
+}
+
+impl UsageProbes {
+    fn schedule(&mut self, id: BackendId, delay: Duration) {
+        let Some(cwd) = self.cwd.clone() else { return };
+        let handle = self.jobs.spawn(async move {
+            tokio::time::sleep(delay).await;
+            (id, e_server::usage::read(id, &cwd).await)
+        });
+        self.active.insert(id, handle);
+    }
+}
+
 pub fn start(state_dir: Option<PathBuf>) -> (Commands, Events) {
     let (commands, inbox) = bounded(64);
     let (out, events) = bounded(16);
@@ -118,6 +150,11 @@ async fn run(
     let mut paste_limit = prefs.paste_limit();
     let default_mode = prefs.default_mode.clone();
     let mut catalog = Catalog::new(&inspection, prefs).await?;
+    let mut usage = UsageProbes {
+        cwd: probe_cwd.clone(),
+        ..Default::default()
+    };
+    catalog.prefs.agents.apply(None, &mut usage);
     let mut probes = probe_cwd
         .map(|cwd| e_server::model_probes::ModelProbes::for_desktop(&catalog.prefs.agents, cwd));
     if let Some(probes) = &probes {
@@ -141,6 +178,15 @@ async fn run(
                     }
                     Err(error) if error.is_cancelled() => {}
                     Err(error) => { out.send(Event::Error(None, error.to_string())).await?; }
+                }
+                continue;
+            }
+            Some(result) = usage.jobs.join_next_with_id(), if !usage.jobs.is_empty() => {
+                if let Ok((task, (backend, windows))) = result
+                    && usage.active.get(&backend).is_some_and(|h| h.id() == task)
+                {
+                    out.send(Event::Usage(backend, windows)).await?;
+                    usage.schedule(backend, Duration::from_secs(300));
                 }
                 continue;
             }
@@ -205,6 +251,7 @@ async fn run(
                                 out.send(Event::Discovery(id, Discovery::Checking)).await?;
                             }
                         }
+                        saved.agents.apply(Some(&catalog.prefs.agents), &mut usage);
                         catalog.prefs = saved;
                         catalog.publish(&out).await?;
                     }

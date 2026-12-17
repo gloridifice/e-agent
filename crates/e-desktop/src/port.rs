@@ -487,6 +487,7 @@ pub enum Event {
     TemporaryDeleted(Key, Result<(), String>),
     Models(Vec<Route>),
     Discovery(e_runtime::BackendId, Discovery),
+    Usage(e_runtime::BackendId, Option<Vec<e_server::usage::Window>>),
     Preferences(Option<Route>, Vec<(char, Route)>),
     PasteLimit(usize),
     Efforts(Vec<(Route, Vec<String>)>),

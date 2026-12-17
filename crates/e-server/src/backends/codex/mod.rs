@@ -1,6 +1,7 @@
 //! Native adapter for the official Codex app-server stdio transport.
 
 mod catalog;
+pub(crate) use catalog::usage;
 mod command;
 mod history;
 mod interaction;
@@ -66,8 +67,13 @@ impl CodexFactory {
     /// Keep the returned provider/model IDs unchanged in `LaunchRequest::initial_route`.
     /// Use an advertised effort ID, or leave it unset for the native default.
     pub async fn discover_models(&self, cwd: &Path) -> Result<Vec<ModelProvider>, RuntimeError> {
+        let executable = self.probe_executable(cwd).await?;
+        catalog::discover(&executable, cwd).await
+    }
+
+    async fn probe_executable(&self, cwd: &Path) -> Result<PathBuf, RuntimeError> {
         self.validate_paths(cwd)?;
-        let executable = match self.executable.clone() {
+        match self.executable.clone() {
             Some(executable) => Some(executable),
             None => tokio::time::timeout(
                 std::time::Duration::from_secs(2),
@@ -82,8 +88,7 @@ impl CodexFactory {
                 RuntimeErrorKind::Transport,
                 "Native Codex CLI was not located",
             )
-        })?;
-        catalog::discover(&executable, cwd).await
+        })
     }
 
     /// Enable scoped approval review for clients that display all fields,

@@ -57,6 +57,7 @@ pub struct Desktop {
     pub commands: Commands,
     pub models: Vec<Route>,
     pub discovery: HashMap<e_runtime::BackendId, crate::port::Discovery>,
+    pub usage: crate::ui::Usage,
     pub picker: crate::ui::ModelPicker,
     pub picker_buttons: Vec<(Menu, Bounds<Pixels>)>,
     pub startup: Option<Route>,
@@ -290,6 +291,7 @@ impl Desktop {
             commands,
             models: vec![],
             discovery: HashMap::new(),
+            usage: Default::default(),
             picker: Default::default(),
             picker_buttons: Vec::new(),
             startup: None,
@@ -1450,7 +1452,13 @@ impl Desktop {
             Discovery(id, status) => {
                 self.discovery.insert(id, status);
             }
+            Usage(id, windows) => self.usage.update(id, windows),
             Models(m) => {
+                for id in e_server::usage::SUPPORTED {
+                    if !m.iter().any(|r| r.backend == id) {
+                        self.usage.remove(id);
+                    }
+                }
                 self.discovery
                     .retain(|id, _| m.iter().any(|r| r.backend == *id));
                 for chat in self.chats.values_mut() {

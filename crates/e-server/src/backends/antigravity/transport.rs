@@ -11,7 +11,7 @@ use crate::native_acp::{OwnedProcess, ProcessError, Transport};
 
 use super::error;
 
-const MAX_MODELS_OUTPUT: u64 = 64 * 1024;
+const MAX_QUERY_OUTPUT: u64 = 64 * 1024;
 
 pub(crate) fn discover() -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
@@ -22,15 +22,19 @@ pub(crate) fn discover() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-pub(crate) async fn list_models(program: &Path, cwd: &Path) -> Result<Vec<u8>, RuntimeError> {
+pub(super) async fn query(
+    program: &Path,
+    cwd: &Path,
+    args: &[&'static str],
+) -> Result<Vec<u8>, RuntimeError> {
     let mut cmd = Command::new(program);
     crate::backends::detach_pane_context(&mut cmd);
-    cmd.arg("models")
+    cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut process = OwnedProcess::spawn(cmd).map_err(|err| launch_error(err, "models"))?;
+    let mut process = OwnedProcess::spawn(cmd).map_err(|err| launch_error(err, args[0]))?;
     let child = &mut process.child;
     let result = timeout(MODEL_DISCOVERY_TIMEOUT, async {
         let mut output = Vec::new();
@@ -38,31 +42,31 @@ pub(crate) async fn list_models(program: &Path, cwd: &Path) -> Result<Vec<u8>, R
             .stdout
             .take()
             .expect("piped stdout")
-            .take(MAX_MODELS_OUTPUT + 1)
+            .take(MAX_QUERY_OUTPUT + 1)
             .read_to_end(&mut output)
             .await
             .map_err(|_| {
                 error(
                     RuntimeErrorKind::Transport,
-                    "Could not read agy models output",
+                    "Could not read agy query output",
                 )
             })?;
-        if output.len() as u64 > MAX_MODELS_OUTPUT {
+        if output.len() as u64 > MAX_QUERY_OUTPUT {
             return Err(error(
                 RuntimeErrorKind::Transport,
-                "agy models exceeded the output limit",
+                "agy query exceeded the output limit",
             ));
         }
         let status = child.wait().await.map_err(|_| {
             error(
                 RuntimeErrorKind::Transport,
-                "Could not read agy models exit status",
+                "Could not read agy query exit status",
             )
         })?;
         if !status.success() {
             return Err(error(
                 RuntimeErrorKind::Rejected,
-                "agy models failed; check native Antigravity sign-in and CLI support",
+                "agy query failed; check native Antigravity sign-in and CLI support",
             ));
         }
         Ok(output)
@@ -71,7 +75,7 @@ pub(crate) async fn list_models(program: &Path, cwd: &Path) -> Result<Vec<u8>, R
     .unwrap_or_else(|_| {
         Err(error(
             RuntimeErrorKind::Transport,
-            "agy models discovery deadline elapsed",
+            "agy query deadline elapsed",
         ))
     });
     process.close().await.map_err(cleanup_error)?;

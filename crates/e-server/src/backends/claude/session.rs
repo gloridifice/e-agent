@@ -51,6 +51,69 @@ pub(crate) async fn discover_models(cwd: &std::path::Path) -> Result<Vec<ModelPr
     Ok(providers(&model))
 }
 
+pub(crate) async fn usage(cwd: &std::path::Path) -> Option<Vec<crate::usage::Window>> {
+    let exe = transport::locate(super::executable(None).ok()?).ok()?;
+    let (_stop, mut shutdown) = tokio::sync::watch::channel(false);
+    transport::check_probe_version(&exe, &mut shutdown, true)
+        .await
+        .ok()?;
+    let session = request_id().ok()?;
+    let mut pipe = Transport::open(&exe, cwd, &session, None, "").ok()?;
+    let result = async {
+        control(&mut pipe, &session, json!({"subtype":"initialize"})).await?;
+        control(
+            &mut pipe,
+            &session,
+            json!({"subtype":"get_usage", "skip_behaviors":true}),
+        )
+        .await
+    }
+    .await;
+    pipe.close().await.ok()?;
+    windows(&result.ok()?)
+}
+
+fn windows(data: &Value) -> Option<Vec<crate::usage::Window>> {
+    let mut windows = Vec::new();
+    if !data["rate_limits_available"].as_bool()? {
+        return Some(windows);
+    }
+    for (key, w) in data["rate_limits"].as_object()? {
+        let (minutes, group) = match key.as_str() {
+            "five_hour" => (300, ""),
+            "seven_day" => (10080, ""),
+            "seven_day_opus" => (10080, "Opus"),
+            "seven_day_sonnet" => (10080, "Sonnet"),
+            "seven_day_oauth_apps" => (10080, "OAuth"),
+            _ => continue,
+        };
+        if let Some(used) = w["utilization"].as_f64() {
+            windows.extend(crate::usage::Window::new(
+                group,
+                minutes,
+                100. - used,
+                w["resets_at"].as_str().and_then(|t| t.parse().ok()),
+            ));
+        }
+    }
+    Some(windows)
+}
+
+#[test]
+fn usage_distinguishes_missing_limits_from_spent_and_unused_windows() {
+    let unavailable = json!({"rate_limits_available":false, "rate_limits":null});
+    assert!(windows(&unavailable).unwrap().is_empty());
+    let data = json!({"rate_limits_available":true, "rate_limits":{
+        "five_hour":{"utilization":100}, "seven_day":{"utilization":0}, "seven_day_opus":{"utilization":null}
+    }});
+    let rows = windows(&data).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|w| w.minutes == 300 && w.remaining == 0));
+    assert!(rows
+        .iter()
+        .any(|w| w.minutes == 10080 && w.remaining == 100));
+}
+
 fn providers(model: &str) -> Vec<ModelProvider> {
     vec![ModelProvider {
         id: PROVIDER.into(),
@@ -208,6 +271,11 @@ async fn control(pipe: &mut Transport, session: &str, request: Value) -> Result<
                         "Claude Code rejected a native initialization or model control",
                     ))
                 };
+            }
+            if text(&frame, "type") == Some("system")
+                && text(&frame, "subtype") == Some("ui_invalidate")
+            {
+                continue;
             }
             // The CLI replays a local command notice for set_model. It is not input admission.
             if text(&frame, "session_id") == Some(session) {

@@ -77,6 +77,14 @@ pub(super) async fn check_version(
     exe: &Path,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<(), RuntimeError> {
+    check_probe_version(exe, shutdown, false).await
+}
+
+pub(super) async fn check_probe_version(
+    exe: &Path,
+    shutdown: &mut watch::Receiver<bool>,
+    usage_only: bool,
+) -> Result<(), RuntimeError> {
     let mut cmd = command(exe);
     cmd.arg("--version");
     let mut process = spawn(cmd)?;
@@ -96,7 +104,7 @@ pub(super) async fn check_version(
         || std::str::from_utf8(&output)
             .ok()
             .and_then(|text| text.trim().strip_suffix(" (Claude Code)"))
-            != Some(VERSION)
+            .is_none_or(|version| version != VERSION && !(usage_only && version == "2.1.330"))
     {
         return Err(RuntimeError::new(
             RuntimeErrorKind::Unsupported,

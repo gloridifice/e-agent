@@ -403,6 +403,21 @@ impl Demo {
                     .collect();
                 let prefs = self.prefs.project(&mut models, None);
                 batch.push(Event::Models(models));
+                for (id, remaining) in e_server::usage::SUPPORTED.into_iter().zip([100, 48, 5]) {
+                    if self.prefs.agents.contains(id) {
+                        let window = |minutes, remaining, hours| e_server::usage::Window {
+                            group: String::new(),
+                            minutes,
+                            remaining,
+                            resets_at: Some(chrono::Utc::now() + chrono::Duration::hours(hours)),
+                        };
+                        let mut windows = vec![window(10080, remaining.max(73), 57)];
+                        if id != e_runtime::BackendId::Codex {
+                            windows.insert(0, window(300, remaining, 2));
+                        }
+                        batch.push(Event::Usage(id, Some(windows)));
+                    }
+                }
                 batch.push(Event::Efforts(efforts));
                 batch.push(prefs);
                 if list {

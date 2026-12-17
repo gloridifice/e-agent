@@ -48,7 +48,9 @@ mod menus;
 mod navigation;
 mod paging;
 mod sidebar;
+mod usage;
 use sidebar::Source;
+pub(crate) use usage::Usage;
 mod terminal;
 use crate::i18n::tr;
 pub(crate) use effects::TabMotion;
@@ -289,7 +291,7 @@ impl Desktop {
         }
         bar
     }
-    fn explorer(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+    fn explorer(&mut self, width: f32, w: &mut Window, cx: &mut Cx) -> Div {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let q = self.search.read(cx).value();
@@ -522,6 +524,7 @@ impl Desktop {
                         .child(tr("没有匹配的会话", "No matching conversations")),
                 )
             }))
+            .children(self.usage.footer(width, cx))
     }
     fn project_header(
         &self,
@@ -1479,7 +1482,7 @@ impl Render for Desktop {
             let key = d.active;
             let head = self.header(&d, w, cx);
             let body = if key == 0 {
-                self.explorer(w, cx)
+                self.explorer(rect.w, w, cx)
             } else if let Some(panel) = self.panels.get(&key) {
                 panel.body()
             } else {

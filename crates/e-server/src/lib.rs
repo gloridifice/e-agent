@@ -16,6 +16,7 @@ mod native_process;
 #[doc(hidden)]
 pub mod shared_session;
 pub mod storage;
+pub mod usage;
 #[doc(hidden)]
 pub mod worktrees;
 
