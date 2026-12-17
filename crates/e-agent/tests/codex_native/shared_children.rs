@@ -833,7 +833,7 @@ pub(super) async fn scoped_handoff() {
     let mut c = endpoint.connect().await.unwrap();
     c.send(&ClientMessage::Attach {
         target: AttachTarget::Existing {
-            conversation,
+            conversation: conversation.clone(),
             cursor: Some(Cursor {
                 stream,
                 sequence,
@@ -878,6 +878,11 @@ pub(super) async fn scoped_handoff() {
                         "duplicate result preview"
                     );
                 }
+                Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+                    if matches!(record.fact, TimelineFact::UserMessage { .. }) =>
+                {
+                    panic!("callback echoed as user input in the live stream")
+                }
                 Update::Binding(Some(binding)) => replayed_binding = Some(binding),
                 Update::Binding(None) => break,
                 _ => {}
@@ -894,6 +899,41 @@ pub(super) async fn scoped_handoff() {
             (second.task.clone(), "Managed".into()),
         ])
     );
+    let mut viewer = endpoint.connect().await.unwrap();
+    viewer
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation,
+                cursor: Some(Cursor {
+                    stream: "expired".into(),
+                    sequence: 0,
+                    before: None,
+                }),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        shared_message(&mut viewer).await,
+        ServerMessage::Attached {
+            mode: AttachMode::Snapshot { .. },
+            ..
+        }
+    ));
+    let mut users = Vec::new();
+    loop {
+        let ServerMessage::History { entries, before } = shared_message(&mut viewer).await else {
+            continue;
+        };
+        users.extend(entries.into_iter().filter_map(|entry| match entry.fact {
+            HistoryFact::User(text) => Some(text),
+            _ => None,
+        }));
+        let Some(before) = before else { break };
+        viewer.send(&ClientMessage::Older { before }).await.unwrap();
+    }
+    assert_eq!(users, ["fixture-scoped-parent"]);
+    drop(viewer);
     let stale = mcp(
         &native_endpoint,
         7,

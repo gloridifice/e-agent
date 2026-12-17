@@ -548,7 +548,7 @@ impl Database {
     ) -> Result<Vec<e_runtime::shared_session::BranchChoice>> {
         let mut query = self.sql.prepare(
             "SELECT seq, substr(json_extract(body, '$.text'), 1, 160) FROM records
-             WHERE conversation = ? AND json_extract(body, '$.kind') = 'user'
+             WHERE conversation = ? AND context_excluded = 0 AND json_extract(body, '$.kind') = 'user'
              ORDER BY seq DESC LIMIT 128",
         )?;
         let rows = query.query_map([id], |row| {
@@ -598,7 +598,7 @@ impl Database {
                     .query_row(
                         "SELECT seq, json_extract(body, '$.text') FROM records
                      WHERE conversation = ?1 AND (?2 IS NULL OR seq = ?2)
-                     AND json_extract(body, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1",
+                     AND context_excluded = 0 AND json_extract(body, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1",
                         params![source, sequence],
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )
@@ -775,7 +775,16 @@ impl Database {
         after: Watermark,
         reverse: bool,
     ) -> Result<RecordPage> {
-        let mut query = self.sql.prepare(if reverse {
+        let display_only = reverse && self.sql.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('records') WHERE name = 'context_excluded')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        let mut query = self.sql.prepare(if display_only {
+            "SELECT seq, id, binding, run, native_item, body FROM records
+             WHERE conversation = ? AND seq > ? AND seq <= ? AND context_excluded = 0
+             ORDER BY seq DESC LIMIT ?"
+        } else if reverse {
             "SELECT seq, id, binding, run, native_item, body FROM records
              WHERE conversation = ? AND seq > ? AND seq <= ? ORDER BY seq DESC LIMIT ?"
         } else {

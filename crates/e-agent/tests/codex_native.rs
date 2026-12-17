@@ -1626,6 +1626,13 @@ fn server() {
                         json!({"turn":{"id":result_turn,"status":"inProgress","items":[]}}),
                     );
                     notify(
+                        "item/completed",
+                        json!({"threadId":thread,"turnId":result_turn,"item":{
+                            "id":"callback-input","type":"userMessage",
+                            "clientId":p["clientUserMessageId"],"content":p["input"]
+                        }}),
+                    );
+                    notify(
                         "turn/completed",
                         json!({"threadId":thread,"turn":{"id":result_turn,"status":"completed","items":[]}}),
                     );

@@ -219,6 +219,12 @@ impl Actor {
         owned_echo: bool,
         event: AgentEvent,
     ) -> anyhow::Result<()> {
+        if self.tasks.owns_delivery(operation)
+            && matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
+                if matches!(record.fact, e_runtime::agent::TimelineFact::UserMessage { .. }))
+        {
+            return Ok(());
+        }
         let owned = match self.backend {
             BackendId::Pi | BackendId::Dsh => owned_echo,
             _ => operation.is_some() && self.scheduler.echo_operation() == operation,
