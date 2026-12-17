@@ -50,7 +50,7 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
           <button
             className="icon"
             title={`${t('stopChild')}: ${child.label}`}
-            onClick={() => change({ children: s.children?.filter((c) => c.task !== child.task) })}
+            onClick={() => change({ tasks: s.tasks?.filter((task) => task !== child.task) })}
           >
             <Square />
           </button>
@@ -144,8 +144,8 @@ export function Conversation(props: Props) {
     setBack(scrolls.has(s.id))
   }, [s.id, scrolls])
   useLayoutEffect(() => {
-    if (s.pending?.length === 4) scroller.current!.scrollTop = 0
-  }, [s.pending])
+    if (s.pending && !s.turns.at(-1)?.chunks) scroller.current!.scrollTop = 0
+  }, [s.pending, s.turns])
   return (
     <div className="body" ref={body}>
       <div className="pane" style={expanded ? { display: 'none' } : undefined}>

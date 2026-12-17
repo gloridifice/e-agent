@@ -25,7 +25,7 @@ import {
 } from 'lucide-react'
 import * as themes from 'desktop:themes'
 import logo from '../../../readme/logo.png'
-import { initial, update, busy, models, type Agent, type Session } from './simulation'
+import { initial, localizedRows, update, busy, models, type Agent, type Session } from './simulation'
 import { languages, languageNames, translate, type Language } from './i18n'
 import { Palette } from './RichText'
 import { AgentIcon, Clock, Divider, Locale, Menu, Status, useWidth, type Anchor, type Popup } from './controls'
@@ -56,7 +56,8 @@ export function DesktopReplica({
 }) {
   const t = useMemo(() => translate(lang), [lang])
   const [state, dispatch] = useReducer(update, { language: lang, showDiff }, initial)
-  const { rows, tabs, active } = state
+  const { tabs, active } = state
+  const rows = useMemo(() => localizedRows(state.rows, lang), [state.rows, lang])
   const current = rows.find((s) => s.id === active)
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<string[]>([])
@@ -97,7 +98,7 @@ export function DesktopReplica({
       const dy = selected.getBoundingClientRect().top - tree.getBoundingClientRect().top
       tree.scrollTop += dy < 0 ? dy : Math.max(0, dy + selected.offsetHeight - tree.clientHeight)
     }
-  }, [active, show, query, width])
+  }, [active, show, query, width, lang])
   const dismiss = useCallback(() => setPopup(undefined), [])
   useLayoutEffect(() => {
     if (!zoom && !popup) return
@@ -138,7 +139,7 @@ export function DesktopReplica({
     setQuery('')
     setCollapsed((old) => old.filter((p) => p !== cwd))
     setFull(false)
-    dispatch({ type: 'new', cwd, now: Date.now(), lang })
+    dispatch({ type: 'new', cwd, now: Date.now() })
     if (compact) setSidebar(false)
   }
   const focusSearch = () => {
@@ -509,7 +510,7 @@ export function DesktopReplica({
                     setScale(1)
                     setZoom(url)
                   }}
-                  send={() => dispatch({ type: 'send', id: active, lang, now: Date.now() })}
+                  send={() => dispatch({ type: 'send', id: active, now: Date.now() })}
                   stop={() => dispatch({ type: 'stop', id: active })}
                 />
               ) : (

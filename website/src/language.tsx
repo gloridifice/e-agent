@@ -11,12 +11,6 @@ export function replicaLanguage(language: Language): ReplicaLanguage {
 
 const messages = {
   language: ['网站语言', 'Site language', 'サイトの言語', 'Langue du site'],
-  simulation: [
-    '这是网页仿真，桌面版操作更流畅。',
-    'This is a web simulation. The desktop app runs more smoothly.',
-    'これはウェブ上のデモです。デスクトップ版はより滑らかに動作します。',
-    'Ceci est une simulation web. L’application de bureau est plus fluide.',
-  ],
   install: ['安装', 'Install', 'インストール', 'Installer'],
   home: ['首页', 'Home', 'ホーム', 'Accueil'],
   back: ['返回首页', 'Back home', 'ホームに戻る', 'Retour à l’accueil'],

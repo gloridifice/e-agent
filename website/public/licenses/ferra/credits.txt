@@ -6,7 +6,8 @@ https://www.pexels.com/license/
 Adapted for the Ferra visual study: stabilization, horizon leveling, luminance
 conversion and a feathered loop. The original source file is not included.
 
-Duck artwork and Ferris line treatment from the e Desktop Tide film.
+Gull formation adapted from the Ferra visual study.
+Ferris line treatment from the e Desktop Tide film.
 Ferris (Flat) by Karen Rustad Tölva, CC0, https://rustacean.net/
 
 Instrument Serif and Pinyon Script: SIL Open Font License, see the

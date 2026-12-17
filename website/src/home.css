@@ -73,15 +73,10 @@ noscript a {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
 }
-.demo-note {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-  padding: 0 6px clamp(4px, 1dvh, 12px);
+.demo-stage > .language-picker {
+  justify-self: end;
+  margin: 0 6px clamp(4px, 1dvh, 12px);
   color: var(--secondary);
-  font-size: 13px;
-  line-height: 1.4;
 }
 .language-picker {
   display: inline-flex;
@@ -191,9 +186,6 @@ noscript a {
 @media (max-width: 580px) {
   .demo {
     padding-top: 6px;
-  }
-  .demo-note {
-    font-size: 12px;
   }
   .actions {
     gap: clamp(4px, 1.8vw, 10px);

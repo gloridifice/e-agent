@@ -69,19 +69,29 @@
 .ferra .header-tools {
   display: flex;
   align-items: center;
-  gap: clamp(4px, 1.4cqw, 28px);
+  gap: clamp(4px, 1cqw, 20px);
+}
+.ferra header .language-picker {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.ferra header .language-picker svg {
+  width: clamp(17px, 1.32vw, 27px);
 }
 .ferra .index-toggle {
   margin-left: -10px;
 }
 .ferra .index-toggle svg {
-  width: clamp(32px, 2.8vw, 58px);
-  stroke-width: 0.85;
+  width: clamp(26px, 1.96vw, 40px);
+  stroke-width: 1;
 }
 .ferra header > :last-child {
   justify-self: end;
   gap: 0.34em;
-  font-size: clamp(14px, 1.25vw, 26px);
+  font-size: clamp(13px, 0.94vw, 19px);
   letter-spacing: -0.02em;
 }
 .ferra .cover-links {
@@ -159,7 +169,7 @@
   font:
     400 clamp(9px, 0.815cqw, 22px)/1.44 eInter,
     sans-serif;
-  letter-spacing: 0.022em;
+  letter-spacing: 0.055em;
 }
 .wings img {
   height: min(3.75cqw, 6.66cqh);
@@ -201,6 +211,9 @@
   z-index: 4;
   bottom: env(safe-area-inset-bottom);
   height: var(--bar);
+}
+.tide :is(.wave-toggle, .screen-toggle) svg {
+  width: clamp(18px, 1.4vw, 30px);
 }
 .tide .wave-toggle {
   left: calc(var(--side) - 10px);
@@ -421,7 +434,7 @@
     top: 20cqh;
   }
   .wings button {
-    width: 43%;
+    width: 49%;
     gap: 1cqh;
     font-size: clamp(10px, 1.86cqw, 16px);
   }

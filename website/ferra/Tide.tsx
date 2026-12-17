@@ -4,7 +4,7 @@ import type { Language } from '../replica/src/i18n'
 import type { Translate } from '../src/language'
 import { GitHubLink, InstallLink } from '../src/links'
 import { ocean } from './ocean'
-import duck from './assets/duck.svg'
+import gulls from './assets/gulls.svg'
 import ferris from './assets/ferris.svg'
 import crest from './assets/crest.jpg'
 import shore from './assets/shore.mp4'
@@ -124,7 +124,7 @@ export function Tide({ active, showDetails, onDetails, onClose, onDemo, t, langu
         </h1>
         <div className="wings">
           <button onClick={() => browse(0)}>
-            <img src={duck} alt="" />
+            <img src={gulls} alt="" />
             {t('native')}
             <br />
             {t('workspace')}

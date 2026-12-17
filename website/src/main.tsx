@@ -161,11 +161,8 @@ function Home() {
       />
       <section className="scene demo" inert={!demo} aria-label={t('demo')}>
         <div className="demo-stage">
-          <div className="demo-note">
-            <span id="simulation-note">{t('simulation')}</span>
-            {picker}
-          </div>
-          <div className="product" role="group" aria-describedby="simulation-note">
+          {picker}
+          <div className="product">
             {launch && (
               <DesktopReplica
                 showDiff
