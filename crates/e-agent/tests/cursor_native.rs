@@ -1243,6 +1243,12 @@ fn fixture(trust: bool) {
                         event(
                             json!({"id":"unexpected-fs","method":"fs/read_text_file","params":{"sessionId":SESSION,"path":"synthetic-do-not-read"}}),
                         );
+                        event(
+                            json!({"id":"explicit", "method":"session/request_permission", "params":{
+                                "sessionId":SESSION,"toolCall":{"toolCallId":"qualified","title":"`echo qualified`","kind":"execute","rawInput":{"command":"echo qualified","cwd":cwd}},
+                                "options":[{"optionId":"one","kind":"allow_once"},{"optionId":"always","kind":"allow_always"}]
+                            }}),
+                        );
                         let key = if input.starts_with("recall") {
                             "deny"
                         } else {
@@ -1357,6 +1363,7 @@ fn fixture(trust: bool) {
                 assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled")
             }
             None if id == "unexpected-fs" => assert_eq!(msg["error"]["code"], -32601),
+            None if id == "explicit" => assert_eq!(msg["result"]["outcome"]["optionId"], "one"),
             None if matches!(id.as_str(), Some("approve" | "deny")) => {
                 let option = msg["result"]["outcome"]["optionId"].as_str().unwrap();
                 let approved = id == "approve";
@@ -1395,11 +1402,13 @@ fn codex_fixture() {
         match msg["method"].as_str() {
             Some("initialize") => result(id, json!({"userAgent":"codex-fixture"})),
             Some("initialized") => (),
+            Some("config/read") => result(id, json!({"config":{},"origins":{}})),
+            Some("configRequirements/read") => result(id, json!({"requirements":null})),
             Some("thread/start") => result(
                 id,
                 json!({
                     "cwd":cwd,"model":"codex-fixture-model","modelProvider":"test",
-                    "approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"},
+                    "approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"},
                     "thread":{"id":thread,"cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}},
                 }),
             ),

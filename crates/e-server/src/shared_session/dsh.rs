@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::ensure;
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, TimelineFact, TimelineRecord},
-    BackendId, Binding, LaunchPolicy, LaunchRequest, RuntimeFactory, RuntimeHandle,
+    BackendId, Binding, LaunchRequest, RuntimeFactory, RuntimeHandle,
 };
 
 use crate::{
@@ -90,7 +90,7 @@ impl Plan {
                     cwd: cwd.to_owned(),
                     continuation: None,
                     initial_route: None,
-                    policy: LaunchPolicy::FullAccess,
+                    policy: crate::permissions::launch(BackendId::Dsh),
                     host_tools: Vec::new(),
                     host_mcp: None,
                     system_guidance: Vec::new(),

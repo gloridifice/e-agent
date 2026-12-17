@@ -4,8 +4,8 @@ use anyhow::{ensure, Context};
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, ModelSelection, TimelineFact, TimelineRecord},
     delegation_guidance::shared_codex_orchestration_sections,
-    BackendId, Binding, HostMcpServer, LaunchPolicy, LaunchRequest, NativeContinuation,
-    RuntimeFactory, RuntimeHandle,
+    BackendId, Binding, HostMcpServer, LaunchRequest, NativeContinuation, RuntimeFactory,
+    RuntimeHandle,
 };
 use sha2::{Digest, Sha256};
 
@@ -99,7 +99,7 @@ impl Plan {
             cwd: cwd.clone(),
             continuation: None,
             initial_route: route.clone(),
-            policy: LaunchPolicy::FullAccess,
+            policy: crate::permissions::launch(BackendId::Codex),
             host_tools: Vec::new(),
             host_mcp: Some(host_mcp),
             system_guidance,

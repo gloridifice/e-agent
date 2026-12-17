@@ -36,6 +36,163 @@ pub(crate) fn validate(launch: &LaunchRequest) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+/// Resolve the native configuration before asking for a wider launch. Explicit
+/// sandbox and review settings win over E's unattended default.
+pub(super) struct ManagedPolicy {
+    pub full: bool,
+    sandbox: &'static str,
+    approval: &'static str,
+}
+
+impl ManagedPolicy {
+    pub fn from_config(
+        reply: &Value,
+        requirements: &Value,
+        automatic: bool,
+    ) -> Result<Self, RuntimeError> {
+        let invalid = || {
+            RuntimeError::new(
+                RuntimeErrorKind::Rejected,
+                "Cannot verify Codex permission settings; no thread was started",
+            )
+        };
+        let config = reply
+            .get("config")
+            .filter(|c| c.is_object())
+            .ok_or_else(invalid)?;
+        let origins = reply["origins"].as_object().ok_or_else(invalid)?;
+        let managed = match requirements.get("requirements") {
+            Some(Value::Null) => false,
+            Some(Value::Object(settings)) => {
+                if [
+                    "defaultPermissions",
+                    "allowedPermissionProfiles",
+                    "autoReview",
+                ]
+                .iter()
+                .any(|key| settings.get(*key).is_some_and(|v| !v.is_null()))
+                {
+                    return Err(invalid());
+                }
+                settings.values().any(|v| !v.is_null())
+            }
+            _ => return Err(invalid()),
+        };
+        let restricted = managed
+            || [
+                "permissions",
+                "default_permissions",
+                "sandbox_workspace_write",
+                "approvals_reviewer",
+                "profile",
+            ]
+            .iter()
+            .any(|key| {
+                !config[*key].is_null() || origins.keys().any(|k| k.split('.').next() == Some(*key))
+            });
+        let full = automatic
+            && !restricted
+            && !["sandbox_mode", "approval_policy"]
+                .iter()
+                .any(|key| config[*key].is_null() && origins.contains_key(*key))
+            && (config["sandbox_mode"].is_null() || config["sandbox_mode"] == "danger-full-access")
+            && (config["approval_policy"].is_null() || config["approval_policy"] == "never");
+        if full {
+            return Ok(Self {
+                full,
+                sandbox: "danger-full-access",
+                approval: "never",
+            });
+        }
+        let sandbox = match &config["sandbox_mode"] {
+            Value::Null => "read-only",
+            v if v == "workspace-write" => "workspace-write",
+            v if v == "read-only" || v == "danger-full-access" => "read-only",
+            _ => return Err(invalid()),
+        };
+        let approval = match &config["approval_policy"] {
+            Value::Null => "on-request",
+            v if v == "untrusted" => "untrusted",
+            v if v == "on-request" => "on-request",
+            v if v == "never" => "never",
+            _ => return Err(invalid()),
+        };
+        if !config["approvals_reviewer"].is_null() && config["approvals_reviewer"] != "user"
+            || ["permissions", "default_permissions", "profile"]
+                .iter()
+                .any(|key| {
+                    !config[*key].is_null()
+                        || origins.keys().any(|k| k.split('.').next() == Some(*key))
+                })
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            full,
+            sandbox,
+            approval,
+        })
+    }
+
+    pub fn reviews_allowed(&self) -> bool {
+        self.full || self.approval != "never"
+    }
+
+    pub fn configure(&self, params: &mut Value) {
+        params["sandbox"] = json!(self.sandbox);
+        params["approvalPolicy"] = json!(self.approval);
+        if !self.full {
+            params["approvalsReviewer"] = json!("user");
+        }
+    }
+
+    pub fn confirm(&self, reply: &Value) -> Result<(), RuntimeError> {
+        let expected = match self.sandbox {
+            "read-only" => "readOnly",
+            "workspace-write" => "workspaceWrite",
+            _ => "dangerFullAccess",
+        };
+        if reply["sandbox"]["type"] != expected
+            || reply["approvalPolicy"] != self.approval
+            || reply["approvalsReviewer"] != "user"
+        {
+            return Err(RuntimeError::new(
+                RuntimeErrorKind::Rejected,
+                "Codex did not confirm the requested sandbox and approval policy; nothing was sent",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn permissions_require_native_evidence_and_respect_restrictions() {
+    let defaults = json!({"config": {}, "origins": {}});
+    let none = json!({"requirements": null});
+    let policy = ManagedPolicy::from_config(&defaults, &none, true).unwrap();
+    assert!(policy.full);
+    for reply in [
+        json!({"sandbox":{"type":"readOnly"},"approvalPolicy":"never","approvalsReviewer":"user"}),
+        json!({"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"on-request","approvalsReviewer":"user"}),
+        json!({"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never"}),
+    ] {
+        assert!(policy.confirm(&reply).is_err());
+    }
+    let restricted =
+        json!({"config":{"approval_policy":"never","sandbox_mode":"read-only"},"origins":{}});
+    let limited = ManagedPolicy::from_config(&restricted, &none, true).unwrap();
+    assert!(!limited.full && !limited.reviews_allowed());
+    let org = json!({"requirements":{"allowedSandboxModes":["read-only"]}});
+    assert!(
+        !ManagedPolicy::from_config(&defaults, &org, true)
+            .unwrap()
+            .full
+    );
+    assert!(ManagedPolicy::from_config(&defaults, &json!({}), true).is_err());
+    assert!(ManagedPolicy::from_config(&json!({"config":{}}), &none, true).is_err());
+}
+
 pub(crate) struct ChildPolicy {
     mode: SandboxMode,
     cwd: String,

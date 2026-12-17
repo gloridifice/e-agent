@@ -107,7 +107,8 @@ struct Prompt {
     text: Option<String>,
     cancel: Option<Instant>,
     tools: HashMap<String, Tool>,
-    approval: Option<Pending>,
+    approvals: std::collections::VecDeque<Pending>,
+    seen: std::collections::HashSet<Value>,
     decisions: u64,
 }
 
@@ -116,6 +117,7 @@ struct Tool {
     exit_code: Option<i64>,
     label: String,
     input: Option<Value>,
+    native_command: bool,
 }
 
 fn public_call(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
@@ -132,6 +134,8 @@ fn public_call(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
 }
 
 struct Pending {
+    event: InteractionEvent,
+    tool: String,
     id: Value,
     key: ApprovalKey,
     allow: String,
@@ -207,6 +211,8 @@ async fn drive(
             }),
         )
         .await?;
+    let automatic =
+        std::env::var_os("DSH_PERMISSION_MODE").is_none() && crate::permissions::enabled();
     let mut active: Option<Prompt> = None;
     loop {
         let cancel_at = active.as_ref().and_then(|prompt| prompt.cancel);
@@ -223,7 +229,7 @@ async fn drive(
                         let (native_text, delivered) = e_runtime::delegation_guidance::acp_prompt_with_instructions(&text, &instructions, instructed);
                         let id = io.request("session/prompt", json!({"sessionId":session,"prompt":[{"type":"text","text":native_text}]})).await?;
                         instructed = delivered;
-                        active = Some(Prompt { id, operation: op, text: Some(text), cancel: None, tools: HashMap::new(), approval: None, decisions: 0 });
+                        active = Some(Prompt { id, operation: op, text: Some(text), cancel: None, tools: HashMap::new(), approvals: Default::default(), seen: Default::default(), decisions: 0 });
                         interaction(ep, op, InteractionEvent::PromptDispatched { record_id: None, request_id: id.to_string(), session_id: session.clone() }).await?;
                         status(ep, op, AgentStatus::Running).await?;
                     }
@@ -231,17 +237,15 @@ async fn drive(
                         let p = active.as_mut().unwrap();
                         p.cancel = Some(Instant::now() + CANCEL_LIMIT);
                         io.send(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}})).await?;
-                        if let Some(pending) = p.approval.take() {
-                            withdraw(ep, p.operation, &pending).await?;
-                            io.send(&permission(pending.id, None)).await?;
-                        }
+                        p.cancel_reviews(io, ep, |_| true).await?;
                     }
-                    RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) if active.as_ref().and_then(|p| p.approval.as_ref()).is_some_and(|p| p.key == key) => {
+                    RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) if active.as_ref().and_then(|p| p.approvals.front()).is_some_and(|p| p.key == key) => {
                         let p = active.as_mut().unwrap();
-                        let pending = p.approval.take().unwrap();
+                        let pending = p.approvals.pop_front().unwrap();
                         let selected = match decision { ApprovalDecision::Approve => &pending.allow, ApprovalDecision::Deny => &pending.deny };
                         io.send(&permission(pending.id.clone(), Some(selected))).await?;
                         withdraw(ep, p.operation, &pending).await?;
+                        p.publish(ep).await?;
                     }
                     _ => ep.events.send(Some(op), RuntimeEventKind::Error(error(RuntimeErrorKind::Unsupported, "DSH ACP cannot perform this operation on the current binding"))).await?,
                 }
@@ -251,30 +255,37 @@ async fn drive(
                     let Some(p) = active.take().filter(|p| p.id == id) else { return Err(err("Unexpected DSH ACP reply ID")) };
                     let result = result.map_err(|cause| err(format!("DSH ACP prompt settlement unconfirmed (RPC {})", cause.code)))?;
                     let reason = result["stopReason"].as_str().unwrap_or_default();
-                    if let Some(pending) = &p.approval { withdraw(ep, p.operation, pending).await?; }
+                    if let Some(pending) = p.approvals.front() { withdraw(ep, p.operation, pending).await?; }
                     if reason == "cancelled" {
                         return Ok(Some((session, p)));
                     }
-                    if p.cancel.is_some() || !matches!(reason, "end_turn" | "max_tokens" | "max_turn_requests" | "refusal") || !p.tools.is_empty() || p.approval.is_some() {
+                    if p.cancel.is_some() || !matches!(reason, "end_turn" | "max_tokens" | "max_turn_requests" | "refusal") || !p.tools.is_empty() || !p.approvals.is_empty() {
                         return Err(err("DSH ACP did not confirm settlement of the owned prompt and its work"));
                     }
                     settle(ep, &session, p, reason, true).await?;
                 }
                 Frame::Notification { method, params } if method == "session/update" && params["sessionId"] == session => {
                     if let Some(p) = active.as_mut().filter(|p| p.cancel.is_none()) {
-                        update(ep, &session, p, &params["update"]).await?;
+                        let event = &params["update"];
+                        if event["sessionUpdate"] == "tool_call_update" && matches!(event["status"].as_str(), Some("completed" | "failed" | "cancelled")) {
+                            p.cancel_reviews(io, ep, |d| event["toolCallId"] == d.tool).await?;
+                        }
+                        update(ep, &session, p, event).await?;
                     }
+                }
+                Frame::Notification { method, params } if method == "$/cancelRequest" => {
+                    if let Some(p) = active.as_mut() { p.cancel_reviews(io, ep, |d| d.id == params["id"]).await?; }
                 }
                 Frame::Notification { .. } => (),
                 Frame::Call { id, method, params } if method == "session/request_permission" => {
-                    let pending = if params["sessionId"] == session {
-                        match active.as_mut().filter(|p| p.cancel.is_none() && p.approval.is_none()) {
-                            Some(p) => review(ep, &session, p, id.clone(), &params).await?,
-                            None => false,
-                        }
-                    } else { false };
-                    if !pending {
+                    let Some(p) = active.as_mut().filter(|p| p.cancel.is_none() && params["sessionId"] == session) else {
                         io.send(&permission(id, None)).await?;
+                        continue;
+                    };
+                    if p.approvals.iter().any(|d| d.id == id) { return Err(err("Duplicate pending DSH ACP permission ID")); }
+                    if p.approvals.len() >= 32 || p.seen.len() >= 4096 || !p.seen.insert(id.clone()) || !review(ep, &session, p, id.clone(), &params, io, automatic).await? {
+                        io.send(&permission(id, None)).await?;
+                        interaction(ep, p.operation, crate::backends::review_declined("incomplete, repeated or excessive DSH tool request")).await?;
                     }
                 }
                 Frame::Call { id, .. } => io.send(&rpc_error(id, -32601, "Unsupported DSH ACP client method")).await?,
@@ -426,6 +437,9 @@ async fn update(
                     invocation: invocation.clone(),
                     exit_code: crate::native_acp::tool::exit_code(update, None),
                     label: label.into(),
+                    native_command: update["kind"] == "execute"
+                        && update["_meta"].is_null()
+                        && update["name"].is_null(),
                     input,
                 },
             );
@@ -446,6 +460,15 @@ async fn update(
                 return Err(err("Unowned DSH ACP tool completion"));
             };
             let tool = p.tools.get_mut(id).unwrap();
+            if update
+                .get("rawInput")
+                .is_some_and(|raw| Some(raw) != tool.input.as_ref())
+                || !update["_meta"].is_null()
+                || !update["name"].is_null()
+            {
+                tool.native_command = false;
+                tool.input = None;
+            }
             tool.exit_code = crate::native_acp::tool::exit_code(update, tool.exit_code);
             let next = public_call(update, Some(&tool.invocation.call));
             if next != tool.invocation.call {
@@ -468,12 +491,43 @@ async fn update(
     fact(ep, op, projection).await
 }
 
+impl Prompt {
+    async fn publish(&self, ep: &RuntimeEndpoint) -> Result<(), RuntimeError> {
+        if let Some(next) = self.approvals.front() {
+            interaction(ep, self.operation, next.event.clone()).await?;
+        }
+        Ok(())
+    }
+
+    async fn cancel_reviews(
+        &mut self,
+        io: &mut Transport,
+        ep: &RuntimeEndpoint,
+        matches: impl Fn(&Pending) -> bool,
+    ) -> Result<(), RuntimeError> {
+        let removed = self.approvals.front().is_some_and(&matches);
+        if removed {
+            withdraw(ep, self.operation, &self.approvals[0]).await?;
+        }
+        while let Some(index) = self.approvals.iter().position(&matches) {
+            let pending = self.approvals.remove(index).expect("matched request");
+            io.send(&permission(pending.id, None)).await?;
+        }
+        if removed {
+            self.publish(ep).await?;
+        }
+        Ok(())
+    }
+}
+
 async fn review(
     ep: &RuntimeEndpoint,
     session: &str,
     p: &mut Prompt,
     id: Value,
     params: &Value,
+    io: &mut Transport,
+    automatic: bool,
 ) -> Result<bool, RuntimeError> {
     let Some(tool) = params["toolCall"]["toolCallId"]
         .as_str()
@@ -532,25 +586,48 @@ async fn review(
     if !review.is_reviewable(&label) {
         return Ok(false);
     }
+    let call = &params["toolCall"];
+    if (!call["rawInput"].is_null() && Some(&call["rawInput"]) != tool.input.as_ref())
+        || (!call["title"].is_null() && call["title"] != label)
+    {
+        return Ok(false);
+    }
+    let command = tool.native_command
+        && call.as_object().is_some_and(|c| c.len() == 1)
+        && params["_meta"].is_null()
+        && input
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        && input
+            .get("cwd")
+            .and_then(Value::as_str)
+            .is_some_and(|s| std::path::Path::new(s).is_absolute())
+        && input
+            .keys()
+            .all(|k| matches!(k.as_str(), "command" | "cwd" | "shell" | "justification"));
     admitted(ep, session, p).await?;
-    p.approval = Some(Pending {
+    if automatic && command && crate::permissions::enabled() {
+        io.send(&permission(id, Some(&allow))).await?;
+        return Ok(true);
+    }
+    p.approvals.push_back(Pending {
         id,
+        tool: call["toolCallId"].as_str().unwrap().into(),
         key: key.clone(),
         allow,
         deny,
-    });
-    interaction(
-        ep,
-        p.operation,
-        InteractionEvent::Approval {
+        event: InteractionEvent::Approval {
             id: key.request_id,
             capability: ToolCapability::Generic,
             label,
             reason: "Native DSH one-time permission".into(),
             review: Some(review),
         },
-    )
-    .await?;
+    });
+    if p.approvals.len() == 1 {
+        p.publish(ep).await?;
+    }
     Ok(true)
 }
 

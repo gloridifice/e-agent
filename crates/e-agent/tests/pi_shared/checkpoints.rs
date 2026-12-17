@@ -862,9 +862,11 @@ pub(super) fn native_codex() {
             "initialize" => reply(json!({"userAgent":"codex-fixture"})),
             "initialized" => {}
             "model/list" => reply(json!({"data":[]})),
+            "config/read" => reply(json!({"config":{},"origins":{}})),
+            "configRequirements/read" => reply(json!({"requirements":null})),
             "thread/start" => reply(json!({
                 "cwd":cwd,"model":"fixture-model","modelProvider":"test",
-                "approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"},
+                "approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"},
                 "thread":{"id":thread,"cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}
             })),
             "turn/start" => {

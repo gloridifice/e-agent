@@ -312,6 +312,12 @@ pub struct ResumePoint {
 }
 
 impl ResumePoint {
+    /// A possibly delivered decision requires the server's current pending set,
+    /// not a transient replay of the previous review.
+    pub fn require_snapshot(&mut self) {
+        self.cursor = None;
+    }
+
     pub async fn reconnect(
         &self,
         connection: Connection,

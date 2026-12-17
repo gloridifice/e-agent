@@ -112,8 +112,8 @@ pub(super) fn run(args: &[String]) {
                 let grant = msg["response"]["response"]["behavior"] == "allow";
                 match requested {
                     "unknown-consent" => assert!(!grant),
-                    "review-1" | "review-2" => {
-                        assert_eq!(grant, requested == "review-2");
+                    "review-1" | "review-2" | "review-3" => {
+                        assert_eq!(grant, requested != "review-1");
                         assert!(msg["response"]["response"]
                             .get("updatedPermissions")
                             .is_none());

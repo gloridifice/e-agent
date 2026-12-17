@@ -82,6 +82,10 @@ async fn main() {
         server();
     } else if mode.as_deref() == Some("--mode") {
         shared_routes::native_pi(&std::env::args().collect::<Vec<_>>());
+    } else if mode.as_deref() == Some("permissions") {
+        shared_children::unattended().await;
+        lifecycle().await;
+        continuation_and_policy().await;
     } else if mode.as_deref() == Some("shared-preview") {
         shared_session_handoff().await;
     } else if mode.as_deref() == Some("shared-routes") {
@@ -110,6 +114,7 @@ async fn main() {
         continuation_and_policy().await;
         parent_context().await;
         shared_session_handoff().await;
+        shared_children::unattended().await;
         shared_children::background().await;
         shared_children::scoped_handoff().await;
         tokio::time::timeout(Duration::from_secs(30), shared_queue::after_turn())
@@ -199,9 +204,19 @@ async fn start_shared_server(
     endpoint: &Endpoint,
     log: &std::path::Path,
 ) -> (tokio::process::Child, Connection) {
+    let config = endpoint.state_dir().join("config");
+    fs::create_dir_all(&config).unwrap();
+    if !config.join("config.toml").exists() && !endpoint.state_dir().join("unattended").exists() {
+        fs::write(
+            config.join("config.toml"),
+            "[permissions]\nauto_approve = false\n",
+        )
+        .unwrap();
+    }
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
+        .env("EAGENT_CONFIG_DIR", config)
         .env("EAGENT_WAVE2_SMOKE_LOG", log)
         .env("EAGENT_CODEX_EXECUTABLE", std::env::current_exe().unwrap())
         .env("EAGENT_PI_EXECUTABLE", std::env::current_exe().unwrap())
@@ -1432,6 +1447,8 @@ fn server() {
                     json!({"thread":{"id":source,"cwd":reported,"preview":"","createdAt":0,"status":{"type":"idle"}}}),
                 );
             }
+            Some("config/read") => reply(id, json!({"config": {}, "origins": {}})),
+            Some("configRequirements/read") => reply(id, json!({"requirements":null})),
             Some("thread/start" | "thread/resume") => {
                 assert!(initialized);
                 if let Some(source) = p["threadId"].as_str() {
@@ -1459,7 +1476,7 @@ fn server() {
                         })
                     );
                     response["model"] = p["model"].clone();
-                } else if p["sandbox"] == "danger-full-access" {
+                } else if p["config"].get("mcp_servers.e-agent").is_some() {
                     let mcp = &p["config"]["mcp_servers.e-agent"];
                     assert!(mcp["url"]
                         .as_str()
@@ -1473,10 +1490,13 @@ fn server() {
                     }
                 } else {
                     assert!(p["config"].get("mcp_servers.e-agent").is_none());
-                    if managed_fixture && p["model"] == "fixture-model" {
+                    if managed_fixture
+                        && p["model"] == "fixture-model"
+                        && p["sandbox"] != "danger-full-access"
+                    {
                         assert!(
-                            p.get("sandbox").is_none()
-                                && p.get("approvalPolicy").is_none()
+                            p["sandbox"] == "read-only"
+                                && p["approvalPolicy"] == "on-request"
                                 && p.get("ephemeral").is_none()
                         );
                         assert_eq!(p["modelProvider"], "test");
@@ -1485,6 +1505,7 @@ fn server() {
                         mark("managed-child-launch");
                     }
                 }
+                response["approvalsReviewer"] = json!("user");
                 if thread == "wrong-after" {
                     response["thread"]["cwd"] = json!(format!("{cwd}/wrong"));
                 }
@@ -1502,6 +1523,11 @@ fn server() {
                     assert_eq!(p["approvalPolicy"], "never");
                     response["approvalPolicy"] = json!("never");
                     response["sandbox"] = json!({"type":"dangerFullAccess"});
+                } else if p["approvalPolicy"] == "on-request" {
+                    assert_eq!(p["sandbox"], "read-only");
+                    assert_eq!(p["approvalsReviewer"], "user");
+                    response["approvalPolicy"] = json!("on-request");
+                    response["sandbox"] = json!({"type":"readOnly"});
                 } else if let Some(sandbox) = p["sandbox"].as_str() {
                     assert_eq!(p["approvalPolicy"], "never");
                     assert_eq!(p["ephemeral"], true);
@@ -1589,6 +1615,30 @@ fn server() {
                     notify(
                         "thread/settings/updated",
                         json!({"threadId":thread,"threadSettings":{"modelProvider":"test","model":"other-model","effort":"high"}}),
+                    );
+                    continue;
+                }
+                if text.contains("fixture-unattended") && !text.contains("<e_task_result>") {
+                    reply(id, json!({"turn":turn("inProgress")}));
+                    notify("turn/started", scoped(&thread, "inProgress"));
+                    assert_eq!(p["approvalPolicy"], "never");
+                    assert_eq!(p["sandboxPolicy"]["type"], "dangerFullAccess");
+                    decision_scope = if managed_bridge.is_null() {
+                        "child"
+                    } else {
+                        "parent"
+                    };
+                    if decision_scope == "parent" {
+                        wait_for_gate("detached");
+                    }
+                    emit(
+                        json!({"id":201,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"cmd","approvalId":"subcommand","kind":"command","cwd":cwd,"command":"fixture only","proposedExecpolicyAmendment":["fixture"]}}),
+                    );
+                    emit(
+                        json!({"id":202,"method":"item/permissions/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"grant","cwd":cwd,"permissions":{"network":{"enabled":true}}}}),
+                    );
+                    emit(
+                        json!({"id":203,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"unknown","command":"PRIVATE_NO_CWD"}}),
                     );
                     continue;
                 }
@@ -1764,6 +1814,23 @@ fn server() {
             None if queue_fixture && id == shared_queue::REVIEW => {
                 shared_queue::native_decision(&thread, &msg["result"]);
             }
+            None if id == 201 => assert_eq!(msg["result"], json!({"decision":"accept"})),
+            None if id == 202 => assert_eq!(
+                msg["result"],
+                json!({"permissions":{"network":{"enabled":true}},"scope":"turn"})
+            ),
+            None if id == 203 => {
+                assert_eq!(msg["result"], json!({"decision":"decline"}));
+                if decision_scope == "parent" {
+                    shared_children::unattended_child(&managed_bridge);
+                }
+                fs::write(format!("answered-{decision_scope}"), []).unwrap();
+                notify(
+                    "item/completed",
+                    json!({"threadId":thread,"turnId":"turn","item":{"id":"agent","type":"agentMessage","text":"child answer"}}),
+                );
+                notify("turn/completed", scoped(&thread, "completed"));
+            }
             None if id == 105 => {
                 if decision_scope == "parent" {
                     assert_eq!(msg["result"]["decision"], "accept");
@@ -1841,13 +1908,16 @@ fn server() {
                         json!({"id":101,"method":"item/fileChange/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"patch"}}),
                     );
                 }
-            }
-            None if id == 101 => {
-                assert_eq!(msg["result"]["decision"], "decline");
+                command_review(109, &cwd, "withdraw-while-queued");
+                notify(
+                    "serverRequest/resolved",
+                    json!({"threadId":thread,"requestId":109}),
+                );
                 emit(
                     json!({"id":102,"method":"item/permissions/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"grant","cwd":cwd,"permissions":{"network":{"enabled":true}}}}),
                 );
             }
+            None if id == 101 => assert_eq!(msg["result"]["decision"], "decline"),
             None if id == 102 => {
                 assert_eq!(
                     msg["result"],

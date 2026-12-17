@@ -128,6 +128,9 @@ pub struct Route {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    SetAutoApprove {
+        enabled: bool,
+    },
     Rename {
         title: Option<String>,
     },

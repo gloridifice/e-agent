@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::ensure;
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, ModelSelection},
-    BackendId, Binding, LaunchPolicy, LaunchRequest, RuntimeFactory, RuntimeHandle,
+    BackendId, Binding, LaunchRequest, RuntimeFactory, RuntimeHandle,
 };
 
 use crate::{
@@ -41,7 +41,7 @@ impl Plan {
             cwd: cwd.clone(),
             continuation: None,
             initial_route: route.clone(),
-            policy: LaunchPolicy::NativeDefault,
+            policy: crate::permissions::launch(BackendId::Claude),
             host_tools: Vec::new(),
             host_mcp: None,
             system_guidance: guidance,

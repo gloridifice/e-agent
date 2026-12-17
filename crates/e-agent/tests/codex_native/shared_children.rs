@@ -144,6 +144,9 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     assert!(properties.get("cwd").is_some() && properties.get("worktree").is_some());
     let (ok, caps) = tool(endpoint, 2, "e_capabilities", json!({}));
     assert!(ok && caps["targets"][0]["available"] == true);
+    assert!(caps.get("commands").is_none());
+    let (ok, _) = tool(endpoint, 29, "e_command", json!({"command":"echo fixture"}));
+    assert!(!ok, "manual Codex must not launch a server shell");
     let targets: Vec<_> = caps["targets"]
         .as_array()
         .unwrap()
@@ -179,6 +182,114 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     fs::write("managed-task", task.as_str().unwrap()).unwrap();
 }
 
+pub(super) fn unattended_child(bridge: &Value) {
+    let (ok, result) = tool(
+        bridge,
+        31,
+        "e_delegate",
+        json!({"agent":"codex","prompt":"fixture-unattended-child","label":"Offline"}),
+    );
+    assert!(ok, "{result}");
+}
+
+pub(super) async fn unattended() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("workspace");
+    fs::create_dir(&cwd).unwrap();
+    fs::write(cwd.join("managed-fixture"), "").unwrap();
+    let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    fs::create_dir_all(endpoint.state_dir()).unwrap();
+    fs::write(endpoint.state_dir().join("unattended"), []).unwrap();
+    let log = temp.path().join("server.log");
+    let (mut server, mut client) = start_shared_server(&endpoint, &log).await;
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::NewCodex {
+                cwd: Some(cwd.clone()),
+                executable: Some(std::env::current_exe().unwrap()),
+                route: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        control,
+        conversation,
+        stream,
+        sequence,
+        ..
+    } = shared_message(&mut client).await
+    else {
+        panic!()
+    };
+    request(
+        &mut client,
+        control,
+        None,
+        1,
+        submit("fixture-unattended", PromptDelivery::Asap),
+        None,
+    )
+    .await;
+    loop {
+        match shared_message(&mut client).await {
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Running))),
+                ..
+            } => break,
+            ServerMessage::Update {
+                update: Update::Failure(reason),
+                ..
+            } => panic!("{reason}"),
+            _ => {}
+        }
+    }
+    client.send(&ClientMessage::Detach).await.unwrap();
+    drop(client);
+    wait_for_detach(&endpoint, &conversation).await;
+    fs::write(cwd.join("detached"), []).unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !cwd.join("answered-child").exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("No unattended child answer: {:?}", fs::read_to_string(&log)));
+    assert!(cwd.join("answered-parent").exists());
+    let mut client = endpoint.connect().await.unwrap();
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation,
+                cursor: Some(Cursor {
+                    stream,
+                    sequence,
+                    before: None,
+                }),
+            },
+        })
+        .await
+        .unwrap();
+    loop {
+        match shared_message(&mut client).await {
+            ServerMessage::Update {
+                update: Update::Notice(message),
+                ..
+            } if message.contains("Child ") && message.contains("working directory") => {
+                assert!(!message.contains("PRIVATE_NO_CWD"));
+                break;
+            }
+            ServerMessage::Update {
+                update: Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval { .. })),
+                ..
+            } => panic!("automatic action reached the client"),
+            _ => {}
+        }
+    }
+    server.kill().await.unwrap();
+}
+
 pub(super) async fn background() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
@@ -186,6 +297,12 @@ pub(super) async fn background() {
     fs::create_dir(cwd.join("other")).unwrap();
     fs::write(cwd.join("managed-fixture"), "").unwrap();
     let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    fs::create_dir_all(endpoint.state_dir().join("config")).unwrap();
+    fs::write(
+        endpoint.state_dir().join("config/config.toml"),
+        "permissions.auto_approve = true",
+    )
+    .unwrap();
     let (mut server, mut a) = start_shared_server(&endpoint, &temp.path().join("server.log")).await;
     a.send(&ClientMessage::Attach {
         target: AttachTarget::NewCodex {
@@ -213,8 +330,16 @@ pub(super) async fn background() {
         None,
     )
     .await;
+    let mut binding = None;
     let bridge = loop {
         let frame = shared_message(&mut a).await;
+        if let ServerMessage::Update {
+            update: Update::Binding(current),
+            ..
+        } = &frame
+        {
+            binding = *current;
+        }
         if matches!(
             frame,
             ServerMessage::Update {
@@ -230,6 +355,55 @@ pub(super) async fn background() {
             .unwrap();
         }
     };
+    let mut observer = endpoint.connect().await.unwrap();
+    observer
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: conversation.clone(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        control: observed, ..
+    } = shared_message(&mut observer).await
+    else {
+        panic!()
+    };
+    assert!(binding.is_some());
+    let config = endpoint.state_dir().join("config/config.toml");
+    request(
+        &mut observer,
+        observed,
+        binding,
+        1,
+        Action::SetAutoApprove { enabled: false },
+        Some("Observer"),
+    )
+    .await;
+    assert!(fs::read_to_string(&config).unwrap().contains("true"));
+    request(
+        &mut a,
+        control,
+        binding,
+        2,
+        Action::SetAutoApprove { enabled: false },
+        None,
+    )
+    .await;
+    assert!(fs::read_to_string(&config).unwrap().contains("false"));
+    assert!(!tool(&bridge, 20, "e_command", json!({"command":"echo disabled"})).0);
+    request(
+        &mut a,
+        control,
+        binding,
+        3,
+        Action::SetAutoApprove { enabled: true },
+        None,
+    )
+    .await;
+    drop(observer);
     let args = json!({"command":"echo callback-test","label":"Probe"});
     let (ok, job) = tool(&bridge, 21, "e_command", args.clone());
     assert!(ok, "{job}");
@@ -339,7 +513,14 @@ pub(super) async fn scoped_handoff() {
     fs::write(cwd.join("managed-fixture"), "").unwrap();
     let log = temp.path().join("scoped.log");
     let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    fs::create_dir_all(temp.path().join("config")).unwrap();
+    fs::write(
+        temp.path().join("config/config.toml"),
+        "permissions.auto_approve = false",
+    )
+    .unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
+        .env("EAGENT_CONFIG_DIR", temp.path().join("config"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
         .env("EAGENT_WAVE2_SMOKE_LOG", &log)

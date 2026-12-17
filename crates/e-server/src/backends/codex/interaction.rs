@@ -57,7 +57,32 @@ pub(crate) fn present(
         | "item/permissions/requestApproval" => {
             let reason = optional_text(params, "reason")?.map(str::to_owned);
             let present = |field: &str| params.get(field).is_some_and(|value| !value.is_null());
-            if present("environmentId") {
+            if present("environmentId")
+                || params.as_object()?.iter().any(|(name, value)| {
+                    !value.is_null()
+                        && !matches!(
+                            name.as_str(),
+                            "threadId" | "turnId" | "itemId" | "startedAtMs" | "reason"
+                        )
+                        && !match method {
+                            "item/commandExecution/requestApproval" => matches!(
+                                name.as_str(),
+                                "command"
+                                    | "cwd"
+                                    | "kind"
+                                    | "commandActions"
+                                    | "approvalId"
+                                    | "availableDecisions"
+                                    | "proposedExecpolicyAmendment"
+                                    | "proposedNetworkPolicyAmendments"
+                            ),
+                            "item/permissions/requestApproval" => {
+                                matches!(name.as_str(), "permissions" | "cwd")
+                            }
+                            _ => false,
+                        }
+                })
+            {
                 return None;
             }
             let mut grant = None;
@@ -66,21 +91,25 @@ pub(crate) fn present(
                     let command = params.get("command")?.as_str()?;
                     let cwd = params.get("cwd")?.as_str()?;
                     if optional_text(params, "kind")?.unwrap_or("command") != "command"
-                        || [
-                            "approvalId",
-                            "networkApprovalContext",
-                            "additionalPermissions",
-                            "proposedExecpolicyAmendment",
-                            "proposedNetworkPolicyAmendments",
-                        ]
-                        .into_iter()
-                        .any(present)
+                        || optional_text(params, "approvalId")?
+                            .is_some_and(|id| !super::protocol::valid_id(id))
+                        || (present("proposedExecpolicyAmendment")
+                            && !params["proposedExecpolicyAmendment"]
+                                .as_array()?
+                                .iter()
+                                .all(Value::is_string))
+                        || (present("proposedNetworkPolicyAmendments")
+                            && !params["proposedNetworkPolicyAmendments"]
+                                .as_array()?
+                                .is_empty())
                         || (present("availableDecisions")
-                            && !params
+                            && params
                                 .get("availableDecisions")?
                                 .as_array()?
                                 .iter()
-                                .any(|v| v.as_str() == Some("accept")))
+                                .filter(|v| v.as_str() == Some("accept"))
+                                .count()
+                                != 1)
                         || command.trim().is_empty()
                         || !std::path::Path::new(cwd).is_absolute()
                     {
@@ -244,7 +273,12 @@ pub(crate) fn file_fields(item: &Value) -> Option<Vec<ApprovalField>> {
         };
         let diff = change.get("diff")?.as_str()?;
         let to = optional_text(kind, "move_path")?;
-        if path.trim().is_empty() || (diff.is_empty() && to.is_none()) {
+        if path.trim().is_empty()
+            || (diff.is_empty() && to.is_none())
+            || to.is_some_and(|dest| {
+                dest.trim().is_empty() || dest == path || kind["type"] != "update"
+            })
+        {
             return None;
         }
         bytes += path.len() + diff.len() + to.map_or(0, str::len);
@@ -263,13 +297,14 @@ pub(crate) fn file_fields(item: &Value) -> Option<Vec<ApprovalField>> {
 }
 
 fn permission_fields(permissions: &Value, fields: &mut Vec<ApprovalField>) -> Option<()> {
-    let initial = fields.len();
+    let mut grants_access = false;
     for (key, value) in permissions.as_object()? {
         if value.is_null() {
             continue;
         }
         match key.as_str() {
             "network" if value.as_object()?.len() == 1 && value.get("enabled")?.as_bool()? => {
+                grants_access = true;
                 fields.push(field("Network", "Enable network access"))
             }
             "fileSystem" => {
@@ -286,9 +321,11 @@ fn permission_fields(permissions: &Value, fields: &mut Vec<ApprovalField>) -> Op
                             };
                             for path in value.as_array()? {
                                 let path = path.as_str()?;
-                                if path.trim().is_empty() || fields.len() >= 128 {
+                                if !std::path::Path::new(path).is_absolute() || fields.len() >= 128
+                                {
                                     return None;
                                 }
+                                grants_access = true;
                                 fields.push(field(label, path));
                             }
                         }
@@ -303,6 +340,7 @@ fn permission_fields(permissions: &Value, fields: &mut Vec<ApprovalField>) -> Op
                                     "deny" => "Deny",
                                     _ => return None,
                                 };
+                                grants_access |= entry["access"] != "deny";
                                 let (kind, path) = describe_path(entry.get("path")?)?;
                                 fields.push(field(&format!("{access} {kind}"), &path));
                             }
@@ -318,7 +356,7 @@ fn permission_fields(permissions: &Value, fields: &mut Vec<ApprovalField>) -> Op
             _ => return None,
         }
     }
-    (fields.len() > initial).then_some(())
+    grants_access.then_some(())
 }
 
 fn describe_path(path: &Value) -> Option<(&'static str, String)> {
@@ -326,8 +364,16 @@ fn describe_path(path: &Value) -> Option<(&'static str, String)> {
         return None;
     }
     match path.get("type")?.as_str()? {
-        "path" => Some(("path", path.get("path")?.as_str()?.into())),
-        "glob_pattern" => Some(("glob", path.get("pattern")?.as_str()?.into())),
+        "path" => {
+            let path = path.get("path")?.as_str()?;
+            std::path::Path::new(path)
+                .is_absolute()
+                .then(|| ("path", path.into()))
+        }
+        "glob_pattern" => {
+            let glob = path.get("pattern")?.as_str()?;
+            (!glob.trim().is_empty()).then(|| ("glob", glob.into()))
+        }
         "special" => {
             let value = path.get("value")?;
             let keys = value.as_object()?.len();

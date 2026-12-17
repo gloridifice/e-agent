@@ -1660,6 +1660,8 @@ fn codex_fixture() {
             "initialize" => reply(json!({"userAgent":"codex-fixture"})),
             "initialized" => {}
             "model/list" => reply(json!({"data":[]})),
+            "config/read" => reply(json!({"config":{},"origins":{}})),
+            "configRequirements/read" => reply(json!({"requirements":null})),
             "thread/start" => {
                 assert!(params["config"].get("mcp_servers.e-agent").is_none());
                 let requested = Path::new(params["cwd"].as_str().unwrap());
@@ -1669,6 +1671,7 @@ fn codex_fixture() {
                 );
                 reply(
                     json!({"cwd":cwd,"model":"fixture-model","modelProvider":"test",
+                    "approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"},
                     "thread":{"id":"child","cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}}),
                 );
             }

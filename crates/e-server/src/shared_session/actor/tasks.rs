@@ -568,7 +568,11 @@ impl Actor {
                     },
                 );
                 if matches!(self.backend, BackendId::Pi | BackendId::Codex) {
-                    result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
+                    if self.backend == BackendId::Pi
+                        || (self.evidence.full_access && crate::permissions::enabled())
+                    {
+                        result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
+                    }
                     result["session_targets"] = json!(["pi", "codex"]);
                 }
                 Ok(result)
@@ -581,8 +585,8 @@ impl Actor {
                 call_id,
             } => {
                 ensure!(
-                    matches!(self.backend, BackendId::Pi | BackendId::Codex),
-                    "Unsupported command owner"
+                    self.backend == BackendId::Pi || (self.backend == BackendId::Codex && self.evidence.full_access && crate::permissions::enabled()),
+                    "Background commands require confirmed full Codex access and automatic approval or native Pi Bash"
                 );
                 let id = if let Some(callback) = self.tasks.command_callback() {
                     bridge.scoped_id(&format!("command:{}", callback.as_str()), caller, &call_id)?
@@ -841,7 +845,9 @@ impl Actor {
         match progress {
             Progress::Interaction(event) => {
                 self.sync_child_activity()?;
-                self.tasks.coordinator.interact(*event);
+                if let Some(message) = self.tasks.coordinator.interact(*event) {
+                    self.broadcast(Update::Notice(message))?;
+                }
             }
             Progress::Child(Ok((task, backend, result))) => {
                 let epoch = self.tasks.coordinator.settled(&task);

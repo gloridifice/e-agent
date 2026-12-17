@@ -121,6 +121,9 @@ pub enum LaunchPolicy {
     #[default]
     NativeDefault,
     FullAccess,
+    Managed {
+        auto_approve: bool,
+    },
     ConstrainedChild {
         requested: LaunchBoundary,
         parent: LaunchBoundary,
@@ -190,6 +193,8 @@ pub enum Support {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities {
+    /// Confirmed by the native worker, never inferred from the backend ID.
+    pub full_access: bool,
     pub resume: Support,
     pub history_export: Support,
     pub handoff: Support,

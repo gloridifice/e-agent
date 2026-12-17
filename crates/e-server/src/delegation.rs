@@ -495,8 +495,9 @@ impl Delegation {
 
     pub async fn next(&mut self, native_deadline: Option<Instant>) -> Progress {
         tokio::select! {
-            result = self.jobs.join_next(), if !self.jobs.is_empty() => Progress::Child(result.expect("nonempty job set")),
+            biased;
             Some(event) = self.events.1.recv() => Progress::Interaction(event),
+            result = self.jobs.join_next(), if !self.jobs.is_empty() => Progress::Child(result.expect("nonempty job set")),
             _ = self.activity_changed.notified() => Progress::ActivityChanged,
             _ = async {
                 match self.offer.as_ref().map(|offer| &offer.followup) {
@@ -533,14 +534,20 @@ impl Delegation {
         Some(id)
     }
 
-    pub fn interact(&mut self, event: ChildEvent) {
+    pub fn interact(&mut self, event: ChildEvent) -> Option<String> {
         if let Some((id, _)) = self
             .children
             .iter()
             .find(|(_, child)| child.binding == event.binding)
         {
+            if let InteractionEvent::Error { code, message } = &event.interaction {
+                if code == crate::backends::REVIEW_DECLINED {
+                    return Some(format!("Child {}: {message}", &id.as_str()[..8]));
+                }
+            }
             self.interactions.observe(event, id);
         }
+        None
     }
 
     pub fn activity_statuses(&self) -> impl Iterator<Item = (&TaskId, bool, Option<&str>)> {

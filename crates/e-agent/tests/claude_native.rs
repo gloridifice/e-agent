@@ -115,6 +115,11 @@ fn copy_binary(binary: &Path, root: &Path) -> PathBuf {
 fn server(root: &Path, endpoint: &Endpoint) -> Command {
     let binary = copy_binary(Path::new(env!("CARGO_BIN_EXE_e-server")), root);
     let mut command = isolated(&binary, root);
+    fs::write(
+        root.join("config/config.toml"),
+        "permissions.auto_approve = false",
+    )
+    .unwrap();
     command.arg("--state-dir").arg(endpoint.state_dir());
     command
 }
@@ -719,6 +724,10 @@ async fn owned_turns() {
         },
         delivery: PromptDelivery::AfterTurn,
     };
+    let id = client
+        .action(Action::SetAutoApprove { enabled: true })
+        .await;
+    assert_eq!(client.reply(id).await, None);
     let id = client.action(with_model("return to Claude")).await;
     assert_eq!(client.reply(id).await, None);
     client.bind().await;
@@ -732,6 +741,14 @@ async fn owned_turns() {
     client
         .turn(Some(&format!("{} revised", "x".repeat(272 * 1024))), false)
         .await;
+    fs::remove_file(cwd.join("owned.txt")).unwrap();
+    let id = client.action(with_model("review automatic")).await;
+    assert_eq!(client.reply(id).await, None);
+    client.turn(None, false).await;
+    assert_eq!(
+        fs::read_to_string(cwd.join("owned.txt")).unwrap(),
+        "synthetic edit"
+    );
     drop(client);
     assert!(timeout(WAIT, server_process.wait())
         .await

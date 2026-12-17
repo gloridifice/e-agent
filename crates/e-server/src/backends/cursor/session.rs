@@ -6,7 +6,7 @@ use e_runtime::{
         ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
     },
     delegation_guidance::acp_prompt_with_instructions,
-    tool_observation::ToolInvocation,
+    tool_observation::{ToolCall, ToolInvocation},
     AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, Capabilities, LaunchRequest,
     OperationId, RuntimeCommand, RuntimeEndpoint, RuntimeError, RuntimeErrorKind as Kind,
     RuntimeEventKind, RuntimeEventSender, Support,
@@ -145,7 +145,12 @@ async fn connected(
         id,
         catalog: Catalog::parse(&result),
         turn: None,
-        decision: None,
+        decisions: Default::default(),
+        requests: Default::default(),
+        automatic: matches!(
+            launch.policy,
+            e_runtime::LaunchPolicy::Managed { auto_approve: true }
+        ),
         decision_seq: 0,
         guidance: !launch.system_guidance.is_empty(),
     };
@@ -225,12 +230,15 @@ struct Session {
     id: String,
     catalog: Option<Catalog>,
     turn: Option<Prompt>,
-    decision: Option<Decision>,
+    decisions: std::collections::VecDeque<Decision>,
+    requests: std::collections::HashSet<Value>,
+    automatic: bool,
     decision_seq: u64,
     guidance: bool,
 }
 
 struct Decision {
+    event: InteractionEvent,
     request: Value,
     review: tools::Review,
 }
@@ -361,6 +369,7 @@ impl Session {
                 json!({"sessionId": self.id, "prompt":[{"type":"text","text":wire}]}),
             )
             .await?;
+        self.requests.clear();
         self.turn = Some(Prompt {
             id,
             operation,
@@ -449,7 +458,7 @@ impl Session {
             }
             Err(_) => None,
         };
-        let settled = self.decision.is_none()
+        let settled = self.decisions.is_empty()
             && p.tools.values().all(|(tool, _)| {
                 !matches!(tool.state, ActivityState::Running | ActivityState::Waiting)
             })
@@ -520,14 +529,10 @@ impl Session {
         method: &str,
         params: Value,
     ) -> Result<(), RuntimeError> {
-        if self
-            .decision
-            .as_ref()
-            .is_some_and(|active| active.request == id)
-        {
+        if self.decisions.iter().any(|d| d.request == id) {
             return Err(error(
                 Kind::Uncertain,
-                "Cursor reused an outstanding ACP callback identity",
+                "Cursor repeated a pending ACP callback identity",
             ));
         }
         if method != "session/request_permission"
@@ -546,8 +551,10 @@ impl Session {
             binding: out.binding(),
             request_id: format!("cursor-{}", self.decision_seq),
         };
-        let review = if self.decision.is_some() {
-            Err("another Cursor permission is pending")
+        let review = if self.requests.len() >= 4096 || !self.requests.insert(id.clone()) {
+            Err("repeated or excessive Cursor permission requests")
+        } else if self.decisions.len() >= 32 {
+            Err("the Cursor permission queue is full")
         } else {
             match tools::review(key, &params) {
                 Ok(review) if p.closed(&review.tool_id) => Err("the Cursor tool already ended"),
@@ -562,6 +569,25 @@ impl Session {
                     .await;
             }
         };
+        let tool = &params["toolCall"];
+        let explicit = tool["kind"] != "execute"
+            || (tool["rawInput"]["cwd"].is_string() && tool["rawInput"]["command"].is_string());
+        if self.automatic
+            && explicit
+            && tool["_meta"].is_null()
+            && tool["name"].is_null()
+            && params["_meta"].is_null()
+            && !review.tool_id.starts_with("interaction_")
+            && !p
+                .tools
+                .get(&review.tool_id)
+                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
+            && crate::permissions::enabled()
+        {
+            return transport
+                .send(&tools::permission(id, Some(&review.allow)))
+                .await;
+        }
         let event = InteractionEvent::Approval {
             id: review.fields.key.request_id.clone(),
             capability: review.capability.clone(),
@@ -569,11 +595,22 @@ impl Session {
             reason: "Cursor requests one-time permission".into(),
             review: Some(review.fields.clone()),
         };
-        self.decision = Some(Decision {
+        self.decisions.push_back(Decision {
             request: id,
             review,
+            event,
         });
-        interaction(out, p.operation, event).await
+        if self.decisions.len() == 1 {
+            self.publish_front(out).await?;
+        }
+        Ok(())
+    }
+
+    async fn publish_front(&self, out: &RuntimeEventSender) -> Result<(), RuntimeError> {
+        if let (Some(p), Some(d)) = (&self.turn, self.decisions.front()) {
+            interaction(out, p.operation, d.event.clone()).await?;
+        }
+        Ok(())
     }
 
     async fn withdraw(
@@ -582,14 +619,30 @@ impl Session {
         out: &RuntimeEventSender,
         native_id: Option<&Value>,
     ) -> Result<(), RuntimeError> {
-        if self
-            .decision
-            .as_ref()
-            .is_some_and(|d| native_id.is_none_or(|id| id == &d.request))
-        {
-            let d = self.decision.take().expect("matched decision");
+        self.withdraw_matching(transport, out, |d| {
+            native_id.is_none_or(|id| id == &d.request)
+        })
+        .await
+    }
+
+    async fn withdraw_matching(
+        &mut self,
+        transport: &mut Transport,
+        out: &RuntimeEventSender,
+        matches: impl Fn(&Decision) -> bool,
+    ) -> Result<(), RuntimeError> {
+        let visible = self
+            .decisions
+            .front()
+            .filter(|d| matches(d))
+            .map(|d| d.review.fields.key.clone());
+        while let Some(index) = self.decisions.iter().position(&matches) {
+            let d = self.decisions.remove(index).expect("matched decision");
             transport.send(&tools::permission(d.request, None)).await?;
-            self.withdrawn(out, d.review.fields.key).await?;
+        }
+        if let Some(key) = visible {
+            self.withdrawn(out, key).await?;
+            self.publish_front(out).await?;
         }
         Ok(())
     }
@@ -615,7 +668,7 @@ impl Session {
         key: &ApprovalKey,
         decision: ApprovalDecision,
     ) -> Result<(), RuntimeError> {
-        if self.decision.as_ref().is_none_or(|d| {
+        if self.decisions.front().is_none_or(|d| {
             d.review.fields.key != *key
                 || self
                     .turn
@@ -627,7 +680,7 @@ impl Session {
                 "Cursor approval request is no longer active",
             ));
         }
-        let d = self.decision.take().expect("matched decision");
+        let d = self.decisions.pop_front().expect("matched decision");
         let choice = match decision {
             ApprovalDecision::Approve => Some(d.review.allow.as_str()),
             ApprovalDecision::Deny => d.review.deny.as_deref(),
@@ -635,7 +688,8 @@ impl Session {
         transport
             .send(&tools::permission(d.request, choice))
             .await?;
-        self.withdrawn(out, d.review.fields.key).await
+        self.withdrawn(out, d.review.fields.key).await?;
+        self.publish_front(out).await
     }
 
     async fn notification(
@@ -699,12 +753,11 @@ impl Session {
                     if matches!(
                         update["status"].as_str(),
                         Some("completed" | "failed" | "cancelled")
-                    ) && self
-                        .decision
-                        .as_ref()
-                        .is_some_and(|d| update["toolCallId"] == d.review.tool_id)
-                    {
-                        self.withdraw(transport, out, None).await?;
+                    ) {
+                        self.withdraw_matching(transport, out, |d| {
+                            update["toolCallId"] == d.review.tool_id
+                        })
+                        .await?;
                     }
                     self.admit(out).await?;
                     self.turn

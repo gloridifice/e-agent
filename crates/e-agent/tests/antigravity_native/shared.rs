@@ -117,6 +117,7 @@ pub(super) async fn sharing() {
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
+        .env("EAGENT_CONFIG_DIR", temp.path().join("config"))
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -524,7 +525,8 @@ pub(super) fn fixture(cwd: &str) {
         .append(true)
         .open("wire")
         .unwrap();
-    for line in io::stdin().lock().lines() {
+    let mut lines = io::stdin().lock().lines();
+    while let Some(line) = lines.next() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let method = message["method"].as_str().unwrap();
         let id = &message["id"];
@@ -559,6 +561,11 @@ pub(super) fn fixture(cwd: &str) {
                     json!({"sessionId":"foreign","update":chunk("foreign text")}),
                 );
                 super::update(chunk(START));
+                super::permission("ordinary", cwd, "echo synthetic");
+                let decision: Value =
+                    serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                assert_eq!(decision["id"], "ordinary");
+                assert_eq!(decision["result"]["outcome"]["optionId"], "one");
                 wait_for("joined");
                 super::update(chunk(PROGRESS));
                 wait_for("release");

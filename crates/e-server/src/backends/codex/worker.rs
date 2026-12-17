@@ -93,9 +93,12 @@ struct Actor {
     steer: Option<SteerRpc>,
     shared_steering: bool,
     pending: Option<Pending>,
+    waiting: VecDeque<(Pending, InteractionEvent)>,
+    managed_full: bool,
     child_policy: Option<ChildPolicy>,
     system_guidance: Vec<String>,
-    retired_requests: VecDeque<Id>,
+    requests: std::collections::HashSet<Id>,
+    downgraded: bool,
     next_interaction: u64,
     command_approvals: bool,
     retired_turns: VecDeque<String>,
@@ -202,9 +205,12 @@ impl Actor {
             steer: None,
             shared_steering,
             pending: None,
+            waiting: VecDeque::new(),
+            managed_full: false,
             child_policy: None,
             system_guidance: Vec::new(),
-            retired_requests: VecDeque::new(),
+            requests: Default::default(),
+            downgraded: false,
             next_interaction: 0,
             command_approvals,
             retired_turns: VecDeque::new(),
@@ -264,11 +270,28 @@ impl Actor {
             RuntimeError::new(Rejected, "Codex requires a Unicode workspace path")
         })?;
         let mut params = json!({});
+        let managed = if let LaunchPolicy::Managed { auto_approve } = launch.policy {
+            let config = wire
+                .exchange("config/read", json!({"cwd":cwd,"includeLayers":false}))
+                .await?;
+            let requirements = wire
+                .exchange("configRequirements/read", Value::Null)
+                .await?;
+            Some(super::policy::ManagedPolicy::from_config(
+                &config,
+                &requirements,
+                auto_approve && crate::permissions::enabled(),
+            )?)
+        } else {
+            None
+        };
         self.child_policy = ChildPolicy::from_launch(launch, cwd);
         if let Some(policy) = &self.child_policy {
             policy.configure_thread(&mut params);
         } else {
-            if full_access {
+            if let Some(policy) = &managed {
+                policy.configure(&mut params);
+            } else if full_access {
                 params["sandbox"] = json!("danger-full-access");
                 params["approvalPolicy"] = json!("never");
             }
@@ -327,6 +350,10 @@ impl Actor {
         })?;
         if let Some(policy) = &self.child_policy {
             policy.confirm_thread(&reply)?;
+        } else if let Some(policy) = managed {
+            policy.confirm(&reply)?;
+            self.managed_full = policy.full;
+            self.command_approvals &= policy.reviews_allowed();
         } else if full_access
             && (reply["sandbox"]["type"] != "dangerFullAccess"
                 || reply["approvalPolicy"] != "never")
@@ -443,16 +470,46 @@ impl Actor {
                 )
                 .await?;
         }
-        self.output.send(None, RuntimeEventKind::Ready(Capabilities {
-            resume: if persistent { available("Exact thread and verified workspace; persisted native thread required") } else { Support::Unsupported },
-            history_export: if persistent { available("Idle persisted branch; bounded finalized text only") } else { Support::Unsupported },
-            approvals: if self.command_approvals && persistent { available("Explicit one-time commands and patches; supported permissions for this turn only") } else { unqualified("Complete review is disabled for this binding") },
-            questions: if persistent { available("Non-secret questions only") } else { Support::Unsupported },
-            steering: if self.shared_steering && persistent { available("Only on a correlated active turn after SteeringAvailable") } else { Support::Unsupported },
+        self.output
+            .send(None, RuntimeEventKind::Ready(self.capabilities()))
+            .await
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        let persistent = self.child_policy.is_none();
+        Capabilities {
+            full_access: self.managed_full,
+            resume: if persistent {
+                available("Exact thread and verified workspace; persisted native thread required")
+            } else {
+                Support::Unsupported
+            },
+            history_export: if persistent {
+                available("Idle persisted branch; bounded finalized text only")
+            } else {
+                Support::Unsupported
+            },
+            approvals: if self.command_approvals && persistent {
+                available("Explicit one-time commands and patches; supported permissions for this turn only")
+            } else {
+                unqualified("Complete review is disabled for this binding")
+            },
+            questions: if persistent {
+                available("Non-secret questions only")
+            } else {
+                Support::Unsupported
+            },
+            steering: if self.shared_steering && persistent {
+                available("Only on a correlated active turn after SteeringAvailable")
+            } else {
+                Support::Unsupported
+            },
             host_tools: unqualified("Dynamic registration and callbacks are unqualified"),
-            native_child_observation: unqualified("Native-child liveness and identity have not been qualified"),
+            native_child_observation: unqualified(
+                "Native-child liveness and identity have not been qualified",
+            ),
             ..Capabilities::default()
-        })).await
+        }
     }
 
     async fn command(
@@ -907,6 +964,7 @@ impl Actor {
             .next_turn
             .checked_add(1)
             .ok_or_else(|| fault("Codex turn identity limit"))?;
+        self.requests.clear();
         self.active = Some(Active {
             operation,
             turn: u64::from(self.next_turn),
@@ -933,6 +991,23 @@ impl Actor {
                 .map(|(key, value)| (key, json!({"kind":"application", "value":value})))
                 .collect::<serde_json::Map<_, _>>();
             params["additionalContext"] = Value::Object(context);
+        }
+        if self.managed_full && !crate::permissions::enabled() {
+            self.managed_full = false;
+            self.downgraded = true;
+            self.output
+                .send(
+                    None,
+                    RuntimeEventKind::CapabilitiesChanged(self.capabilities()),
+                )
+                .await?;
+        }
+        if self.downgraded {
+            params["approvalPolicy"] = json!("on-request");
+            params["sandboxPolicy"] = json!({"type":"readOnly","networkAccess":false});
+        } else if self.managed_full {
+            params["approvalPolicy"] = json!("never");
+            params["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
         }
         let id = match wire.request("turn/start", params).await {
             Ok(id) => id,
@@ -1135,7 +1210,12 @@ impl Actor {
             operation,
             deadline: Instant::now() + RPC_TIMEOUT,
         });
-        if let Some(pending) = self.pending.as_ref().filter(|pending| !pending.answered) {
+        for pending in self
+            .pending
+            .iter()
+            .chain(self.waiting.iter().map(|(p, _)| p))
+            .filter(|p| !p.answered)
+        {
             match &pending.kind {
                 Kind::Approval(grant) => {
                     wire.reply(
@@ -1351,6 +1431,9 @@ impl Actor {
             }
             "serverRequest/resolved" => {
                 let resolved: Resolved = decode_value(params)?;
+                if resolved.thread_id == self.thread {
+                    self.remove_waiting(|p| p.wire_id == resolved.request_id);
+                }
                 if resolved.thread_id == self.thread
                     && self
                         .pending
@@ -1366,6 +1449,11 @@ impl Actor {
                     && self.active.as_ref().is_some_and(|a| a.completed.is_none())
                 {
                     let completed = method == "item/completed";
+                    if completed {
+                        self.remove_waiting(|p| {
+                            scoped.item.get("id").and_then(Value::as_str) == Some(&p.item_id)
+                        });
+                    }
                     if completed
                         && self.pending.as_ref().is_some_and(|p| {
                             scoped.item.get("id").and_then(Value::as_str) == Some(&p.item_id)
@@ -1466,13 +1554,13 @@ impl Actor {
             .and_then(Value::as_str)
             .zip(params.get("turnId").and_then(Value::as_str))
             .is_some_and(|(thread, turn)| self.owns(thread, turn));
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.wire_id == id)
-            || self.retired_requests.contains(&id)
+        if matches!(&id, Id::Text(s) if !protocol::valid_id(s))
+            || self.requests.len() >= 4096
+            || !self.requests.insert(id.clone())
         {
-            return Err(fault("Codex reused a recent server request ID"));
+            return Err(fault(
+                "Codex supplied an invalid, repeated or excessive request identity",
+            ));
         }
         if let Some(item_id) = item_id.filter(|id| {
             in_scope
@@ -1483,7 +1571,7 @@ impl Actor {
                             .get(*id)
                             .is_some_and(|item| item.state == ItemState::Completed)
                 })
-                && self.pending.is_none()
+                && self.waiting.len() < 32
                 && self.interrupt.is_none()
                 && self.child_policy.is_none()
                 && (method == "item/tool/requestUserInput" || self.command_approvals)
@@ -1502,37 +1590,74 @@ impl Actor {
             if let Some((kind, event)) =
                 interaction::present(method, &params, &local_id, &self.thread, key, file_fields)
             {
-                self.pending = Some(Pending {
+                if let Kind::Approval(grant) = &kind {
+                    if self.managed_full && crate::permissions::enabled() {
+                        wire.reply(
+                            id,
+                            interaction::approval_response(
+                                grant,
+                                e_runtime::ApprovalDecision::Approve,
+                            ),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                }
+                let pending = Pending {
                     wire_id: id,
                     local_id,
                     item_id: item_id.into(),
                     kind,
                     answered: false,
-                });
+                };
+                if self.pending.is_some() {
+                    self.waiting.push_back((pending, event));
+                    return Ok(());
+                }
+                self.pending = Some(pending);
                 self.status(AgentStatus::Waiting).await?;
                 return self
                     .interaction(self.active.as_ref().map(|a| a.operation), event)
                     .await;
             }
         }
-        interaction::decline(wire, id.clone(), method).await?;
-        self.retire_request(id);
+        interaction::decline(wire, id, method).await?;
         let Some(active) = self.active.as_ref().filter(|_| in_scope) else {
             return Ok(());
         };
-        self.output
-            .send(
-                Some(active.operation),
-                RuntimeEventKind::Error(unsupported(
-                    "A Codex server request could not be shown safely and was declined",
-                )),
-            )
-            .await
+        let reason = if self.child_policy.is_some() || !self.command_approvals {
+            "this Codex binding does not permit escalation"
+        } else if self.interrupt.is_some() {
+            "the Codex turn is being interrupted"
+        } else if self.waiting.len() >= 32 {
+            "Codex review queue is full"
+        } else if item_id.is_none() {
+            "Codex omitted the tool identity"
+        } else if method == "item/commandExecution/requestApproval"
+            && params["cwd"]
+                .as_str()
+                .is_none_or(|p| !std::path::Path::new(p).is_absolute())
+        {
+            "Codex did not supply an absolute working directory"
+        } else {
+            "incomplete, unsafe or unsupported Codex action or grant scope"
+        };
+        self.interaction(
+            Some(active.operation),
+            crate::backends::review_declined(reason),
+        )
+        .await
+    }
+
+    fn remove_waiting(&mut self, matches: impl Fn(&Pending) -> bool) {
+        self.waiting.retain(|(p, _)| !matches(p));
     }
 
     async fn resolve_interaction(&mut self, outcome: &'static str) -> Result<(), RuntimeError> {
+        if matches!(outcome, "turn ended" | "interrupted") {
+            self.remove_waiting(|_| true);
+        }
         if let Some(pending) = self.pending.take() {
-            self.retire_request(pending.wire_id);
             let event = match pending.kind {
                 Kind::Questions(_) => InteractionEvent::QuestionResolved {
                     request_id: pending.local_id,
@@ -1544,6 +1669,12 @@ impl Actor {
             };
             self.interaction(self.active.as_ref().map(|a| a.operation), event)
                 .await?;
+            if let Some((next, event)) = self.waiting.pop_front() {
+                self.pending = Some(next);
+                return self
+                    .interaction(self.active.as_ref().map(|a| a.operation), event)
+                    .await;
+            }
             if self.active.as_ref().is_some_and(|a| a.completed.is_none()) {
                 self.status(AgentStatus::Running).await?;
             }
@@ -1556,13 +1687,6 @@ impl Actor {
             binding: self.output.binding(),
             request_id,
         }
-    }
-
-    fn retire_request(&mut self, id: Id) {
-        if self.retired_requests.len() == 256 {
-            self.retired_requests.pop_front();
-        }
-        self.retired_requests.push_back(id);
     }
 
     async fn export_history(

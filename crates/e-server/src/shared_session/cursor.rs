@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::ensure;
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, ModelSelection},
-    BackendId, Binding, LaunchPolicy, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
+    BackendId, Binding, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
 };
 
 pub(super) use crate::backends::cursor::TrustProof;
@@ -47,7 +47,7 @@ impl Plan {
                 cwd: cwd.clone(),
                 continuation: None,
                 initial_route: route.clone(),
-                policy: LaunchPolicy::NativeDefault,
+                policy: crate::permissions::launch(BackendId::Cursor),
                 host_tools: Vec::new(),
                 host_mcp: None,
                 system_guidance: guidance,

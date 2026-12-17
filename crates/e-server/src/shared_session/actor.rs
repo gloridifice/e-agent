@@ -858,6 +858,7 @@ impl Actor {
                         {
                             self.decide_history_access(key, decision).await
                         }
+                        Action::SetAutoApprove { enabled } => crate::permissions::save(enabled),
                         Action::Rename { title } => self.rename(title).await,
                         Action::Refine { request, text } => {
                             self.refine(client, request, text);
@@ -1122,6 +1123,7 @@ impl Actor {
         );
         let request = match action {
             Action::StopAll
+            | Action::SetAutoApprove { .. }
             | Action::Rename { .. }
             | Action::Refine { .. }
             | Action::AcquireLocalShell
@@ -1552,6 +1554,9 @@ impl Actor {
         }
         let operation = event.operation;
         match event.kind {
+            RuntimeEventKind::CapabilitiesChanged(caps) if self.backend == BackendId::Codex => {
+                self.evidence.full_access &= caps.full_access;
+            }
             RuntimeEventKind::NativeCompaction(evidence) => {
                 self.native_compaction = Some(evidence);
             }
@@ -1642,7 +1647,11 @@ impl Actor {
             })) if code == crate::backends::REVIEW_DECLINED
                 && matches!(
                     self.backend,
-                    BackendId::Antigravity | BackendId::Claude | BackendId::Cursor
+                    BackendId::Codex
+                        | BackendId::Antigravity
+                        | BackendId::Claude
+                        | BackendId::Cursor
+                        | BackendId::Dsh
                 ) =>
             {
                 return self.broadcast(Update::Notice(message));

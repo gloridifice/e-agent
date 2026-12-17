@@ -76,6 +76,7 @@ fn qualify(implemented: bool, support: &Support) -> Eligible {
 pub(super) struct Evidence {
     pub dsh_admission: bool,
     pub dsh_settlement: bool,
+    pub full_access: bool,
     pub review: Eligible,
     pub questions: Eligible,
     pub pi_mcp: bool,
@@ -88,6 +89,7 @@ impl Default for Evidence {
         Self {
             dsh_admission: false,
             dsh_settlement: false,
+            full_access: false,
             review: Err(Hold::Unavailable),
             questions: Err(Hold::Unavailable),
             pi_mcp: false,
@@ -108,6 +110,7 @@ impl Evidence {
         Self {
             dsh_admission,
             dsh_settlement: qualify(dsh_admission, &caps.prompt_settlement).is_ok(),
+            full_access: backend == BackendId::Codex && caps.full_access,
             review: qualify(reviews, &caps.approvals),
             questions: qualify(interactive, &caps.questions),
             steering: qualify(interactive, &caps.steering),

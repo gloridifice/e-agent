@@ -92,6 +92,7 @@ struct Session {
     native: NativeCapabilities,
     catalog: Catalog,
     permission_review: bool,
+    automatic: bool,
     managed_mcp: bool,
     capture_tools: bool,
     system_guidance: Vec<String>,
@@ -103,7 +104,7 @@ struct Session {
     tools: HashMap<String, (ToolInvocation, ToolResult)>,
     settled: HashSet<String>,
     permissions: VecDeque<PendingPermission>,
-    retired_permissions: VecDeque<Value>,
+    permission_ids: std::collections::HashSet<Value>,
     next_permission: u64,
 }
 
@@ -376,6 +377,10 @@ async fn setup(
         native,
         catalog: Catalog::from_setup(&setup),
         permission_review,
+        automatic: matches!(
+            launch.policy,
+            e_runtime::LaunchPolicy::Managed { auto_approve: true }
+        ),
         managed_mcp,
         capture_tools,
         system_guidance: launch.system_guidance,
@@ -386,7 +391,7 @@ async fn setup(
         tools: HashMap::new(),
         settled: HashSet::new(),
         permissions: VecDeque::new(),
-        retired_permissions: VecDeque::new(),
+        permission_ids: Default::default(),
         next_permission: 1,
     };
     if let Some(route) = launch
@@ -1008,6 +1013,7 @@ impl Session {
                 }
             })?;
         self.settled.clear();
+        self.permission_ids.clear();
         self.prompt = Some(Prompt {
             id,
             turn: u64::from(self.next_turn),
@@ -1625,6 +1631,16 @@ impl Session {
         {
             return refuse(transport, id, method).await;
         }
+        if self.permission_ids.len() >= 4096 || !self.permission_ids.insert(id.clone()) {
+            return Err(error(
+                RuntimeErrorKind::Uncertain,
+                "Antigravity repeated or exceeded the prompt permission identity limit",
+            ));
+        }
+        let native_tool = params["_meta"].is_null()
+            && params["toolCall"]["_meta"].is_null()
+            && params["toolCall"]["name"].is_null()
+            && params["toolCall"]["rawInput"]["IsDaemon"] != true;
         let request: Permission = match wire::decode(params, "permission request") {
             Ok(request) => request,
             Err(_) => {
@@ -1639,14 +1655,6 @@ impl Session {
                 .await;
             }
         };
-        if self.permissions.iter().any(|pending| pending.id == id)
-            || self.retired_permissions.contains(&id)
-        {
-            return Err(error(
-                RuntimeErrorKind::Uncertain,
-                "Antigravity repeated a recent permission request ID",
-            ));
-        }
         let key = ApprovalKey {
             binding: endpoint.events.binding(),
             request_id: format!("antigravity-permission-{}", self.next_permission),
@@ -1672,6 +1680,27 @@ impl Session {
             }
         };
         self.admit(endpoint).await?;
+        if self.automatic
+            && native_tool
+            && !self.uncertain
+            && !self
+                .tools
+                .get(&request.tool_call.tool_call_id)
+                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
+            && matches!(
+                request.tool_call.kind.as_deref(),
+                Some("execute" | "edit" | "move" | "delete" | "read")
+            )
+            && crate::permissions::enabled()
+        {
+            transport
+                .send(&wire::permission_response(
+                    &id,
+                    Some(&allowed_once.option_id),
+                ))
+                .await?;
+            return Ok(());
+        }
         let pending = PendingPermission {
             event: InteractionEvent::Approval {
                 id: key.request_id.clone(),
@@ -1818,10 +1847,6 @@ impl Session {
         endpoint: &RuntimeEndpoint,
         pending: PendingPermission,
     ) -> Result<(), RuntimeError> {
-        if self.retired_permissions.len() == 256 {
-            self.retired_permissions.pop_front();
-        }
-        self.retired_permissions.push_back(pending.id);
         interaction(
             endpoint,
             pending.operation,
@@ -2005,7 +2030,13 @@ fn consistent_text<'a>(input: &'a Value, keys: &[&str]) -> Option<Option<&'a str
 fn working_directory(input: &Value) -> Option<&str> {
     consistent_text(
         input,
-        &["cwd", "Cwd", "WorkingDirectory", "workingDirectory"],
+        &[
+            "cwd",
+            "Cwd",
+            "WorkingDirectory",
+            "workingDirectory",
+            "working_directory",
+        ],
     )?
     .filter(|cwd| std::path::Path::new(cwd).is_absolute())
 }

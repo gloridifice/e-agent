@@ -89,14 +89,10 @@ impl Launch {
                     retry,
                 ))
             }
-            Self::Native(launch, route) => launch.open(
-                binding,
-                None,
-                route,
-                e_runtime::LaunchPolicy::NativeDefault,
-                None,
-                Vec::new(),
-            ),
+            Self::Native(launch, route) => {
+                let policy = crate::permissions::launch(launch.backend);
+                launch.open(binding, None, route, policy, None, Vec::new())
+            }
         }
     }
 }
@@ -493,6 +489,10 @@ async fn execute(
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { review: None, .. })) if !pi => {
                         return Ok(Outcome::uncertain("The native runtime sent an approval without a review"));
                     }
+                    RuntimeEventKind::Agent(AgentEvent::Interaction(interaction @ InteractionEvent::Error { .. }))
+                        if !pi && matches!(&interaction, InteractionEvent::Error { code, .. } if code == crate::backends::REVIEW_DECLINED) => {
+                        events.send(Box::new(ChildEvent { binding: event.binding, interaction })).await.context("Cannot report child refusal")?;
+                    }
                     RuntimeEventKind::Agent(AgentEvent::Interaction(interaction @ (
                         InteractionEvent::Approval { .. } | InteractionEvent::ApprovalWithdrawn { .. } |
                         InteractionEvent::Question { .. } | InteractionEvent::QuestionResolved { .. }
@@ -502,7 +502,7 @@ async fn execute(
                                 return Ok(Outcome::uncertain("Pi sent a repeated or excessive child decision; no answer was sent"));
                             }
                         }
-                        if events.try_send(Box::new(ChildEvent { binding: event.binding, interaction })).is_err() {
+                        if events.send(Box::new(ChildEvent { binding: event.binding, interaction })).await.is_err() {
                             return Ok(Outcome::uncertain("Could not relay the child interaction"));
                         }
                     }

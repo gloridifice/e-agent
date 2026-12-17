@@ -194,6 +194,10 @@ async fn serve(
         turn: 0,
         active: None,
         approvals: HashSet::new(),
+        automatic: matches!(
+            launch.policy,
+            e_runtime::LaunchPolicy::Managed { auto_approve: true }
+        ),
     };
     state
         .emit(
@@ -325,6 +329,7 @@ struct Session {
     active: Option<Active>,
     // Native approval IDs cannot be reused anywhere in this binding.
     approvals: HashSet<String>,
+    automatic: bool,
 }
 
 struct Active {
@@ -344,7 +349,7 @@ struct Active {
     display_bytes: usize,
     received_bytes: usize,
     tools: HashMap<String, Tool>,
-    review: Option<Pending>,
+    reviews: std::collections::VecDeque<Pending>,
 }
 
 struct Message {
@@ -359,6 +364,7 @@ struct Tool {
     finished: bool,
 }
 struct Pending {
+    event: InteractionEvent,
     id: String,
     tool_id: String,
     request: Value,
@@ -469,7 +475,7 @@ impl Session {
                 self.active = Some(Active {
                     op, turn: self.turn, input_id: id, input: input.into(), admission: Instant::now() + ADMISSION_LIMIT,
                     initialized: false, admitted: false, interrupted: None, terminal: None, native_error: false, auth_error: false,
-                    message: None, step_base: 0, display_bytes: 0, received_bytes: 0, tools: HashMap::new(), review: None,
+                    message: None, step_base: 0, display_bytes: 0, received_bytes: 0, tools: HashMap::new(), reviews: Default::default(),
                 });
                 Ok(())
             }
@@ -485,8 +491,8 @@ impl Session {
             RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) => {
                 let pending = self.active.as_mut().filter(|a| a.interrupted.is_none() && a.terminal.is_none())
                     .filter(|_| key.binding == self.events.binding())
-                    .filter(|a| a.review.as_ref().is_some_and(|p| p.id == key.request_id))
-                    .and_then(|a| a.review.take());
+                    .filter(|a| a.reviews.front().is_some_and(|p| p.id == key.request_id))
+                    .and_then(|a| a.reviews.pop_front());
                 let Some(pending) = pending else {
                     return self.reject(op, error(RuntimeErrorKind::Rejected, "Claude Code approval is no longer pending")).await;
                 };
@@ -494,6 +500,7 @@ impl Session {
                     && tools::review(&self.cwd, key.clone(), &pending.request, text(&pending.request,"tool_name").unwrap_or_default()).await.is_some();
                 decision_reply(pipe, &pending.id, allowed.then(|| pending.request["input"].clone())).await?;
                 self.emit(None, AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })).await?;
+                self.publish_front().await?;
                 if decision == ApprovalDecision::Approve && !allowed {
                     self.emit(None, AgentEvent::Interaction(crate::backends::review_declined("the Claude Code file target could not be revalidated"))).await?;
                 }
@@ -521,14 +528,8 @@ impl Session {
         match kind {
             "control_request" => return self.review(pipe, frame).await,
             "control_cancel_request" => {
-                if self
-                    .active
-                    .as_ref()
-                    .and_then(|a| a.review.as_ref())
-                    .is_some_and(|p| text(&frame, "request_id") == Some(&p.id))
-                {
-                    self.withdraw().await?;
-                }
+                self.remove_reviews(|p| text(&frame, "request_id") == Some(&p.id))
+                    .await?;
                 return Ok(());
             }
             "control_response" => {
@@ -691,9 +692,7 @@ impl Session {
                 _ => return Err(invalid()),
             };
             let op = active.op;
-            if active.review.as_ref().is_some_and(|p| p.tool_id == id) {
-                self.withdraw().await?;
-            }
+            self.remove_reviews(|p| p.tool_id == id).await?;
             timeline(&self.events, op, tool_result(id, state)).await?;
         }
         Ok(())
@@ -710,7 +709,12 @@ impl Session {
         let pending = self
             .active
             .as_ref()
-            .filter(|a| a.admitted && a.interrupted.is_none() && a.review.is_none())
+            .filter(|a| {
+                a.admitted
+                    && a.interrupted.is_none()
+                    && a.terminal.is_none()
+                    && a.reviews.len() < 32
+            })
             .and_then(|active| {
                 let tool_id = text(request, "tool_use_id")?;
                 let tool = active.tools.get(tool_id).filter(|tool| !tool.finished)?;
@@ -747,42 +751,72 @@ impl Session {
                 )
                 .await;
         };
+        if self.automatic && crate::permissions::enabled() {
+            return decision_reply(pipe, id, Some(request["input"].clone())).await;
+        }
         let capability = if tool == "Edit" {
             e_runtime::agent::ToolCapability::Edit
         } else {
             e_runtime::agent::ToolCapability::Create
         };
         let label = format!("Claude Code: {tool}");
-        self.active.as_mut().expect("active review turn").review = Some(Pending {
+        let active = self.active.as_mut().expect("active review turn");
+        active.reviews.push_back(Pending {
             id: id.into(),
             tool_id: tool_id.into(),
             request: request.clone(),
-        });
-        self.emit(
-            Some(op),
-            AgentEvent::Interaction(InteractionEvent::Approval {
+            event: InteractionEvent::Approval {
                 id: id.into(),
                 capability,
                 label,
                 reason: "One-time native file permission".into(),
                 review: Some(review),
-            }),
-        )
-        .await
+            },
+        });
+        if active.reviews.len() == 1 {
+            self.publish_front().await?;
+        }
+        Ok(())
+    }
+
+    async fn publish_front(&self) -> Result<()> {
+        if let Some(active) = &self.active {
+            if let Some(pending) = active.reviews.front() {
+                self.emit(
+                    Some(active.op),
+                    AgentEvent::Interaction(pending.event.clone()),
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     async fn withdraw(&mut self) -> Result<()> {
-        if let Some(pending) = self.active.as_mut().and_then(|a| a.review.take()) {
+        self.remove_reviews(|_| true).await
+    }
+
+    async fn remove_reviews(&mut self, matches: impl Fn(&Pending) -> bool) -> Result<()> {
+        let Some(active) = self.active.as_mut() else {
+            return Ok(());
+        };
+        let visible = active
+            .reviews
+            .front()
+            .filter(|p| matches(p))
+            .map(|p| p.id.clone());
+        active.reviews.retain(|p| !matches(p));
+        if let Some(request_id) = visible {
+            let key = ApprovalKey {
+                binding: self.events.binding(),
+                request_id,
+            };
             self.emit(
                 None,
-                AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn {
-                    key: ApprovalKey {
-                        binding: self.events.binding(),
-                        request_id: pending.id,
-                    },
-                }),
+                AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key }),
             )
             .await?;
+            self.publish_front().await?;
         }
         Ok(())
     }
@@ -853,7 +887,7 @@ async fn decision_reply(pipe: &mut Transport, id: &str, input: Option<Value>) ->
     let response = match input {
         Some(input) => json!({"behavior":"allow", "updatedInput":input}),
         None => {
-            json!({"behavior":"deny", "message":"The controller did not grant a supported one-time permission."})
+            json!({"behavior":"deny", "message":"A one-time permission was not granted."})
         }
     };
     pipe.send(&json!({"type":"control_response", "response":{"subtype":"success","request_id":id,"response":response}})).await

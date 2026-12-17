@@ -39,7 +39,10 @@ pub(crate) fn open(
     if launch.continuation.is_some()
         || !launch.host_tools.is_empty()
         || launch.host_mcp.is_some()
-        || launch.policy != LaunchPolicy::NativeDefault
+        || !matches!(
+            launch.policy,
+            LaunchPolicy::NativeDefault | LaunchPolicy::Managed { .. }
+        )
     {
         return Err(error(
             RuntimeErrorKind::Unsupported,
