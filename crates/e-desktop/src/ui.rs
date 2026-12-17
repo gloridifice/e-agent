@@ -1203,16 +1203,23 @@ impl Render for Desktop {
                     && (c.session.settled.is_none() || searching))
         });
         if working && self.elapsed_tick.is_none() {
-            let interval = if self.layout.docks().iter().any(|dock| {
-                dock.folded.is_none()
-                    && self.chats.get(&dock.active).is_some_and(|c| {
-                        c.transcript.timing_tools && c.session.status == Status::Working
-                    })
-            }) {
-                Duration::from_millis(100)
-            } else {
-                Duration::from_secs(1)
-            };
+            let mut interval = Duration::from_secs(1);
+            for dock in self.layout.docks().iter().filter(|d| d.folded.is_none()) {
+                let Some(c) = self.chats.get(&dock.active) else {
+                    continue;
+                };
+                if c.transcript.timing_tools && c.session.status == Status::Working {
+                    interval = interval.min(Duration::from_millis(100));
+                }
+                if !cx.reduce_motion()
+                    && c.session
+                        .children
+                        .iter()
+                        .any(|child| !child.waiting && child.task.command_log.is_some())
+                {
+                    interval = interval.min(conversation::command_cursor().1);
+                }
+            }
             self.elapsed_tick = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(interval).await;
                 let _ = view.update(cx, |s, cx| {

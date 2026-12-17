@@ -777,6 +777,35 @@ impl ChatFrame {
     }
 }
 
+pub(super) fn command_cursor() -> (bool, Duration) {
+    let phase = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+        % 1200;
+    let visible = phase < 720;
+    let next = if visible { 720 } else { 1200 };
+    (visible, Duration::from_millis(next - phase))
+}
+
+fn command_icon(cx: &App) -> Div {
+    let cursor = cx.reduce_motion() || command_cursor().0;
+    // Clip only the underscore, keeping the terminal prompt and row aligned.
+    row().size(px(14.)).flex_shrink_0().child(
+        div()
+            .overflow_hidden()
+            .w(px(if cursor { 14. } else { 6. }))
+            .h(px(14.))
+            .child(
+                svg()
+                    .path(Glyph::Terminal.path())
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(rgb(crate::theme::colors(cx).text_muted)),
+            ),
+    )
+}
+
 fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     let live = c
         .session
@@ -864,14 +893,13 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                         .gap(px(8.))
                         .h(type_size(22.))
                         .text_color(rgb(colors.text_secondary))
-                        .child(status_icon(
-                            if waiting {
-                                Status::Blocked
-                            } else {
-                                Status::Working
-                            },
-                            cx,
-                        ))
+                        .child(if waiting {
+                            status_icon(Status::Blocked, cx)
+                        } else if task.command_log.is_some() {
+                            command_icon(cx)
+                        } else {
+                            status_icon(Status::Working, cx)
+                        })
                         .child(
                             div()
                                 .max_w(relative(0.35))
