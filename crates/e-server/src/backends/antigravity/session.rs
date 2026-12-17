@@ -116,6 +116,7 @@ struct Prompt {
     cancel: Option<OperationId>,
     user_text: Option<String>,
     carries_guidance: bool,
+    unanswered_decline: bool,
     text: String,
     thought: String,
 }
@@ -1017,6 +1018,7 @@ impl Session {
             cancel: None,
             user_text: Some(display),
             carries_guidance,
+            unanswered_decline: false,
             text: String::new(),
             thought: String::new(),
         });
@@ -1149,6 +1151,21 @@ impl Session {
                         "unknown ACP stop reason".into()
                     }
                 };
+                if reason == "end_turn"
+                    && prompt.unanswered_decline
+                    && !self.uncertain
+                    && prompt.cancel.is_none()
+                {
+                    interaction(
+                        endpoint,
+                        operation,
+                        InteractionEvent::Error {
+                            code: crate::backends::REVIEW_DECLINED.into(),
+                            message: "Antigravity ended the turn without a final reply after a permission request was automatically declined. Task completion is unconfirmed.".into(),
+                        },
+                    )
+                    .await?;
+                }
                 if let Some(cancel) = prompt
                     .cancel
                     .filter(|_| reason != "cancelled" || self.uncertain)
@@ -1289,6 +1306,9 @@ impl Session {
                 }
                 if kind == "agent_message_chunk" {
                     if let Some(prompt) = self.prompt.as_mut() {
+                        if !text.trim().is_empty() {
+                            prompt.unanswered_decline = false;
+                        }
                         let mut remaining = text;
                         while !remaining.is_empty() {
                             let end = remaining.floor_char_boundary(
@@ -1631,6 +1651,10 @@ impl Session {
                 transport
                     .send(&rpc_error(id, -32602, "Invalid ACP permission request"))
                     .await?;
+                self.prompt
+                    .as_mut()
+                    .expect("owned permission")
+                    .unanswered_decline = true;
                 return interaction(
                     endpoint,
                     operation,
@@ -1663,6 +1687,10 @@ impl Session {
                 transport
                     .send(&wire::permission_response(&id, None))
                     .await?;
+                self.prompt
+                    .as_mut()
+                    .expect("owned permission")
+                    .unanswered_decline = true;
                 return interaction(
                     endpoint,
                     operation,

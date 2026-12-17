@@ -450,17 +450,14 @@ impl InputState {
         self.command_completion = None;
     }
 
-    pub fn clear_after_first_send(&mut self) {
-        if let Some(text) = self.prompt().plain_text() {
-            self.push_history(text.to_owned());
+    /// Keep the submitted editor recoverable, but let subsequent edits start a new draft.
+    pub fn take_submitted(&mut self, prompt: &PromptInput, config: &Config) -> Option<Box<Self>> {
+        if !self.composer_matches(prompt) {
+            return None;
         }
-        self.hist_idx = None;
-        self.draft = None;
-        self.draft_paste_blocks.clear();
-        self.draft_image_blocks.clear();
-        self.saved_files = Default::default();
-        self.clear();
-        self.multiline = false;
+        let mut next = Self::new(config);
+        next.history = std::mem::take(&mut self.history);
+        Some(Box::new(std::mem::replace(self, next)))
     }
 
     /// Replace the composer with ordinary text, without reconstructing paste identity.

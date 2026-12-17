@@ -6,6 +6,79 @@ use e_server::model_probes::ModelProbes;
 use e_tui::model_picker::ModelDiscovery;
 use tokio::sync::mpsc;
 
+use super::{route_intent, Action, Client, Intent, PendingRequest, Route};
+
+impl Client {
+    pub(super) fn model_deadline(&self) -> Option<std::time::Instant> {
+        match self.pending.as_ref()?.request {
+            PendingRequest::WaitingForModels { deadline, .. } => Some(deadline),
+            PendingRequest::Sent(_) => None,
+        }
+    }
+
+    pub(super) fn waiting_for_models(&self) -> bool {
+        self.model_deadline().is_some()
+    }
+
+    pub(super) async fn qualify_startup(
+        &mut self,
+        discovery: &ModelDiscovery,
+    ) -> anyhow::Result<()> {
+        let (Some(saved), Some(model)) = (&self.startup_effort, &mut self.route) else {
+            return Ok(());
+        };
+        let effort = discovery
+            .providers()
+            .iter()
+            .find(|p| p.id == model.provider)
+            .and_then(|p| p.models.iter().find(|m| m.id == model.model))
+            .and_then(|m| m.reasoning.as_ref())
+            .and_then(|r| r.efforts.iter().find(|level| level.id == *saved))
+            .map(|level| level.id.clone());
+        if effort.is_none()
+            && matches!(
+                discovery,
+                ModelDiscovery::Checking
+                    | ModelDiscovery::Cached {
+                        refresh_error: None,
+                        ..
+                    }
+            )
+        {
+            return Ok(());
+        }
+        self.startup_effort = None;
+        model.reasoning_effort = effort;
+        if self.selection.is_none() {
+            self.state
+                .lock()
+                .unwrap()
+                .set_pending_model_route(Some(route_intent(self.backend, self.route.clone())));
+        }
+        if self.waiting_for_models() {
+            let pending = self.pending.take().expect("waiting for startup models");
+            let PendingRequest::WaitingForModels { delivery, .. } = pending.request else {
+                unreachable!()
+            };
+            let action = Action::Submit {
+                text: pending
+                    .prompt
+                    .as_ref()
+                    .and_then(|p| p.plain_text())
+                    .expect("ordinary text")
+                    .to_owned(),
+                route: Route {
+                    backend: self.backend,
+                    model: self.route.clone(),
+                },
+                delivery,
+            };
+            self.continue_prompt(Intent::Act(action), pending).await?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) enum Update {
     Agents(AgentRegistry),
     Models(BackendId, ModelDiscovery),

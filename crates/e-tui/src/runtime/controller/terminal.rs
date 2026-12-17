@@ -946,7 +946,11 @@ pub(super) fn apply_ordinary_key(
                         _ => app
                             .push_error_message("Temporary routes require an attached Pi binding"),
                     }
-                } else if !app.starting_backend && app.first_send.is_none() {
+                } else if app.first_send.is_none()
+                    && (!app.starting_backend
+                        || (app.application_conversation
+                            && app.frontend != crate::FrontendKind::Dsh))
+                {
                     app.first_send = Some(prompt);
                 }
                 return Vec::new();
