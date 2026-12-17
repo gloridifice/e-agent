@@ -25,7 +25,7 @@ cpal = "0.17"
 ureq = "3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 directories = "6"
-ignore = "0.4"
+ignore = "0.4.33"
 markdown = "1"
 unicode-segmentation = "1"
 percent-encoding = "2.3"

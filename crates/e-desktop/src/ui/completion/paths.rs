@@ -1,13 +1,14 @@
 use super::{Source, Suggestion, suggestion::rank};
-use ignore::WalkBuilder;
+use ignore::{IncrementalIgnore, WalkBuilder};
 use std::{
     collections::{BinaryHeap, VecDeque},
-    io,
+    fs, io,
     path::{Component, Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
 
 const VISIBLE_LIMIT: usize = 100;
+const VISIT_LIMIT: usize = 250_000;
 
 pub(super) struct Request {
     pub id: u64,
@@ -78,6 +79,32 @@ fn safe_path(path: &Path) -> bool {
     })
 }
 
+fn read_candidate(
+    parent: &Path,
+    item: fs::DirEntry,
+    matcher: &mut IncrementalIgnore,
+) -> io::Result<Option<(String, bool)>> {
+    let kind = item.file_type()?;
+    let name = item.file_name();
+    if !(kind.is_file() || kind.is_dir()) || name.eq_ignore_ascii_case(".git") {
+        return Ok(None);
+    }
+    let relative = parent.join(name);
+    if matcher.matched(&relative, kind.is_dir()).is_ignore() {
+        return Ok(None);
+    }
+    let Ok(path) = relative.into_os_string().into_string() else {
+        return Ok(None);
+    };
+    if path.contains(['"', '\u{2028}', '\u{2029}'])
+        || path.contains(char::is_control)
+        || (!cfg!(windows) && path.contains('\\'))
+    {
+        return Ok(None);
+    }
+    Ok(Some((path, kind.is_dir())))
+}
+
 impl Index {
     pub fn search(
         &mut self,
@@ -131,8 +158,9 @@ impl Index {
         let scope = match cached {
             Some(scope) => scope,
             None => {
-                let Some(scope) =
-                    Scope::scan(directory, modified, recursive, || cancelled(Work::Scan))?
+                let Some(scope) = Scope::scan(directory, modified, recursive, VISIT_LIMIT, || {
+                    cancelled(Work::Scan)
+                })?
                 else {
                     return Ok(None);
                 };
@@ -154,64 +182,80 @@ impl Scope {
         directory: PathBuf,
         modified: Option<SystemTime>,
         recursive: bool,
+        mut visits_left: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<Self>, Failure> {
-        let mut walk = WalkBuilder::new(&directory);
-        walk.hidden(false)
+        // Walk::next can skip an entire ignored directory listing before yielding.
+        let mut matcher = WalkBuilder::new(&directory)
+            .hidden(false)
             .require_git(false)
-            .max_depth((!recursive).then_some(1))
-            .filter_entry(|e| !e.file_name().eq_ignore_ascii_case(".git"));
+            .build_matchers()
+            .pop()
+            .unwrap();
+        let mut pending = vec![PathBuf::new()];
         let mut entries = Vec::new();
         let mut partial = false;
         let mut budget = if recursive { 24 } else { 2 } * 1024 * 1024;
-        for item in walk.build() {
+        'walk: while let Some(parent) = pending.pop() {
             if cancelled() {
                 return Ok(None);
             }
-            let entry = match item {
-                Ok(entry) => entry,
-                Err(error) if error.depth() == Some(0) || !recursive => {
-                    return Err(Failure::Unreadable);
-                }
+            let depth = parent.components().count() + 1;
+            let children = match fs::read_dir(directory.join(&parent)) {
+                Ok(children) => children,
+                Err(error) if depth == 1 => return Err(error.into()),
                 Err(_) => {
                     partial = true;
                     continue;
                 }
             };
-            let Some(kind) = entry.file_type() else {
-                continue;
-            };
-            if entry.depth() == 0 || !(kind.is_file() || (entry.depth() == 1 && kind.is_dir())) {
-                continue;
+            for item in children {
+                if cancelled() {
+                    return Ok(None);
+                }
+                if visits_left == 0 {
+                    partial = true;
+                    break 'walk;
+                }
+                visits_left -= 1;
+                let (path, folder) =
+                    match item.and_then(|e| read_candidate(&parent, e, &mut matcher)) {
+                        Ok(Some(candidate)) => candidate,
+                        Ok(None) => continue,
+                        Err(error) if !recursive => return Err(error.into()),
+                        Err(_) => {
+                            partial = true;
+                            continue;
+                        }
+                    };
+                if recursive && folder {
+                    let cost = size_of::<PathBuf>() + path.len();
+                    if cost > budget {
+                        partial = true;
+                        break 'walk;
+                    }
+                    budget -= cost;
+                    if depth > 1 {
+                        pending.push(path.into());
+                        continue;
+                    }
+                    pending.push(PathBuf::from(&path));
+                }
+                let path = path.replace('\\', "/").into_boxed_str();
+                let lower = path.to_lowercase().into_boxed_str();
+                let cost = path.len() + lower.len() + size_of::<Entry>() + size_of::<usize>();
+                if cost > budget {
+                    partial = true;
+                    break 'walk;
+                }
+                budget -= cost;
+                entries.push(Entry {
+                    path,
+                    lower,
+                    folder,
+                    depth,
+                });
             }
-            let Some(path) = entry
-                .path()
-                .strip_prefix(&directory)
-                .ok()
-                .and_then(Path::to_str)
-            else {
-                continue;
-            };
-            if path.contains(['"', '\u{2028}', '\u{2029}'])
-                || path.contains(char::is_control)
-                || (!cfg!(windows) && path.contains('\\'))
-            {
-                continue;
-            }
-            let path = path.replace('\\', "/").into_boxed_str();
-            let lower = path.to_lowercase().into_boxed_str();
-            let cost = path.len() + lower.len() + size_of::<Entry>() + size_of::<usize>();
-            if cost > budget {
-                partial = true;
-                break;
-            }
-            budget -= cost;
-            entries.push(Entry {
-                path,
-                lower,
-                folder: kind.is_dir(),
-                depth: entry.depth(),
-            });
         }
         Ok(Some(Self {
             directory,
@@ -246,15 +290,17 @@ impl Scope {
             let lower = &entry.lower;
             let score = if recursive {
                 let name = lower.rsplit('/').next().unwrap();
-                rank(name, needle).or_else(|| rank(lower, needle).map(|s| s + 4))
+                rank(name, needle)
+                    .or_else(|| rank(lower, needle).map(|s| s + 4))
+                    .map(|rank| (rank, !entry.folder))
             } else {
                 lower
                     .contains(needle)
-                    .then(|| u8::from(!lower.starts_with(needle)))
+                    .then(|| (u8::from(!entry.folder), !lower.starts_with(needle)))
             };
             if let Some(score) = score {
                 hits.push(index);
-                let candidate = (score, !entry.folder, entry.depth, &entry.path);
+                let candidate = (score, entry.depth, &entry.path, entry.folder);
                 if ranked.len() < VISIBLE_LIMIT {
                     ranked.push(candidate);
                 } else if ranked.peek().is_some_and(|worst| candidate < *worst) {
@@ -271,11 +317,11 @@ impl Scope {
         let rows = ranked
             .into_sorted_vec()
             .into_iter()
-            .map(|(_, file, _, path)| {
-                if file {
-                    Suggestion::new(Source::File, format!("{prefix}{path}"), "")
-                } else {
+            .map(|(_, _, path, folder)| {
+                if folder {
                     Suggestion::new(Source::Folder, format!("{prefix}{path}/"), "")
+                } else {
+                    Suggestion::new(Source::File, format!("{prefix}{path}"), "")
                 }
             })
             .collect();
@@ -285,4 +331,23 @@ impl Scope {
             partial: self.partial,
         })
     }
+}
+
+#[test]
+fn traversal_reports_a_partial_index_even_when_visits_produce_no_matches() {
+    let root = tempfile::tempdir().unwrap();
+    let scan = |limit| {
+        Scope::scan(root.path().to_owned(), None, true, limit, || false)
+            .unwrap()
+            .unwrap()
+    };
+    fs::create_dir_all(root.path().join("src/empty")).unwrap();
+    fs::write(root.path().join(".gitignore"), "*.tmp\n").unwrap();
+    fs::write(root.path().join("ignored.tmp"), "").unwrap();
+    let limited = scan(3);
+    assert!(limited.partial);
+    let full = scan(4);
+    assert!(!full.partial);
+    assert_eq!(full.entries.len(), 2);
+    assert_eq!(limited.entries.len(), full.entries.len());
 }

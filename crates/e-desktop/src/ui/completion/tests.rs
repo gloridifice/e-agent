@@ -73,18 +73,22 @@ fn quoted_directory_keeps_the_caret_inside_until_the_file_is_accepted() {
 fn global_fuzzy_search_respects_ignores_and_a_separator_limits_search_to_one_level() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    for name in ["src/深层", "src/readme", ".git", "build"] {
+    for name in ["src/深层", "src/readme", "src/xfoo", ".git", "build"] {
         fs::create_dir_all(root.join(name)).unwrap();
     }
     for name in [
         "src/深层/readme.md",
         "src/README.txt",
+        "src/readme.tmp",
+        "src/readme.keep.tmp",
+        "src/foo.txt",
         ".git/README",
         "build/readme",
     ] {
         fs::write(root.join(name), "").unwrap();
     }
-    fs::write(root.join(".gitignore"), "build/\n").unwrap();
+    fs::write(root.join(".gitignore"), "build/\n*.tmp\n").unwrap();
+    fs::write(root.join("src/.gitignore"), "!*.keep.tmp\n").unwrap();
     let mut index = paths::Index::default();
     let mut search = |needle: &str| {
         index
@@ -103,10 +107,21 @@ fn global_fuzzy_search_respects_ignores_and_a_separator_limits_search_to_one_lev
             .map(|s| s.value)
             .collect::<Vec<_>>()
     };
-    assert_eq!(search("rdm"), ["src/README.txt", "src/深层/readme.md"]);
+    assert_eq!(
+        search("rdm"),
+        [
+            "src/README.txt",
+            "src/readme.keep.tmp",
+            "src/深层/readme.md"
+        ]
+    );
     assert!(!search("").iter().any(|s| s == "build/"));
     assert_eq!(search("build/"), ["build/readme"]);
-    assert_eq!(search("src/ea"), ["src/readme/", "src/README.txt"]);
+    assert_eq!(
+        search("src/ea"),
+        ["src/readme/", "src/README.txt", "src/readme.keep.tmp"]
+    );
+    assert_eq!(search("src/foo"), ["src/xfoo/", "src/foo.txt"]);
     assert!(search("src/rdm").is_empty());
     assert_eq!(search("src/深层"), ["src/深层/readme.md"]);
     for needle in [".git/", "../", "/absolute", "src/../../"] {
@@ -240,6 +255,30 @@ fn mention_boundary_accepts_chinese_prose_and_preserves_email_and_inline_suffix(
     assert_eq!(quoted.needle, "中文 @工具/ma");
     assert_eq!(quoted.range.start, "参考：".len());
     assert_eq!(parse("@\"中文 @工具/a\" 另看@ma").needle, "ma");
+}
+
+#[test]
+fn ignored_siblings_are_cancellable_during_project_search() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(".gitignore"), "*.tmp\n").unwrap();
+    for n in 0..32 {
+        fs::write(dir.path().join(format!("ignored-{n}.tmp")), "").unwrap();
+    }
+    let request = paths::Request {
+        id: 1,
+        cwd: dir.path().to_owned(),
+        needle: "ignored".into(),
+    };
+    let calls = std::cell::Cell::new(0);
+    let cancelled = paths::Index::default()
+        .search(&request, |work| {
+            if matches!(work, paths::Work::Scan) {
+                calls.set(calls.get() + 1);
+            }
+            calls.get() > 6
+        })
+        .unwrap();
+    assert!(cancelled.is_none());
 }
 
 #[test]

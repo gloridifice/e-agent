@@ -128,10 +128,11 @@ impl Query {
         let cursor = if row.source == Source::Folder || row.value == SKILL_PREFIX {
             self.range.start + value.len() - usize::from(value.ends_with('"'))
         } else {
+            // Pi splits extension names from their arguments at a literal space.
             let separator = text[self.range.end..]
                 .chars()
                 .next()
-                .filter(|ch| ch.is_whitespace());
+                .filter(|&ch| ch == ' ' || (row.source != Source::Extension && ch.is_whitespace()));
             if separator.is_none() {
                 value.push(' ');
             }

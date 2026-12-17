@@ -895,9 +895,14 @@ impl Desktop {
                 .auto_grow(1, 7)
                 .submit_on_enter(true)
         });
-        let mut selection = 0..0;
+        let mut selection = (0..0, false);
         cx.observe_in(&edit, w, move |this, editor, w, cx| {
-            let next = editor.read(cx).selected_range();
+            let next = editor.update(cx, |state, cx| {
+                (
+                    state.selected_range(),
+                    state.marked_text_range(w, cx).is_some(),
+                )
+            });
             if next != selection {
                 selection = next;
                 this.refresh_completion(key, &editor, w, cx);

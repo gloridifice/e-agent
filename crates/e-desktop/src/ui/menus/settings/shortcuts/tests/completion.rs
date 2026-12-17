@@ -126,6 +126,57 @@ fn switching_workspaces_restarts_the_open_file_query(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn ime_preedit_hides_matches_even_if_the_caret_does_not_move(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    std::fs::write(app._dir.path().join("file.md"), "").unwrap();
+    app.draft(cx, "@", 1);
+    assert_eq!(app.candidates(cx), Some(true));
+    for (text, expected) in [("中", None), ("", Some(true))] {
+        cx.update_window(app.handle, |_, w, cx| {
+            let editor = app.view.read(cx).chats[&app.k]
+                .composer
+                .editor
+                .clone()
+                .unwrap();
+            editor.update(cx, |e, cx| {
+                e.replace_and_mark_text_in_range(None, text, Some(0..0), w, cx);
+                assert_eq!(e.selected_range(), 1..1);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(app.candidates(cx), expected);
+    }
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
+fn completing_an_extension_before_a_newline_keeps_the_body_dispatchable(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let directory = Directory {
+        commands: vec![e_runtime::agent::CommandDescriptor {
+            name: "organize".into(),
+            description: "Organize files".into(),
+            input_hint: None,
+        }],
+        skills: vec![],
+    };
+    app.tx
+        .try_send(Event::Directory(app.k, Some(directory.into())))
+        .unwrap();
+    cx.run_until_parked();
+    app.draft(cx, "/org\n正文", 4);
+    press(app.handle, cx, "tab", false);
+    assert_eq!(app.text(cx), "/organize \n正文");
+    press(app.handle, cx, "enter", false);
+    let Ok(Command::Native(_, text, directory, delivery)) = app.rx.try_recv() else {
+        panic!("expected an extension command");
+    };
+    assert_eq!(text, "/organize \n正文");
+    assert!(directory.action(&text, delivery).is_ok());
+}
+
+#[gpui::test]
 fn shortcuts_and_composition_retain_ownership(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     app.draft(cx, "/mo", 3);
@@ -231,14 +282,14 @@ fn selection_survives_refinement_and_directory_refresh(cx: &mut TestAppContext) 
 #[gpui::test]
 fn folder_then_file_keeps_the_suffix_and_submits_the_full_quoted_path(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
-    let dir = app._dir.path().join("中文 目录");
+    let dir = app._dir.path().join("中文 @目录");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("main.rs"), "").unwrap();
     app.draft(cx, "看看@ 后文", "看看@".len());
     press(app.handle, cx, "tab", false);
-    assert_eq!(app.text(cx), "看看@\"中文 目录/\" 后文");
+    assert_eq!(app.text(cx), "看看@\"中文 @目录/\" 后文");
     press(app.handle, cx, "enter", true);
-    let text = "看看@\"中文 目录/main.rs\" 后文";
+    let text = "看看@\"中文 @目录/main.rs\" 后文";
     assert_eq!(app.text(cx), text);
     assert_eq!(app.candidates(cx), None);
     assert!(app.rx.is_empty());
