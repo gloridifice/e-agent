@@ -2,6 +2,10 @@
 
 ## Configuration
 
+Terminal `/settings` → Behavior and Desktop Settings → General share `[permissions]` → `auto_approve` in the user's `config.toml`. A missing preference defaults to `true`. A malformed document, invalid permission setting or unreadable configuration disables automatic approval. The service never looks for this setting in the workspace. A controller can change it through the service; the edit takes the shared config lock, preserves unrelated settings and replaces the file atomically. Reopen settings to see another client's edit. Desktop fixtures keep changes in memory.
+
+This permits unattended commands and file changes by ordinary agents and their managed children, subject to [native limits](runtime-and-adapters.md#interactive-launch-permissions). Turning it off stops new automatic grants and Codex background command starts. It does not undo work, revoke existing native access, answer outstanding reviews or restart a service. Start a fresh session to apply a new launch policy.
+
 Set `fallback_turns` under `[context]` in `config.toml` to a positive integer (default 10). On a successful compaction without a reusable summary, the service keeps that many recent complete conversation turns and all later messages. A turn includes its tool activity. Changing the setting does not move an existing checkpoint. See [conversation handoff](runtime-and-adapters.md#conversation-context-handoff) for capacity handling.
 
 - `e-tui` owns terminal config and theme schemas; `e-agent` owns terminal platform paths and filesystem I/O. `e-frontend` owns the shared key schema, not file I/O. `e-runtime` shares model-mark and effort selection rules with the server's read-only projection.

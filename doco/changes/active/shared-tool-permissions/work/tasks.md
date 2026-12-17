@@ -1,0 +1,23 @@
+# Execution tasks
+
+- [x] 1.1 Implement controller-fenced preference and server policy.
+  Acceptance: Missing preference defaults on; invalid config cannot enable access; edits preserve unrelated settings.
+- [x] 1.2 Apply to native workers and managed children.
+  Dependencies: 1.1
+  Acceptance: Confirm launch policy, gate commands, serialize concurrent reviews and distinguish refusals. Keep non-tool decisions explicit.
+- [x] 1.3 Expose settings and reliable decision delivery on both clients.
+  Dependencies: 1.1
+  Acceptance: Manual decisions remain visible, identity-bound and recoverable without automatic retry.
+- [x] 2.1 Update current contracts and run development checks.
+  Dependencies: 1.2, 1.3
+  Acceptance: Record scoped tests, hidden fixture, formatting, Clippy and Doco results and gaps.
+
+## Verification
+
+Development checks on Windows, with isolated config and state:
+
+- Passed scoped Rust tests: server permissions (2), frontend config (2), TUI settings (14), desktop live driver (8) and desktop keyboard ownership (1). The driver test covers rejection, a fresh explicit answer and disconnect before acknowledgment.
+- Passed local protocol fixtures: `codex_native`, `pi_shared`, `antigravity_native`, `cursor_native`, `claude_native` and `dsh_acp`. Codex covered detached main and child grants, refusal redaction, concurrent manual reviews, controller edits and the background-command boundary. Protocol fixtures are not provider certification.
+- Passed the real PTY `settings` scenario and a separate on/off/on check against the temporary config. Used copies of the matching `e` and `e-server` binaries outside Cargo's profile directory because the isolated Windows environment could not resolve the development data directory there.
+- Hidden desktop fixture: standard review remained open on Enter, Page Down and Escape. Separate Allow and Deny clicks dismissed it. General settings showed the enabled switch and disabled state after a click. This was a short fixture review, not a long native diff or a connected two-client visual test.
+- Workspace formatting, Clippy across all workspace targets (warnings, no errors), diff whitespace and active Doco checks passed. No live provider runs or changes to user profiles. Independent acceptance remains pending.
