@@ -42,7 +42,10 @@ pub(super) fn images(tool: &ToolActivity) -> std::sync::Arc<[crate::port::ReadIm
 }
 
 pub(super) fn call(tool: &ToolActivity) -> ToolDetail {
-    let mut detail = ToolDetail::default();
+    let mut detail = ToolDetail {
+        skill_read: (tool.capability == ToolCapability::SkillRead).then(|| tool.summary.clone()),
+        ..ToolDetail::default()
+    };
     let primary = tool.preview.as_ref().map(|p| &p.primary);
     let location = match (primary, &tool.reference) {
         (

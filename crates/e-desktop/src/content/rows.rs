@@ -3,6 +3,10 @@ use std::{collections::HashSet, ops::Range};
 
 const EDGE: usize = 3;
 
+fn groups_with_files(item: &Item) -> bool {
+    matches!(item, Item::Tool { label, detail, .. } if detail.skill_read.is_none() && foldable_file(label))
+}
+
 #[derive(PartialEq)]
 pub struct Row {
     pub items: Range<usize>,
@@ -21,15 +25,14 @@ pub fn rows(items: &[Item], expanded: &HashSet<usize>) -> Vec<Row> {
             continue;
         }
         let pictures = !item.read_images().is_empty();
-        if pictures || matches!(item, Item::Tool { label, .. } if foldable_file(label)) {
+        if pictures || groups_with_files(item) {
             // Bound the work per virtualized row even for a long series of reads.
             while i - first < 32
                 && items.get(i).is_some_and(|next| {
                     if pictures {
                         !next.read_images().is_empty()
                     } else {
-                        next.read_images().is_empty()
-                            && matches!(next, Item::Tool { label, .. } if foldable_file(label))
+                        next.read_images().is_empty() && groups_with_files(next)
                     }
                 })
             {

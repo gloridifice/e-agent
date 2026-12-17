@@ -190,11 +190,36 @@ fn activity_marker(symbol: &'static str, cx: &App) -> Div {
         .child(symbol)
 }
 
+fn skill_identity(
+    name: &str,
+    path: Option<&str>,
+    colors: crate::theme::Colors,
+    at: Rgba,
+) -> StyledText {
+    const TAG: &str = "[skill] ";
+    let foreground = |color: Rgba| HighlightStyle {
+        color: Some(color.into()),
+        ..Default::default()
+    };
+    let mut text = format!("{TAG}{name}");
+    let mut spans = vec![
+        (0..TAG.len(), foreground(rgb(colors.rose))),
+        (TAG.len()..text.len(), foreground(rgb(colors.mist))),
+    ];
+    if let Some(path) = path {
+        let start = text.len();
+        text.push_str(" at ");
+        spans.push((start..text.len(), foreground(at)));
+        text.push_str(path);
+    }
+    StyledText::new(text).with_highlights(spans)
+}
+
 fn activity_row(
     reveal: &Reveal,
     first: usize,
     items: &[Item],
-    owners: &Index,
+    chat: &crate::desktop::Chat,
     selected: Option<usize>,
     preview: &Preview,
     window: &mut Window,
@@ -219,11 +244,38 @@ fn activity_row(
         .iter()
         .any(|item| matches!(item, Item::Tool { timing, .. } if timing.active()));
     let duration = match items {
-        [Item::Tool { label, timing, .. }] if !foldable_file(label) => timing.elapsed(),
+        [
+            Item::Tool {
+                label,
+                timing,
+                detail,
+                ..
+            },
+        ] if detail.skill_read.is_none() && !foldable_file(label) => timing.elapsed(),
         _ => None,
     };
     for (offset, item) in items.iter().enumerate() {
-        let index = owners.token(first + offset);
+        let index = chat.transcript.index.token(first + offset);
+        let skill = match item {
+            Item::Tool { detail, .. } => detail.skill_read.as_deref().map(|name| {
+                let cwd = &chat.session.info.cwd;
+                let name = if name.is_empty() {
+                    cwd.file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("SKILL.md")
+                } else {
+                    name
+                };
+                let path = match &detail.result {
+                    Section::Source { path, .. } => Some(
+                        e_runtime::agent::tool::workspace_relative_path(path, cwd.to_str()),
+                    ),
+                    _ => None,
+                };
+                (name, path, detail.facts.status)
+            }),
+            _ => None,
+        };
         let excerpt;
         let (verb, arg) = match item {
             Item::Thinking(body) => {
@@ -276,7 +328,15 @@ fn activity_row(
                                 .mr(px(MARKER_GAP)),
                         );
                     }
-                    this.child(activity_marker("•", cx))
+                    use e_runtime::shared_session::ToolStatus;
+                    let marker = match skill.as_ref().map(|s| s.2) {
+                        Some(ToolStatus::Failed) => {
+                            activity_marker("×", cx).text_color(rgb(colors.error))
+                        }
+                        Some(ToolStatus::Cancelled) => activity_marker("–", cx),
+                        _ => activity_marker("•", cx),
+                    };
+                    this.child(marker)
                 })
                 .child(
                     div()
@@ -284,9 +344,22 @@ fn activity_row(
                         .max_w_full()
                         .truncate()
                         .text_color(ink(colors.activity_detail, colors.message_secondary))
-                        .child(reveal.label(("verb", index), verb.to_owned(), window, cx)),
+                        .child(reveal.label(
+                            ("verb", index),
+                            if skill.is_some() { "read" } else { verb }.to_owned(),
+                            window,
+                            cx,
+                        )),
                 )
-                .when(!operand.is_empty(), |this| {
+                .when_some(skill.as_ref(), |this, (name, path, _)| {
+                    this.child(div().ml(px(4.)).min_w_0().truncate().child(skill_identity(
+                        name,
+                        path.as_deref(),
+                        colors,
+                        ink(colors.activity_detail, colors.message_secondary),
+                    )))
+                })
+                .when(skill.is_none() && !operand.is_empty(), |this| {
                     this.child(
                         div()
                             .ml(px(4.))
@@ -431,12 +504,9 @@ pub fn transcript(
                             _ => None,
                         },
                         |el, name| {
-                            el.child(
-                                target(token, &preview)
-                                    .text_size(type_size(13.))
-                                    .text_color(rgb(colors.message_secondary))
-                                    .child(format!("[skill] {name}")),
-                            )
+                            el.child(target(token, &preview).text_size(type_size(13.)).child(
+                                skill_identity(name, None, colors, rgb(colors.activity_detail)),
+                            ))
                         },
                     )
                     .when(!message.is_empty(), |el| {
@@ -594,7 +664,7 @@ pub fn transcript(
                         reveal,
                         i,
                         &items[range.clone()],
-                        &chat.transcript.index,
+                        chat,
                         selected,
                         &preview,
                         window,
