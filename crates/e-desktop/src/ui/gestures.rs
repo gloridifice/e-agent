@@ -2,6 +2,7 @@ use super::*;
 use crate::{layout::Grip, settings::Preview};
 
 pub enum Drag {
+    Sidebar(Box<sidebar::SidebarDrag>),
     Tabs {
         from: Id,
         tab: Option<Key>,
@@ -213,6 +214,7 @@ impl Desktop {
         let x = f32::from(p.x);
         let y = f32::from(p.y);
         match &mut drag {
+            Drag::Sidebar(drag) => drag.update(p),
             Drag::Tabs {
                 from,
                 tab,
@@ -313,6 +315,7 @@ impl Desktop {
         }
         let Some(drag) = self.drag.take() else { return };
         match drag {
+            Drag::Sidebar(drag) => self.release_sidebar(drag, e.position, w, cx),
             Drag::Tabs {
                 from,
                 tab,
@@ -409,6 +412,11 @@ impl Desktop {
             })
         ) {
             self.hint = None;
+        }
+        if let Some(Drag::Sidebar(drag)) = &self.drag
+            && let Some(ghost) = drag.ghost(self, cx)
+        {
+            root = root.child(ghost);
         }
         if let Some(Drag::Tabs {
             from,

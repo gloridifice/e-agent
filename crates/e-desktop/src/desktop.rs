@@ -87,6 +87,7 @@ pub struct Desktop {
     terminal_count: usize,
     pub(crate) menu_terminal_focus: Option<Key>,
     pub projects: Vec<PathBuf>,
+    pub ordered_groups: HashSet<PathBuf>,
     pub branches: crate::ui::Branches,
     pub hidden_projects: HashSet<PathBuf>,
     deleting_project: Option<PathBuf>,
@@ -323,6 +324,7 @@ impl Desktop {
             terminal_count: 0,
             menu_terminal_focus: None,
             projects: vec![],
+            ordered_groups: HashSet::new(),
             branches: Default::default(),
             hidden_projects: HashSet::new(),
             deleting_project: None,
@@ -428,10 +430,18 @@ impl Desktop {
         let mut tabs = HashMap::new();
         let mut preview = HashMap::new();
         let mut settled = HashMap::new();
+        let mut ordered = HashMap::<_, Vec<_>>::new();
         for (&key, c) in &self.chats {
             if c.session.info.id.is_empty() {
                 layout.close(key);
                 continue;
+            }
+            let group = c.session.info.group();
+            if self.ordered_groups.contains(group) {
+                ordered.entry(group).or_default().push((
+                    c.session.row_order.unwrap_or(key),
+                    c.session.info.id.clone(),
+                ));
             }
             if let Some(state) = c.session.settled {
                 settled.insert(c.session.info.id.clone(), state);
@@ -448,6 +458,16 @@ impl Desktop {
             settled,
             preview,
             projects: self.projects.clone(),
+            session_order: ordered
+                .into_iter()
+                .map(|(path, mut rows)| {
+                    rows.sort_unstable_by_key(|r| r.0);
+                    (
+                        path.to_owned(),
+                        rows.into_iter().map(|(_, id)| id).collect(),
+                    )
+                })
+                .collect(),
             temporary_root: self.temporary_root.clone(),
             hidden_projects: self.hidden_projects.clone(),
             collapsed: self.collapsed.clone(),
@@ -577,6 +597,32 @@ impl Desktop {
         }
         if !first {
             return;
+        }
+        if let Some(saved) = &saved
+            && !saved.session_order.is_empty()
+        {
+            let mut ranks = HashMap::new();
+            for (group, ids) in &saved.session_order {
+                for id in ids {
+                    if let Some(&key) = known.get(id)
+                        && self.chats[&key].session.info.group() == group
+                    {
+                        let rank = ranks.len() as Key;
+                        ranks.entry(key).or_insert(rank);
+                        self.ordered_groups.insert(group.clone());
+                    }
+                }
+            }
+            // Restored open tabs may have low keys even when absent from the saved order.
+            let mut next = ranks.len() as Key;
+            for (&key, chat) in &mut self.chats {
+                if self.ordered_groups.contains(chat.session.info.group()) {
+                    chat.session.row_order = Some(ranks.get(&key).copied().unwrap_or_else(|| {
+                        next += 1;
+                        next
+                    }));
+                }
+            }
         }
         if self.demo && saved.is_none() {
             self.layout = Layout::new(defaults.into_iter().take(2).collect());

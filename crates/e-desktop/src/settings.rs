@@ -72,6 +72,8 @@ pub struct Saved {
     #[serde(default)]
     pub settled: HashMap<String, Settlement>,
     pub projects: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub session_order: HashMap<PathBuf, Vec<String>>,
     #[serde(default)]
     pub temporary_root: Option<PathBuf>,
     #[serde(default)]

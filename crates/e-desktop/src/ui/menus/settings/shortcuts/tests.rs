@@ -138,6 +138,60 @@ fn hiding_hints_reclaims_one_line_without_changing_docks(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn sidebar_drop_changes_navigation_but_escape_and_cross_project_drops_do_not(
+    cx: &mut TestAppContext,
+) {
+    let app = open_desktop(cx);
+    let first = cx.update(|cx| app.view.read(cx).chats[&app.k].session.info.clone());
+    let rows = ["second", "third", "other"].map(|id| Session {
+        id: id.into(),
+        title: id.into(),
+        cwd: if id == "other" {
+            first.cwd.join(id)
+        } else {
+            first.cwd.clone()
+        },
+        ..first.clone()
+    });
+    app.tx.try_send(Event::Sessions(rows.into())).unwrap();
+    cx.run_until_parked();
+    let (origin, height) = cx
+        .update_window(app.handle, |_, w, cx| {
+            (
+                app.view.read(cx).project_scroll.bounds().origin,
+                crate::ui::effects::row_height(w),
+            )
+        })
+        .unwrap();
+    let row =
+        |n: f32| origin + gpui::point(px(80.), px(12. + crate::ui::PROJECT_HEADER + height * n));
+    let drag = |cx: &mut TestAppContext, to: f32, cancel: bool| {
+        let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+        let left = gpui::MouseButton::Left;
+        window.simulate_mouse_down(row(2.5), left, Default::default());
+        window.simulate_mouse_move(row(to), left, Default::default());
+        if cancel {
+            window.simulate_keystrokes("escape");
+        }
+        window.simulate_mouse_up(row(to), left, Default::default());
+        cx.run_until_parked();
+    };
+    drag(cx, 0.1, true);
+    drag(cx, 4.9, false);
+    drag(cx, 1.1, false);
+    assert_eq!(cx.update(|cx| app.view.read(cx).current), app.k);
+    assert!(app.rx.is_empty());
+    press(app.handle, cx, "alt-j", false);
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(260));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.chats[&s.current].session.info.id, "third");
+    });
+}
+
+#[gpui::test]
 fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
     let advance = |cx: &mut TestAppContext, ms| {
         cx.background_executor

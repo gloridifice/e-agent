@@ -47,6 +47,8 @@ mod hints;
 mod menus;
 mod navigation;
 mod paging;
+mod sidebar;
+use sidebar::Source;
 mod terminal;
 use crate::i18n::tr;
 pub(crate) use effects::TabMotion;
@@ -74,7 +76,7 @@ fn agent_group_height(extent: f32, row_height: f32, child_height: f32) -> f32 {
 
 struct ProjectFrame {
     project: effects::SlotFrame<std::path::PathBuf, usize>,
-    sessions: Vec<effects::SlotFrame<TreeRow, ()>>,
+    sessions: Vec<effects::SlotFrame<TreeRow, f32>>,
     top: f32,
     branch_top: f32,
     height: f32,
@@ -407,8 +409,8 @@ impl Desktop {
                                 .children
                                 .iter()
                                 .filter(|child| child.task.command_log.is_none())
-                                .map(move |child| ((key, Some(child.task.task.clone())), ()));
-                            std::iter::once(((key, None), ())).chain(agents)
+                                .map(move |child| ((key, Some(child.task.task.clone())), 0.));
+                            std::iter::once(((key, None), 0.)).chain(agents)
                         }),
                         q.is_empty(),
                         w,
@@ -457,7 +459,8 @@ impl Desktop {
                 reveal,
             });
         }
-        let pinned = self.project_header(&frames[0], w, cx);
+        let line = self.preview_sidebar(&mut frames, w, cx);
+        let pinned = self.project_header(&frames[0], true, w, cx);
         let view = cx.entity();
         let scroll = self.project_scroll.clone();
         // Prepaint sees the current viewport and the clamped offset, even after a search or resize.
@@ -479,7 +482,19 @@ impl Desktop {
                 let end = f32::from(viewport.bottom() - bounds.top());
                 let mut content = view
                     .update(cx, |s, cx| {
-                        s.project_rows(frames, start..end, candidate, w, cx)
+                        let rows = s.project_rows(frames, start..end, candidate, w, cx);
+                        if let Some(y) = line {
+                            rows.child(
+                                div()
+                                    .absolute()
+                                    .top(px(y))
+                                    .w_full()
+                                    .h(px(2.))
+                                    .bg(rgb(crate::theme::colors(cx).accent)),
+                            )
+                        } else {
+                            rows
+                        }
                     })
                     .into_any_element();
                 content.prepaint_as_root(
@@ -508,7 +523,13 @@ impl Desktop {
                 )
             }))
     }
-    fn project_header(&self, frame: &ProjectFrame, w: &mut Window, cx: &Cx) -> AnyElement {
+    fn project_header(
+        &self,
+        frame: &ProjectFrame,
+        filtered: bool,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> AnyElement {
         let colors = crate::theme::colors(cx);
         let path = &frame.project.key;
         let i = frame.project.data;
@@ -587,13 +608,7 @@ impl Desktop {
                     .when(!temporary, |row| {
                         row.child(self.branches.label(path, over, cx))
                     })
-                    .on_click(click(cx, move |s, _, _| {
-                        if !s.collapsed.remove(&p) {
-                            s.collapsed.insert(p.clone());
-                        } else if temporary {
-                            s.project_scroll.set_offset(point(px(0.), px(0.)));
-                        }
-                    })),
+                    .map(|row| Source::Project(p).bind(row, !temporary && !filtered, cx)),
             )
             .child(
                 row()
@@ -738,6 +753,7 @@ impl Desktop {
         let child_height = effects::agent_row_height(w);
         let mut list = div().relative().size_full();
         let mut visible = Vec::new();
+        let filtered = !self.search.read(cx).value().is_empty();
         for frame in frames {
             let temporary = frame.project.key.as_os_str().is_empty();
             let top = frame.top;
@@ -752,7 +768,7 @@ impl Desktop {
                 .opacity(frame.project.opacity);
             if !temporary {
                 if branch_top > viewport.start {
-                    group = group.child(self.project_header(&frame, w, cx));
+                    group = group.child(self.project_header(&frame, filtered, w, cx));
                     if frame.project.active {
                         visible.push(frame.project.key.clone());
                     }
@@ -774,9 +790,11 @@ impl Desktop {
                 let mut selected = None;
                 let mut y = 0.;
                 let mut group_end = 0.;
+                let mut shift = 0.;
                 let mut sessions = sessions.into_iter();
                 while let Some(effects::SlotFrame {
                     key: (key, child),
+                    data: offset,
                     opacity,
                     extent,
                     active,
@@ -784,18 +802,20 @@ impl Desktop {
                 }) = sessions.next()
                 {
                     if child.is_none() {
-                        y = group_end;
+                        y = group_end - shift + offset;
+                        shift = offset;
                     }
                     let top = y;
                     if active && child.is_none() && key == self.current {
                         selected = Some(top);
                     }
-                    if branch_top + top >= viewport.end || top >= height {
+                    let below = branch_top + top >= viewport.end || top >= height;
+                    if below && shift == 0. && !matches!(self.drag, Some(Drag::Sidebar(_))) {
                         break;
                     }
                     if let Some(id) = child {
                         y += child_height * extent;
-                        if active && expanded && branch_top + y > viewport.start {
+                        if !below && active && expanded && branch_top + y > viewport.start {
                             rows = rows.child(
                                 self.agent_tree_row(key, id, w, cx)
                                     .absolute()
@@ -815,7 +835,7 @@ impl Desktop {
                         .map(|s| s.extent)
                         .sum();
                     group_end = y + agent_group_height(children, row_height, child_height);
-                    if branch_top + group_end <= viewport.start {
+                    if below || branch_top + group_end <= viewport.start {
                         continue;
                     }
                     let a = effects::fade(("selected-row", key), self.current == key, 160., w, cx);
@@ -963,7 +983,10 @@ impl Desktop {
                                     tool_with_hover(w, cx, ("settle", key), icon, label, ink)
                                         .disabled(op == RowAction::Stop && c.session.stopping)
                                         .map_button(|b| {
-                                            b.rounded(
+                                            b.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .rounded(
                                                 (px(radius.md.into()) - PROJECT_INSET).max(px(0.)),
                                             )
                                         })
@@ -1004,7 +1027,7 @@ impl Desktop {
                                     .child(self.animated_title(key, title, w)),
                             )
                             .child(action)
-                            .on_click(click(cx, move |s, w, cx| s.activate(key, None, w, cx))),
+                            .map(|row| Source::Session(key).bind(row, !filtered, cx)),
                     );
                 }
                 rows = w.with_element_namespace(scope, |w| {
@@ -1318,7 +1341,13 @@ impl Render for Desktop {
             }
             s.drag_to(e.position, cx);
         });
-        let on_release = cx.listener(|s, _: &MouseUpEvent, w, cx| s.finish_selection(w, cx));
+        let on_release = cx.listener(|s, e: &MouseUpEvent, w, cx| {
+            s.finish_selection(w, cx);
+            if matches!(s.drag, Some(Drag::Sidebar(_))) {
+                s.release(e, w, cx);
+                cx.stop_propagation();
+            }
+        });
         let wheel = cx.listener(|s, e: &ScrollEvent, w, cx| {
             s.paging = None;
             if e.modifiers.control {
