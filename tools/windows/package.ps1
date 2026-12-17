@@ -3,48 +3,35 @@
 param(
     [string] $Compiler = 'ISCC.exe',
     [string] $CrtDirectory,
-    [string] $VoiceBundle,
+    [string] $VoiceTargetDir = "$env:TEMP/ev-desktop",
     [ValidateSet('local','manual','stable')]
-    [string] $Mode = 'local',
-    [switch] $SkipBuild
+    [string] $Mode = 'local'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Resolve-Path "$PSScriptRoot/../.."
 $compilerPath = (Get-Command $Compiler -CommandType Application).Source
-$previousVoiceKey = $env:E_BUNDLED_VOICE_KEY
-$env:E_BUNDLED_VOICE_KEY = $null
+$previousWhisper = $env:E_WHISPER_SHA256
+$previousSenseVoice = $env:E_SENSEVOICE_SHA256
 Push-Location $root
 try {
     $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
     if ($LASTEXITCODE) { throw 'cargo metadata failed' }
     $version = ($meta.packages | Where-Object name -eq 'e-desktop').version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable workspace version' }
-    if ($VoiceBundle -and ($Mode -ne 'local' -or $SkipBuild)) { throw 'Bundled voice requires a fresh local build' }
     $out = Join-Path $meta.target_directory 'windows-pack/dist'
-    if ($VoiceBundle) { $out = Join-Path $meta.target_directory 'windows-pack/voice-dist' }
     if ($Mode -ne 'local') { $out = Join-Path $meta.target_directory "windows-pack/$Mode" }
     $stage = Join-Path $meta.target_directory "windows-pack/staging-$([guid]::NewGuid())"
     New-Item -ItemType Directory -Force $out, "$stage/licenses" | Out-Null
     try {
-        if ($VoiceBundle) {
-            $bundle = New-Item -ItemType Directory "$stage/voice-bundle"
-            foreach ($engine in 'whisper', 'sensevoice') {
-                Copy-Item -LiteralPath "$VoiceBundle/e-voice-$engine-v1-windows-x64.exe" -Destination $bundle
-            }
-            python tools/windows/release.py voice $bundle $version
-            if ($LASTEXITCODE) { throw 'Voice manifest creation failed' }
-            node tools/windows/sign.mjs test-sign $bundle
-            if ($LASTEXITCODE) { throw 'Voice bundle signing failed' }
-            $env:E_BUNDLED_VOICE_KEY = Get-Content "$bundle/test-public-key.txt" -Raw
-            Remove-Item "$bundle/test-public-key.txt"
-        }
-        if (-not $SkipBuild) {
-            cargo build --release --locked -p e-agent --bin e-server
-            if ($LASTEXITCODE) { throw 'Service build failed' }
-            cargo build --release --locked -p e-agent --bin e -p e-desktop --bin e-desktop
-            if ($LASTEXITCODE) { throw 'Client build failed' }
-        }
+        & ./tools/voice/build.ps1 -TargetDir $VoiceTargetDir -Out $stage
+        $env:E_WHISPER_SHA256 = (Get-FileHash "$stage/e-voice-whisper.exe").Hash.ToLowerInvariant()
+        $env:E_SENSEVOICE_SHA256 = (Get-FileHash "$stage/e-voice-sensevoice.exe").Hash.ToLowerInvariant()
+        Write-Host '[desktop] Building service and clients with pinned speech engines'
+        cargo build --release --locked -p e-agent --bin e-server
+        if ($LASTEXITCODE) { throw 'Service build failed' }
+        cargo build --release --locked -p e-agent --bin e -p e-desktop --bin e-desktop
+        if ($LASTEXITCODE) { throw 'Client build failed' }
         foreach ($name in 'e-desktop.exe','e.exe','e-server.exe') {
             $source = Join-Path $meta.target_directory "release/$name"
             $file = [IO.BinaryReader]::new([IO.File]::OpenRead($source))
@@ -99,6 +86,7 @@ try {
         Get-FileHash "$out/e-desktop-$version-windows-x64-*" | Format-List Path, Hash
     } finally { Remove-Item -LiteralPath $stage -Recurse -Force }
 } finally {
-    $env:E_BUNDLED_VOICE_KEY = $previousVoiceKey
+    $env:E_WHISPER_SHA256 = $previousWhisper
+    $env:E_SENSEVOICE_SHA256 = $previousSenseVoice
     Pop-Location
 }

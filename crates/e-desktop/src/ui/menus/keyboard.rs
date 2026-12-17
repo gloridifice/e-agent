@@ -274,7 +274,13 @@ impl Desktop {
         }
         match action {
             NewConversation => self.execute(Op::New, w, cx),
-            CloseTab if k != 0 => self.execute(Op::Close(k), w, cx),
+            CloseTab if k != 0 => {
+                if let Some(action) = self.shortcut_row_action(k) {
+                    self.run_row_action(k, action, w, cx);
+                } else {
+                    self.request_close(k, w, cx);
+                }
+            }
             Search => self.execute(Op::Search, w, cx),
             ToggleVoice if chat.is_some() && terminal.is_none() => {
                 self.toggle_voice(k, false, w, cx)

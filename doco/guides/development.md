@@ -59,18 +59,9 @@ Use `e history list` to find application history IDs, `e history read <id>` to r
 
 In the TUI, use `/resume` to search recent e conversations in the current workspace and its Git worktrees, and subscribe to the selected conversation. From the shell, use `e resume` to list recent conversations and `e resume <e-id>` (also `--resume` or `-r`) to reopen one in its saved workspace. This restores only application data; a native session ID or file is not accepted. New and reopened panes do not start a backend until an eligible send. Use `e --help` for launch options and application maintenance commands.
 
-## Optional Windows speech engines
+## Windows speech engines
 
-Desktop embeds [the official verification key](../../crates/e-desktop/assets/voice-release.pub) in every build. No local environment variable is required. To publish both CPU helpers independently, run [Windows speech engines](../../.github/workflows/voice.yml) on `master` with a new `X.Y.Z` engine version. The protected signing job requires the repository `UPDATE_PUBLIC_KEY` to match that file. The `voice-v1` GitHub prerelease holds both protocol-1 executables and their signed `latest.json`; it does not replace the latest application release. Keep signing secrets out of build environments.
-
-Normal Desktop builds and installers omit native inference dependencies. To make a local package that works before the first engine publication, use the VS x64 developer shell with PowerShell 7, CMake, libclang, Python 3.11+ and Node.js. Use a short build path for MSBuild:
-
-```powershell
-./tools/voice/build.ps1 -TargetDir "$env:TEMP/ev" -Out target/windows-pack/voice-build
-./tools/windows/package.ps1 -VoiceBundle target/windows-pack/voice-build -Compiler 'C:\path\to\ISCC.exe'
-```
-
-Only pass trusted, freshly built executables. This variant writes to `windows-pack/voice-dist/`, signs the bundled manifest with a one-use key and embeds its public half in that build only. A later local build may require reinstalling the helper from Voice settings; installed models can be reused. Network updates always require the official key. Models are downloaded on demand. Cloud transcription is independent of release signing.
+Use the Windows package below to test local dictation. Packaging [builds both CPU helpers](../../tools/voice/build.ps1) and pins their SHA-256 digests in Desktop. Keep the two `e-voice-*.exe` files alongside that client. No separate engine release or signing step is needed. A plain Cargo build does not bundle helpers; cloud transcription remains available. Models are downloaded on demand in Voice settings.
 
 ## Native desktop (Windows)
 
@@ -99,7 +90,7 @@ The composer’s `+` picker, file drops and clipboard imports create [indexed lo
 
 ### Local Windows packaging
 
-On Windows x64 with PowerShell 7.2+ and Inno Setup 6.7.4, run `pwsh -File tools/windows/package.ps1 -Compiler 'C:\path\to\ISCC.exe'` (omit `-Compiler` if ISCC is on PATH). The script builds the locked release binaries and writes a per-user Setup and portable ZIP under the Cargo target directory in `windows-pack/dist/`. Use `-SkipBuild` only with a known matching local build. These are unsigned local packages, not GitHub updates. Do not publish them over an existing tag.
+From a Visual Studio x64 developer shell with PowerShell 7.2+, CMake, libclang and Inno Setup 6.7.4, run `pwsh -File tools/windows/package.ps1 -Compiler 'C:\path\to\ISCC.exe'` (omit `-Compiler` if ISCC is on PATH). The script builds the locked release binaries and writes a per-user Setup and portable ZIP under the Cargo target directory in `windows-pack/dist/`. The speech build caches the verified Sherpa archive and Cargo outputs in `$env:TEMP/ev-desktop`; use `-VoiceTargetDir` to choose another short path for MSBuild. These are unsigned local packages, not GitHub updates. Do not publish them over an existing tag.
 
 Setup installs Desktop, `e` and the sibling server for the current user. PATH and a desktop shortcut are optional. Exit the programs before reinstalling. Extract the portable archive into a separate directory; see [portable storage](../specs/configuration-and-storage.md#portable-windows-storage).
 
@@ -177,7 +168,7 @@ Never use `--allow-dirty` or `--no-verify` for an executed release. Uncommitted 
 
 Pushing a stable `vX.Y.Z` tag triggers [the release workflow](../../.github/workflows/release.yml). The tag must match every Rust workspace package version; prerelease tags are not accepted. The workflow checks generated bridge assets and protocol artifacts, runs bridge tests, then builds `e` and `e-server` for Windows x64 (MSVC) and Linux x64 (GNU, built on Ubuntu 22.04).
 
-Each CLI archive contains both executables, the `e` README, the project license files, and the license notices for the embedded KaTeX fonts and gpu-lexer model. The [Windows package workflow](../../.github/workflows/windows-desktop.yml) checks out the public pinned GPUI submodule and builds Desktop separately. Its installer and portable ZIP include both clients, the service and app-local Visual C++ runtime. A client update ZIP excludes the service and shared runtime; the full update ZIP includes them. These archives provide distribution inputs, not an installed update engine.
+Each CLI archive contains both executables, the `e` README, the project license files, and the license notices for the embedded KaTeX fonts and gpu-lexer model. The [Windows package workflow](../../.github/workflows/windows-desktop.yml) checks out the public pinned GPUI submodule and builds Desktop separately. Its installer and portable ZIP include both clients, the speech helpers, the service and app-local Visual C++ runtime. A client update ZIP includes the speech helpers but excludes the service and shared runtime; the full update ZIP includes all of them. These archives provide distribution inputs, not an installed update engine.
 
 Use **Actions → Windows desktop packages → Run workflow** to rehearse builds without publishing. The manual artifact uses revisions 1/1 and an ephemeral Ed25519 test key. It includes the test public key, signed manifest and checksums. Do not trust this key in production. The workflow tests portable storage, Setup, reinstallation, PATH ownership and uninstall on a disposable hosted runner.
 

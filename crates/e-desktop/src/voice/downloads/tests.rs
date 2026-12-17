@@ -124,31 +124,14 @@ async fn recovered_download_can_be_cancelled_without_deleting_installed_weights(
 }
 
 #[test]
-fn signed_manifest_binds_exact_engine_and_bytes() -> Result<()> {
-    use ring::signature::{Ed25519KeyPair, KeyPair};
-    let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
-    let mut key = vec![0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 0x21, 0];
-    key.extend(pair.public_key().as_ref());
-    let key = STANDARD.encode(key);
-    let mut data = br#"{"target":"windows-x64","channel":"stable","version":"2.2.0","assets":{"e-voice-whisper-v1-windows-x64.exe":{"size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}}"#.to_vec();
-    let sig = pair.sign(&data);
+fn bundled_helper_rejects_missing_or_replaced_executable() -> Result<()> {
     let bundle = tempfile::tempdir()?;
-    let root = bundle.path().join("staged");
-    let source = bundle.path().join(asset_name(&MODELS[0]));
-    fs::write(bundle.path().join("latest.json"), &data)?;
-    fs::write(bundle.path().join("latest.json.sig"), sig.as_ref())?;
-    fs::write(&source, b"abc")?;
-    stage_bundle(bundle.path(), &root, &MODELS[0], &key)?;
-    assert_eq!(fs::read(root.join("e-voice.exe"))?, b"abc");
-    assert!(signed_asset(&data, sig.as_ref(), &MODELS[0], KEY).is_err());
-    fs::write(source, b"xyz")?;
-    assert!(
-        stage_bundle(bundle.path(), &root, &MODELS[0], &key)
-            .unwrap_err()
-            .is::<Corrupt>()
-    );
-    assert!(signed_asset(&data, sig.as_ref(), &MODELS[3], &key).is_err());
-    data.push(b' ');
-    assert!(signed_asset(&data, sig.as_ref(), &MODELS[0], &key).is_err());
+    let exe = bundle.path().join("e-voice-whisper.exe");
+    let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert!(verify_helper(&exe, expected).is_err());
+    fs::write(&exe, b"abc")?;
+    verify_helper(&exe, expected)?;
+    fs::write(&exe, b"xyz")?;
+    assert!(verify_helper(&exe, expected).is_err());
     Ok(())
 }

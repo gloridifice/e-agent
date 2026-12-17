@@ -10,7 +10,7 @@ Keep the chat and subscription warm outside the layout, excluding it from saved 
 Add a controller and binding fenced StopAll IPC action in the session actor. Mirror in the fixture. No persistent format change.
 
 ## Algorithms and rules
-Use layout membership before work state to select one guarded row action. Hide through existing settlement and delete through temporary maintenance only on idle rows. Withdraw pending prompts, cancel owned children, prevent their results from restarting the parent and invoke existing native interruption. Report unsupported operations, failed requests or lost connections.
+Select one guarded row action by work state and session kind, independently of tab membership. Share idle hide and temporary deletion with the close shortcut, retaining the intended action through panel confirmation and rechecking work before settlement. Never translate a close shortcut into interruption. Withdraw pending prompts, cancel owned children, prevent their results from restarting the parent and invoke existing native interruption. Report unsupported operations, failed requests or lost connections.
 
 ## Fixed decisions and discretion
 Do not treat request acknowledgment as settlement. No change to composer interrupt. Private helper names are discretionary.

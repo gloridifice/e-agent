@@ -425,7 +425,42 @@ fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn temporary_new_preserves_source_and_only_trash_requests_deletion(cx: &mut TestAppContext) {
+fn close_shortcut_keeps_work_running_but_hides_idle_conversations(cx: &mut TestAppContext) {
+    let OpenDesktop {
+        _dir,
+        handle,
+        view,
+        tx,
+        rx,
+        k,
+    } = open_desktop(cx);
+    press(handle, cx, "ctrl-w", false);
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            assert!(!s.is_open_chat(k) && s.matches(k, ""));
+            assert!(rx.is_empty());
+            s.activate(k, None, w, cx);
+        });
+    })
+    .unwrap();
+    tx.try_send(Event::State(k, Status::Idle)).unwrap();
+    cx.run_until_parked();
+    press(handle, cx, "ctrl-w", false);
+    assert!(matches!(rx.try_recv(), Ok(Command::Detach(key)) if key == k));
+    cx.update(|cx| {
+        let s = view.read(cx);
+        assert!(s.layout.docks().iter().all(|d| !d.tabs.contains(&k)));
+        let (&hidden, _) = s
+            .chats
+            .iter()
+            .find(|(_, c)| c.session.info.id == "test")
+            .unwrap();
+        assert!(!s.matches(hidden, "") && s.matches(hidden, "Example"));
+    });
+}
+
+#[gpui::test]
+fn temporary_new_preserves_source_and_idle_close_deletes_once(cx: &mut TestAppContext) {
     let OpenDesktop {
         _dir,
         handle,
@@ -463,21 +498,44 @@ fn temporary_new_preserves_source_and_only_trash_requests_deletion(cx: &mut Test
                 Ok(Command::CreateTemporary(None, _, _))
             ));
             assert!(s.matches(key, ""));
-            use crate::desktop::RowAction;
-            s.run_row_action(key, RowAction::Close, w, cx);
+            s.request_close(key, w, cx);
             assert!(rx.is_empty() && !s.is_open_chat(key) && s.matches(key, ""));
-            s.run_row_action(key, RowAction::Delete, w, cx);
-            s.run_row_action(key, RowAction::Delete, w, cx);
-            assert!(matches!(rx.try_recv(),Ok(Command::DeleteTemporary(k,_)) if k==key));
-            assert!(rx.is_empty() && s.matches(key, ""));
+            s.activate(key, None, w, cx);
         })
     })
     .unwrap();
+    press(handle, cx, "ctrl-w", true);
+    assert!(
+        matches!(rx.try_recv(), Ok(Command::DeleteTemporary(k, id)) if k == key && id == info.id)
+    );
+    assert!(rx.is_empty());
+    cx.update(|cx| {
+        let s = view.read(cx);
+        assert!(s.layout.docks().iter().all(|d| !d.tabs.contains(&key)));
+        assert!(s.is_open_chat(k));
+    });
     tx.try_send(Event::TemporaryDeleted(key, Err("file in use".into())))
         .unwrap();
     cx.run_until_parked();
     cx.update(|cx| assert!(view.read(cx).matches(key, "")));
     assert!(matches!(rx.try_recv(),Ok(Command::Attach{key:k,..}) if k==key));
+    tx.try_send(Event::Attached(key, info)).unwrap();
+    tx.try_send(Event::Control(key, true)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            use crate::desktop::RowAction;
+            s.activate(key, None, w, cx);
+            s.run_row_action(key, RowAction::Delete, w, cx);
+            s.run_row_action(key, RowAction::Delete, w, cx);
+            assert!(matches!(rx.try_recv(), Ok(Command::DeleteTemporary(k, _)) if k == key));
+            assert!(rx.is_empty() && s.matches(key, ""));
+        });
+    })
+    .unwrap();
+    tx.try_send(Event::TemporaryDeleted(key, Ok(()))).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(!view.read(cx).chats.contains_key(&key)));
 }
 
 #[gpui::test]
@@ -1048,11 +1106,12 @@ fn background_snapshot_and_retirement_leave_the_active_picker_and_draft_local(
         view.update(cx, |s, cx| {
             use crate::desktop::RowAction;
             let before = s.session_groups("");
+            s.run_row_action(k, RowAction::Hide, w, cx);
+            s.run_row_action(k, RowAction::Stop, w, cx);
+            assert!(s.is_open_chat(k));
             s.request_close(k, w, cx);
             assert_eq!(s.session_groups(""), before);
             assert_eq!(s.chats[&k].session.status, Status::Working);
-            s.run_row_action(k, RowAction::Hide, w, cx);
-            s.run_row_action(k, RowAction::Stop, w, cx);
             s.run_row_action(k, RowAction::Stop, w, cx);
             assert!(matches!(rx.try_recv(), Ok(Command::StopAll(key)) if key == k));
             assert!(rx.is_empty());
@@ -1083,9 +1142,8 @@ fn background_snapshot_and_retirement_leave_the_active_picker_and_draft_local(
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| {
             assert_eq!(s.chats[&other].transcript.items.len(), 1);
-            s.request_close(other, w, cx);
-            assert!(s.matches(other, "") && !s.is_open_chat(other));
             s.run_row_action(other, crate::desktop::RowAction::Hide, w, cx);
+            assert!(s.layout.docks().iter().all(|d| !d.tabs.contains(&other)));
         });
     })
     .unwrap();

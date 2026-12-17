@@ -3,7 +3,7 @@ use crate::{
     ui::dictation::size,
     voice::{
         MODELS,
-        downloads::{Action, BUNDLED, Phase, Progress},
+        downloads::{Action, Phase, Progress},
     },
 };
 
@@ -40,10 +40,8 @@ impl Desktop {
             .flex_none()
             .gap(px(7.))
             .child(div().text_color(p.color(cx)).child(p.label()));
-        if let Phase::Error(ref msg)
-        | Phase::Failed(ref msg)
-        | Phase::CleanupFailed(ref msg)
-        | Phase::Available(ref msg) = p.phase
+        if let Phase::Error(ref msg) | Phase::Failed(ref msg) | Phase::CleanupFailed(ref msg) =
+            p.phase
         {
             body = body.child(secondary_label(msg.clone(), cx));
         }
@@ -167,57 +165,41 @@ impl Desktop {
             ));
         }
         let installed = info.installed;
-        let engine = info.version;
         let usage = info.usage;
-        let ready = info.ready;
-        let note = match (ready, engine.is_some() || BUNDLED, installed) {
-            (true, _, _) => tr("已安装", "Installed"),
-            (_, true, true) if BUNDLED && engine.is_none() => {
-                tr("可安装随附引擎", "Bundled engine available")
-            }
-            (_, true, _) => tr("需要下载模型", "Model download required"),
-            (_, false, true) => tr("需要下载引擎", "Engine download required"),
-            _ => tr("需要下载引擎和模型", "Engine and model download required"),
+        let available = info.engine_error.is_none();
+        let note = if let Some(error) = &info.engine_error {
+            error.as_str()
+        } else if installed {
+            tr("内置引擎 · 模型已安装", "Built-in engine · Model installed")
+        } else {
+            tr(
+                "内置引擎 · 需要下载模型",
+                "Built-in engine · Model download required",
+            )
         };
-        body = body.child(
-            row()
-                .flex_wrap()
-                .gap(px(8.))
-                .child(note)
-                .when_some(engine.clone(), |el, v| el.child(format!("v{v}")))
-                .when(usage > 0, |el| {
-                    el.child(secondary_label(
-                        format!("{} {}", tr("已占用", "On disk"), size(usage)),
-                        cx,
-                    ))
-                }),
-        );
-        if !ready && !(BUNDLED && installed && engine.is_none()) {
-            let mb = if installed {
-                0
-            } else {
-                m.size.div_ceil(1_000_000)
-            } + if engine.is_some() || BUNDLED {
-                0
-            } else if m.id == "sensevoice" {
-                18
-            } else {
-                3
-            };
+        body = body.child(row().flex_wrap().gap(px(8.)).child(note.to_owned()).when(
+            usage > 0,
+            |el| {
+                el.child(secondary_label(
+                    format!("{} {}", tr("已占用", "On disk"), size(usage)),
+                    cx,
+                ))
+            },
+        ));
+        if available && !installed {
+            let mb = m.size.div_ceil(1_000_000);
             body = body.child(secondary_label(
                 format!("{} {mb} MB", tr("预计下载约", "Estimated download:")),
                 cx,
             ));
         }
         let mut busy = false;
-        let mut upgrade = false;
         if let Some(p) = self.voice.downloads.snapshot() {
             busy = p.pending();
             if p.model == m || busy {
                 if p.model != m {
                     body = body.child(p.model.label);
                 }
-                upgrade = matches!(p.phase, Phase::Available(_));
                 body = body.child(self.transfer_status(&p, w, cx));
             }
         }
@@ -226,36 +208,25 @@ impl Desktop {
             let confirm = self.voice.confirm;
             for (show, action, label) in [
                 (
-                    !ready || upgrade,
+                    available && !installed,
                     Action::Install,
-                    if upgrade {
-                        tr("更新引擎", "Update engine")
-                    } else if BUNDLED && installed && engine.is_none() {
-                        tr("安装随附引擎", "Install bundled engine")
-                    } else {
-                        tr("下载并安装", "Download and install")
-                    },
-                ),
-                (
-                    ready && !upgrade,
-                    Action::Check,
-                    tr("检查更新", "Check for updates"),
+                    tr("下载模型", "Download model"),
                 ),
                 (installed, Action::Remove, tr("删除模型", "Remove model")),
                 (
-                    usage > 0,
-                    Action::Uninstall,
-                    tr("卸载引擎和全部模型", "Uninstall engine and all its models"),
+                    usage > 0 && (m.id != "sensevoice" || !installed),
+                    Action::RemoveAll,
+                    tr("删除此引擎的全部模型", "Remove all models for this engine"),
                 ),
             ] {
                 if !show {
                     continue;
                 }
-                let destructive = matches!(action, Action::Remove | Action::Uninstall);
-                let variant = match action {
-                    Action::Remove | Action::Uninstall => Variant::Danger,
-                    Action::Install => Variant::Primary,
-                    _ => Variant::Default,
+                let destructive = matches!(action, Action::Remove | Action::RemoveAll);
+                let variant = if destructive {
+                    Variant::Danger
+                } else {
+                    Variant::Primary
                 };
                 controls =
                     controls.child(button_with(w, cx, label, variant).child(label).on_click(
@@ -285,10 +256,10 @@ impl Desktop {
                     row()
                         .flex_wrap()
                         .gap(px(6.))
-                        .child(if matches!(action, Action::Uninstall) {
+                        .child(if matches!(action, Action::RemoveAll) {
                             tr(
-                                "确认卸载此引擎及其所有模型？",
-                                "Remove this engine and all its models?",
+                                "确认删除此引擎的所有模型？",
+                                "Remove all models for this engine?",
                             )
                         } else {
                             tr("确认删除所选模型？", "Remove selected model?")

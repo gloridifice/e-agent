@@ -17,7 +17,7 @@ impl Engine {
         words: &str,
         control: Arc<Control>,
     ) -> Result<Self> {
-        let exe = downloads::verified_binary(dir, model)?;
+        let exe = downloads::verified_binary(model)?;
         let mut command = Command::new(exe);
         #[cfg(windows)]
         {

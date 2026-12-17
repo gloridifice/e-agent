@@ -34,7 +34,10 @@ pub fn action_name(action: e_frontend::key_mapping::Action) -> &'static str {
         NewConversation => tr("新建会话", "New conversation"),
         NewTerminal => tr("新建会话终端", "New conversation terminal"),
         NewDockTerminal => tr("新建 Dock 终端", "New dock terminal"),
-        CloseTab => tr("关闭标签页", "Close tab"),
+        CloseTab => tr(
+            "关闭标签页，隐藏空闲会话（临时会话直接删除）",
+            "Close tab and hide idle session (delete if temporary)",
+        ),
         Search => tr("搜索会话", "Search conversations"),
         ToggleVoice => tr("开始或停止听写", "Start or stop dictation"),
         ToggleSidebar => tr("切换项目栏", "Toggle projects"),

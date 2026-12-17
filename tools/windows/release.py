@@ -11,7 +11,8 @@ import tomllib
 from zipfile import ZipFile, ZIP_DEFLATED
 
 TARGET = 'windows-x64'
-CLIENT = ('e-desktop.exe', 'e.exe')
+ENGINES = ('e-voice-whisper.exe', 'e-voice-sensevoice.exe')
+CLIENT = ('e-desktop.exe', 'e.exe') + ENGINES
 SERVER = ('e-server.exe', 'vcruntime140.dll')
 FILES = CLIENT + SERVER
 SIGN = Path(__file__).with_name('sign.mjs')
@@ -60,7 +61,8 @@ def inputs(stage, version):
                       '--prefix', 'none', '--format', '{p}', '--no-dedupe')
     server_ids = set(re.findall(r'^([\w-]+) v(\S+)', server_deps, re.M))
     require(('e-server', version) in server_ids, 'Missing server dependency graph')
-    client = dict(common, lock=lock, submodule=run('git', 'rev-parse', 'HEAD:vendor/yummy-gpui'))
+    client = dict(common, lock=lock, submodule=run('git', 'rev-parse', 'HEAD:vendor/yummy-gpui'),
+                  engines={name: info((stage / name).read_bytes()) for name in ENGINES})
     server = dict(common, crt=info((stage / 'vcruntime140.dll').read_bytes()),
                   lock=[p for p in lock if (p['name'], p['version']) in server_ids or p['name'] in ('e-runtime', 'e-server')])
     for path in sorted(run('git', 'ls-files', '-z', 'crates', '.cargo').split('\0')):
@@ -140,15 +142,6 @@ def prepare(stage, out, version, mode):
                 archive.write(path, 'licenses/' + path.name)
 
 
-def voice_manifest(out, version):
-    semver(version)
-    files = [f'e-voice-{engine}-v1-{TARGET}.exe' for engine in ('whisper', 'sensevoice')]
-    assets = {name: info((out / name).read_bytes()) for name in files}
-    require(all(0 < asset['size'] < 512_000_000 for asset in assets.values()), 'Invalid voice helper size')
-    manifest = {'version': version, 'target': TARGET, 'channel': 'stable', 'assets': assets}
-    (out / 'latest.json').write_bytes((json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode())
-
-
 def validate(out, finalize=False):
     path = out / 'latest.json'
     manifest = json.loads(path.read_bytes())
@@ -180,9 +173,7 @@ def validate(out, finalize=False):
 
 if __name__ == '__main__':
     command, folder, *args = sys.argv[1:]
-    if command == 'voice':
-        voice_manifest(Path(folder), *args)
-    elif command == 'prepare':
+    if command == 'prepare':
         prepare(Path(folder), Path(args[0]), *args[1:])
     else:
         require(command in ('finalize', 'verify'), 'Unknown command')

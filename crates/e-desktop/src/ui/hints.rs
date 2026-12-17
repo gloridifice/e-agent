@@ -207,7 +207,15 @@ impl Desktop {
                 h.key(key(NextTab), tr("下一标签", "Next tab"));
             }
             if !blocked {
-                h.key(key(CloseTab), action_name(CloseTab));
+                use crate::desktop::RowAction;
+                let label = match self.shortcut_row_action(k) {
+                    Some(RowAction::Delete) => {
+                        tr("删除临时会话及工作区", "Delete session and workspace")
+                    }
+                    Some(RowAction::Hide) => tr("关闭并隐藏会话", "Close and hide conversation"),
+                    _ => tr("关闭标签页", "Close tab"),
+                };
+                h.key(key(CloseTab), label);
             }
             return;
         }

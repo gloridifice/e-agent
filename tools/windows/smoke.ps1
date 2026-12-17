@@ -35,7 +35,7 @@ try {
         if ($process.ExitCode) { throw "Setup failed: $($process.ExitCode)" }
         $entries = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
         if (@($entries | Where-Object { $_ -eq $installed }).Count -ne 1) { throw 'Incorrect PATH registration' }
-        foreach ($name in 'e.exe','e-desktop.exe','e-server.exe','vcruntime140.dll') {
+        foreach ($name in 'e.exe','e-desktop.exe','e-server.exe','vcruntime140.dll','e-voice-whisper.exe','e-voice-sensevoice.exe') {
             if ((Get-FileHash "$portable/$name").Hash -ne (Get-FileHash "$installed/$name").Hash) { throw "Setup mismatch: $name" }
         }
     }

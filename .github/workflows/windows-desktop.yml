@@ -36,6 +36,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-desktop-x64
+      - name: Cache speech engine dependencies and native build outputs
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ev-desktop
+          key: windows-2022-voice-1.99.1-${{ hashFiles('tools/voice/**') }}
       - name: Install pinned Inno Setup compiler
         shell: pwsh
         run: |
@@ -55,7 +60,7 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
           & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           $mode = if ($env:RELEASE_TAG) { 'stable' } else { 'manual' }
-          ./tools/windows/package.ps1 -Compiler "$env:RUNNER_TEMP\iscc\ISCC.exe" -Mode $mode
+          ./tools/windows/package.ps1 -Compiler "$env:RUNNER_TEMP\iscc\ISCC.exe" -Mode $mode -VoiceTargetDir "$env:RUNNER_TEMP/ev-desktop"
           $out = "target/windows-pack/$mode"
           python tools/windows/release.py verify $out
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

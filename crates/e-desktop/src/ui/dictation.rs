@@ -33,8 +33,6 @@ impl Progress {
             Phase::Failed(_) | Phase::Error(_) => tr("操作失败", "Operation failed"),
             Phase::Checking => tr("正在处理…", "Working…"),
             Phase::CleanupFailed(_) => tr("临时文件清理失败", "Cleanup failed"),
-            Phase::Current => tr("引擎已是最新版本", "Engine is up to date"),
-            Phase::Available(_) => tr("可更新引擎", "Engine update available"),
             Phase::Removed => tr("删除完成", "Removed"),
         }
     }
@@ -260,7 +258,16 @@ impl Desktop {
             return;
         }
         let config = self.voice.settings(cx);
-        if !self.demo && !config.ready(&self.voice.dir) {
+        if !self.demo
+            && (!config.ready(&self.voice.dir)
+                || (!config.cloud
+                    && self
+                        .voice
+                        .downloads
+                        .resource(config.selected())
+                        .engine_error
+                        .is_some()))
+        {
             self.popup(Menu::Settings, w, cx);
             self.menu_index = 4;
             self.voice.message = Some(
@@ -409,10 +416,7 @@ impl Desktop {
     pub(super) fn voice_indicator(&self, w: &mut Window, cx: &Cx) -> Option<impl IntoElement> {
         let p = self.voice.downloads.snapshot()?;
         if self.voice.acknowledged == Some(p.since)
-            || matches!(
-                p.phase,
-                Phase::Removed | Phase::Current | Phase::Checking | Phase::Available(_)
-            )
+            || matches!(p.phase, Phase::Removed | Phase::Checking)
         {
             return None;
         }

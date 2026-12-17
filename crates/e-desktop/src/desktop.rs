@@ -37,12 +37,12 @@ pub(crate) use panels::{MovablePanel, PanelArea, PanelPlace, PanelTab};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChatClose {
     Close,
+    Dismiss,
     Replace,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowAction {
-    Close,
     Stop,
     Hide,
     Delete,
@@ -1024,15 +1024,18 @@ impl Desktop {
         if c.session.settled.is_some() || self.deleting_temporary.contains(&k) {
             return None;
         }
-        Some(if self.is_open_chat(k) {
-            RowAction::Close
-        } else if c.busy() || c.session.stopping {
+        Some(if c.busy() || c.session.stopping {
             RowAction::Stop
         } else if c.session.info.temporary {
             RowAction::Delete
         } else {
             RowAction::Hide
         })
+    }
+
+    pub(crate) fn shortcut_row_action(&self, k: Key) -> Option<RowAction> {
+        self.row_action(k)
+            .filter(|action| *action != RowAction::Stop)
     }
 
     pub(crate) fn run_row_action(
@@ -1043,10 +1046,6 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if self.row_action(k) != Some(action) {
-            return;
-        }
-        if action == RowAction::Close {
-            self.request_close(k, w, cx);
             return;
         }
         let c = &self.chats[&k];
@@ -1067,6 +1066,18 @@ impl Desktop {
             }
             return;
         }
+        if self.is_open_chat(k) {
+            self.close_chat(k, ChatClose::Dismiss, false, w, cx);
+        } else {
+            self.dismiss_idle_chat(k);
+        }
+    }
+
+    fn dismiss_idle_chat(&mut self, k: Key) {
+        let Some(action) = self.shortcut_row_action(k) else {
+            return;
+        };
+        let c = &self.chats[&k];
         if action == RowAction::Delete {
             if self.voice.active() == Some(k)
                 || (c.composer.editor.is_some() && (!c.session.connected || !c.session.controller))
@@ -1127,7 +1138,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         match how {
-            ChatClose::Close => self.close_chat(k, true, w, cx),
+            ChatClose::Close | ChatClose::Dismiss => self.close_chat(k, how, true, w, cx),
             ChatClose::Replace => {
                 self.replace_chat(k, true, w, cx);
             }
@@ -1142,18 +1153,28 @@ impl Desktop {
                 self.close_panel(k, w, cx);
             }
         } else {
-            self.close_chat(k, false, w, cx);
+            self.close_chat(k, ChatClose::Close, false, w, cx);
         }
     }
 
-    fn close_chat(&mut self, k: Key, confirmed: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn close_chat(
+        &mut self,
+        k: Key,
+        how: ChatClose,
+        confirmed: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_open_chat(k)
             || self.editing_queue(k)
-            || self.confirm_chat_panels(k, ChatClose::Close, confirmed, w, cx)
+            || self.confirm_chat_panels(k, how, confirmed, w, cx)
         {
             return;
         }
         self.remove_chat_tab(k, w, cx);
+        if how == ChatClose::Dismiss {
+            self.dismiss_idle_chat(k);
+        }
     }
 
     fn remove_chat_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
@@ -1336,7 +1357,6 @@ impl Desktop {
                         self.connect(key);
                     }
                 } else {
-                    self.remove_chat_tab(key, w, cx);
                     let chat = self.chats.remove(&key).unwrap();
                     self.aliases.remove(&chat.session.info.id);
                     self.statuses.remove(&chat.session.info.id);

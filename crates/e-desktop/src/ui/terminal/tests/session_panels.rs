@@ -453,14 +453,12 @@ fn session_panels_cancel_busy_close_and_protect_temporary_workspaces(cx: &mut Te
     let weak = screen.downgrade();
     drop(screen);
     app.press(cx, "ctrl-w");
-    assert!(cx.update(|cx| matches!(app.view.read(cx).menu, Some((Menu::ConfirmChatPanels(k, ChatClose::Close), _)) if k == b)));
+    assert!(cx.update(|cx| matches!(app.view.read(cx).menu, Some((Menu::ConfirmChatPanels(k, ChatClose::Dismiss), _)) if k == b)));
     app.press(cx, "enter"); // Cancel is the default.
     app.update(cx, |s, w, cx| {
         assert_eq!(s.focused_terminal(w, cx), Some(key));
-        s.run_row_action(b, RowAction::Delete, w, cx);
         assert!(s.is_open_chat(b));
         s.move_panel(key, PanelPlace::Dock, w, cx);
-        s.run_row_action(b, RowAction::Close, w, cx);
         s.run_row_action(b, RowAction::Delete, w, cx);
         assert!(s.error.is_some());
         assert!(s.panel_place(key) == Some(PanelPlace::Dock));
@@ -483,7 +481,8 @@ fn session_panels_cancel_busy_close_and_protect_temporary_workspaces(cx: &mut Te
         .try_send(Event::State(a, Status::Working))
         .unwrap();
     cx.run_until_parked();
-    app.update(cx, |s, w, cx| s.run_row_action(a, RowAction::Close, w, cx));
+    app.update(cx, |s, w, cx| s.activate(a, None, w, cx));
+    app.press(cx, "ctrl-w");
     assert!(cx.update(|cx| matches!(app.view.read(cx).menu, Some((Menu::ConfirmChatPanels(k, ChatClose::Close), _)) if k == a)));
     app.press(cx, "down");
     app.press(cx, "enter");

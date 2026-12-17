@@ -129,7 +129,7 @@ impl Op {
             Self::New => A::NewConversation,
             Self::Terminal(PanelPlace::Conversation(_)) => A::NewTerminal,
             Self::Terminal(PanelPlace::Dock) => A::NewDockTerminal,
-            Self::Close(_) => A::CloseTab,
+            Self::Close(k) if s.shortcut_row_action(*k).is_none() => A::CloseTab,
             Self::Search => A::Search,
             Self::Side => A::ToggleSidebar,
             Self::Preview(_) => A::TogglePreview,
@@ -812,10 +812,19 @@ impl Desktop {
             Menu::ConfirmChatPanels(k, how) => {
                 add(tr("取消", "Cancel"), Op::Cancel);
                 add(
-                    tr(
-                        "终止终端任务并关闭会话",
-                        "Stop terminal tasks and close conversation",
-                    ),
+                    if how == ChatClose::Dismiss
+                        && self.shortcut_row_action(k) == Some(crate::desktop::RowAction::Delete)
+                    {
+                        tr(
+                            "终止终端任务并删除临时会话及工作区",
+                            "Stop terminal tasks and delete temporary session and workspace",
+                        )
+                    } else {
+                        tr(
+                            "终止终端任务并关闭会话",
+                            "Stop terminal tasks and close conversation",
+                        )
+                    },
                     Op::StopChatPanels(k, how),
                 );
             }

@@ -103,11 +103,7 @@ impl Model {
         self.path(dir)
             .metadata()
             .is_ok_and(|m| m.is_file() && m.len() == self.size)
-    }
-    pub fn ready(&self, dir: &Path) -> bool {
-        self.installed(dir)
             && (self.id != "sensevoice" || dir.join("sensevoice-small/tokens.txt").is_file())
-            && downloads::binary(dir, self).is_file()
     }
 }
 
@@ -128,7 +124,7 @@ impl Config {
         if self.cloud {
             self.credentials().is_ok()
         } else {
-            self.selected().ready(dir)
+            self.selected().installed(dir)
         }
     }
     fn credentials(&self) -> Result<Option<String>> {

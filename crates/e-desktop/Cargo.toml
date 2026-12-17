@@ -20,8 +20,6 @@ alacritty_terminal = { version = "0.26", default-features = false }
 portable-pty = "0.9"
 cpal = "0.17"
 ureq = "3"
-base64 = "0.22"
-ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 directories = "6"
 ignore = "0.4"

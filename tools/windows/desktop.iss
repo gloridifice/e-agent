@@ -28,7 +28,13 @@ Name: addpath; Description: "Add the installation folder to the current user's &
 Source: "{#Payload}\*.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#Payload}\voice-bundle\*"; DestDir: "{app}\voice-bundle"; Flags: ignoreversion skipifsourcedoesntexist
+
+[InstallDelete]
+Type: files; Name: "{app}\voice-bundle\e-voice-whisper-v1-windows-x64.exe"
+Type: files; Name: "{app}\voice-bundle\e-voice-sensevoice-v1-windows-x64.exe"
+Type: files; Name: "{app}\voice-bundle\latest.json"
+Type: files; Name: "{app}\voice-bundle\latest.json.sig"
+Type: dirifempty; Name: "{app}\voice-bundle"
 
 [Icons]
 Name: "{autoprograms}\e Desktop"; Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"
@@ -60,7 +66,7 @@ begin
     Result := 'Upgrade in the existing installation folder or uninstall the previous copy first.';
     exit;
   end;
-  Names := StringSplit('e-desktop.exe;e-server.exe;e.exe;e-updater.exe;vcruntime140.dll', [';'], stAll);
+  Names := StringSplit('e-desktop.exe;e-server.exe;e.exe;e-updater.exe;e-voice-whisper.exe;e-voice-sensevoice.exe;vcruntime140.dll', [';'], stAll);
   for I := 0 to GetArrayLength(Names) - 1 do begin
     FileName := ExpandConstant('{app}\') + Names[I];
     if FileExists(FileName) then begin

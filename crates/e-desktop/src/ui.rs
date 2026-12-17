@@ -847,9 +847,6 @@ impl Desktop {
                     {
                         use crate::desktop::RowAction;
                         let (icon, label, ink) = match op {
-                            RowAction::Close => {
-                                (Glyph::Minus, tr("关闭标签页", "Close tab"), colors.text)
-                            }
                             RowAction::Stop => (
                                 Glyph::Square,
                                 tr(
@@ -859,7 +856,7 @@ impl Desktop {
                                 colors.warning,
                             ),
                             RowAction::Hide => (
-                                Glyph::Close,
+                                Glyph::Minus,
                                 tr(
                                     "隐藏会话，可通过搜索找回",
                                     "Hide conversation; find it again with search",

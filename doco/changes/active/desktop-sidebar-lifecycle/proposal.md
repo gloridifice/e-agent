@@ -5,7 +5,7 @@
 Tab closure currently retires the row identity and loses live work, drafts and view state. Separate visibility, tab membership and work.
 
 ## Scope and acceptance
-All close paths preserve position, drafts, attachments, preview, viewport and live progress. Minus closes an open tab; closed rows offer hide or red-hover permanent temporary deletion. Busy closed rows instead offer yellow-hover stop, interrupting parent, children and pending prompts without resume. Require settlement before destructive actions and surface failures. Preserve search, /new, panel safeguards and ordinary composer cancellation.
+Tab-only closure preserves position, drafts, attachments, preview, viewport and live progress. Whether open or closed, idle rows offer one-step hide (minus) or permanent temporary deletion (red-hover trash), closing the tab if needed. The close shortcut does the same for idle conversations but only closes the tab during work. Tab ×, middle click and menu close remain tab-only. Busy rows offer yellow-hover stop, interrupting parent, children and pending prompts without resume. Require settlement before destructive actions and surface failures. Preserve search, /new, panel safeguards and ordinary composer cancellation.
 
 ## Result
 Pending — not completed.

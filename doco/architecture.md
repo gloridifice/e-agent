@@ -58,7 +58,7 @@ The [static homepage](../website/src/main.tsx) hosts the demo, owns display pref
 
 ## Desktop speech
 
-Desktop owns microphone capture, the draft and a single background resource manager. Settings and the title bar consume its snapshots; neither owns a download. Local CPU inference runs in a separate, on-demand process built from the independent `tools/voice` workspace, not in the application or service. Cloud transcription needs no local engine. The helper receives a model path, a length-prefixed UTF-8 prompt and length-prefixed mono 16 kHz float32 audio frames (little-endian u32 byte counts). It returns one JSON string per audio frame on stdout. A recording owns the child and its pipes. Neither recordings nor provisional text enter application history.
+Desktop owns microphone capture, the draft and a single background resource manager. Settings and the title bar consume its snapshots; neither owns a download. The Windows client package owns both CPU helpers built from the independent `tools/voice` workspace. Desktop checks the selected sibling executable against its embedded digest before launching it on demand. Only model data goes through the download manager; neither Desktop nor the service links the inference libraries. Cloud transcription needs no local engine. The helper receives a model path, a length-prefixed UTF-8 prompt and length-prefixed mono 16 kHz float32 audio frames (little-endian u32 byte counts). It returns one JSON string per audio frame on stdout. A recording owns the child and its pipes. Neither recordings nor provisional text enter application history.
 
 ## Bridge
 
