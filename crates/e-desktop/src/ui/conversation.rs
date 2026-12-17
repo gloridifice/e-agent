@@ -442,6 +442,14 @@ fn chat(
         .children(button)
 }
 
+fn compact_trust(c: &Chat, w: &Window) -> bool {
+    w.viewport_size().height < px(500.)
+        && matches!(
+            c.session.decision,
+            Some((_, DecisionReview::WorkspaceTrust { .. }))
+        )
+}
+
 fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div> {
     let (nonce, DecisionReview::WorkspaceTrust { workspace }) = c.session.decision.as_ref()? else {
         return None;
@@ -457,14 +465,16 @@ fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div>
     );
     let cancel = tr("取消", "Cancel");
     let trust = tr("信任并发送", "Trust and send");
+    let short = compact_trust(c, w);
     Some(
         column()
             .w_full()
             .max_w(px(920.))
             .flex_shrink_0()
             .text_size(type_size(13.))
-            .p(px(12.))
-            .gap(px(8.))
+            .px(px(12.))
+            .py(px(if short { 6. } else { 12. }))
+            .gap(px(if short { 4. } else { 8. }))
             .bg(mix(colors.panel, colors.warning, 0.1))
             .inset_stroke(cx)
             .child(
@@ -472,15 +482,24 @@ fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div>
                     .text_size(type_size(16.))
                     .child(tr("信任此 Cursor 工作区？", "Trust this Cursor workspace?")),
             )
-            .child(div().child(warning))
             .child(
-                div()
+                column()
                     .id(("cursor-trust-scope", nonce))
                     .w_full()
-                    .max_h((w.viewport_size().height * 0.3).min(px(160.)))
+                    .max_h(if short {
+                        px(70.)
+                    } else {
+                        (w.viewport_size().height * 0.4).min(px(240.))
+                    })
                     .overflow_y_scroll()
-                    .text_color(rgb(colors.accent))
-                    .child(workspace.clone()),
+                    .gap(px(4.))
+                    .child(div().flex_shrink_0().child(warning))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(colors.accent))
+                            .child(workspace.clone()),
+                    ),
             )
             .child(
                 row()
@@ -611,7 +630,9 @@ impl ChatFrame {
             .flex_shrink_0()
             .px(px(inset))
             .when(first, |s| s.pt(px(9.)))
-            .when(footer, |s| s.pb(px(16.)))
+            .when(footer, |s| {
+                s.pb(px(if compact_trust(c, w) { 8. } else { 16. }))
+            })
             .when(footer && !first, |s| s.pt(px(14.)))
             .gap(px(14.));
         if c.transcript.items.is_empty() {
@@ -1187,7 +1208,9 @@ fn composer(
         .child(hinted_textarea(
             div()
                 .mb(px(8.))
-                .when(voice.is_none(), |el| el.min_h(px(48.)))
+                .when(voice.is_none() && !compact_trust(c, w), |el| {
+                    el.min_h(px(48.))
+                })
                 .cursor_text()
                 .on_mouse_down(
                     MouseButton::Left,

@@ -715,7 +715,14 @@ impl Demo {
                     batch.push(view.publish(key, r, TranscriptOrigin::Live, false));
                 }
                 if done {
-                    batch.push(Event::State(key, r.activity()));
+                    batch.push(Event::State(
+                        key,
+                        if r.children.is_empty() {
+                            Status::Unread
+                        } else {
+                            r.activity()
+                        },
+                    ));
                 }
             }
             !done

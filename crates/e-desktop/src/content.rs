@@ -946,6 +946,7 @@ impl SnapshotBody {
             fallback: ToolDetail {
                 raw: PreviewRequest::prefix(detail).to_owned(),
                 sections: detail.sections.clone(),
+                facts: detail.facts.clone(),
                 ..Default::default()
             },
         });

@@ -373,7 +373,7 @@ async fn run(
                             tr("会话仍被占用，请关闭相关客户端并等待任务结束后重试", "Session in use. Close connected clients and wait for tasks to finish before retrying.").into()
                         }
                         Error::Maintenance(ConflictReason::PrivateCheckpoint, _) => {
-                            tr("终端客户端留有私有草稿记录（可能为空），为保护草稿，未删除项目历史", "Project history kept to protect a private terminal draft, which may be empty.")
+                            tr("客户端留有私有草稿记录，请先在原客户端处理草稿。", "Project history kept. Resolve private drafts in the original client first.")
                                 .into()
                         }
                         Error::Maintenance(ConflictReason::CrossWorkspaceDelegation, _) => {
@@ -666,6 +666,7 @@ async fn subscribe(
 }
 
 struct Request {
+    cancel_trust: Option<u64>,
     key: RequestKey,
     text: Option<String>,
     recovering: bool,
@@ -728,6 +729,7 @@ impl Client {
         let Some(session_client::HistoryPage { before, entries }) = page else {
             let mut client = previous.context(tr("未请求续传", "Resume not requested"))?;
             client.control = control;
+            client.transcript.replay_possible = true;
             if client.session.worktree_count != worktree_count {
                 client.session.worktree_count = worktree_count;
                 client
@@ -918,15 +920,20 @@ impl Client {
         }
         let status = if self.decisions.blocked()
             || self.transcript.blocked()
-            || matches!(self.agent, AgentStatus::Waiting | AgentStatus::Error)
+            || self.agent == AgentStatus::Waiting
         {
             Status::Blocked
-        } else if self.agent != AgentStatus::Idle || self.barrier || self.transcript.busy() {
+        } else if !matches!(self.agent, AgentStatus::Idle | AgentStatus::Error)
+            || self.barrier
+            || self.transcript.busy()
+        {
             Status::Working
         } else if !self.tasks.is_empty() {
             Status::ChildrenOnly
+        } else if self.agent == AgentStatus::Error {
+            Status::Failed
         } else {
-            Status::Idle
+            self.transcript.result
         };
         if self.compacting != self.transcript.compacting() {
             self.compacting = self.transcript.compacting();
@@ -1083,6 +1090,10 @@ impl Client {
             }
             _ => unreachable!(),
         };
+        let cancel_trust = match &action {
+            Some(Action::DecideWorkspaceTrust { key, trust: false }) => Some(key.submission),
+            _ => None,
+        };
         let refinement = match &action {
             Some(Action::Refine { request, .. }) => Some(*request),
             _ => None,
@@ -1111,6 +1122,7 @@ impl Client {
             }
         };
         self.pending = Some(Request {
+            cancel_trust,
             key,
             text,
             recovering: false,
@@ -1159,6 +1171,9 @@ impl Client {
             }
             ServerMessage::Reply { error, .. } => {
                 let request = self.pending.take().context("missing desktop request")?;
+                // Initial and resumed updates can be replay. A correlated private
+                // reply is ordered after all updates queued before attach.
+                self.transcript.replay_possible = false;
                 if request.edit {
                     let result = match error {
                         Some(error) => Err(error),
@@ -1171,6 +1186,10 @@ impl Client {
                         None => Event::Error(Some(self.key), error),
                     };
                     self.out.send(event).await?;
+                } else if let Some(id) = request.cancel_trust {
+                    if let Some(text) = self.transcript.cancel_trust(id) {
+                        self.out.send(Event::TrustCanceled(self.key, text)).await?;
+                    }
                 } else if request.text.is_some() {
                     self.out.send(Event::Accepted(self.key)).await?;
                 }
@@ -1299,6 +1318,10 @@ impl Client {
     }
 
     async fn failure(&mut self, message: String) -> Result<()> {
+        if self.transcript.reports_failure(&message) {
+            return Ok(());
+        }
+        self.transcript.result = Status::Failed;
         self.transcript.notice(message.clone());
         self.out.send(Event::Error(Some(self.key), message)).await?;
         Ok(())
