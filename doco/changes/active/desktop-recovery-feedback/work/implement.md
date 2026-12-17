@@ -10,11 +10,11 @@ In live/transcript.rs and live.rs project outcomes from structured queue, tool, 
 
 ## APIs and data model
 
-Use a live-only desktop checkpoint owner under private-drafts, in a distinct desktop namespace with a nonblocking exclusive identity lease. Keep bounded per-conversation JSON separate from layout and transcript. 
+Use a live-only desktop checkpoint owner under private-drafts, in a distinct desktop namespace with a nonblocking exclusive identity lease. Keep bounded per-conversation JSON separate from layout and transcript.
 
 ## Algorithms and rules
 
-Restore once into pristine editors, never on reconnect. Serialize writes outside the UI guard, atomically replace nonempty files, remove cleared checkpoints and flush on orderly exit. Keep text and eligible existing file references only. The existing maintenance scan protects nonempty drafts and deletes temporary checkpoints. 
+Restore once into pristine editors, never on reconnect. Serialize writes outside the UI guard, atomically replace nonempty files, remove cleared checkpoints and flush on orderly exit. Keep text and eligible existing file references only. The existing maintenance scan protects nonempty drafts and deletes temporary checkpoints.
 
 ## Fixed decisions and discretion
 
