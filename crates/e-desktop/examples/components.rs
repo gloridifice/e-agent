@@ -1,4 +1,5 @@
 //! Run with `cargo run -p e-desktop --example components`.
+use e_desktop::Glyph as Icon;
 use e_desktop::{
     DesktopAssets,
     components::{
@@ -15,7 +16,6 @@ use e_desktop::{
 };
 use yummy_gpui::kit::{
     self,
-    assets::IconName as Icon,
     component::{
         Disableable, Size as InputSize,
         input::{InputEvent, InputState, TextareaState},

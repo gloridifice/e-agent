@@ -5,6 +5,9 @@ edition = "2024"
 license.workspace = true
 publish = false
 
+[lints.clippy]
+disallowed_types = "deny"
+
 [features]
 tracy = ["dep:tracy-client"]
 

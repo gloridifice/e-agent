@@ -1,7 +1,8 @@
 use super::{glyph, shortcut};
+use crate::Glyph;
 use crate::theme;
 use std::time::Instant;
-use yummy_gpui::kit::{assets::IconName as Glyph, component::Icon, *};
+use yummy_gpui::kit::{component::Icon, *};
 
 pub use yummy_gpui::{OptionsPopup, PopupOption};
 

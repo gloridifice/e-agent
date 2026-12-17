@@ -3,13 +3,14 @@ use super::{
     motion::{SlidingHighlights, fade, mix},
     row,
 };
+use crate::Glyph;
 use crate::{theme, typography::text};
-use yummy_gpui::kit::{assets::IconName, prelude::FluentBuilder, *};
+use yummy_gpui::kit::{prelude::FluentBuilder, *};
 
 /// A vertical group with separate selection and pointer tracks. The host owns focus.
 pub fn navigation<const N: usize>(
     id: &'static str,
-    pages: [(IconName, &'static str); N],
+    pages: [(Glyph, &'static str); N],
     selected: usize,
     compact: bool,
     w: &mut Window,

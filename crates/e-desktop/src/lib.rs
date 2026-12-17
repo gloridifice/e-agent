@@ -5,12 +5,9 @@ pub mod typography;
 
 use yummy_gpui::kit::*;
 
-assets::icon_assets!(
-    ExtraIcons,
-    [
-        TextCursor, Keyboard, RotateCcw, Terminal, Pencil, Hourglass, Trash
-    ]
-);
+mod icons;
+use icons::DesktopIcons;
+pub use icons::Glyph;
 
 macro_rules! key_icon {
     ($name:literal, $path:literal) => {
@@ -66,7 +63,7 @@ impl AssetSource for DesktopAssets {
         if let Some((_, bytes)) = DESKTOP_ICONS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
         }
-        match ExtraIcons.load(path)? {
+        match DesktopIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => assets::Assets.load(path),
         }
@@ -74,7 +71,11 @@ impl AssetSource for DesktopAssets {
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         let mut names = assets::Assets.list(path)?;
-        names.extend(ExtraIcons.list(path)?);
+        for name in DesktopIcons.list(path)? {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
         names.extend(
             DESKTOP_ICONS
                 .iter()

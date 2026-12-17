@@ -5,6 +5,7 @@ use crate::{
     port::{Command, Key, Status},
     typography::{self, mono, mono_font, text as type_size},
 };
+use e_desktop::Glyph;
 pub(crate) use e_desktop::components::surface::Surface;
 use e_desktop::components::{
     action::{button, ghost_button, tool, tool_with_hover},
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use yummy_gpui::{
     IconButton, chrome,
     kit::{
-        assets::IconName as Glyph,
+        assets::IconNamed,
         component::{Disableable, Size as InputSize},
         prelude::FluentBuilder,
         *,

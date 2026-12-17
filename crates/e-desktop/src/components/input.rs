@@ -55,7 +55,7 @@ pub fn search_field(
         .raised(cx)
         .gap(px(6.))
         .text_color(rgb(theme::colors(cx).text_secondary))
-        .child(glyph(assets::IconName::Search, 14.))
+        .child(glyph(crate::Glyph::Search, 14.))
         .child(div().min_w_0().flex_1().child(hinted_input(
             state,
             Input::new(state).appearance(false),

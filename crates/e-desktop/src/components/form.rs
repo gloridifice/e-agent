@@ -1,3 +1,4 @@
+use crate::Glyph;
 use crate::{
     components::{
         column, glyph,
@@ -9,7 +10,7 @@ use crate::{
     typography::text as type_size,
 };
 use std::ops::RangeInclusive;
-use yummy_gpui::kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
+use yummy_gpui::kit::{prelude::FluentBuilder, *};
 
 pub fn section(label: impl Into<SharedString>, cx: &App) -> Div {
     let c = theme::colors(cx);

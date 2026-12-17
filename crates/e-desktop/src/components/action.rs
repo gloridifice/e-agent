@@ -2,7 +2,6 @@ use crate::theme;
 use yummy_gpui::{
     IconButton, IconMotion,
     kit::{
-        assets::IconName,
         component::button::{ButtonCustomVariant, ButtonVariants},
         *,
     },
@@ -120,7 +119,7 @@ pub fn tool(
     w: &mut Window,
     cx: &App,
     id: impl Into<ElementId>,
-    g: IconName,
+    g: crate::Glyph,
     name: impl Into<SharedString>,
 ) -> IconButton {
     tool_with_hover(w, cx, id, g, name, theme::colors(cx).text)
@@ -130,7 +129,7 @@ pub fn tool_with_hover(
     w: &mut Window,
     cx: &App,
     id: impl Into<ElementId>,
-    g: IconName,
+    g: crate::Glyph,
     name: impl Into<SharedString>,
     hover_ink: u32,
 ) -> IconButton {

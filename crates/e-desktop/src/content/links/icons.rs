@@ -11,7 +11,7 @@ pub(super) struct Link {
 #[derive(Clone)]
 struct Part {
     link: Arc<Link>,
-    icon: Option<IconName>,
+    icon: Option<Glyph>,
     label: SharedString,
     code: bool,
 }
@@ -229,9 +229,9 @@ fn insert_icons(body: &str, cwd: &Path, table: bool) -> Option<(SharedString, Ic
             _ => unreachable!(),
         };
         let mut icon = *icons.entry(url).or_insert_with(|| match resolve(url, cwd) {
-            Some(Target::Web(_)) => Some(IconName::Globe),
-            Some(Target::File(_)) => Some(IconName::File),
-            Some(Target::Folder(_)) => Some(IconName::Folder),
+            Some(Target::Web(_)) => Some(Glyph::Globe),
+            Some(Target::File(_)) => Some(Glyph::File),
+            Some(Target::Folder(_)) => Some(Glyph::Folder),
             None => None,
         });
         let span = node.position()?;

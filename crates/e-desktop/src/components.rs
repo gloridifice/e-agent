@@ -1,6 +1,6 @@
 //! Desktop controls shared by the product window and the native component gallery.
+use crate::Glyph;
 use yummy_gpui::kit::{
-    assets::IconName,
     component::{Icon, Sizable},
     *,
 };
@@ -29,6 +29,6 @@ pub fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
 
-pub fn glyph(g: IconName, size: f32) -> Icon {
+pub fn glyph(g: Glyph, size: f32) -> Icon {
     Icon::new(g).with_size(px(size))
 }

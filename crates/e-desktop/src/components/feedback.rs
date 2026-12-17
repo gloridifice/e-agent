@@ -1,7 +1,8 @@
 use super::{glyph, row};
+use crate::Glyph;
 use crate::typography::text as type_size;
 use std::time::Duration;
-use yummy_gpui::kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
+use yummy_gpui::kit::{assets::IconNamed, prelude::FluentBuilder, *};
 
 #[derive(Clone, Copy)]
 pub enum Indicator {

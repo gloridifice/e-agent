@@ -1,6 +1,7 @@
 use super::{glyph, motion::Transition, tooltip};
+use crate::Glyph;
 use std::time::Duration;
-use yummy_gpui::kit::{assets::IconName, prelude::FluentBuilder, *};
+use yummy_gpui::kit::{prelude::FluentBuilder, *};
 
 // Keep frame notifications on the control, not on the transcript's owning view.
 fn local_view<T: Render>(
@@ -164,7 +165,7 @@ impl Render for CopyButton {
             }))
             .when(t < 1., |button| {
                 button.child(
-                    glyph(IconName::Copy, 14.)
+                    glyph(Glyph::Copy, 14.)
                         .text_color(
                             rgb(color).blend(rgb(colors.message_secondary).opacity(highlight)),
                         )
@@ -173,7 +174,7 @@ impl Render for CopyButton {
             })
             .when(t > 0., |button| {
                 button.child(
-                    glyph(IconName::Check, 11. + 5. * t)
+                    glyph(Glyph::Check, 11. + 5. * t)
                         .absolute()
                         .text_color(rgb(colors.success))
                         .opacity(t),

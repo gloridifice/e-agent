@@ -1,5 +1,6 @@
 mod chart;
 mod code;
+use e_desktop::Glyph;
 use e_desktop::components::copy as controls;
 mod fence;
 mod graphics;
@@ -19,7 +20,6 @@ pub(crate) use send::SendFlight;
 use std::{rc::Rc, sync::Arc};
 
 use yummy_gpui::kit::{
-    assets::IconName,
     base::ElementExt,
     component::{Icon, Sizable, h_flex, v_flex},
     prelude::FluentBuilder,

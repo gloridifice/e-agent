@@ -208,7 +208,7 @@ pub(crate) fn overlay(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                     .text_color(rgb(colors.success))
                                     .opacity(copied)
                                     .child(
-                                        Icon::new(IconName::Check)
+                                        Icon::new(Glyph::Check)
                                             .with_size(window.rem_size() * 0.875),
                                     )
                                     .child(tr("已复制", "Copied")),
