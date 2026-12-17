@@ -253,13 +253,23 @@ async fn evidence_limited(admission: Option<bool>) {
                 }
                 send(&mut ws,json!({"type":"approval-withdrawn","id":"approval-1"})).await;
                 assert_eq!(recv(&mut ws).await, json!({"type":"approval-answer","id":"approval-2","allow":false}));
-                send(&mut ws,json!({"type":"approval","id":"approval-3","callId":"task1","toolName":"bash","reason":"Recheck"})).await;
+                event(&mut ws, 5, "tool/call", json!({"callId":"root","name":"run_code","arguments":"{}"})).await;
+                event(&mut ws, 6, "tool/code-dispatch-start", json!({"rootCallId":"root","parentCallId":"root","subCallId":"root:code:1","name":"bash","arguments":{"command":"echo approved nested"}})).await;
+                send(&mut ws,json!({"type":"approval","id":"approval-3","callId":"root:code:1","toolName":"bash","reason":"Nested tool"})).await;
                 assert_eq!(recv(&mut ws).await, json!({"type":"approval-answer","id":"approval-3","allow":true}));
+                event(&mut ws, 7, "tool/code-dispatch", json!({"rootCallId":"root","parentCallId":"root","subCallId":"root:code:1","name":"bash","content":[]})).await;
+                send(&mut ws, json!({"type":"approval","id":"expired","callId":"root:code:1","toolName":"bash","reason":"Already finished"})).await;
+                assert_eq!(recv(&mut ws).await, json!({"type":"approval-answer","id":"expired","allow":false}));
             }
-            event(&mut ws, 5, "assistant/chunk", json!({"turn":1,"step":1,"chunk":{"type":"text-delta","text":CHUNK}})).await;
+            event(&mut ws, 8, "assistant/chunk", json!({"turn":1,"step":1,"chunk":{"type":"text-delta","text":CHUNK}})).await;
             finish_rx.await.unwrap();
-            event(&mut ws, 6, "assistant/message", json!({"turn":1,"step":1,"message":{"content":[{"type":"text","text":ANSWER}]}})).await;
-            event(&mut ws, 7, "turn/end", json!({"reason":{"kind":"completed"}})).await;
+            event(&mut ws, 9, "assistant/message", json!({"turn":1,"step":1,"message":{"content":[{"type":"text","text":ANSWER}]}})).await;
+            event(&mut ws, 10, "turn/end", json!({"reason":{"kind":"completed"}})).await;
+            if admission {
+                event(&mut ws, 11, "tool/call", json!({"callId":"late","name":"bash","arguments":"{}"})).await;
+                send(&mut ws, json!({"type":"approval","id":"post-turn","callId":"late","toolName":"bash","reason":"Not an active turn"})).await;
+                assert_eq!(recv(&mut ws).await, json!({"type":"approval-answer","id":"post-turn","allow":false}));
+            }
             // The unadvertised settlement claim must not release either lane.
             evidence(&mut ws, "input-settled", "one-dsh-session", 1, "native-1").await;
             send(&mut ws, json!({"type":"status","status":"idle"})).await;
@@ -327,7 +337,8 @@ async fn evidence_limited(admission: Option<bool>) {
                             InteractionEvent::Approval { review: Some(review), .. } if review.key.request_id != "approval-1" => {
                                 assert!(withdrawn);
                                 assert_eq!(review.key.request_id, expected);
-                                assert!(review.fields.iter().any(|f| f.value.contains("echo approved")));
+                                let command = if id == 3 { "echo approved nested" } else { "echo approved" };
+                                assert!(review.fields.iter().any(|f| f.value.contains(command)));
                                 break review.key;
                             }
                             _ => {}

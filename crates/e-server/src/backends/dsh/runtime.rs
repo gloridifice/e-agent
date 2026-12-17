@@ -203,7 +203,10 @@ async fn run(
                             reviews.revoke(&endpoint.events, &id).await?;
                             continue;
                         }
-                        ServerMessage::Event { ref event } if prompt.as_ref().is_some_and(|p| p.message_id.is_some()) => {
+                        ServerMessage::Status { ref status } if matches!(status.as_str(), "idle" | "error") => {
+                            reviews.inactive(&endpoint.events).await?;
+                        }
+                        ServerMessage::Event { ref event } => {
                             reviews.observe(&endpoint.events, &event.kind).await?;
                         }
                         _ => {}
@@ -230,6 +233,7 @@ async fn run(
                                     && current.admission_deadline.is_some()
                                     && !message_id.is_empty() && message_id.len() <= 256
                                     && !message_id.chars().any(char::is_control) => {
+                                    reviews.admit();
                                     current.message_id = Some(message_id.clone());
                                     current.admission_deadline = None;
                                     InteractionEvent::PromptAdmission { request_id, session_id, expects_run: true }

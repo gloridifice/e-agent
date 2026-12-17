@@ -16,50 +16,121 @@ struct Pending {
     review: ApprovalReview,
 }
 
+struct Call {
+    name: String,
+    arguments: String,
+    ancestors: Vec<String>,
+}
+
+#[derive(Default, PartialEq)]
+enum Turn {
+    #[default]
+    Closed,
+    Admitted,
+    Active,
+}
+
 #[derive(Default)]
 pub(super) struct Reviews {
-    calls: HashMap<String, (String, String)>,
+    turn: Turn,
+    calls: HashMap<String, Call>,
+    call_ids: HashSet<String>,
     seen: HashSet<String>,
     pending: VecDeque<Pending>,
 }
 
 impl Reviews {
+    pub fn admit(&mut self) {
+        self.turn = Turn::Admitted;
+        self.call_ids.clear();
+    }
+
+    pub async fn inactive(&mut self, out: &RuntimeEventSender) -> Result<(), RuntimeError> {
+        if self.turn == Turn::Active {
+            self.clear(out).await?;
+        }
+        Ok(())
+    }
+
     pub async fn observe(
         &mut self,
         out: &RuntimeEventSender,
         event: &HostEventKind,
     ) -> Result<(), RuntimeError> {
         match event {
+            HostEventKind::TurnStart if self.turn == Turn::Admitted => self.turn = Turn::Active,
+            HostEventKind::TurnStart | HostEventKind::TurnEnd { .. } => self.clear(out).await?,
+            _ if self.turn != Turn::Active => {}
             HostEventKind::ToolCall {
                 call_id,
                 name,
                 arguments,
             } => {
-                if self.calls.contains_key(call_id) {
-                    return Err(transport("Ambiguous live DSH tool identity"));
-                }
-                if self.calls.len() < 32
-                    && valid(call_id)
-                    && name.len() <= 256
-                    && arguments.len() <= 64 * 1024
+                self.start(call_id, name, arguments, vec![])?;
+            }
+            HostEventKind::CodeDispatchStart {
+                root_call_id,
+                parent_call_id,
+                sub_call_id,
+                name,
+                arguments,
+            } => {
+                let Some(parent) = self.calls.get(parent_call_id) else {
+                    return Ok(());
+                };
+                if parent.name != "run_code"
+                    || parent.ancestors.first().unwrap_or(parent_call_id) != root_call_id
                 {
-                    self.calls
-                        .insert(call_id.clone(), (name.clone(), arguments.clone()));
+                    return Ok(());
                 }
+                let mut ancestors = parent.ancestors.clone();
+                ancestors.push(parent_call_id.clone());
+                self.start(sub_call_id, name, arguments, ancestors)?;
             }
-            HostEventKind::ToolResult { call_id, .. } => {
-                self.calls.remove(call_id);
-                self.withdraw(out, |p| p.call == *call_id).await?;
+            HostEventKind::ToolResult { call_id, .. }
+            | HostEventKind::CodeDispatchEnd {
+                sub_call_id: call_id,
+                ..
+            } => {
+                self.calls
+                    .retain(|id, call| id != call_id && !call.ancestors.contains(call_id));
+                self.retire(out, None).await?;
             }
-            HostEventKind::TurnEnd { .. } => self.clear(out).await?,
             _ => {}
         }
         Ok(())
     }
 
+    fn start(
+        &mut self,
+        id: &str,
+        name: &str,
+        arguments: &str,
+        ancestors: Vec<String>,
+    ) -> Result<(), RuntimeError> {
+        if !valid(id) {
+            return Ok(());
+        }
+        if self.call_ids.len() >= 4096 || !self.call_ids.insert(id.into()) {
+            return Err(transport("Repeated or excessive DSH tool identity"));
+        }
+        if self.calls.len() < 32 && name.len() <= 256 && arguments.len() <= 64 * 1024 {
+            self.calls.insert(
+                id.into(),
+                Call {
+                    name: name.into(),
+                    arguments: arguments.into(),
+                    ancestors,
+                },
+            );
+        }
+        Ok(())
+    }
+
     pub async fn clear(&mut self, out: &RuntimeEventSender) -> Result<(), RuntimeError> {
+        self.turn = Turn::Closed;
         self.calls.clear();
-        self.withdraw(out, |_| true).await
+        self.retire(out, None).await
     }
 
     pub async fn request(
@@ -78,14 +149,15 @@ impl Reviews {
         let review = self
             .calls
             .get(&call)
-            .filter(|(tool, args)| {
+            .filter(|tool| {
                 self.pending.len() < 32
-                    && tool == &name
-                    && !tool.trim().is_empty()
-                    && !tool.contains('\n')
-                    && serde_json::from_str::<serde_json::Value>(args).is_ok_and(|v| v.is_object())
+                    && tool.name == name
+                    && !name.trim().is_empty()
+                    && !name.contains('\n')
+                    && serde_json::from_str::<serde_json::Value>(&tool.arguments)
+                        .is_ok_and(|v| v.is_object())
             })
-            .map(|(_, args)| ApprovalReview {
+            .map(|tool| ApprovalReview {
                 key: ApprovalKey {
                     binding: out.binding(),
                     request_id: id.clone(),
@@ -103,7 +175,7 @@ impl Reviews {
                     },
                     ApprovalField {
                         label: "Arguments".into(),
-                        value: args.clone(),
+                        value: tool.arguments.clone(),
                     },
                 ],
                 reason: Some(reason),
@@ -145,11 +217,14 @@ impl Reviews {
         Ok(())
     }
 
-    async fn withdraw(
+    async fn retire(
         &mut self,
         out: &RuntimeEventSender,
-        matches: impl Fn(&Pending) -> bool,
+        withdrawn: Option<&str>,
     ) -> Result<(), RuntimeError> {
+        let matches = |p: &Pending| {
+            !self.calls.contains_key(&p.call) || Some(p.review.key.request_id.as_str()) == withdrawn
+        };
         let visible = self
             .pending
             .front()
@@ -170,7 +245,7 @@ impl Reviews {
     }
 
     pub async fn revoke(&mut self, out: &RuntimeEventSender, id: &str) -> Result<(), RuntimeError> {
-        self.withdraw(out, |p| p.review.key.request_id == id).await
+        self.retire(out, Some(id)).await
     }
 
     pub async fn decide(
