@@ -144,7 +144,7 @@ impl Desktop {
         if width > 1. {
             let contents = match c.panels.active {
                 PanelTab::Preview => {
-                    let preview = detail(k, c, full, w, cx)
+                    let preview = detail(k, c, full, self.mask_sensitive_previews, w, cx)
                         .key_context("Preview")
                         .capture_any_mouse_down(
                             cx.listener(move |s, _, w, cx| s.focus_preview(k, w, cx)),
@@ -325,9 +325,7 @@ fn chat(
             .list
             .as_ref()
             .map(|list| list.viewport_bounds().top()),
-        responding: c.session.status == Status::Working
-            && c.session.responding
-            && c.viewport.at_end(),
+        responding: c.show_responding(),
     };
     let container = column()
         .id(("chat", k))
@@ -776,53 +774,49 @@ impl ChatFrame {
         if !footer {
             return stack;
         }
-        if working || c.session.status == Status::Blocked {
-            let indicator = row()
-                .gap(px(8.))
-                .text_color(rgb(if working {
-                    colors.warning
-                } else {
-                    colors.error
-                }))
-                .child(status(("chat-status", k), c.session.status, false, w, cx))
-                .child(if working {
-                    tr("响应中...", "Responding...")
-                } else {
-                    tr("需要处理", "Needs attention")
-                });
-            if working {
-                let scroll = c.viewport.scroll.clone();
-                let mut indicator = indicator.into_any_element();
-                stack = stack.child(
-                    canvas(
-                        move |bounds, w, cx| {
-                            // Ease only the visible displacement after automatic scrolling.
-                            let top = list_top.unwrap_or_else(|| scroll.bounds().top());
-                            let target = f32::from(bounds.top() - top);
-                            let y = w.with_global_id(("working-y", k).into(), |id, w| {
-                                w.with_element_state(id, |state, w| {
-                                    let mut y = state.unwrap_or_else(|| Transition::new(target));
-                                    (y.sample(target, 160., animate, w), y)
-                                })
-                            });
-                            let origin =
-                                point(bounds.left(), top + px(y.clamp(target - 14., target + 14.)));
-                            indicator.prepaint_as_root(
-                                origin,
-                                bounds.size.map(AvailableSpace::Definite),
-                                w,
-                                cx,
-                            );
-                            indicator
-                        },
-                        |_, mut indicator, w, cx| indicator.paint(w, cx),
-                    )
-                    .h(type_size(20.))
-                    .flex_shrink_0(),
-                );
-            } else {
-                stack = stack.child(indicator);
-            }
+        if working {
+            let joins_activity = matches!(
+                c.transcript.items.last(),
+                Some(crate::port::Item::Tool { .. } | crate::port::Item::Thinking(_))
+            );
+            let scroll = c.viewport.scroll.clone();
+            let mut indicator = content::responding(cx).into_any_element();
+            stack = stack.child(
+                canvas(
+                    move |bounds, w, cx| {
+                        // Ease only the visible displacement after automatic scrolling.
+                        let top = list_top.unwrap_or_else(|| scroll.bounds().top());
+                        let target = f32::from(bounds.top() - top);
+                        let y = w.with_global_id(("working-y", k).into(), |id, w| {
+                            w.with_element_state(id, |state, w| {
+                                let mut y = state.unwrap_or_else(|| Transition::new(target));
+                                (y.sample(target, 160., animate, w), y)
+                            })
+                        });
+                        let origin =
+                            point(bounds.left(), top + px(y.clamp(target - 14., target + 14.)));
+                        indicator.prepaint_as_root(
+                            origin,
+                            bounds.size.map(AvailableSpace::Definite),
+                            w,
+                            cx,
+                        );
+                        indicator
+                    },
+                    |_, mut indicator, w, cx| indicator.paint(w, cx),
+                )
+                .when(joins_activity, |row| row.mt(px(-14.)))
+                .h(mono(cx, content::ACTIVITY_HEIGHT))
+                .flex_shrink_0(),
+            );
+        } else if c.session.status == Status::Blocked {
+            stack = stack.child(
+                row()
+                    .gap(px(8.))
+                    .text_color(rgb(colors.error))
+                    .child(status(("chat-status", k), c.session.status, false, w, cx))
+                    .child(tr("需要处理", "Needs attention")),
+            );
         }
         if !c.transcript.items.is_empty() && row_index.is_none() {
             stack = stack.child(div().flex_1());
@@ -1335,7 +1329,7 @@ fn composer(
         .child(tools);
     column().flex_shrink_0().children(files).child(field)
 }
-fn detail(k: Key, c: &Chat, full: bool, w: &mut Window, cx: &mut Cx) -> Div {
+fn detail(k: Key, c: &Chat, full: bool, mask_sensitive: bool, w: &mut Window, cx: &mut Cx) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     zone!("Preview.Render");
@@ -1354,6 +1348,54 @@ fn detail(k: Key, c: &Chat, full: bool, w: &mut Window, cx: &mut Cx) -> Div {
         .rounded(px(radius.lg.into()))
         .bg(mix(colors.panel, colors.surface, 0.5))
         .inset_stroke(cx);
+    if mask_sensitive
+        && item.is_some_and(content::protected)
+        && (!c.preview.sensitive_revealed || displayed != c.selected_index())
+    {
+        let token = displayed.map(|i| c.transcript.index.token(i));
+        let reveal = move |s: &mut Desktop, _: &mut Window, _: &mut Cx| {
+            if let Some(chat) = s.chats.get_mut(&k)
+                && chat.preview.selected == token
+            {
+                chat.preview.sensitive_revealed = true;
+            }
+        };
+        return column()
+            .w_full()
+            .flex_1()
+            .overflow_hidden()
+            .child(
+                head.child(
+                    div()
+                        .id(("reveal-preview", k))
+                        .cursor_pointer()
+                        .on_click(click(cx, reveal))
+                        .flex_1()
+                        .truncate()
+                        .text_size(type_size(12.))
+                        .text_color(rgb(colors.text_secondary))
+                        .child(tr(
+                            "敏感信息已遮蔽 · 单击查看",
+                            "Sensitive content hidden · Click to reveal",
+                        )),
+                )
+                .child(panels::size_control(k, full, w, cx)),
+            )
+            .child(
+                div()
+                    .id(("masked-preview", k))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        frame
+                            .masked_body(cx)
+                            .id(("masked-lines", k))
+                            .cursor_pointer()
+                            .on_click(click(cx, reveal)),
+                    ),
+            );
+    }
     head = head.child(
         div()
             .flex_1()

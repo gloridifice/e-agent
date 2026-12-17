@@ -80,8 +80,10 @@ pub struct Saved {
     pub hidden_projects: HashSet<PathBuf>,
     pub collapsed: HashSet<PathBuf>,
     pub reduced: bool,
-    #[serde(default = "show_hints_by_default")]
+    #[serde(default = "enabled_by_default")]
     pub show_key_hints: bool,
+    #[serde(default = "enabled_by_default")]
+    pub mask_sensitive_previews: bool,
     #[serde(default)]
     pub compact_tool_calls: bool,
     #[serde(flatten)]
@@ -94,7 +96,7 @@ pub struct Saved {
     pub typography: crate::typography::Typography,
 }
 
-fn show_hints_by_default() -> bool {
+fn enabled_by_default() -> bool {
     true
 }
 
@@ -167,16 +169,19 @@ mod tests {
         std::fs::write(&path, legacy.to_string()).unwrap();
         let mut saved = Saved::load(&path).unwrap();
         assert!(saved.show_key_hints);
+        assert!(saved.mask_sensitive_previews);
         assert!(!saved.compact_tool_calls);
         assert!(!saved.attachment_style.thumbnails);
         assert!(saved.attachment_style.rotate_attachments);
         assert!(saved.attachment_style.align_attachment_badges);
         saved.show_key_hints = false;
+        saved.mask_sensitive_previews = false;
         saved.compact_tool_calls = true;
         saved.attachment_style.align_attachment_badges = false;
         saved.save(&path).unwrap();
         let restored = Saved::load(&path).unwrap();
         assert!(!restored.show_key_hints);
+        assert!(!restored.mask_sensitive_previews);
         assert!(restored.compact_tool_calls);
         let restored = restored.attachment_style;
         assert!(!restored.thumbnails);

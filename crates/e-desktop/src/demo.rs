@@ -483,6 +483,17 @@ impl Demo {
                     Event::State(key, r.activity()),
                 ]);
                 self.views.insert(key, view);
+                if r.status == Status::Working
+                    && matches!(
+                        r.items.last(),
+                        Some(Item::Tool {
+                            timing: ToolTiming::Finished(_),
+                            ..
+                        })
+                    )
+                {
+                    batch.push(Event::Responding(key, true));
+                }
                 if !r.children.is_empty() {
                     batch.push(r.child_rows(key));
                 }

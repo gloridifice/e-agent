@@ -2,7 +2,10 @@ use crate::theme;
 use yummy_gpui::{
     IconButton, IconMotion,
     kit::{
-        component::button::{ButtonCustomVariant, ButtonVariants},
+        component::{
+            Sizable,
+            button::{Button, ButtonCustomVariant, ButtonVariants},
+        },
         *,
     },
 };
@@ -122,35 +125,66 @@ pub fn tool(
     g: crate::Glyph,
     name: impl Into<SharedString>,
 ) -> IconButton {
-    tool_with_hover(w, cx, id, g, name, theme::colors(cx).text)
+    let id = id.into();
+    let name = name.into();
+    let style = tool_style(w, cx, &id, name.clone(), theme::colors(cx).text);
+    IconButton::new(id, g, name)
+        .icon_only(true)
+        .motion(IconMotion::None)
+        .map_button(style)
 }
 
-pub fn tool_with_hover(
+pub const SIDEBAR_TOOL_SIZE: Pixels = px(20.);
+
+pub fn sidebar_tool(
+    w: &mut Window,
+    cx: &App,
+    id: impl Into<ElementId>,
+    g: crate::Glyph,
+    name: impl Into<SharedString>,
+) -> Button {
+    sidebar_tool_with_hover(w, cx, id, g, name, theme::colors(cx).text)
+}
+
+pub fn sidebar_tool_with_hover(
     w: &mut Window,
     cx: &App,
     id: impl Into<ElementId>,
     g: crate::Glyph,
     name: impl Into<SharedString>,
     hover_ink: u32,
-) -> IconButton {
-    let colors = theme::colors(cx);
+) -> Button {
     let id = id.into();
-    let (t, change) = hover(&id, w, cx);
+    let name = name.into();
+    let style = tool_style(w, cx, &id, name.clone(), hover_ink);
+    style(Button::new(id).accessibility_label(name))
+        .small()
+        .size(SIDEBAR_TOOL_SIZE)
+        .px_0()
+        .rounded(px(4.))
+        .child(super::glyph(g, 12.))
+}
+
+fn tool_style(
+    w: &mut Window,
+    cx: &App,
+    id: &ElementId,
+    name: SharedString,
+    hover_ink: u32,
+) -> impl FnOnce(Button) -> Button + use<> {
+    let colors = theme::colors(cx);
+    let (t, change) = hover(id, w, cx);
     let bg = rgb(colors.hover).opacity(t);
     let style = ButtonCustomVariant::new(cx)
         .color(rgb(colors.text).opacity(t * 0.31).into())
         .hover(bg.into())
         .active(rgb(colors.active).into())
         .foreground(mix(colors.text_secondary, hover_ink, t).into());
-    let name = name.into();
-    IconButton::new(id, g, name.clone())
-        .icon_only(true)
-        .motion(IconMotion::None)
-        .map_button(|b| {
-            b.custom(style)
-                .tooltip(name)
-                .child(div().id("tool-hover").absolute().inset_0().on_hover(change))
-        })
+    move |b| {
+        b.custom(style)
+            .tooltip(name)
+            .child(div().id("tool-hover").absolute().inset_0().on_hover(change))
+    }
 }
 
 pub fn composer_button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {

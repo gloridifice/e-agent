@@ -8,7 +8,9 @@ use crate::{
 use e_desktop::Glyph;
 pub(crate) use e_desktop::components::surface::Surface;
 use e_desktop::components::{
-    action::{button, ghost_button, tool, tool_with_hover},
+    action::{
+        SIDEBAR_TOOL_SIZE, button, ghost_button, sidebar_tool, sidebar_tool_with_hover, tool,
+    },
     column, glyph,
     input::text_input,
     row,
@@ -86,7 +88,14 @@ struct ProjectFrame {
     reveal: f32,
 }
 
-fn worktree_label(id: String, text: String, opacity: f32, w: &mut Window, cx: &App) -> Div {
+fn worktree_label(
+    id: String,
+    text: String,
+    count: bool,
+    opacity: f32,
+    w: &mut Window,
+    cx: &App,
+) -> Div {
     let t = effects::changed(id, text.clone(), 180., w, cx);
     row()
         .min_w_0()
@@ -94,8 +103,8 @@ fn worktree_label(id: String, text: String, opacity: f32, w: &mut Window, cx: &A
         .mr(px(5.))
         .opacity(opacity)
         .text_color(rgb(crate::theme::colors(cx).text_muted))
-        .text_size(type_size(11.))
-        .child(glyph(Glyph::GitBranch, 12.))
+        .text_size(type_size(if count { 11. } else { 10. }))
+        .when(count, |row| row.child(glyph(Glyph::GitBranch, 12.)))
         .child(
             div()
                 .relative()
@@ -306,7 +315,7 @@ impl Desktop {
         .mb(px(12.))
         .when(!q.is_empty(), |el| {
             el.child(
-                tool(
+                sidebar_tool(
                     w,
                     cx,
                     "clear-search",
@@ -340,7 +349,7 @@ impl Desktop {
             .text_size(type_size(12.))
             .child(tr("项目", "Projects"))
             .child(
-                tool(
+                sidebar_tool(
                     w,
                     cx,
                     "add-project",
@@ -628,7 +637,7 @@ impl Desktop {
                                 let copy_path = folder.clone();
                                 action
                                     .child(
-                                        tool(
+                                        sidebar_tool(
                                             w,
                                             cx,
                                             ("project-copy-path", i),
@@ -648,7 +657,7 @@ impl Desktop {
                                         )),
                                     )
                                     .child(
-                                        tool(
+                                        sidebar_tool(
                                             w,
                                             cx,
                                             ("project-folder", i),
@@ -661,7 +670,7 @@ impl Desktop {
                                     )
                             })
                             .child(
-                                tool(
+                                sidebar_tool(
                                     w,
                                     cx,
                                     ("new", i),
@@ -676,7 +685,14 @@ impl Desktop {
             )
             .into_any_element()
     }
-    fn agent_tree_row(&self, key: Key, id: String, w: &mut Window, cx: &Cx) -> Stateful<Div> {
+    fn agent_tree_row(
+        &self,
+        key: Key,
+        id: String,
+        has_next: bool,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> Stateful<Div> {
         let c = &self.chats[&key].session;
         let child = c
             .children
@@ -694,13 +710,14 @@ impl Desktop {
         let mut action = row()
             .relative()
             .justify_end()
-            .min_w(px(24.))
+            .min_w(SIDEBAR_TOOL_SIZE)
             .max_w(relative(0.55))
             .h_full();
         if let Some(branch) = &task.worktree_branch {
             action = action.child(worktree_label(
                 format!("branch:{key}:{id}"),
                 branch.clone(),
+                false,
                 1. - over,
                 w,
                 cx,
@@ -709,37 +726,50 @@ impl Desktop {
         if over > 0. {
             action = action.child(
                 row().absolute().right_0().opacity(over).child(
-                    tool(
+                    sidebar_tool(
                         w,
                         cx,
                         SharedString::from(format!("stop-tree-child:{key}:{id}")),
                         Glyph::Square,
                         tr("停止子代理", "Stop child agent"),
                     )
-                    .map_button(|b| b.h(px(18.)))
                     .on_click(click(cx, move |s, _, _| {
                         s.dispatch(Command::CancelChild(key, id.clone()));
                     })),
                 ),
             );
         }
+        let guide = || div().absolute().left(px(16.5)).top_0();
+        let bark = rgb(colors.activity_detail);
         line.pl(px(33.))
             .pr(PROJECT_INSET)
             .gap(px(8.))
             .text_size(type_size(12.))
             .text_color(rgb(colors.text_secondary))
-            .when(child.waiting, |line| {
-                line.child(status_icon(Status::Blocked, cx))
-            })
-            .when(task.retrying && !child.waiting, |line| {
-                line.child(glyph(Glyph::RefreshCw, 13.).text_color(rgb(colors.warning)))
+            .when(has_next, |line| {
+                line.child(guide().w(px(1.)).h_full().bg(bark))
             })
             .child(
-                div()
+                guide()
+                    .w(px(11.))
+                    .h(relative(0.5))
+                    .border_l_1()
+                    .border_b_1()
+                    .border_color(bark)
+                    .rounded_bl(px(6.)),
+            )
+            .child(
+                row()
                     .min_w_0()
                     .flex_1()
-                    .truncate()
-                    .child(task.label.clone()),
+                    .gap(px(4.))
+                    .child(div().min_w_0().truncate().child(task.label.clone()))
+                    .when(child.waiting, |name| {
+                        name.child(status_icon(Status::Blocked, cx))
+                    })
+                    .when(task.retrying && !child.waiting, |name| {
+                        name.child(glyph(Glyph::RefreshCw, 13.).text_color(rgb(colors.warning)))
+                    }),
             )
             .child(action)
     }
@@ -820,13 +850,18 @@ impl Desktop {
                     if let Some(id) = child {
                         y += child_height * extent;
                         if !below && active && expanded && branch_top + y > viewport.start {
+                            let has_next = sessions
+                                .as_slice()
+                                .iter()
+                                .find(|s| s.active)
+                                .is_some_and(|s| s.key.0 == key && s.key.1.is_some());
                             rows = rows.child(
-                                self.agent_tree_row(key, id, w, cx)
+                                self.agent_tree_row(key, id, has_next, w, cx)
                                     .absolute()
                                     .top(px(top))
                                     .w_full()
                                     .opacity(opacity)
-                                    .h(px(child_height - 1.)),
+                                    .h(px(child_height)),
                             );
                         }
                         continue;
@@ -926,16 +961,24 @@ impl Desktop {
                         .relative()
                         .flex_shrink_0()
                         .justify_end()
-                        .w(px(if elapsed.is_some() { 48. } else { 24. }))
+                        .w(if elapsed.is_some() {
+                            px(48.)
+                        } else {
+                            SIDEBAR_TOOL_SIZE
+                        })
                         .h_full();
                     if let Some((n, visible, _)) = badge {
-                        action = action.w_auto().min_w(px(24.)).child(worktree_label(
-                            format!("count:{key}"),
-                            n.to_string(),
-                            visible * (1. - action_opacity),
-                            w,
-                            cx,
-                        ));
+                        action = action
+                            .w_auto()
+                            .min_w(SIDEBAR_TOOL_SIZE)
+                            .child(worktree_label(
+                                format!("count:{key}"),
+                                n.to_string(),
+                                true,
+                                visible * (1. - action_opacity),
+                                w,
+                                cx,
+                            ));
                     } else if let Some(seconds) = elapsed {
                         action = action.w_auto().min_w(px(48.)).child(
                             div()
@@ -984,19 +1027,21 @@ impl Desktop {
                                 .h_full()
                                 .opacity(action_opacity)
                                 .child(
-                                    tool_with_hover(w, cx, ("settle", key), icon, label, ink)
-                                        .disabled(op == RowAction::Stop && c.session.stopping)
-                                        .map_button(|b| {
-                                            b.on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .rounded(
-                                                (px(radius.md.into()) - PROJECT_INSET).max(px(0.)),
-                                            )
-                                        })
-                                        .on_click(click(cx, move |s, w, cx| {
-                                            s.run_row_action(key, op, w, cx)
-                                        })),
+                                    sidebar_tool_with_hover(
+                                        w,
+                                        cx,
+                                        ("settle", key),
+                                        icon,
+                                        label,
+                                        ink,
+                                    )
+                                    .disabled(op == RowAction::Stop && c.session.stopping)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(click(cx, move |s, w, cx| {
+                                        s.run_row_action(key, op, w, cx)
+                                    })),
                                 ),
                         );
                     }
@@ -1225,20 +1270,19 @@ impl Desktop {
         }
         bar = bar.child(div().flex_1());
         if self.layout.maximized() == Some(id) {
-            bar = bar.child(
-                tool(
-                    w,
-                    cx,
-                    ("restore", id),
-                    Glyph::Minimize,
-                    tr("还原 Dock", "Restore dock"),
+            let restore = click(cx, move |s, _, _| s.layout.toggle_max(id));
+            let label = tr("还原 Dock", "Restore dock");
+            bar = if key == 0 {
+                bar.child(
+                    sidebar_tool(w, cx, ("restore", id), Glyph::Minimize, label).on_click(restore),
                 )
-                .on_click(click(cx, move |s, _, _| s.layout.toggle_max(id))),
-            );
+            } else {
+                bar.child(tool(w, cx, ("restore", id), Glyph::Minimize, label).on_click(restore))
+            };
         }
         if key == 0 {
             bar = bar.child(
-                tool(
+                sidebar_tool(
                     w,
                     cx,
                     ("side", id),
@@ -1278,16 +1322,13 @@ impl Desktop {
                 .on_click(click(cx, move |s, w, cx| s.toggle_panel_area(key, w, cx))),
             );
         }
-        bar.child(
-            tool(
-                w,
-                cx,
-                ("more", id),
-                Glyph::Ellipsis,
-                tr("Dock 选项", "Dock options"),
-            )
-            .on_click(click(cx, move |s, w, cx| s.popup(Menu::Dock(id), w, cx))),
-        )
+        let more = click(cx, move |s, w, cx| s.popup(Menu::Dock(id), w, cx));
+        let label = tr("Dock 选项", "Dock options");
+        if key == 0 {
+            bar.child(sidebar_tool(w, cx, ("more", id), Glyph::Ellipsis, label).on_click(more))
+        } else {
+            bar.child(tool(w, cx, ("more", id), Glyph::Ellipsis, label).on_click(more))
+        }
     }
 }
 impl Render for Desktop {

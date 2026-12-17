@@ -490,6 +490,32 @@ impl Listing {
     }
 }
 
+pub(super) fn masked(listing: Option<&Listing>, cx: &App) -> Div {
+    let ink = rgb(crate::theme::colors(cx).text_muted).opacity(0.48);
+    let block = |indent: usize, columns: usize| {
+        h_flex()
+            .h(mono(cx, LEADING))
+            .flex_none()
+            .pl(mono(cx, indent.min(16) as f32 * FONT * 0.6))
+            .child(
+                div()
+                    .w(mono(cx, columns.min(120) as f32 * FONT * 0.6))
+                    .max_w_full()
+                    .h(mono(cx, FONT * 0.78))
+                    .rounded(px(2.))
+                    .bg(ink),
+            )
+    };
+    let body = v_flex().w_full().py(px(12.)).px(px(16.)).flex_none();
+    let Some(listing) = listing.filter(|l| !l.lines.is_empty()) else {
+        return body.child(block(0, 24));
+    };
+    body.children(listing.lines.iter().map(|line| {
+        let text = line.body.trim_start();
+        block(line.body.len() - text.len(), text.chars().count())
+    }))
+}
+
 pub(super) fn tool(listing: &Listing, cx: &App) -> AnyElement {
     let colors = crate::theme::colors(cx);
     let light = crate::theme::is_light(cx);
