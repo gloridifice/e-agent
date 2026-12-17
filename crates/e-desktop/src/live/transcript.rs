@@ -1870,7 +1870,7 @@ mod tests {
         }
         send(&mut t, finish("failed", ActivityState::Failure));
         let items = t.items(&decisions);
-        let groups: Vec<Vec<_>> = crate::content::rows(&items, &Default::default())
+        let groups: Vec<Vec<_>> = crate::content::rows(&items, &Default::default(), false)
             .into_iter()
             .map(|row| {
                 items[row.items]

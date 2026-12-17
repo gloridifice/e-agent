@@ -9,7 +9,7 @@ mod mermaid;
 mod reveal;
 mod rich;
 mod rows;
-pub use rows::{Row, rows};
+pub use rows::{Fold, Row, rows};
 mod send;
 mod status;
 pub(crate) use reveal::Reveal;
@@ -429,18 +429,36 @@ pub fn transcript(
                 (changed.start == i || changed.contains(&i)).then_some(*at)
             });
         let opacity = 0.60 + 0.40 * entrance(local, 150., window, cx);
-        if let Some(count) = row.fold {
-            let (marker, label) = if range.is_empty() {
-                ("⌃", tr("收起", "Collapse").to_owned())
-            } else {
-                (
+        if let Some(fold) = row.fold {
+            let (marker, label) = match fold {
+                Fold::Middle(_) if range.is_empty() => ("⌃", tr("收起", "Collapse").to_owned()),
+                Fold::Middle(count) => (
                     "…",
                     format!("{} {count} {}", tr("展开", "Show"), tr("行", "more")),
-                )
+                ),
+                Fold::Tools { count, live } => {
+                    let unit = if count == 1 {
+                        tr("个工具调用", "tool call")
+                    } else {
+                        tr("个工具调用", "tool calls")
+                    };
+                    let (marker, action) = if range.is_empty() {
+                        ("⌃", tr(" · 收起", " · Collapse"))
+                    } else if live {
+                        ("›", tr(" · 展开全部", " · Show all"))
+                    } else {
+                        ("›", "")
+                    };
+                    (marker, format!("{count} {unit}{action}"))
+                }
             };
             stack = stack.child(
                 div()
                     .id(("fold", token))
+                    .when(matches!(fold, Fold::Tools { .. }), |el| {
+                        el.font(mono_font(cx))
+                            .text_color(rgb(colors.message_secondary))
+                    })
                     .flex()
                     .items_center()
                     .pl(px(ACTIVITY_PADDING))
@@ -449,7 +467,9 @@ pub fn transcript(
                     .cursor_pointer()
                     .text_size(type_size(13.))
                     .line_height(type_size(ACTIVITY_HEIGHT))
-                    .text_color(rgb(colors.activity_detail))
+                    .when(matches!(fold, Fold::Middle(_)), |el| {
+                        el.text_color(rgb(colors.activity_detail))
+                    })
                     .hover(|s| s.text_color(rgb(colors.message)))
                     .child(label)
                     .on_click(cx.listener(move |s, _, _, cx| {

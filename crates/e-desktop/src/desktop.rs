@@ -120,6 +120,7 @@ pub struct Desktop {
     pub system_reduced: bool,
     pub reduced: bool,
     pub show_key_hints: bool,
+    pub compact_tool_calls: bool,
     pub focus: FocusHandle,
     default_dir: PathBuf,
     next: Key,
@@ -139,6 +140,21 @@ pub struct Startup {
 }
 
 impl Desktop {
+    pub fn set_compact_tool_calls(&mut self, compact: bool, w: &Window) {
+        if self.compact_tool_calls == compact {
+            return;
+        }
+        self.compact_tool_calls = compact;
+        for chat in self.chats.values_mut() {
+            let anchor = chat.anchor();
+            chat.transcript.expanded.clear();
+            chat.motion.fold_motion = None;
+            chat.gallery.heights.clear();
+            chat.gallery.dirty = true;
+            chat.update_rows(0, anchor, false, w.viewport_size().height, compact);
+        }
+    }
+
     pub fn new(
         start: Startup,
         fonts: Vec<String>,
@@ -357,6 +373,7 @@ impl Desktop {
             system_reduced,
             reduced,
             show_key_hints: initial.as_ref().is_none_or(|s| s.show_key_hints),
+            compact_tool_calls: initial.as_ref().is_some_and(|s| s.compact_tool_calls),
             focus,
             default_dir: cwd,
             next: 1,
@@ -476,6 +493,7 @@ impl Desktop {
             aliases: self.aliases.clone(),
             reduced: self.reduced,
             show_key_hints: self.show_key_hints,
+            compact_tool_calls: self.compact_tool_calls,
             language: self.language,
             theme: crate::theme::selected(cx),
             typography: crate::typography::current(cx).clone(),
@@ -1647,6 +1665,7 @@ impl Desktop {
                             anchor,
                             origin == TranscriptOrigin::History,
                             w.viewport_size().height,
+                            self.compact_tool_calls,
                         );
                         c.invalidate_images(&evicted);
                     }

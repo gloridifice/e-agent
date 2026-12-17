@@ -225,6 +225,20 @@ impl Desktop {
     }
 
     fn appearance(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
+        let choices = Segments::new("tool-call-mode", usize::from(self.compact_tool_calls), w);
+        let mut modes = choices.container(cx);
+        for (i, label) in [tr("标准", "Standard"), tr("精简", "Compact")]
+            .into_iter()
+            .enumerate()
+        {
+            modes = modes.child(
+                choices
+                    .item(i, ("tool-call-option", i), label, cx)
+                    .on_click(click(cx, move |s, w, _| {
+                        s.set_compact_tool_calls(i == 1, w)
+                    })),
+            );
+        }
         let hints = tr("显示快捷键提示栏", "Show keyboard shortcut hints");
         let rotate = tr("旋转附件卡片", "Rotate attachment cards");
         let align = tr("水平对齐附件编号", "Align attachment badges");
@@ -264,6 +278,14 @@ impl Desktop {
                     click(cx, |s, _, _| s.show_key_hints = !s.show_key_hints),
                 ),
             )
+            .child(column().flex_none().gap(px(6.))
+                .child(section(tr("工具调用显示模式", "Tool call display"), cx))
+                .child(modes)
+                .child(description(if self.compact_tool_calls {
+                    tr("执行时只显示最新调用，结束后收起为可展开的摘要。", "Show only the latest call during execution, then an expandable summary.")
+                } else {
+                    tr("执行时显示全部活动，结束后折叠长列表的中间部分。", "Show all activity during execution, then fold the middle of long runs.")
+                }, cx)))
             .child(self.font_settings(narrow, w, cx))
             .child(
                 column()

@@ -82,6 +82,8 @@ pub struct Saved {
     pub reduced: bool,
     #[serde(default = "show_hints_by_default")]
     pub show_key_hints: bool,
+    #[serde(default)]
+    pub compact_tool_calls: bool,
     #[serde(flatten)]
     pub attachment_style: AttachmentStyle,
     #[serde(default)]
@@ -165,14 +167,17 @@ mod tests {
         std::fs::write(&path, legacy.to_string()).unwrap();
         let mut saved = Saved::load(&path).unwrap();
         assert!(saved.show_key_hints);
+        assert!(!saved.compact_tool_calls);
         assert!(!saved.attachment_style.thumbnails);
         assert!(saved.attachment_style.rotate_attachments);
         assert!(saved.attachment_style.align_attachment_badges);
         saved.show_key_hints = false;
+        saved.compact_tool_calls = true;
         saved.attachment_style.align_attachment_badges = false;
         saved.save(&path).unwrap();
         let restored = Saved::load(&path).unwrap();
         assert!(!restored.show_key_hints);
+        assert!(restored.compact_tool_calls);
         let restored = restored.attachment_style;
         assert!(!restored.thumbnails);
         assert!(restored.rotate_attachments);

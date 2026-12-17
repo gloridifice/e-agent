@@ -56,6 +56,8 @@ Settings → Terminal chooses the shell for new [terminal tabs](interaction-and-
 
 ### Desktop theme
 
+Settings → Appearance → Tool call display switches all desktop conversations, including loaded history, between Standard and Compact immediately. Desktop state saves `compact_tool_calls` on normal shutdown. A missing or false value selects Standard.
+
 Settings → Appearance → Show keyboard shortcut hints controls the [window hint row](presentation.md#native-desktop-workspace). It takes effect immediately. Desktop state saves `show_key_hints` on normal shutdown; a missing value means enabled. Menu shortcuts remain visible independently.
 
 In Settings > Appearance, select Ferra, Dark or Light. The desktop saves `theme` (`ferra`, `dark` or `light`) in its [desktop state](#desktop-state) and applies the choice immediately. Missing or unknown names select Ferra. Live and demo state keep separate choices. The terminal theme is unaffected.

@@ -50,7 +50,7 @@ pub struct Transcript {
     pub index: Index,
     pub rows: Vec<crate::content::Row>,
     pub(super) markdown: OnceCell<crate::content::MarkdownWorkspace>,
-    pub(super) expanded: HashSet<usize>,
+    pub(super) expanded: HashMap<usize, bool>,
     pub sent_files: attachments::History,
     pub last_answer: Option<usize>,
     pub timing_tools: bool,
@@ -271,13 +271,13 @@ impl Transcript {
         }
     }
 
-    fn grouped_rows(&self) -> Vec<crate::content::Row> {
+    fn grouped_rows(&self, compact: bool) -> Vec<crate::content::Row> {
         let expanded = self
             .expanded
             .iter()
-            .filter_map(|&t| self.index.resolve(t))
+            .filter_map(|(&t, &live)| Some((self.index.resolve(t)?, live)))
             .collect();
-        crate::content::rows(&self.items, &expanded)
+        crate::content::rows(&self.items, &expanded, compact)
     }
 }
 
@@ -315,10 +315,12 @@ impl Chat {
             return;
         };
         self.motion.fold_motion = Some((self.transcript.rows[index].items.clone(), Instant::now()));
-        if !self.transcript.expanded.remove(&token) {
-            self.transcript.expanded.insert(token);
+        let fold = self.transcript.rows[index].fold.unwrap();
+        if self.transcript.expanded.remove(&token).is_none() {
+            self.transcript.expanded.insert(token, fold.live());
         }
-        let rows = self.transcript.grouped_rows();
+        let compact = matches!(fold, crate::content::Fold::Tools { .. });
+        let rows = self.transcript.grouped_rows(compact);
         if let Some(list) = &self.viewport.list {
             let old = self.transcript.rows.len();
             // A bottom-aligned list uses the end sentinel rather than its first visible row.
@@ -329,7 +331,19 @@ impl Chat {
                 index + 1..index + 1 + old.saturating_sub(rows.len()),
                 rows.len().saturating_sub(old),
             );
-            list.remeasure_items(index..index + 1);
+            let end = if compact {
+                index
+                    + 1
+                    + rows[index + 1..]
+                        .iter()
+                        .take_while(|r| {
+                            crate::content::auto_preview(&self.transcript.items[r.items.start])
+                        })
+                        .count()
+            } else {
+                index + 1
+            };
+            list.remeasure_items(index..end);
         }
         self.transcript.rows = rows;
         self.gallery.heights.clear();
@@ -356,13 +370,19 @@ impl Chat {
         anchor: Option<(Anchor, Pixels)>,
         history: bool,
         viewport_height: Pixels,
+        compact: bool,
     ) {
         let items = &self.transcript.items;
-        let rows = self.transcript.grouped_rows();
+        let rows = self.transcript.grouped_rows(compact);
         self.transcript.expanded = rows
             .iter()
-            .filter(|row| row.fold.is_some() && row.items.is_empty())
-            .map(|row| self.transcript.index.token(row.items.start))
+            .filter(|row| row.items.is_empty())
+            .filter_map(|row| {
+                Some((
+                    self.transcript.index.token(row.items.start),
+                    row.fold?.live(),
+                ))
+            })
             .collect();
         let old = self.transcript.rows.len();
         let count = rows.len();
@@ -388,7 +408,15 @@ impl Chat {
             list.remeasure_items(invalidated);
             if let Some((anchor, offset_in_item)) = anchor
                 && let Some(index) = anchor.restore(&self.transcript.index)
-                && let Some(item_ix) = rows.iter().position(|row| row.items.contains(&index))
+                && let Some(item_ix) = rows
+                    .iter()
+                    .position(|row| row.items.contains(&index))
+                    .or_else(|| {
+                        rows.iter().rposition(|r| {
+                            r.items.start <= index
+                                && matches!(r.fold, Some(crate::content::Fold::Tools { .. }))
+                        })
+                    })
             {
                 list.scroll_to(ListOffset {
                     item_ix,
