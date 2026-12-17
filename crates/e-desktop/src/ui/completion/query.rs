@@ -1,14 +1,16 @@
-use crate::port::Suggestion;
+use super::{Source, Suggestion, suggestion::SKILL_PREFIX};
 use std::ops::Range;
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Kind {
     Command,
     Skill,
+    Compact,
+    Model,
     Path,
 }
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct Query {
     pub kind: Kind,
     pub needle: String,
@@ -19,12 +21,15 @@ pub(super) struct Query {
 impl Query {
     pub fn parse(text: &str, cursor: usize) -> Option<Self> {
         let prefix = text.get(..cursor)?;
-        if let Some(command) = prefix.strip_prefix('/') {
+        let trimmed = prefix.trim_start();
+        if let Some(command) = trimmed.strip_prefix('/') {
+            let start = cursor - trimmed.len();
             let skill = command.strip_prefix("skill").and_then(|tail| {
                 if tail.is_empty() {
                     Some("")
                 } else {
                     tail.strip_prefix([':', ' '])
+                        .map(|s| s.trim_start_matches(' '))
                 }
             });
             let needle = skill.unwrap_or(command);
@@ -36,15 +41,50 @@ impl Query {
                         Kind::Command
                     },
                     needle: needle.to_lowercase(),
-                    range: 0..cursor,
+                    range: start..cursor,
                     cursor,
                 });
             }
+            if let Some(args) = command.strip_prefix("compact ") {
+                let args = args.trim_start_matches(' ');
+                let model = args
+                    .strip_prefix("set-model ")
+                    .map(|s| s.trim_start_matches(' '));
+                let word = model.unwrap_or(args);
+                let needle = word.to_lowercase();
+                if !word.contains(char::is_whitespace)
+                    && (model.is_some()
+                        || (!needle.is_empty()
+                            && ["set-model", "unset-model"]
+                                .iter()
+                                .any(|s| s.starts_with(&needle))))
+                {
+                    return Some(Self {
+                        kind: if model.is_some() {
+                            Kind::Model
+                        } else {
+                            Kind::Compact
+                        },
+                        needle,
+                        range: cursor - word.len()..cursor,
+                        cursor,
+                    });
+                }
+            }
         }
-        let start = prefix
-            .rmatch_indices('@')
-            .find(|(i, _)| *i == 0 || prefix[..*i].ends_with(char::is_whitespace))?
-            .0;
+        let at_boundary = |i| prefix[..i].chars().next_back().is_none_or(mention_boundary);
+        let quoted = prefix.rfind("@\"").filter(|&i| {
+            at_boundary(i)
+                && !prefix[i + 2..]
+                    .trim_end_matches('"')
+                    .contains(['"', '\n', '\r'])
+        });
+        let start = quoted.or_else(|| {
+            prefix
+                .rmatch_indices('@')
+                .map(|(i, _)| i)
+                .find(|&i| at_boundary(i))
+        })?;
         let token = &prefix[start + 1..];
         let rest = &text[cursor..];
         let (needle, end) = if let Some(body) = token.strip_prefix('"') {
@@ -70,54 +110,22 @@ impl Query {
         })
     }
 
-    pub fn commands(&self, catalog: Vec<Suggestion>) -> Vec<Suggestion> {
-        let mut items: Vec<_> = catalog
-            .into_iter()
-            .filter_map(|row| {
-                if self.kind == Kind::Skill && !row.skill {
-                    return None;
-                }
-                let name = row
-                    .value
-                    .strip_prefix("/skill:")
-                    .unwrap_or_else(|| row.value.trim_start_matches('/'));
-                let score = rank(&name.to_lowercase(), &self.needle).or_else(|| {
-                    if !row.skill {
-                        None
-                    } else if self.kind == Kind::Command && "skill".starts_with(&self.needle) {
-                        Some(4)
-                    } else {
-                        row.description
-                            .to_lowercase()
-                            .contains(&self.needle)
-                            .then_some(5)
-                    }
-                })?;
-                Some((score, row))
-            })
-            .collect();
-        items.sort_by_key(|(score, row)| (*score, row.skill));
-        items.into_iter().map(|(_, row)| row).collect()
-    }
-
     pub fn replacement(&self, row: &Suggestion, text: &str) -> Replacement {
         let path = self.kind == Kind::Path;
-        let directory = path && row.value.ends_with('/');
-        let mut value = if path && row.value.contains(char::is_whitespace) {
-            format!("@\"{}\"", row.value)
-        } else if path {
-            format!("@{}", row.value)
-        } else {
-            row.value.clone()
+        let mut value =
+            if path && (row.value.contains(char::is_whitespace) || row.value.contains('@')) {
+                format!("@\"{}\"", row.value)
+            } else if path {
+                format!("@{}", row.value)
+            } else {
+                row.value.clone()
+            };
+        let label = match row.source {
+            Source::Skill => Some(row.name().to_owned()),
+            Source::File => Some(format!("@{}", row.name())),
+            _ => None,
         };
-        let label = if row.skill {
-            Some(row.value.trim_start_matches("/skill:").to_owned())
-        } else if path && !directory {
-            Some(format!("@{}", row.value))
-        } else {
-            None
-        };
-        let cursor = if directory {
+        let cursor = if row.source == Source::Folder || row.value == SKILL_PREFIX {
             self.range.start + value.len() - usize::from(value.ends_with('"'))
         } else {
             let separator = text[self.range.end..]
@@ -137,22 +145,16 @@ impl Query {
     }
 }
 
+fn mention_boundary(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '、' | '。' | '，' | '：' | '！' | '？' | '；' | '（' | '【' | '《'
+            | '“' | '‘' | '(' | '[' | '{' | ',' | ':' | ';'
+            | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{2fa1f}' | '\u{30000}'..='\u{323af}')
+}
+
 pub(super) struct Replacement {
     pub value: String,
     pub label: Option<String>,
     pub cursor: usize,
-}
-
-pub(super) fn rank(name: &str, needle: &str) -> Option<u8> {
-    if name == needle {
-        return Some(0);
-    }
-    if name.starts_with(needle) {
-        return Some(1);
-    }
-    if name.contains(needle) {
-        return Some(2);
-    }
-    let mut chars = name.chars();
-    needle.chars().all(|c| chars.any(|x| x == c)).then_some(3)
 }

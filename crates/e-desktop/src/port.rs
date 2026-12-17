@@ -26,13 +26,6 @@ pub fn same_model(a: &Route, b: &Route) -> bool {
         }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Suggestion {
-    pub value: String,
-    pub description: String,
-    pub skill: bool,
-}
-
 #[derive(Clone, Default)]
 pub struct Directory {
     pub commands: Vec<CommandDescriptor>,
@@ -40,7 +33,7 @@ pub struct Directory {
 }
 
 impl Directory {
-    fn extensions(&self) -> impl Iterator<Item = &CommandDescriptor> {
+    pub(crate) fn extensions(&self) -> impl Iterator<Item = &CommandDescriptor> {
         self.commands.iter().filter(|command| {
             let name = command.name.as_str();
             !name.is_empty()
@@ -67,29 +60,6 @@ impl Directory {
                         | "agent"
                 )
         })
-    }
-
-    pub fn suggestions(&self) -> impl Iterator<Item = Suggestion> {
-        [
-            ("/compact", tr("压缩上下文", "Compact context")),
-            ("/reload", tr("重新加载 Pi 资源", "Reload Pi resources")),
-        ]
-        .into_iter()
-        .map(|(value, description)| Suggestion {
-            value: value.into(),
-            description: description.into(),
-            skill: false,
-        })
-        .chain(self.extensions().map(|command| Suggestion {
-            value: format!("/{}", command.name),
-            description: command.description.clone(),
-            skill: false,
-        }))
-        .chain(self.skills.iter().map(|skill| Suggestion {
-            value: format!("/skill:{}", skill.name),
-            description: skill.description.clone(),
-            skill: true,
-        }))
     }
 
     pub fn action(&self, line: &str, delivery: PromptDelivery) -> Result<Action, &'static str> {

@@ -11,6 +11,7 @@ use gpui::{
 };
 use yummy_gpui::kit;
 
+mod completion;
 mod images;
 
 fn press(handle: AnyWindowHandle, cx: &mut TestAppContext, key: &'static str, repeat: bool) {
@@ -478,12 +479,13 @@ fn slash_quit_aliases_are_local_and_obey_the_close_shortcut(cx: &mut TestAppCont
         cx.run_until_parked();
     };
     let suggestions = cx.update(|cx| app.view.read(cx).suggestions(k));
-    for name in ["/quit", "/q", "/exit"] {
-        assert_eq!(
-            suggestions.iter().filter(|row| row.value == name).count(),
-            1
-        );
-    }
+    let quit = suggestions
+        .iter()
+        .filter(|row| matches!(row.value.as_str(), "/quit" | "/q" | "/exit"))
+        .collect::<Vec<_>>();
+    assert_eq!(quit.len(), 1);
+    assert_eq!(quit[0].value, "/quit");
+    assert_eq!(quit[0].aliases(), ["/q", "/exit"]);
     submit(cx, "/exit extra");
     cx.update(|cx| {
         let s = app.view.read(cx);

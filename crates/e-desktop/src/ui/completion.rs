@@ -1,56 +1,142 @@
 use super::*;
-use crate::port::{Directory, Suggestion};
-use e_desktop::components::popup::{OptionsPopup, completion_option, options_popup};
-use std::{path::PathBuf, sync::Arc};
+use e_frontend::key_mapping::{Action, Chord, KeyCode, Scope};
+use std::{
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 use yummy_gpui::kit::component::input::{InlineToken, TextareaState};
 
+mod overlay;
 mod paths;
 mod query;
+mod suggestion;
 #[cfg(test)]
 mod tests;
 use query::{Kind, Query};
+pub(super) use suggestion::{Source, Suggestion};
 
 pub(crate) struct Completion {
     active: Option<Session>,
-    serial: u64,
+    dismissed: Option<(EntityId, Query)>,
+    generation: Arc<Generation>,
     requests: async_channel::Sender<paths::Request>,
+}
+
+#[derive(Default)]
+struct Generation {
+    query: AtomicU64,
+    scan: AtomicU64,
+}
+
+impl Generation {
+    fn next(&self, reuse_scan: bool) -> u64 {
+        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
+        if !reuse_scan {
+            self.scan.store(id, Ordering::Relaxed);
+        }
+        id
+    }
+
+    fn obsolete(&self, id: u64, work: paths::Work) -> bool {
+        match work {
+            paths::Work::Scan => id < self.scan.load(Ordering::Relaxed),
+            paths::Work::Filter => id != self.query.load(Ordering::Relaxed),
+        }
+    }
 }
 
 struct Session {
     key: Key,
     editor: EntityId,
     cwd: PathBuf,
-    directory: Option<Arc<Directory>>,
     query: Query,
-    rows: Vec<Suggestion>,
+    rows: Rc<[Suggestion]>,
     selected: usize,
-    pending: bool,
+    navigated: bool,
+    phase: Phase,
     opened: Instant,
+    scroll: UniformListScrollHandle,
+}
+
+enum Phase {
+    Searching,
+    Ready { total: usize, partial: bool },
+    Failed(paths::Failure),
+}
+
+impl Session {
+    fn can_accept(&self) -> bool {
+        matches!(self.phase, Phase::Ready { .. }) && !self.rows.is_empty()
+    }
+
+    fn publish(&mut self, rows: Vec<Suggestion>, total: usize, partial: bool, refresh: bool) {
+        let retained = self
+            .rows
+            .get(self.selected)
+            .filter(|_| self.navigated || refresh)
+            .and_then(|old| {
+                rows.iter()
+                    .position(|new| new.source == old.source && new.value == old.value)
+            });
+        self.selected = retained.unwrap_or_default();
+        self.navigated &= retained.is_some();
+        self.rows = rows.into();
+        self.phase = Phase::Ready { total, partial };
+        self.reveal();
+    }
+
+    fn reveal(&self) {
+        if self.can_accept() {
+            self.scroll
+                .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        }
+    }
 }
 
 impl Completion {
     pub(crate) fn new(cx: &mut Cx) -> Self {
         let (requests, jobs) = async_channel::bounded::<paths::Request>(1);
         let (results, replies) = async_channel::bounded(1);
+        let generation = Arc::new(Generation::default());
+        let current = generation.clone();
         cx.background_spawn(async move {
             let mut index = paths::Index::default();
             while let Ok(request) = jobs.recv().await {
-                let rows = index.search(&request);
-                if results.force_send((request.id, rows)).is_err() {
+                let cancelled = |work| jobs.is_closed() || current.obsolete(request.id, work);
+                let Some(result) = index.search(&request, cancelled).transpose() else {
+                    continue;
+                };
+                if !cancelled(paths::Work::Filter)
+                    && results.force_send((request.id, result)).is_err()
+                {
                     break;
                 }
             }
         })
         .detach();
         cx.spawn(async move |view, cx| {
-            while let Ok((id, rows)) = replies.recv().await {
+            while let Ok((id, result)) = replies.recv().await {
                 if view
                     .update(cx, |s, cx| {
-                        if id == s.completion.serial
+                        if id == s.completion.id()
                             && let Some(session) = &mut s.completion.active
                         {
-                            session.rows = rows;
-                            session.pending = false;
+                            match result {
+                                Ok(matches) => session.publish(
+                                    matches.rows,
+                                    matches.total,
+                                    matches.partial,
+                                    false,
+                                ),
+                                Err(error) => {
+                                    session.rows = Rc::default();
+                                    session.phase = Phase::Failed(error);
+                                }
+                            }
                             cx.notify();
                         }
                     })
@@ -63,14 +149,32 @@ impl Completion {
         .detach();
         Self {
             active: None,
-            serial: 0,
+            dismissed: None,
+            generation,
             requests,
+        }
+    }
+
+    fn id(&self) -> u64 {
+        self.generation.query.load(Ordering::Relaxed)
+    }
+
+    fn close(&mut self) -> Option<Session> {
+        let session = self.active.take()?;
+        self.generation.next(false);
+        Some(session)
+    }
+
+    fn dismiss(&mut self) {
+        if let Some(session) = self.close() {
+            // Selection and change notifications may still be queued for this edit.
+            self.dismissed = Some((session.editor, session.query));
         }
     }
 }
 
 fn query_at(editor: &TextareaState) -> Option<Query> {
-    if !editor.selected_range().is_empty() {
+    if !editor.is_editable() || !editor.selected_range().is_empty() {
         return None;
     }
     let query = Query::parse(&editor.value(), editor.cursor())?;
@@ -83,10 +187,6 @@ fn query_at(editor: &TextareaState) -> Option<Query> {
     Some(query)
 }
 
-fn composing(editor: &Entity<TextareaState>, w: &mut Window, cx: &mut Cx) -> bool {
-    editor.update(cx, |state, cx| state.marked_text_range(w, cx).is_some())
-}
-
 impl Desktop {
     pub(crate) fn dismiss_completion(&mut self, key: Key, cx: &mut Cx) {
         if self
@@ -95,7 +195,7 @@ impl Desktop {
             .as_ref()
             .is_some_and(|s| s.key == key)
         {
-            self.completion.active = None;
+            self.completion.dismiss();
             cx.notify();
         }
     }
@@ -115,53 +215,141 @@ impl Desktop {
         {
             return;
         }
-        let Some(query) = query_at(editor.read(cx)).filter(|_| !composing(editor, w, cx)) else {
+        let Some(query) = query_at(editor.read(cx))
+            .filter(|_| editor.update(cx, |state, cx| state.marked_text_range(w, cx).is_none()))
+        else {
             self.dismiss_completion(key, cx);
+            self.completion.dismissed = None;
             return;
         };
-        let cwd = chat.session.info.cwd.clone();
-        let active = self.completion.active.as_ref();
-        if active
-            .is_some_and(|s| s.editor == editor.entity_id() && s.query == query && s.cwd == cwd)
+        if self
+            .completion
+            .dismissed
+            .as_ref()
+            .is_some_and(|(id, q)| *id == editor.entity_id() && *q == query)
         {
             return;
         }
-        self.completion.serial += 1;
-        let pending = query.kind == Kind::Path;
-        if pending {
-            let _ = self.completion.requests.force_send(paths::Request {
-                id: self.completion.serial,
-                cwd: cwd.clone(),
-                needle: query.needle.clone(),
-            });
+        self.completion.dismissed = None;
+        let cwd = &chat.session.info.cwd;
+        let active = self.completion.active.as_ref();
+        if active
+            .is_some_and(|s| s.editor == editor.entity_id() && s.query == query && &s.cwd == cwd)
+        {
+            return;
         }
-        let rows = if pending {
-            vec![]
-        } else {
-            query.commands(self.suggestions(key))
-        };
-        self.completion.active = Some(Session {
-            key,
-            editor: editor.entity_id(),
-            cwd,
-            directory: chat.session.directory.clone(),
-            query,
-            rows,
-            selected: 0,
-            pending,
-            opened: active
-                .filter(|s| s.key == key)
-                .map_or_else(Instant::now, |s| s.opened),
+        let reuse_scan = active.is_some_and(|s| {
+            s.query.kind == Kind::Path
+                && query.kind == Kind::Path
+                && &s.cwd == cwd
+                && paths::project_search(&s.query.needle)
+                && paths::project_search(&query.needle)
         });
+        let id = self.completion.generation.next(reuse_scan);
+        let mut session = self
+            .completion
+            .active
+            .take()
+            .filter(|s| {
+                s.editor == editor.entity_id()
+                    && &s.cwd == cwd
+                    && s.query.kind == query.kind
+                    && s.query.range.start == query.range.start
+            })
+            .unwrap_or_else(|| Session {
+                key,
+                editor: editor.entity_id(),
+                cwd: cwd.clone(),
+                query: query.clone(),
+                rows: Rc::default(),
+                selected: 0,
+                navigated: false,
+                phase: Phase::Searching,
+                opened: Instant::now(),
+                scroll: UniformListScrollHandle::new(),
+            });
+        session.query = query;
+        if session.query.kind == Kind::Path {
+            session.phase = Phase::Searching;
+            if self
+                .completion
+                .requests
+                .force_send(paths::Request {
+                    id,
+                    cwd: cwd.clone(),
+                    needle: session.query.needle.clone(),
+                })
+                .is_err()
+            {
+                session.rows = Rc::default();
+                session.phase = Phase::Failed(paths::Failure::Unreadable);
+            }
+        } else {
+            self.populate_commands(&mut session, false);
+        }
+        self.completion.active = Some(session);
         cx.notify();
+    }
+
+    fn populate_commands(&self, session: &mut Session, refresh: bool) {
+        let rows = match session.query.kind {
+            Kind::Compact | Kind::Model if self.chats[&session.key].session.directory.is_some() => {
+                session.query.arguments(&self.models)
+            }
+            Kind::Command | Kind::Skill => session.query.commands(self.suggestions(session.key)),
+            _ => vec![],
+        };
+        let total = rows.len();
+        session.publish(rows, total, false, refresh);
+    }
+
+    pub(crate) fn refresh_completion_catalog(
+        &mut self,
+        key: Key,
+        models_only: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some(session) = self.completion.active.as_ref().filter(|s| s.key == key) else {
+            return;
+        };
+        let Some(chat) = self.chats.get(&key) else {
+            self.completion.close();
+            return;
+        };
+        if chat.session.info.cwd != session.cwd {
+            self.completion.close();
+            if let Some(editor) = chat.composer.editor.clone() {
+                self.refresh_completion(key, &editor, w, cx);
+            }
+        } else if session.query.kind != Kind::Path
+            && (!models_only || session.query.kind == Kind::Model)
+        {
+            let mut session = self.completion.close().unwrap();
+            self.populate_commands(&mut session, true);
+            self.completion.active = Some(session);
+        }
     }
 
     fn completion_editor(&self, w: &Window, cx: &Cx) -> Option<Entity<TextareaState>> {
         let session = self.completion.active.as_ref()?;
-        if self.drag.is_some() || self.menu.is_some() || self.current != session.key {
+        if self.drag.is_some()
+            || self.active_menu().is_some()
+            || self.viewer.is_some()
+            || self.voice.active().is_some()
+            || self.current != session.key
+        {
             return None;
         }
         let chat = self.chats.get(&session.key)?;
+        if chat.session.controller
+            && matches!(
+                chat.session.decision,
+                Some((_, crate::port::DecisionReview::WorkspaceTrust { .. }))
+            )
+        {
+            return None;
+        }
         let editor = chat.composer.editor.as_ref()?;
         (chat.session.info.cwd == session.cwd
             && editor.entity_id() == session.editor
@@ -172,58 +360,62 @@ impl Desktop {
     pub(super) fn completion_hint(&self, w: &Window, cx: &Cx) -> Option<(&'static str, bool)> {
         self.completion_editor(w, cx)?;
         let session = self.completion.active.as_ref()?;
-        let name = match session.query.kind {
-            Kind::Path => tr("文件补全", "Files"),
-            Kind::Skill => tr("技能补全", "Skills"),
-            Kind::Command => tr("命令补全", "Commands"),
-        };
-        Some((name, !session.rows.is_empty()))
+        Some((session.query.kind.title(), session.can_accept()))
     }
 
     pub(super) fn completion_key(
         &mut self,
-        event: &KeystrokeEvent,
+        key: &Chord,
         held: bool,
         w: &mut Window,
         cx: &mut Cx,
-    ) -> Option<bool> {
-        self.completion_editor(w, cx)?;
-        let session = self.completion.active.as_mut()?;
-        let count = session.rows.len();
-        if count == 0 && !session.pending {
-            return None;
+    ) -> bool {
+        use KeyCode::*;
+        if self.completion_editor(w, cx).is_none() {
+            return false;
         }
-        let key = event.keystroke.key.as_str();
-        if event.keystroke.modifiers != Modifiers::default()
-            || !matches!(key, "up" | "down" | "escape" | "enter" | "tab")
-        {
-            return Some(false);
-        }
-        if held && !matches!(key, "up" | "down") {
-            return Some(true);
-        }
-        match key {
-            "escape" => self.completion.active = None,
-            "up" if count > 0 => session.selected = (session.selected + count - 1) % count,
-            "down" if count > 0 => session.selected = (session.selected + 1) % count,
-            "tab" | "enter" if count > 0 => {
-                let index = session.selected;
-                self.accept_completion(index, w, cx);
+        let plain = key.modifiers.is_empty();
+        let session = self.completion.active.as_mut().unwrap();
+        match key.code {
+            Up | Down if plain => {
+                if session.can_accept() {
+                    let count = session.rows.len();
+                    let step = if key.code == Up { count - 1 } else { 1 };
+                    session.selected = (session.selected + step) % count;
+                    session.navigated = true;
+                    session.reveal();
+                }
             }
-            _ => {}
+            Enter | Tab if plain => {
+                if !held && session.can_accept() {
+                    let index = session.selected;
+                    self.accept_completion(index, w, cx);
+                }
+            }
+            _ if (plain && key.code == Esc)
+                || self.shortcuts.active.resolve(Scope::Message, key)
+                    == Some(Action::CancelOrInterrupt) =>
+            {
+                if !held {
+                    self.completion.dismiss();
+                }
+            }
+            _ => return false,
         }
-        Some(true)
+        true
     }
 
     fn accept_completion(&mut self, index: usize, w: &mut Window, cx: &mut Cx) {
         let Some(editor) = self.completion_editor(w, cx) else {
             return;
         };
-        let session = self.completion.active.take().unwrap();
-        let query = session.query;
-        let Some(row) = session.rows.get(index) else {
+        let session = self.completion.active.as_ref().unwrap();
+        if !session.can_accept() || index >= session.rows.len() {
             return;
-        };
+        }
+        let session = self.completion.close().unwrap();
+        let query = session.query;
+        let row = &session.rows[index];
         editor.update(cx, |state, cx| {
             if state.marked_text_range(w, cx).is_some() || query_at(state).as_ref() != Some(&query)
             {
@@ -231,7 +423,12 @@ impl Desktop {
             }
             let edit = query.replacement(row, &state.value());
             if let Some(label) = edit.label {
-                let token = InlineToken::new(row.value.clone(), edit.value).with_label(label);
+                let id = if row.source == Source::File {
+                    format!("file:{}", row.value)
+                } else {
+                    row.value.clone()
+                };
+                let token = InlineToken::new(id, edit.value).with_label(label);
                 if state
                     .replace_range_with_token(query.range, token, w, cx)
                     .is_err()
@@ -247,66 +444,5 @@ impl Desktop {
         });
         self.refresh_completion(session.key, &editor, w, cx);
         cx.notify();
-    }
-
-    pub(super) fn completion_overlay(
-        &mut self,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) -> Option<OptionsPopup> {
-        let editor = self.completion_editor(w, cx)?;
-        let active = self.completion.active.as_ref()?;
-        let directory = &self.chats.get(&active.key)?.session.directory;
-        if active.query.kind != Kind::Path
-            && active.directory.as_ref().map(Arc::as_ptr) != directory.as_ref().map(Arc::as_ptr)
-        {
-            let rows = active.query.commands(self.suggestions(active.key));
-            self.completion.serial += 1;
-            let session = self.completion.active.as_mut()?;
-            session.directory = directory.clone();
-            session.selected = 0;
-            session.rows = rows;
-        }
-        let session = self.completion.active.as_ref()?;
-        if session.rows.is_empty() {
-            return None;
-        }
-        let bounds = editor.read(cx).input_bounds();
-        let options = session
-            .rows
-            .iter()
-            .map(|row| {
-                let label = if session.query.kind == Kind::Skill {
-                    row.value.trim_start_matches("/skill:")
-                } else {
-                    &row.value
-                };
-                completion_option(label.to_owned(), &row.description)
-            })
-            .collect();
-        let id = self.completion.serial;
-        Some(
-            options_popup(
-                "completion",
-                options,
-                session.opened,
-                Some(session.selected),
-            )
-            .above(
-                bounds.origin - point(px(15.), px(12.)),
-                bounds.size.height + px(24.),
-            )
-            .on_select(cx.listener(move |s, i: &usize, w, cx| {
-                if id == s.completion.serial {
-                    s.accept_completion(*i, w, cx);
-                }
-            }))
-            .on_dismiss(cx.listener(move |s, _, _, cx| {
-                if id == s.completion.serial {
-                    s.completion.active = None;
-                    cx.notify();
-                }
-            })),
-        )
     }
 }

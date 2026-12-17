@@ -998,6 +998,10 @@ impl Desktop {
                     (tr("命令和技能", "Commands and skills"), "/".into()),
                     (tr("项目路径", "Project paths"), "@".into()),
                     (tr("接受补全", "Accept completion"), "Tab / Enter".into()),
+                    (
+                        tr("关闭补全并保留输入", "Dismiss completion and keep text"),
+                        "Esc".into(),
+                    ),
                 ]);
             let height = (w.rem_size() * 29.).min(w.viewport_size().height * 0.75);
             let help = column()

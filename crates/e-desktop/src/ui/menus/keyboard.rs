@@ -165,10 +165,8 @@ impl Desktop {
         if editor.is_some() && stroke.key == "c" && key.modifiers == Mods::CONTROL {
             return self.clear_composer(k, held, w, cx);
         }
-        if let Some(handled) = self.completion_key(event, held, w, cx)
-            && (handled || self.shortcuts.active.resolve(Scope::Message, &key) != Some(NewLine))
-        {
-            return handled || key.code == KeyCode::Enter;
+        if editor.is_some() && self.completion_key(&key, held, w, cx) {
+            return true;
         }
         if editor.is_some()
             && key.modifiers.is_empty()
@@ -316,6 +314,7 @@ impl Desktop {
                 } else {
                     PromptDelivery::Asap
                 };
+                self.dismiss_completion(k, cx);
                 self.send(k, delivery, w, cx);
             }
             NewLine if let Some(editor) = editor => {

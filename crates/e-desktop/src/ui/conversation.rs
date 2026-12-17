@@ -1235,6 +1235,10 @@ fn composer(
                                 colors.text
                             }))
                             .child(div().truncate().child(token.token().label().clone()))
+                            .id(("inline-label", token.range().start))
+                            .when_some(token.token().id().strip_prefix("file:"), |label, path| {
+                                label.tooltip(e_desktop::components::tooltip(path.to_owned()))
+                            })
                     })
             },
         ))

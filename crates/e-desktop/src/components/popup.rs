@@ -47,7 +47,3 @@ pub fn menu_option(
         MenuMark::Destructive => item.icon(Icon::new(Glyph::TriangleAlert)).danger(),
     }
 }
-
-pub fn completion_option(label: impl Into<SharedString>, description: &str) -> PopupOption {
-    PopupOption::new(label).shortcut(description.chars().take(52).collect::<String>())
-}

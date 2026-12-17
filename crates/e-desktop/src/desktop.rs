@@ -1329,6 +1329,11 @@ impl Desktop {
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
         zone!("Desktop.Receive");
         use Event::*;
+        let completion_update = match &e {
+            Models(_) => Some((self.current, true)),
+            Attached(k, _) | Directory(k, _) | Disconnected(k, _) => Some((*k, false)),
+            _ => None,
+        };
         match e {
             RefreshSessions => {
                 self.dispatch(Command::List);
@@ -1665,6 +1670,9 @@ impl Desktop {
                     }
                 }
             }
+        }
+        if let Some((key, models_only)) = completion_update {
+            self.refresh_completion_catalog(key, models_only, w, cx);
         }
     }
 }

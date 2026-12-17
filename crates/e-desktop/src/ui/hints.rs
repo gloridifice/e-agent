@@ -103,15 +103,6 @@ impl Desktop {
             h.cancel();
             return;
         }
-        if let Some((name, has_rows)) = self.completion_hint(w, cx) {
-            h.name = name;
-            if has_rows {
-                h.key("↑↓", tr("选择", "Select"));
-                h.key("Tab / Enter", tr("确认", "Confirm"));
-            }
-            h.close();
-            return;
-        }
         if let Some(nav) = &self.navigation {
             let (prev, next) = match nav.track {
                 Track::Sidebar => {
@@ -134,6 +125,18 @@ impl Desktop {
                 h.key(key(ToggleVoice), tr("结束录音", "Finish recording"));
             }
             h.cancel();
+            return;
+        }
+        if let Some((name, has_rows)) = self.completion_hint(w, cx) {
+            h.name = name;
+            if has_rows {
+                h.key("↑↓", tr("选择", "Select"));
+                h.key("Tab / Enter", tr("接受补全", "Complete"));
+            }
+            h.key("Esc", tr("保留原文", "Keep text"));
+            if !self.chats[&self.current].blocks_shortcuts() {
+                self.composer_action_hints(h, true);
+            }
             return;
         }
         if self.search.read(cx).focus_handle(cx).is_focused(w) {
@@ -248,34 +251,22 @@ impl Desktop {
                 h.name = tr("等待处理", "Needs attention");
                 return;
             }
-            h.name = tr("输入框", "Composer");
+            h.name = if c.session.directory.is_some()
+                && editor.read(cx).value().trim_start() == "/compact "
+            {
+                tr(
+                    "压缩说明 / set-model / unset-model",
+                    "Instructions / set-model / unset-model",
+                )
+            } else {
+                tr("输入框", "Composer")
+            };
             let map = &self.shortcuts.active;
             let working = c.session.status == Status::Working;
             if !editor.read(cx).selected_range().is_empty() {
                 h.key("Ctrl+C", tr("复制", "Copy"));
             }
-            if c.composer.pending.is_none() {
-                if working {
-                    let asap = map.label(Scope::MessageWorking, SendAsap);
-                    let after = map.label(Scope::MessageWorking, SendAfterTurn);
-                    if c.session.compacting {
-                        h.key(
-                            [asap, after]
-                                .into_iter()
-                                .filter(|s| s != "—")
-                                .collect::<Vec<_>>()
-                                .join(" / "),
-                            tr("排队发送", "Queue"),
-                        );
-                    } else {
-                        h.key(asap, action_name(SendAsap));
-                        h.key(after, action_name(SendAfterTurn));
-                    }
-                } else {
-                    h.key(map.label(Scope::MessageIdle, Send), action_name(Send));
-                }
-            }
-            h.key(map.label(Scope::Message, NewLine), action_name(NewLine));
+            self.composer_action_hints(h, false);
             if c.can_interrupt() {
                 let cancel = map.label(Scope::Message, CancelOrInterrupt);
                 if cancel != "Esc" || (!c.panels.full && self.layout.maximized().is_none()) {
@@ -310,6 +301,44 @@ impl Desktop {
         if !blocked && !child {
             h.key(key(TogglePreview), action_name(TogglePreview));
         }
+    }
+
+    fn composer_action_hints(&self, h: &mut Hints, completing: bool) {
+        use KeyAction::*;
+        let chat = &self.chats[&self.current];
+        let label = |scope, action| {
+            let label = self.shortcuts.active.label(scope, action);
+            if !completing {
+                return label;
+            }
+            label
+                .split(" / ")
+                .filter(|key| !matches!(*key, "Enter" | "Esc" | "Tab" | "↑" | "↓"))
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        if chat.composer.pending.is_none() {
+            if chat.session.status == Status::Working {
+                let asap = label(Scope::MessageWorking, SendAsap);
+                let after = label(Scope::MessageWorking, SendAfterTurn);
+                if chat.session.compacting {
+                    h.key(
+                        [asap, after]
+                            .into_iter()
+                            .filter(|s| !s.is_empty() && s != "—")
+                            .collect::<Vec<_>>()
+                            .join(" / "),
+                        tr("排队发送", "Queue"),
+                    );
+                } else {
+                    h.key(asap, action_name(SendAsap));
+                    h.key(after, action_name(SendAfterTurn));
+                }
+            } else {
+                h.key(label(Scope::MessageIdle, Send), action_name(Send));
+            }
+        }
+        h.key(label(Scope::Message, NewLine), action_name(NewLine));
     }
 
     fn page_hints(&self, h: &mut Hints) {

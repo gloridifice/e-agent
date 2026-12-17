@@ -1,8 +1,9 @@
+use super::completion::{Source, Suggestion};
 use super::*;
 use crate::i18n::tr;
-use crate::port::{Item, Suggestion};
+use crate::port::Item;
 
-const QUIT: [&str; 3] = ["/quit", "/q", "/exit"];
+pub(super) const QUIT: [&str; 3] = ["/quit", "/q", "/exit"];
 const LOCAL: &[(&str, &str, &str)] = &[
     ("/help", "打开帮助", "Open help"),
     ("/settings", "打开设置", "Open settings"),
@@ -22,14 +23,10 @@ fn is_local(name: &str) -> bool {
 }
 
 impl Desktop {
-    pub(crate) fn suggestions(&self, k: Key) -> Vec<Suggestion> {
+    pub(super) fn suggestions(&self, k: Key) -> Vec<Suggestion> {
         let mut rows: Vec<_> = LOCAL
             .iter()
-            .map(|&(value, zh, en)| Suggestion {
-                value: value.into(),
-                description: tr(zh, en).into(),
-                skill: false,
-            })
+            .map(|&(value, zh, en)| Suggestion::new(Source::Local, value, tr(zh, en)))
             .collect();
         let close = if self.chats.get(&k).is_some_and(|c| c.session.info.temporary) {
             tr(
@@ -42,17 +39,46 @@ impl Desktop {
                 "Close tab and hide the conversation if idle",
             )
         };
-        rows.extend(QUIT.map(|value| Suggestion {
-            value: value.into(),
-            description: close.into(),
-            skill: false,
-        }));
+        rows.push(Suggestion::new(Source::Local, QUIT[0], close));
         if let Some(directory) = self
             .chats
             .get(&k)
             .and_then(|chat| chat.session.directory.as_ref())
         {
-            rows.extend(directory.suggestions().filter(|row| !is_local(&row.value)));
+            rows.push(Suggestion::new(
+                Source::Native,
+                "/compact",
+                tr(
+                    "压缩上下文，可附加说明、set-model 或 unset-model",
+                    "Compact context with optional instructions, set-model or unset-model",
+                ),
+            ));
+            rows.push(Suggestion::new(
+                Source::Native,
+                "/reload",
+                tr("重新加载 Pi 资源", "Reload Pi resources"),
+            ));
+            for command in directory.extensions() {
+                let value = format!("/{}", command.name);
+                if is_local(&value) {
+                    continue;
+                }
+                let mut detail = command.description.clone();
+                if let Some(hint) = command.input_hint.as_deref().filter(|s| !s.is_empty()) {
+                    if !detail.is_empty() {
+                        detail.push_str(" · ");
+                    }
+                    detail.push_str(hint);
+                }
+                rows.push(Suggestion::new(Source::Extension, value, detail));
+            }
+            rows.extend(directory.skills.iter().map(|skill| {
+                Suggestion::new(
+                    Source::Skill,
+                    format!("/skill:{}", skill.name),
+                    skill.description.clone(),
+                )
+            }));
         }
         rows
     }

@@ -1,10 +1,13 @@
-use super::query::rank;
-use crate::port::Suggestion;
+use super::{Source, Suggestion, suggestion::rank};
 use ignore::WalkBuilder;
 use std::{
+    collections::{BinaryHeap, VecDeque},
+    io,
     path::{Component, Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
+
+const VISIBLE_LIMIT: usize = 100;
 
 pub(super) struct Request {
     pub id: u64,
@@ -12,109 +15,274 @@ pub(super) struct Request {
     pub needle: String,
 }
 
-#[derive(Default)]
-pub(super) struct Index {
-    scope: Option<(PathBuf, bool, Instant)>,
-    entries: Vec<String>,
+pub(super) fn project_search(needle: &str) -> bool {
+    !needle.is_empty() && !needle.contains('/')
 }
 
-impl Index {
-    pub fn search(&mut self, request: &Request) -> Vec<Suggestion> {
-        let root = &request.cwd;
-        let needle = &request.needle;
-        if root.as_os_str().is_empty()
-            || Path::new(needle).components().any(|c| match c {
-                Component::Normal(name) => name.eq_ignore_ascii_case(".git"),
-                Component::CurDir => false,
-                _ => true,
-            })
-        {
-            return vec![];
+#[derive(Clone, Copy)]
+pub(super) enum Work {
+    Scan,
+    Filter,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Failure {
+    Forbidden,
+    Missing,
+    Unreadable,
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Self::Missing,
+            _ => Self::Unreadable,
         }
-        let recursive = !needle.contains('/');
-        let (prefix, fragment) = if recursive {
-            (String::new(), needle.as_str())
-        } else if root.join(needle).is_dir() {
-            (format!("{}/", needle.trim_end_matches('/')), "")
-        } else {
-            let (parent, name) = needle.rsplit_once('/').unwrap();
-            (format!("{parent}/"), name)
-        };
-        let directory = root.join(&prefix);
-        if !recursive {
-            let (Ok(scope), Ok(target)) = (root.canonicalize(), directory.canonicalize()) else {
-                return vec![];
-            };
-            if !target.starts_with(scope) {
-                return vec![];
-            }
-        }
-        if !self.scope.as_ref().is_some_and(|(path, deep, at)| {
-            *path == directory && *deep == recursive && at.elapsed() < Duration::from_secs(5)
-        }) {
-            self.entries = scan(&directory, recursive);
-            self.scope = Some((directory, recursive, Instant::now()));
-        }
-        let needle = fragment.to_lowercase();
-        let mut matches: Vec<_> = self
-            .entries
-            .iter()
-            .filter_map(|path| {
-                let lower = path.to_lowercase();
-                let score = if recursive {
-                    rank(lower.rsplit('/').next()?, &needle)
-                        .or_else(|| rank(&lower, &needle).map(|s| s + 4))?
-                } else if lower.contains(&needle) {
-                    u8::from(!path.ends_with('/'))
-                } else {
-                    return None;
-                };
-                Some((score, path))
-            })
-            .collect();
-        if matches.len() > 100 {
-            matches.select_nth_unstable(100);
-            matches.truncate(100);
-        }
-        matches.sort_unstable();
-        matches
-            .into_iter()
-            .map(|(_, path)| Suggestion {
-                value: format!("{prefix}{path}"),
-                description: String::new(),
-                skill: false,
-            })
-            .collect()
     }
 }
 
-fn scan(directory: &Path, recursive: bool) -> Vec<String> {
-    let mut walk = WalkBuilder::new(directory);
-    walk.hidden(false)
-        .require_git(false)
-        .max_depth(Some(if recursive { 48 } else { 1 }))
-        .filter_entry(|e| !e.file_name().eq_ignore_ascii_case(".git"));
-    walk.build()
-        .take(if recursive { 50_000 } else { 4097 })
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let kind = entry.file_type()?;
-            if entry.depth() == 0 || !(kind.is_file() || !recursive && kind.is_dir()) {
-                return None;
+#[derive(Debug)]
+pub(super) struct Matches {
+    pub rows: Vec<Suggestion>,
+    pub total: usize,
+    pub partial: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Index {
+    projects: VecDeque<Scope>,
+    folders: VecDeque<Scope>,
+}
+
+struct Scope {
+    directory: PathBuf,
+    modified: Option<SystemTime>,
+    scanned: Instant,
+    entries: Vec<Entry>,
+    partial: bool,
+    previous: Option<(String, Vec<usize>)>,
+}
+
+struct Entry {
+    path: Box<str>,
+    lower: Box<str>,
+    folder: bool,
+    depth: usize,
+}
+
+fn safe_path(path: &Path) -> bool {
+    path.components().all(|part| match part {
+        Component::Normal(name) => !name.eq_ignore_ascii_case(".git"),
+        Component::CurDir => true,
+        _ => false,
+    })
+}
+
+impl Index {
+    pub fn search(
+        &mut self,
+        request: &Request,
+        cancelled: impl Fn(Work) -> bool,
+    ) -> Result<Option<Matches>, Failure> {
+        let root = &request.cwd;
+        let needle = &request.needle;
+        if root.as_os_str().is_empty() {
+            return Err(Failure::Missing);
+        }
+        if !safe_path(Path::new(needle)) {
+            return Err(Failure::Forbidden);
+        }
+        if cancelled(Work::Filter) {
+            return Ok(None);
+        }
+        let recursive = project_search(needle);
+        let (prefix, fragment) = if let Some((parent, name)) = needle.rsplit_once('/') {
+            if !name.is_empty() && root.join(needle).is_dir() {
+                (format!("{needle}/"), "")
+            } else {
+                (format!("{parent}/"), name)
             }
-            let mut path = entry
+        } else {
+            (String::new(), needle.as_str())
+        };
+        let directory = root.join(&prefix);
+        if !prefix.is_empty() {
+            let target = directory.canonicalize()?;
+            let base = root.canonicalize()?;
+            if !target.strip_prefix(&base).is_ok_and(safe_path) {
+                return Err(Failure::Forbidden);
+            }
+        }
+        let metadata = directory.metadata()?;
+        if !metadata.is_dir() {
+            return Err(Failure::Missing);
+        }
+        let modified = metadata.modified().ok();
+        let (cache, capacity, ttl) = if recursive {
+            (&mut self.projects, 2, Duration::from_secs(30))
+        } else {
+            (&mut self.folders, 8, Duration::from_secs(5))
+        };
+        let cached = cache
+            .iter()
+            .position(|s| s.directory == directory)
+            .and_then(|i| cache.remove(i))
+            .filter(|s| s.modified == modified && s.scanned.elapsed() < ttl);
+        let scope = match cached {
+            Some(scope) => scope,
+            None => {
+                let Some(scope) =
+                    Scope::scan(directory, modified, recursive, || cancelled(Work::Scan))?
+                else {
+                    return Ok(None);
+                };
+                scope
+            }
+        };
+        cache.push_front(scope);
+        cache.truncate(capacity);
+        Ok(
+            cache[0].filter(&prefix, &fragment.to_lowercase(), recursive, || {
+                cancelled(Work::Filter)
+            }),
+        )
+    }
+}
+
+impl Scope {
+    fn scan(
+        directory: PathBuf,
+        modified: Option<SystemTime>,
+        recursive: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Self>, Failure> {
+        let mut walk = WalkBuilder::new(&directory);
+        walk.hidden(false)
+            .require_git(false)
+            .max_depth((!recursive).then_some(1))
+            .filter_entry(|e| !e.file_name().eq_ignore_ascii_case(".git"));
+        let mut entries = Vec::new();
+        let mut partial = false;
+        let mut budget = if recursive { 24 } else { 2 } * 1024 * 1024;
+        for item in walk.build() {
+            if cancelled() {
+                return Ok(None);
+            }
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(error) if error.depth() == Some(0) || !recursive => {
+                    return Err(Failure::Unreadable);
+                }
+                Err(_) => {
+                    partial = true;
+                    continue;
+                }
+            };
+            let Some(kind) = entry.file_type() else {
+                continue;
+            };
+            if entry.depth() == 0 || !(kind.is_file() || (entry.depth() == 1 && kind.is_dir())) {
+                continue;
+            }
+            let Some(path) = entry
                 .path()
-                .strip_prefix(directory)
-                .ok()?
-                .to_str()?
-                .replace('\\', "/");
-            if path.contains(['"', '\u{2028}', '\u{2029}']) || path.contains(char::is_control) {
+                .strip_prefix(&directory)
+                .ok()
+                .and_then(Path::to_str)
+            else {
+                continue;
+            };
+            if path.contains(['"', '\u{2028}', '\u{2029}'])
+                || path.contains(char::is_control)
+                || (!cfg!(windows) && path.contains('\\'))
+            {
+                continue;
+            }
+            let path = path.replace('\\', "/").into_boxed_str();
+            let lower = path.to_lowercase().into_boxed_str();
+            let cost = path.len() + lower.len() + size_of::<Entry>() + size_of::<usize>();
+            if cost > budget {
+                partial = true;
+                break;
+            }
+            budget -= cost;
+            entries.push(Entry {
+                path,
+                lower,
+                folder: kind.is_dir(),
+                depth: entry.depth(),
+            });
+        }
+        Ok(Some(Self {
+            directory,
+            modified,
+            scanned: Instant::now(),
+            entries,
+            partial,
+            previous: None,
+        }))
+    }
+
+    fn filter(
+        &mut self,
+        prefix: &str,
+        needle: &str,
+        recursive: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Matches> {
+        let prior = self
+            .previous
+            .as_ref()
+            .filter(|(query, _)| needle.starts_with(query));
+        let count = prior.map_or(self.entries.len(), |(_, hits)| hits.len());
+        let mut hits = Vec::new();
+        let mut ranked = BinaryHeap::with_capacity(VISIBLE_LIMIT);
+        for i in 0..count {
+            if i % 128 == 0 && cancelled() {
                 return None;
             }
-            if kind.is_dir() {
-                path.push('/');
+            let index = prior.map_or(i, |(_, hits)| hits[i]);
+            let entry = &self.entries[index];
+            let lower = &entry.lower;
+            let score = if recursive {
+                let name = lower.rsplit('/').next().unwrap();
+                rank(name, needle).or_else(|| rank(lower, needle).map(|s| s + 4))
+            } else {
+                lower
+                    .contains(needle)
+                    .then(|| u8::from(!lower.starts_with(needle)))
+            };
+            if let Some(score) = score {
+                hits.push(index);
+                let candidate = (score, !entry.folder, entry.depth, &entry.path);
+                if ranked.len() < VISIBLE_LIMIT {
+                    ranked.push(candidate);
+                } else if ranked.peek().is_some_and(|worst| candidate < *worst) {
+                    *ranked.peek_mut().unwrap() = candidate;
+                }
             }
-            Some(path)
+        }
+        if cancelled() {
+            return None;
+        }
+        // Narrow against all matching entries, never just the visible page.
+        let total = hits.len();
+        self.previous = Some((needle.to_owned(), hits));
+        let rows = ranked
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, file, _, path)| {
+                if file {
+                    Suggestion::new(Source::File, format!("{prefix}{path}"), "")
+                } else {
+                    Suggestion::new(Source::Folder, format!("{prefix}{path}/"), "")
+                }
+            })
+            .collect();
+        Some(Matches {
+            rows,
+            total,
+            partial: self.partial,
         })
-        .collect()
+    }
 }
