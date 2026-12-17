@@ -374,6 +374,30 @@ impl Desktop {
                 ),
                 cx,
             ))
+            .child(section(tr("隐私", "Privacy"), cx).mt(px(10.)))
+            .child(
+                Toggle::new(
+                    "settings-mask-sensitive-previews",
+                    tr("隐私内容遮蔽", "Mask sensitive previews"),
+                    self.mask_sensitive_previews,
+                )
+                .on_toggle(w, cx, click(cx, |s, w, cx| {
+                    s.mask_sensitive_previews = !s.mask_sensitive_previews;
+                    if s.mask_sensitive_previews {
+                        base::TextSelection::clear(w, cx);
+                        for chat in s.chats.values_mut() {
+                            chat.preview.sensitive_revealed = false;
+                        }
+                    }
+                })),
+            )
+            .child(description(
+                tr(
+                    "遮蔽标记为敏感的工具预览。单击可查看，切换预览后重新遮蔽。",
+                    "Click a masked tool preview to reveal it. Switching previews hides it again.",
+                ),
+                cx,
+            ))
             .child(section(tr("临时会话目录", "Temporary session directory"), cx).mt(px(10.)))
             .child(description(
                 self.temporary_root

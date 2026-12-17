@@ -62,11 +62,15 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
         Item::Notice(_) | Item::Status(_) | Item::TurnOutcome(_) => tr("提示", "Notice"),
         Item::ChildResult { .. } => tr("子任务", "Subtask"),
         Item::Tool { label, .. } => {
-            return code::heading(
-                &label[..label.floor_char_boundary(512)],
-                crate::theme::is_light(cx),
-            )
-            .into_any_element();
+            let title = &label[..label.floor_char_boundary(512)];
+            let localized;
+            let title = if title.contains(PROTECTED_DETAIL) {
+                localized = title.replace(PROTECTED_DETAIL, tr("(敏感信息保护)", PROTECTED_DETAIL));
+                &localized
+            } else {
+                title
+            };
+            return code::heading(title, crate::theme::is_light(cx)).into_any_element();
         }
     }
     .into_any_element()
@@ -170,7 +174,7 @@ fn file_tool(label: &str) -> bool {
 
 const ACTIVITY_GROUP_MARGIN: f32 = 8.;
 const ACTIVITY_PADDING: f32 = 5.;
-const ACTIVITY_HEIGHT: f32 = 20.;
+pub(crate) const ACTIVITY_HEIGHT: f32 = 20.;
 const MARKER_WIDTH: f32 = 14.;
 const MARKER_GAP: f32 = 4.;
 
@@ -190,6 +194,23 @@ fn activity_marker(symbol: &'static str, cx: &App) -> Div {
         .flex_none()
         .text_center()
         .child(symbol)
+}
+
+fn working_marker(cx: &App) -> Div {
+    indicator(Indicator::Working, cx)
+        .w(mono(cx, MARKER_WIDTH))
+        .mr(px(MARKER_GAP))
+}
+
+pub(crate) fn responding(cx: &App) -> Div {
+    h_flex()
+        .pl(px(ACTIVITY_PADDING))
+        .font(mono_font(cx))
+        .text_size(mono(cx, 13.))
+        .line_height(mono(cx, ACTIVITY_HEIGHT))
+        .text_color(rgb(crate::theme::colors(cx).activity_detail))
+        .child(working_marker(cx))
+        .child(tr("响应中...", "Responding..."))
 }
 
 fn skill_identity(
@@ -333,11 +354,7 @@ fn activity_row(
                 .when(offset == 0, |this| {
                     let this = this.ml(-indent);
                     if active {
-                        return this.child(
-                            indicator(Indicator::Working, cx)
-                                .w(mono(cx, MARKER_WIDTH))
-                                .mr(px(MARKER_GAP)),
-                        );
+                        return this.child(working_marker(cx));
                     }
                     use e_runtime::shared_session::ToolStatus;
                     let marker = match skill.as_ref().map(|s| s.2) {
@@ -442,7 +459,13 @@ pub fn transcript(
     for index in visible {
         let row = &rows[index];
         let activity_top = || px(margin(rows[..index].last(), 6.));
-        let activity_bottom = || px(margin(rows.get(index + 1), 8.));
+        let activity_bottom = || {
+            if index + 1 == rows.len() && chat.show_responding() {
+                px(0.)
+            } else {
+                px(margin(rows.get(index + 1), 8.))
+            }
+        };
         let range = &row.items;
         let i = range.start;
         let token = chat.transcript.index.token(i);
@@ -781,6 +804,16 @@ pub(crate) struct PreviewFrame {
     pub path: Option<String>,
     pub scroll: ScrollHandle,
     listing: Option<Rc<code::Listing>>,
+}
+
+impl PreviewFrame {
+    pub(crate) fn masked_body(&self, cx: &App) -> Div {
+        code::masked(self.listing.as_deref(), cx)
+    }
+}
+
+pub(crate) fn protected(item: &Item) -> bool {
+    matches!(item, Item::Tool { label, .. } if label.contains(PROTECTED_DETAIL))
 }
 
 pub(crate) fn preview_frame(

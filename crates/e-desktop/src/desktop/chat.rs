@@ -71,6 +71,7 @@ pub struct Viewport {
 pub struct PreviewPane {
     pub selected: Option<usize>,
     pub manual_preview: bool,
+    pub sensitive_revealed: bool,
     pub detail: ScrollHandle,
     pub prefs: Preview,
     pub preview_scope: base::TextSelectionScopeId,
@@ -122,6 +123,7 @@ impl Chat {
             preview: PreviewPane {
                 selected: None,
                 manual_preview: false,
+                sensitive_revealed: false,
                 detail: ScrollHandle::new(),
                 prefs,
                 preview_scope: base::TextSelectionScopeId::new(),
@@ -465,6 +467,10 @@ impl Chat {
         }
         self.transcript.rows = rows;
     }
+    pub(crate) fn show_responding(&self) -> bool {
+        self.session.status == Status::Working && self.session.responding && self.viewport.at_end()
+    }
+
     pub fn selected_index(&self) -> Option<usize> {
         self.preview
             .selected
@@ -532,6 +538,7 @@ impl PreviewPane {
         let Some(stamp) = index.stamp(at) else { return };
         let token = index.token(at);
         if self.selected != Some(token) {
+            self.sensitive_revealed = false;
             self.manual_preview = false;
             self.detail = ScrollHandle::new();
         }
@@ -574,6 +581,7 @@ impl PreviewPane {
             .and_then(|t| index.resolve(t))
             .is_some_and(|i| crate::content::previewable(&items[i]))
         {
+            self.sensitive_revealed = false;
             self.manual_preview = false;
             self.selected = None;
             self.prefs.selected_history = None;
