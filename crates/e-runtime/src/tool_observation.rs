@@ -111,6 +111,8 @@ pub fn safe_shell(value: &str) -> bool {
         && !sensitive(value)
 }
 
+pub const PROTECTED_DETAIL: &str = "(Sensitive information protected)";
+
 pub fn sensitive(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     [

@@ -2,6 +2,7 @@ mod chart;
 mod code;
 use e_desktop::Glyph;
 use e_desktop::components::copy as controls;
+use e_runtime::tool_observation::PROTECTED_DETAIL;
 mod fence;
 mod graphics;
 pub(crate) mod links;
@@ -278,6 +279,7 @@ fn activity_row(
             _ => None,
         };
         let excerpt;
+        let protected;
         let (verb, arg) = match item {
             Item::Thinking(body) => {
                 excerpt = window.with_element_namespace(("thinking", reveal.key), |window| {
@@ -285,7 +287,15 @@ fn activity_row(
                 });
                 (tr("思考", "Thinking"), excerpt.as_ref())
             }
-            Item::Tool { label, .. } => tool_parts(label),
+            Item::Tool { label, .. } => {
+                let (verb, arg) = tool_parts(label);
+                if let Some(status) = arg.strip_prefix(PROTECTED_DETAIL) {
+                    protected = format!("{}{status}", tr("(敏感信息保护)", PROTECTED_DETAIL));
+                    (verb, protected.as_str())
+                } else {
+                    (verb, arg)
+                }
+            }
             _ => continue,
         };
         let thinking = matches!(item, Item::Thinking(_));
@@ -749,6 +759,9 @@ pub fn restored_read(item: &Item, cwd: &std::path::Path) -> Option<String> {
             return None;
         }
         let operand = operand.trim_start();
+        if operand == PROTECTED_DETAIL {
+            return None;
+        }
         if operand.is_empty() {
             detail.facts.operand.as_deref().unwrap_or_default()
         } else {

@@ -133,7 +133,10 @@ pub(super) fn publish(
 }
 
 fn compact(tool: &mut ToolActivity) {
-    use e_runtime::{agent::ToolCapability, tool_observation::sensitive};
+    use e_runtime::{
+        agent::ToolCapability,
+        tool_observation::{sensitive, PROTECTED_DETAIL},
+    };
     let private = sensitive(&tool.summary)
         || sensitive(&tool.label)
         || tool.preview.as_ref().is_some_and(|p| match &p.primary {
@@ -155,6 +158,8 @@ fn compact(tool: &mut ToolActivity) {
         if matches!(&tool.capability,ToolCapability::Custom{name,..} if sensitive(name)) {
             tool.capability = ToolCapability::Generic;
         }
+        tool.label.push(' ');
+        tool.label.push_str(PROTECTED_DETAIL);
         tool.summary.clear();
         tool.items.clear();
         tool.reference = None;
@@ -283,6 +288,7 @@ mod tests {
             let meta = call.metadata.unwrap();
             assert_eq!(meta.operation, Operation::Command);
             assert_eq!(meta.shell.as_deref(), Some("bash"));
+            assert_eq!(call.label, "bash (Sensitive information protected)");
             assert!(meta.operand.is_none() && call.summary.is_empty() && call.reference.is_none());
         }
     }
