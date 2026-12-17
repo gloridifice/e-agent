@@ -7,6 +7,7 @@ mod content;
 mod crash;
 mod demo;
 mod desktop;
+mod drafts;
 #[cfg(windows)]
 mod hidden;
 mod i18n;
@@ -91,6 +92,7 @@ fn main() -> anyhow::Result<()> {
     e_server::storage::initialize_environment()?;
     crash::install(state.clone());
     let path = Saved::path(demo, state.as_deref())?;
+    let drafts = (!demo).then(|| drafts::Drafts::start(state.clone()));
     let (commands, events, statuses) = if let Some(source) = source {
         demo::start(&source)?
     } else {
@@ -155,7 +157,20 @@ fn main() -> anyhow::Result<()> {
             .into(),
         );
         kit::open_window(options, cx, move |w, cx| {
-            cx.new(|cx| Desktop::new(start, fonts, w, cx))
+            cx.new(|cx| {
+                let mut desktop = Desktop::new(start, fonts, w, cx);
+                match drafts {
+                    Some(Ok(drafts)) => desktop.drafts = Some(drafts),
+                    Some(Err(error)) => {
+                        desktop.error = Some(format!(
+                            "{}: {error}",
+                            i18n::tr("草稿仅保留在内存中", "Drafts are in memory only")
+                        ))
+                    }
+                    None => {}
+                }
+                desktop
+            })
         })
     };
     #[cfg(windows)]

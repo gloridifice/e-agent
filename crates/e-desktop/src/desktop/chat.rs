@@ -38,6 +38,7 @@ pub struct Composer {
     pub selection: Option<Route>,
     pub pending: Option<String>,
     pub(super) cleared_send: bool,
+    pub(super) draft_loading: bool,
     pub queue_edit: Option<QueueEdit>,
     pub attachments: attachments::Draft,
     pub input_history: crate::ui::InputHistory,
@@ -226,6 +227,24 @@ impl SessionState {
 }
 
 impl Composer {
+    pub(super) fn checkpoint(&self, drafts: &crate::drafts::Drafts, id: &str, cx: &App) {
+        let Some(editor) = &self.editor else { return };
+        let field = editor.read(cx);
+        if self.draft_loading && field.value().is_empty() && self.attachments.files.is_empty() {
+            return;
+        }
+        let pending = self
+            .pending
+            .as_ref()
+            .is_some_and(|text| self.attachments.message(&field.value()).as_ref() == Some(text));
+        let draft = if pending {
+            crate::drafts::Draft::default()
+        } else {
+            crate::drafts::Draft::capture(field.content(), &self.attachments)
+        };
+        drafts.save(id, draft);
+    }
+
     pub(super) fn accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
         if let Some(text) = self.pending.take()
             && let Some(edit) = &self.editor

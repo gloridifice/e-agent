@@ -373,7 +373,7 @@ async fn run(
                             tr("会话仍被占用，请关闭相关客户端并等待任务结束后重试", "Session in use. Close connected clients and wait for tasks to finish before retrying.").into()
                         }
                         Error::Maintenance(ConflictReason::PrivateCheckpoint, _) => {
-                            tr("终端客户端留有私有草稿记录（可能为空），为保护草稿，未删除项目历史", "Project history kept to protect a private terminal draft, which may be empty.")
+                            tr("客户端留有私有草稿记录，请先在原客户端处理草稿。", "Project history kept. Resolve private drafts in the original client first.")
                                 .into()
                         }
                         Error::Maintenance(ConflictReason::CrossWorkspaceDelegation, _) => {
