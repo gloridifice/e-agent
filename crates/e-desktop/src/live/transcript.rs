@@ -386,9 +386,9 @@ impl Transcript {
     pub fn busy(&self) -> bool {
         self.turn
             || self.compacting.is_some()
-            || self.queue.iter().any(|entry| {
+            || self.queue.first().is_some_and(|head| {
                 !matches!(
-                    entry.phase,
+                    head.phase,
                     SubmissionPhase::Failed | SubmissionPhase::Uncertain
                 )
             })
@@ -444,8 +444,8 @@ impl Transcript {
         {
             if !self.replay_possible {
                 answer.finish();
+                self.result = crate::port::Status::Unread;
             }
-            self.result = crate::port::Status::Unread;
             changed = true;
         }
         self.turn = false;
@@ -1879,7 +1879,13 @@ mod tests {
                 failure: Some("拒绝".into()),
             }),
         };
-        t.submissions(vec![entry.clone()]);
+        let queued = Submission {
+            id: 9,
+            display: None,
+            phase: SubmissionPhase::Queued,
+            ..entry.clone()
+        };
+        t.submissions(vec![entry.clone(), queued]);
         assert!(!t.busy() && !t.blocked());
         assert_eq!(t.cancel_trust(7), None);
         assert_eq!(t.cancel_trust(8).as_deref(), Some("sum"));
@@ -2010,6 +2016,7 @@ mod tests {
             error_message: None,
             error_code: None,
         });
+        assert_ne!(t.result, crate::port::Status::Unread);
         assert!(
             matches!(t.items(&Decisions::default()).as_slice(), [Item::Answer(a)] if !a.unfinished && a.completed.is_none())
         );
