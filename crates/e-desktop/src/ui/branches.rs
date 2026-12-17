@@ -125,7 +125,7 @@ impl Branches {
         let mut label = row()
             .relative()
             .top(px(1.))
-            .min_w(px(48.))
+            .min_w(px(90.))
             .max_w(relative(0.55))
             .justify_end()
             .gap(px(4.))

@@ -596,18 +596,40 @@ impl Desktop {
                         let folder = path.clone();
                         action
                             .when(!temporary, |action| {
-                                action.child(
-                                    tool(
-                                        w,
-                                        cx,
-                                        ("project-folder", i),
-                                        Glyph::FolderOpen,
-                                        workspace_label(),
+                                let copy_path = folder.clone();
+                                action
+                                    .child(
+                                        tool(
+                                            w,
+                                            cx,
+                                            ("project-copy-path", i),
+                                            Glyph::Copy,
+                                            tr(
+                                                "复制工作区绝对路径",
+                                                "Copy absolute workspace path",
+                                            ),
+                                        )
+                                        .on_click(click(
+                                            cx,
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy_path.to_string_lossy().into_owned(),
+                                                ));
+                                            },
+                                        )),
                                     )
-                                    .on_click(click(cx, move |_, _, cx| {
-                                        open_workspace(&folder, cx)
-                                    })),
-                                )
+                                    .child(
+                                        tool(
+                                            w,
+                                            cx,
+                                            ("project-folder", i),
+                                            Glyph::FolderOpen,
+                                            workspace_label(),
+                                        )
+                                        .on_click(click(cx, move |_, _, cx| {
+                                            open_workspace(&folder, cx)
+                                        })),
+                                    )
                             })
                             .child(
                                 tool(
