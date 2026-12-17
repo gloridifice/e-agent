@@ -328,11 +328,7 @@ async fn offline_project_refusal_distinguishes_lease_from_empty_private_checkpoi
     };
     assert!(refusal().await?.contains(tr("占用", "in use")));
     drop(lease);
-    assert!(
-        refusal()
-            .await?
-            .contains(tr("私有草稿", "private terminal draft"))
-    );
+    assert!(refusal().await?.contains(tr("私有草稿", "private draft")));
     assert!(checkpoint.is_file());
     drop(store.acquire(id.clone()).await?);
     std::fs::remove_file(checkpoint)?;

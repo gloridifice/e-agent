@@ -38,6 +38,7 @@ enum Id {
     Incomplete,
     Activity(String),
     Submission(u64),
+    SubmissionFailure(u64),
     Retry(String),
     Compaction(String),
     Fixed,
@@ -85,6 +86,9 @@ pub(super) struct Transcript {
     clipped: bool,
     turn: bool,
     pending_answer: bool,
+    tool_failure: Option<ActivityState>,
+    pub result: crate::port::Status,
+    pub replay_possible: bool,
     awaiting_model: bool,
     pub restoring: bool,
     compacting: Option<String>,
@@ -141,6 +145,7 @@ impl Transcript {
     pub fn new(conversation: &str, stream: &str, binding: Option<Binding>) -> Self {
         Self {
             scope: Scope::new(conversation, stream, binding),
+            replay_possible: true,
             ..Self::default()
         }
     }
@@ -379,17 +384,38 @@ impl Transcript {
     }
 
     pub fn busy(&self) -> bool {
-        self.turn || self.compacting.is_some() || !self.queue.is_empty()
+        self.turn
+            || self.compacting.is_some()
+            || self.queue.first().is_some_and(|head| {
+                !matches!(
+                    head.phase,
+                    SubmissionPhase::Failed | SubmissionPhase::Uncertain
+                )
+            })
     }
 
     pub fn blocked(&self) -> bool {
         self.extensions.contains_key("antigravity-settlement")
             || self.extensions.contains_key("dsh-shared-delivery")
-            || self.queue.iter().any(|entry| {
-                matches!(
-                    entry.phase,
-                    SubmissionPhase::Failed | SubmissionPhase::Uncertain
-                )
+            || self
+                .queue
+                .iter()
+                .any(|entry| entry.phase == SubmissionPhase::Uncertain)
+    }
+
+    pub fn reports_failure(&self, message: &str) -> bool {
+        !message.is_empty()
+            && self.queue.iter().any(|entry| {
+                entry
+                    .display
+                    .as_ref()
+                    .and_then(|d| d.failure.as_deref())
+                    .is_some_and(|failure| {
+                        failure == message
+                            || failure
+                                .strip_suffix(message)
+                                .is_some_and(|prefix| prefix.ends_with(": "))
+                    })
             })
     }
 
@@ -416,7 +442,10 @@ impl Transcript {
             && matches!(row.item, Item::Answer(_))
             && let Item::Answer(answer) = row.change()
         {
-            answer.finish();
+            if !self.replay_possible {
+                answer.finish();
+                self.result = crate::port::Status::Unread;
+            }
             changed = true;
         }
         self.turn = false;
@@ -480,6 +509,11 @@ impl Transcript {
         first_line: Option<String>,
         command_log: Option<std::path::PathBuf>,
     ) {
+        self.result = if succeeded {
+            crate::port::Status::Unread
+        } else {
+            crate::port::Status::Failed
+        };
         self.fixed(Item::ChildResult {
             command_log,
             label,
@@ -511,7 +545,33 @@ impl Transcript {
         rows
     }
 
+    pub fn cancel_trust(&mut self, id: u64) -> Option<String> {
+        let entry = self
+            .queue
+            .iter()
+            .find(|entry| entry.id == id && entry.phase == SubmissionPhase::Failed)?;
+        let text = entry.text.clone();
+        let detail = entry.display.as_ref()?.failure.as_ref()?;
+        let index = self.locate(&Id::SubmissionFailure(id))?;
+        *self.rows[index].change() = Item::TurnOutcome(format!(
+            "{} {detail}",
+            tr(
+                "已取消工作区信任，消息未发送。",
+                "Workspace trust canceled. Message not sent."
+            )
+        ));
+        self.result = crate::port::Status::Idle;
+        self.dirty();
+        Some(text)
+    }
+
     pub fn submissions(&mut self, entries: Vec<Submission>) {
+        if entries
+            .first()
+            .is_some_and(|entry| self.queue.first().is_none_or(|old| entry.id != old.id))
+        {
+            self.result = crate::port::Status::Idle;
+        }
         for entry in &entries {
             let Some(display) = &entry.display else {
                 continue;
@@ -541,10 +601,20 @@ impl Transcript {
             if let Some(error) = &display.failure
                 && old.as_ref().and_then(|d| d.failure.as_ref()) != Some(error)
             {
-                self.fixed(Item::Notice(format!(
-                    "{}{error}",
+                let prefix = if entry.phase == SubmissionPhase::Uncertain {
+                    tr(
+                        "送达情况未知，请先核对会话，勿重复发送：",
+                        "Delivery unknown. Check the conversation before resending: ",
+                    )
+                } else {
                     tr("发送失败：", "Send failed: ")
-                )));
+                };
+                self.result = crate::port::Status::Failed;
+                self.put(
+                    Id::SubmissionFailure(entry.id),
+                    Item::TurnOutcome(format!("{prefix}{error}")),
+                    false,
+                );
             }
         }
         for old in &self.queue {
@@ -641,7 +711,10 @@ impl Transcript {
             return;
         }
         if !thinking {
-            self.pending_answer = done && !self.restoring;
+            self.pending_answer = done && !self.restoring && !text.trim().is_empty();
+            if self.pending_answer {
+                self.tool_failure = None;
+            }
         }
         self.put(
             id,
@@ -715,6 +788,9 @@ impl Transcript {
         truncated: bool,
         metrics: Option<ToolExecutionMetrics>,
     ) {
+        if matches!(state, ActivityState::Failure | ActivityState::Cancelled) {
+            self.tool_failure = Some(state);
+        }
         let key = Id::Activity(id);
         let mut missing = Item::Tool {
             label: tr("工具", "Tool").into(),
@@ -946,16 +1022,28 @@ impl Transcript {
                 self.assistant(turn, step, true, reasoning, true);
                 self.assistant(turn, step, false, text, true);
             }
-            TurnStart => self.turn = true,
+            TurnStart => {
+                self.turn = true;
+                self.result = crate::port::Status::Idle;
+                self.tool_failure = None;
+                self.pending_answer = false;
+            }
             TurnEnd {
                 reason,
                 error_message,
                 error_code,
             } => {
+                use e_runtime::agent::TurnStop;
                 self.idle();
+                let stop = reason.as_deref().and_then(TurnStop::from_reason);
+                let failure = self.tool_failure.take();
+                let canceled = matches!(stop, Some(TurnStop::Cancelled | TurnStop::Interrupted))
+                    || (stop.is_none()
+                        && error_message.is_none()
+                        && error_code.is_none()
+                        && failure == Some(ActivityState::Cancelled));
                 let outcome = error_message.or(error_code).or_else(|| {
-                    use e_runtime::agent::TurnStop;
-                    let label = match TurnStop::from_reason(reason.as_deref()?)? {
+                    let label = match stop? {
                         TurnStop::Cancelled | TurnStop::Interrupted => tr("已中断", "Interrupted"),
                         TurnStop::TokenLimit => {
                             tr("达到模型输出长度上限", "Model output limit reached")
@@ -967,7 +1055,29 @@ impl Transcript {
                     };
                     Some(label.into())
                 });
+                let outcome = outcome.or_else(|| match failure {
+                    Some(ActivityState::Failure) => Some(
+                        tr(
+                            "工具执行失败，本轮没有收到回复。",
+                            "Tool failed. No reply was received this turn.",
+                        )
+                        .into(),
+                    ),
+                    Some(ActivityState::Cancelled) => Some(
+                        tr(
+                            "工具已取消，本轮没有收到回复。",
+                            "Tool canceled. No reply was received this turn.",
+                        )
+                        .into(),
+                    ),
+                    _ => None,
+                });
                 if let Some(text) = outcome {
+                    self.result = if canceled {
+                        crate::port::Status::Idle
+                    } else {
+                        crate::port::Status::Failed
+                    };
                     self.fixed(Item::TurnOutcome(text));
                     self.dirty();
                 }
@@ -1246,11 +1356,53 @@ mod tests {
                 error_message: None,
             });
             let items = t.items(&Decisions::default());
+            assert_ne!(t.result, crate::port::Status::Unread);
             if reason == "end_turn" {
                 assert!(items.is_empty());
             } else {
                 assert!(matches!(items.as_slice(), [Item::TurnOutcome(text)] if !text.is_empty()));
             }
+        }
+    }
+
+    #[test]
+    fn unanswered_tool_failure_is_not_a_completed_reply() {
+        let mut t = Transcript::default();
+        for answered in [true, false, true] {
+            t.fact(TimelineFact::TurnStart);
+            t.fact(TimelineFact::ToolResult {
+                activity_id: "command".into(),
+                state: ActivityState::Failure,
+                output: "拒绝".into(),
+                output_truncated: false,
+                execution_metrics: None,
+                starts_thinking: false,
+                mutation_diff: None,
+                mutation_hunks: vec![],
+            });
+            if answered {
+                t.assistant(None, None, false, "recovered".into(), true);
+            }
+            t.fact(TimelineFact::TurnEnd {
+                reason: Some("completed".into()),
+                error_message: None,
+                error_code: None,
+            });
+            assert_eq!(
+                matches!(
+                    t.items(&Decisions::default()).last(),
+                    Some(Item::TurnOutcome(_))
+                ),
+                !answered
+            );
+            assert_eq!(
+                t.result,
+                if answered {
+                    crate::port::Status::Unread
+                } else {
+                    crate::port::Status::Failed
+                }
+            );
         }
     }
 
@@ -1703,6 +1855,51 @@ mod tests {
     }
 
     #[test]
+    fn failed_head_is_not_work_but_uncertain_delivery_still_blocks() {
+        use e_runtime::{
+            BackendId,
+            prompt_queue::PromptDelivery,
+            shared_session::{Route, SubmissionDisplay},
+        };
+        let mut t = Transcript::default();
+        let mut entry = Submission {
+            id: 8,
+            route: Route {
+                backend: BackendId::Cursor,
+                model: None,
+            },
+            delivery: PromptDelivery::Asap,
+            text: "sum".into(),
+            record: None,
+            phase: SubmissionPhase::Failed,
+            agent_transition: false,
+            display: Some(SubmissionDisplay {
+                progress: SubmissionProgress::Starting,
+                notice: None,
+                failure: Some("拒绝".into()),
+            }),
+        };
+        let queued = Submission {
+            id: 9,
+            display: None,
+            phase: SubmissionPhase::Queued,
+            ..entry.clone()
+        };
+        t.submissions(vec![entry.clone(), queued]);
+        assert!(!t.busy() && !t.blocked());
+        assert_eq!(t.cancel_trust(7), None);
+        assert_eq!(t.cancel_trust(8).as_deref(), Some("sum"));
+        assert_eq!(t.result, crate::port::Status::Idle);
+        entry.phase = SubmissionPhase::Uncertain;
+        entry.display.as_mut().unwrap().failure = Some("delivery: cause".into());
+        t.submissions(vec![entry]);
+        assert!(t.blocked());
+        assert!(t.reports_failure("cause"));
+        assert!(!t.reports_failure("other cause"));
+        assert!(t.cancel_trust(8).is_none());
+    }
+
+    #[test]
     fn scheduling_does_not_flash_a_notice_or_hide_waits_and_steering() {
         use e_runtime::{BackendId, prompt_queue::PromptDelivery, shared_session::Route};
         let mut transcript = Transcript::default();
@@ -1805,6 +2002,23 @@ mod tests {
         assert!(
             matches!(reopened.items(&Decisions::default()).as_slice(), [Item::Skill { name, message, original }]
             if name == "review" && message == "检查这段代码" && original == line)
+        );
+    }
+
+    #[test]
+    fn existing_actor_replay_does_not_stamp_the_client_start_time() {
+        let mut t = Transcript::new("chat", "actor", None);
+        t.finish_restore();
+        t.fact(TimelineFact::TurnStart);
+        t.assistant(Some(1), None, false, "old reply".into(), true);
+        t.fact(TimelineFact::TurnEnd {
+            reason: None,
+            error_message: None,
+            error_code: None,
+        });
+        assert_ne!(t.result, crate::port::Status::Unread);
+        assert!(
+            matches!(t.items(&Decisions::default()).as_slice(), [Item::Answer(a)] if !a.unfinished && a.completed.is_none())
         );
     }
 

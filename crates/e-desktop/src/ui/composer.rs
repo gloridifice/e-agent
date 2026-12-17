@@ -76,6 +76,23 @@ impl InputHistory {
     }
 }
 
+impl Chat {
+    pub(crate) fn restore_unsent(&mut self, text: &str, w: &mut Window, cx: &mut Cx) {
+        if self.composer.pending.is_none()
+            && self.composer.attachments.files.is_empty()
+            && self
+                .composer
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.read(cx).value().is_empty())
+            && let Some(sent) = self.composer.input_history.entries.back()
+            && sent.attachments.message(sent.content.text()).as_deref() == Some(text)
+        {
+            sent.clone().restore(self, w, cx);
+        }
+    }
+}
+
 impl Desktop {
     pub(super) fn clear_composer(
         &mut self,

@@ -230,6 +230,47 @@ async fn lifecycle() {
     send(&runtime, 5, AgentRequest::Interrupt).await;
     withdrawn(&mut runtime, &pending).await;
     settlement(&mut runtime, 1, true).await;
+    for (op, answered) in [(8, false), (9, true)] {
+        input(
+            &runtime,
+            op,
+            if answered {
+                "fixture-answered"
+            } else {
+                "fixture-no-answer"
+            },
+        )
+        .await;
+        let mut notices = Vec::new();
+        loop {
+            let event = until(&mut runtime, |e| e.operation == Some(OperationId(op))).await;
+            match event.kind {
+                RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error {
+                    code,
+                    message,
+                })) => {
+                    assert_eq!(code, "native-review-declined");
+                    assert!(!message.contains("private-marker"));
+                    notices.push(message);
+                }
+                RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::PromptSettlement { confirmed, .. },
+                )) => {
+                    assert!(confirmed);
+                    break;
+                }
+                RuntimeEventKind::Error(error) => panic!("refusal changed settlement: {error:?}"),
+                _ => {}
+            }
+        }
+        assert!(notices[0].contains("absolute command working directory"));
+        assert_eq!(
+            notices
+                .iter()
+                .any(|message| message.contains("without a final reply")),
+            !answered
+        );
+    }
     input(&runtime, 6, "fixture-background").await;
     settlement(&mut runtime, 6, false).await;
     input(&runtime, 7, "must-not-be-sent").await;
@@ -487,6 +528,10 @@ fn server() {
                     );
                     return;
                 }
+                if matches!(input, "fixture-answered" | "fixture-no-answer") {
+                    permission(input, ".", "private-marker");
+                    continue;
+                }
                 if input == "fixture-background" {
                     update(
                         json!({"sessionUpdate":"tool_call","toolCallId":"background","title":"Run schedule","kind":"other","status":"in_progress"}),
@@ -549,6 +594,15 @@ fn server() {
             }
             None if id == "missing-target" || id == "conflicting-target" || id == "full-file" => {
                 assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");
+            }
+            None if id == "fixture-no-answer" || id == "fixture-answered" => {
+                assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");
+                if id == "fixture-answered" {
+                    update(
+                        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Alternative answer"}}),
+                    );
+                }
+                reply(&prompt_id, json!({"stopReason":"end_turn"}));
             }
             None if id == "perm-1" => {
                 assert_eq!(msg["result"]["outcome"]["optionId"], "one");

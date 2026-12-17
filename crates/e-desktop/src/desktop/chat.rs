@@ -38,6 +38,8 @@ pub struct SessionState {
 pub struct Composer {
     pub selection: Option<Route>,
     pub pending: Option<String>,
+    pub(super) cleared_send: bool,
+    pub(super) draft_loading: bool,
     pub queue_edit: Option<QueueEdit>,
     pub attachments: attachments::Draft,
     pub input_history: crate::ui::InputHistory,
@@ -149,7 +151,7 @@ impl Chat {
 
     pub(super) fn retired(self) -> Self {
         let status = match self.session.status {
-            Status::Blocked | Status::Unread => self.session.status,
+            Status::Blocked | Status::Failed | Status::Unread => self.session.status,
             _ => Status::Idle,
         };
         let mut next = Self::new(self.session.info, status, self.preview.prefs);
@@ -183,7 +185,7 @@ impl SessionState {
         }
         match status {
             Status::Working | Status::ChildrenOnly => self.work_since = Instant::now(),
-            Status::Idle | Status::Unread => self.work_elapsed = Duration::ZERO,
+            Status::Idle | Status::Failed | Status::Unread => self.work_elapsed = Duration::ZERO,
             Status::Blocked => {}
         }
         self.status = status;
@@ -227,11 +229,30 @@ impl SessionState {
 }
 
 impl Composer {
+    pub(super) fn checkpoint(&self, drafts: &crate::drafts::Drafts, id: &str, cx: &App) {
+        let Some(editor) = &self.editor else { return };
+        let field = editor.read(cx);
+        if self.draft_loading && field.value().is_empty() && self.attachments.files.is_empty() {
+            return;
+        }
+        let pending = self
+            .pending
+            .as_ref()
+            .is_some_and(|text| self.attachments.message(&field.value()).as_ref() == Some(text));
+        let draft = if pending {
+            crate::drafts::Draft::default()
+        } else {
+            crate::drafts::Draft::capture(field.content(), &self.attachments)
+        };
+        drafts.save(id, draft);
+    }
+
     pub(super) fn accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
         if let Some(text) = self.pending.take()
             && let Some(edit) = &self.editor
             && self.attachments.message(&edit.read(cx).value()).as_ref() == Some(&text)
         {
+            self.cleared_send = true;
             self.attachments = Default::default();
             edit.update(cx, |e, cx| e.set_value("", w, cx));
         }

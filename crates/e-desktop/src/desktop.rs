@@ -49,6 +49,7 @@ pub(crate) enum RowAction {
 }
 
 pub struct Desktop {
+    pub drafts: Option<crate::drafts::Drafts>,
     pub voice: crate::ui::Dictation,
     pub shell: crate::shell::Editor,
     pub selection_owner: Option<base::TextSelectionScopeId>,
@@ -240,6 +241,13 @@ impl Desktop {
         })
         .detach();
         cx.on_release(move |s, cx| {
+            if let Some(drafts) = s.drafts.take() {
+                for (key, chat) in &s.chats {
+                    if !s.deleting_temporary.contains(key) {
+                        chat.composer.checkpoint(&drafts, &chat.session.info.id, cx);
+                    }
+                }
+            }
             if s.loaded
                 && let Err(e) = s.snapshot(cx).save(&s.settings_path)
             {
@@ -288,6 +296,7 @@ impl Desktop {
         })
         .detach();
         let mut this = Self {
+            drafts: None,
             demo,
             commands,
             models: vec![],
@@ -938,7 +947,13 @@ impl Desktop {
                 chat.composer.input_history.navigation = Default::default();
             }
             match event {
-                InputEvent::Change => this.refresh_completion(key, editor, w, cx),
+                InputEvent::Change => {
+                    if let Some(c) = this.chats.get_mut(&key) {
+                        c.composer.cleared_send = false;
+                        c.composer.draft_loading = false;
+                    }
+                    this.refresh_completion(key, editor, w, cx);
+                }
                 InputEvent::Blur => {
                     if this.voice.active() == Some(key) {
                         this.cancel_voice();
@@ -957,6 +972,62 @@ impl Desktop {
             .composer_hint(c.session.status == Status::Working)
             .into();
         c.session.error = None;
+        let id = c.session.info.id.clone();
+        if let Some(reply) = self.drafts.as_ref().and_then(|drafts| drafts.load(&id)) {
+            c.composer.draft_loading = true;
+            cx.spawn_in(w, async move |view, cx| {
+                let restored = reply.recv().await;
+                let _ = view.update_in(cx, |this, w, cx| {
+                    let Some(chat) = this.chats.get_mut(&key) else {
+                        return;
+                    };
+                    let composer = &mut chat.composer;
+                    if chat.session.info.id != id
+                        || !std::mem::take(&mut composer.draft_loading)
+                        || composer.pending.is_some()
+                        || !composer.attachments.files.is_empty()
+                    {
+                        return;
+                    }
+                    let Some(editor) = &composer.editor else {
+                        return;
+                    };
+                    if !editor.read(cx).value().is_empty() {
+                        return;
+                    }
+                    match restored {
+                        Ok(Ok(Some(draft))) => {
+                            for (id, file) in draft.files {
+                                composer.attachments.next = id;
+                                composer.attachments.files.insert(id, Some(file));
+                            }
+                            editor.update(cx, |e, cx| e.set_value(draft.content, w, cx));
+                            if draft.missing {
+                                this.error = Some(
+                                    tr(
+                                        "草稿中的部分附件未恢复，请重新添加。",
+                                        "Some draft attachments were not restored. Add them again.",
+                                    )
+                                    .into(),
+                                );
+                            }
+                        }
+                        Ok(Ok(None)) => return,
+                        _ => {
+                            this.error = Some(
+                                tr(
+                                    "无法恢复私有草稿，原文件已保留。",
+                                    "Cannot restore private draft. Original file kept.",
+                                )
+                                .into(),
+                            )
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         self.connect(key);
     }
     fn reconnect(&mut self, key: Key) {
@@ -1150,11 +1221,11 @@ impl Desktop {
         if self.is_open_chat(k) {
             self.close_chat(k, ChatClose::Dismiss, false, w, cx);
         } else {
-            self.dismiss_idle_chat(k);
+            self.dismiss_idle_chat(k, cx);
         }
     }
 
-    fn dismiss_idle_chat(&mut self, k: Key) {
+    fn dismiss_idle_chat(&mut self, k: Key, cx: &App) {
         let Some(action) = self.shortcut_row_action(k) else {
             return;
         };
@@ -1189,6 +1260,10 @@ impl Desktop {
         }
         if !attached || self.dispatch(Command::Detach(k)) {
             self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
+            if let Some(drafts) = &self.drafts {
+                let c = &self.chats[&k];
+                c.composer.checkpoint(drafts, &c.session.info.id, cx);
+            }
             if attached {
                 self.retire(k);
             }
@@ -1254,7 +1329,7 @@ impl Desktop {
         }
         self.remove_chat_tab(k, w, cx);
         if how == ChatClose::Dismiss {
-            self.dismiss_idle_chat(k);
+            self.dismiss_idle_chat(k, cx);
         }
     }
 
@@ -1396,6 +1471,8 @@ impl Desktop {
             c.composer
                 .input_history
                 .record(editor.read(cx), &c.composer.attachments);
+            c.composer.cleared_send = false;
+            c.composer.draft_loading = false;
             c.composer.pending = Some(text);
         }
     }
@@ -1522,6 +1599,7 @@ impl Desktop {
                     | Queue(k, _)
                     | Edited(k, _)
                     | Accepted(k)
+                    | TrustCanceled(k, _)
                     | Rejected(k, ..)
                     | Error(Some(k), _) => *k,
                     _ => unreachable!(),
@@ -1533,7 +1611,7 @@ impl Desktop {
                 let watching = c.session.settled == Some(Settlement::Watching);
                 let blocked = matches!(
                     other,
-                    State(_, Status::Blocked) | Rejected(..) | Disconnected(..)
+                    State(_, Status::Blocked | Status::Failed) | Rejected(..) | Disconnected(..)
                 );
                 let finished = matches!(other, State(_, Status::Idle | Status::Unread))
                     && c.composer.pending.is_none();
@@ -1557,13 +1635,7 @@ impl Desktop {
                             c.composer.composer_hint =
                                 self.shortcuts.composer_hint(s == Status::Working).into();
                         }
-                        c.session.set_status(
-                            if c.session.status.session_working() && s == Status::Idle {
-                                Status::Unread
-                            } else {
-                                s
-                            },
-                        );
+                        c.session.set_status(s);
                     }
                     Transcript(_, batch) => {
                         zone!("Session.ApplyTranscript");
@@ -1705,7 +1777,17 @@ impl Desktop {
                             }
                         }
                     }
-                    Accepted(_) => c.composer.accepted(w, cx),
+                    Accepted(_) => {
+                        c.composer.accepted(w, cx);
+                        if let Some(drafts) = &self.drafts {
+                            c.composer.checkpoint(drafts, &c.session.info.id, cx);
+                        }
+                    }
+                    TrustCanceled(_, text) => {
+                        if std::mem::take(&mut c.composer.cleared_send) {
+                            c.restore_unsent(&text, w, cx);
+                        }
+                    }
                     Rejected(_, text, err) => {
                         c.motion.flight = None;
                         c.session.error = Some(err);
@@ -1735,7 +1817,9 @@ impl Desktop {
                 }
                 if watching && (blocked || finished) {
                     if blocked {
-                        c.session.set_status(Status::Blocked);
+                        if c.session.status != Status::Failed {
+                            c.session.set_status(Status::Blocked);
+                        }
                         if let Some(error) = &c.session.error {
                             self.error = Some(error.clone());
                         }

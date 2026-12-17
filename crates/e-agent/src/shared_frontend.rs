@@ -59,27 +59,25 @@ use shell::{LocalShell, PendingShell};
 #[test]
 fn queue_acknowledgment_preserves_a_newer_composer() {
     let mut interaction = InteractionModel::new(&Config::default());
-    interaction
-        .input
-        .restore_text("new draft\nsecond line".into());
-    let mut pending = Pending {
+    let text = "same draft\nsecond line";
+    interaction.input.restore_text(text.into());
+    let prompt = PromptInput::text(text);
+    let pending = Pending {
+        request: PendingRequest::Sent(1),
         permission_edit: false,
-        id: 1,
-        prompt: Some(PromptInput::text("accepted text")),
-        draft_unchanged: true,
+        draft: interaction
+            .input
+            .take_submitted(&prompt, &Config::default()),
+        prompt: Some(prompt),
         recovery: None,
         dismissed_task: None,
         shell: None,
     };
-    pending.acknowledge_prompt(&mut interaction);
-    assert_eq!(interaction.input.buf, "new draft\nsecond line");
-    assert_eq!(
-        interaction.input.history.last().map(String::as_str),
-        Some("accepted text")
-    );
-    pending.prompt = Some(PromptInput::text("new draft\nsecond line"));
-    pending.acknowledge_prompt(&mut interaction);
     assert!(interaction.input.buf.is_empty());
+    interaction.input.paste(text);
+    pending.acknowledge_prompt(&mut interaction);
+    assert_eq!(interaction.input.buf, text);
+    assert_eq!(interaction.input.history, [text]);
 }
 
 #[cfg(test)]
@@ -485,6 +483,7 @@ pub async fn resume(id: ConversationId, state_dir: Option<PathBuf>) -> anyhow::R
 }
 
 struct Attachment {
+    fresh: bool,
     state_root: PathBuf,
     subscription: SessionClient,
     facts: session_client::Attachment,
@@ -511,9 +510,11 @@ async fn attach_timed(
         .await
         .context("connect to shared e-server")?;
     phases.mark("IPC connect/launch and handshake");
+    let fresh = !matches!(target, AttachTarget::Existing { .. });
     let (subscription, facts) =
         session_client::attach(connection, target, Advertisement::Standard).await?;
     Ok(Attachment {
+        fresh,
         state_root: endpoint.state_dir().to_owned(),
         subscription,
         facts,
@@ -527,6 +528,7 @@ async fn reconnect(endpoint: &Endpoint, resume: ResumePoint) -> anyhow::Result<A
             .reconnect(endpoint.connect_or_launch().await?, Advertisement::Standard)
             .await?;
         Ok(Attachment {
+            fresh: false,
             state_root: endpoint.state_dir().to_owned(),
             subscription,
             facts,
@@ -623,6 +625,7 @@ async fn new_client(
     private_inputs: &mut HashMap<ConversationId, InputState>,
 ) -> anyhow::Result<Client> {
     let Attachment {
+        fresh,
         state_root,
         subscription,
         facts,
@@ -657,6 +660,18 @@ async fn new_client(
         config,
         themes,
     );
+    if fresh && binding.is_none() && matches!(backend, BackendId::Pi | BackendId::Codex) {
+        client.startup_effort = client
+            .route
+            .as_ref()
+            .filter(|model| model.reasoning_effort.is_none())
+            .and_then(|model| {
+                client
+                    .config
+                    .saved_route_effort(backend, &model.provider, &model.model)
+                    .map(str::to_owned)
+            });
+    }
     client.binding = binding;
     client.attached = true;
     client.control = control;
@@ -756,11 +771,19 @@ fn queue_projection(entries: &[Submission]) -> Vec<PendingPrompt> {
         .collect()
 }
 
+enum PendingRequest {
+    WaitingForModels {
+        delivery: PromptDelivery,
+        deadline: Instant,
+    },
+    Sent(u64),
+}
+
 struct Pending {
-    id: u64,
+    request: PendingRequest,
     permission_edit: bool,
     prompt: Option<PromptInput>,
-    draft_unchanged: bool,
+    draft: Option<Box<InputState>>,
     recovery: Option<RequestKey>,
     dismissed_task: Option<String>,
     shell: Option<PendingShell>,
@@ -771,10 +794,10 @@ impl Pending {
         let Some(prompt) = &self.prompt else {
             return;
         };
-        if self.draft_unchanged && interaction.input.composer_matches(prompt) {
-            interaction.input.clear_after_first_send();
+        if self.draft.is_some() && interaction.input.buf.is_empty() {
             interaction.scroll = Default::default();
-        } else if let Some(text) = prompt.plain_text() {
+        }
+        if let Some(text) = prompt.plain_text() {
             interaction.input.push_history(text.to_owned());
         }
     }
@@ -792,6 +815,7 @@ struct Client {
     backend: BackendId,
     route: Option<ModelSelection>,
     selection: Option<ModelRouteIntent>,
+    startup_effort: Option<String>,
     cwd: PathBuf,
     switching: bool,
     state: Arc<Mutex<RuntimeState>>,
@@ -852,6 +876,7 @@ impl Client {
             backend,
             route,
             selection: None,
+            startup_effort: None,
             cwd,
             switching: false,
             state: Arc::new(Mutex::new(state)),
@@ -883,13 +908,16 @@ impl Client {
 
     fn checkpoint_draft(&self, drafts: Option<&mut Drafts>) -> anyhow::Result<()> {
         if let Some(drafts) = drafts.filter(|_| self.attached) {
+            let state = self.state.lock().unwrap();
+            let input = &state.interaction.input;
             let composer = self
-                .state
-                .lock()
-                .unwrap()
-                .interaction
-                .input
+                .pending
+                .as_ref()
+                .and_then(|pending| pending.draft.as_deref())
+                .filter(|_| input.buf.is_empty())
+                .unwrap_or(input)
                 .saved_composer(self.conversation.as_str());
+            drop(state);
             drafts.checkpoint(&self.conversation, composer)?;
         }
         Ok(())
@@ -922,6 +950,7 @@ impl Client {
     }
 
     fn disconnect(&mut self) {
+        self.startup_effort = None;
         self.workspace_trust = None;
         if let Some(subscription) = self.subscription.take() {
             let mut resume = subscription.resume_point();
@@ -1140,6 +1169,11 @@ impl Client {
             (None, false)
         };
         if mapped == Some(KeyAction::CancelOrInterrupt) {
+            if self.waiting_for_models() {
+                self.state.lock().unwrap().interaction = interaction;
+                self.cancel_unsent("Cancelled before model discovery finished; nothing was sent");
+                return Ok(false);
+            }
             if self.local_shell_busy() {
                 self.state.lock().unwrap().interaction = interaction;
                 self.cancel_local_shell();
@@ -1284,10 +1318,14 @@ impl Client {
                     .lock()
                     .unwrap()
                     .set_pending_model_route(Some(selection.clone()));
+                if !self.waiting_for_models() {
+                    self.startup_effort = None;
+                }
                 self.selection = Some(selection);
             }
         }
-        if record.is_some() || prompt.is_some() {
+        let submitting = (record.is_some() || prompt.is_some()) && self.pending.is_none();
+        if submitting {
             self.try_checkpoint_draft(drafts);
         }
         if let Some(mut record) = record {
@@ -1318,19 +1356,13 @@ impl Client {
             };
             self.prompt(prompt, delivery).await?;
         }
-        let quit = self.effects(actions).await?;
-        if let Some(pending) = &mut self.pending {
+        if let Some(pending) = self.pending.as_mut().filter(|_| submitting) {
             if let Some(prompt) = &pending.prompt {
-                pending.draft_unchanged &= self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .interaction
-                    .input
-                    .composer_matches(prompt);
+                let mut state = self.state.lock().unwrap();
+                pending.draft = state.interaction.input.take_submitted(prompt, &self.config);
             }
         }
-        Ok(quit)
+        self.effects(actions).await
     }
 
     async fn task_command(&mut self, task: AppTaskAction, state_dir: &Path) -> anyhow::Result<()> {
@@ -1450,6 +1482,10 @@ impl Client {
                     }
                     return Ok(None);
                 }
+                anyhow::ensure!(
+                    matches!(self.pending.as_ref().map(|p| &p.request), Some(PendingRequest::Sent(sent)) if *sent == id),
+                    "unmatched frontend reply"
+                );
                 let mut pending = self.pending.take().context("missing frontend request")?;
                 if pending.permission_edit {
                     self.refresh_permissions();
@@ -1493,9 +1529,7 @@ impl Client {
                     }
                     if self.control.generation != control.generation {
                         self.workspace_trust = None;
-                        if self.confirming_recovery() {
-                            self.pending = None;
-                        }
+                        self.cancel_unsent("Control changed; nothing was sent");
                         self.mcp_summaries.clear();
                         self.state.lock().unwrap().mcp = None;
                     }
@@ -1511,6 +1545,8 @@ impl Client {
                     return Ok(Some(AfterCommit::Actions(actions)));
                 }
                 Update::Workspace(cwd) => {
+                    self.startup_effort = None;
+                    self.cancel_unsent("Workspace changed; nothing was sent");
                     self.mcp_summaries.clear();
                     let previous = std::mem::replace(&mut self.cwd, cwd);
                     let next = self.cwd.to_string_lossy();
@@ -1524,10 +1560,17 @@ impl Client {
                     state
                         .push_system_message(format!("Workspace: {} → {next}", previous.display()));
                 }
-                Update::Route(route) => self.install_route(route),
+                Update::Route(route) => {
+                    self.startup_effort = None;
+                    if self.waiting_for_models() {
+                        self.cancel_unsent("Route changed; nothing was sent");
+                    }
+                    self.install_route(route);
+                }
                 Update::Binding(binding) => {
-                    if self.binding != binding && self.confirming_recovery() {
-                        self.pending = None;
+                    if self.binding != binding {
+                        self.startup_effort = None;
+                        self.cancel_unsent("Binding changed; nothing was sent");
                     }
                     let mut state = self.state.lock().unwrap();
                     if self.binding != binding {
@@ -1827,15 +1870,32 @@ impl Client {
     }
 
     async fn confirm_recovery(&mut self, proceed: bool) -> anyhow::Result<()> {
-        let pending = self.pending.take().context("No pending recovery")?;
+        let mut pending = self.pending.take().context("No pending recovery")?;
         let intent = Intent::Confirm {
-            original: pending.recovery.context("missing recovery owner")?,
+            original: pending.recovery.take().context("missing recovery owner")?,
             proceed,
         };
-        self.send_intent(intent, pending.prompt.filter(|_| proceed), None)
+        if !proceed {
+            self.notice(self.recover_draft(pending, "Recovery cancelled.".into()));
+            return self.send_intent(intent, None, None).await;
+        }
+        self.continue_prompt(intent, pending).await
+    }
+
+    fn cancel_unsent(&mut self, message: &str) {
+        if self.confirming_recovery() || self.waiting_for_models() {
+            let pending = self.pending.take().expect("pending prompt");
+            self.notice(self.recover_draft(pending, message.into()));
+        }
+    }
+
+    async fn continue_prompt(&mut self, intent: Intent, pending: Pending) -> anyhow::Result<()> {
+        self.send_intent(intent, pending.prompt.clone(), None)
             .await?;
         if let Some(next) = &mut self.pending {
-            next.draft_unchanged = pending.draft_unchanged;
+            next.draft = pending.draft;
+        } else {
+            self.notice(self.recover_draft(pending, "Submission cancelled.".into()));
         }
         Ok(())
     }
@@ -1874,6 +1934,8 @@ impl Client {
             Some("Shared session is disconnected; nothing was sent")
         } else if !matches!(intent, Intent::TakeControl) && !self.control.controller {
             Some("Read-only observer. Press F12 to take control.")
+        } else if self.waiting_for_models() {
+            Some("Wait for startup model discovery or cancel the pending send")
         } else if self.pending.is_some() {
             Some("Wait for e-server to acknowledge the previous request")
         } else if shell.is_some() && self.shell.runner.is_running() {
@@ -1893,34 +1955,45 @@ impl Client {
             Intent::Act(Action::DismissTask { task }) => Some(task.clone()),
             _ => None,
         };
-        let id = match self
-            .subscription
-            .as_mut()
-            .expect("connected request")
-            .request(intent)
-            .await
-        {
-            Ok(key) => key.id(),
-            Err(SendError::Unknown(key, _)) => {
-                self.disconnect();
-                key.id()
-            }
-            Err(SendError::Unsent(error)) => {
-                if let Some(shell) = shell {
-                    self.finish_shell_admission(shell, Some(error.to_string()));
+        let request = match intent {
+            Intent::Act(Action::Submit { delivery, .. })
+                if self.startup_effort.is_some() && self.selection.is_none() =>
+            {
+                self.notice("Checking startup model effort before sending…");
+                PendingRequest::WaitingForModels {
+                    delivery,
+                    deadline: Instant::now()
+                        + e_runtime::agent::MODEL_DISCOVERY_TIMEOUT
+                        + Duration::from_secs(10),
                 }
-                self.error(format!("Request not sent: {error}"));
-                return Ok(());
+            }
+            intent => {
+                let subscription = self.subscription.as_mut().expect("connected request");
+                let id = match subscription.request(intent).await {
+                    Ok(key) => key.id(),
+                    Err(SendError::Unknown(key, _)) => {
+                        self.disconnect();
+                        key.id()
+                    }
+                    Err(SendError::Unsent(error)) => {
+                        if let Some(shell) = shell {
+                            self.finish_shell_admission(shell, Some(error.to_string()));
+                        }
+                        self.error(format!("Request not sent: {error}"));
+                        return Ok(());
+                    }
+                };
+                if prompt.is_some() && self.binding.is_none() {
+                    self.state.lock().unwrap().starting_backend = true;
+                }
+                PendingRequest::Sent(id)
             }
         };
-        if prompt.is_some() && self.binding.is_none() {
-            self.state.lock().unwrap().starting_backend = true;
-        }
         self.pending = Some(Pending {
-            id,
+            request,
             permission_edit,
             prompt,
-            draft_unchanged: true,
+            draft: None,
             recovery: None,
             dismissed_task,
             shell,
@@ -1937,6 +2010,15 @@ impl Client {
             state.starting_backend = false;
             if let Some(text) = prompt.plain_text() {
                 let input = &mut state.interaction.input;
+                if let Some(mut original) = pending
+                    .draft
+                    .filter(|_| input.buf.is_empty() && input.search.is_none())
+                {
+                    original.history = std::mem::take(&mut input.history);
+                    private_effects::refresh_input_config(&mut original, &self.config);
+                    *input = *original;
+                    return message;
+                }
                 if input.history.last().is_none_or(|previous| previous != text) {
                     input.push_history(text.to_owned());
                 }

@@ -145,20 +145,68 @@ async fn open<'a>(
     endpoint: &'a Endpoint,
     listener: &mut Listener,
 ) -> anyhow::Result<(Pane<'a>, Connection)> {
+    open_route(
+        endpoint,
+        listener,
+        BackendId::Pi,
+        None,
+        false,
+        Config::default(),
+    )
+    .await
+}
+
+async fn open_route<'a>(
+    endpoint: &'a Endpoint,
+    listener: &mut Listener,
+    backend: BackendId,
+    route: Option<ModelSelection>,
+    fresh: bool,
+    config: Config,
+) -> anyhow::Result<(Pane<'a>, Connection)> {
     let conversation = ConversationId::random()?.as_str().to_owned();
-    let target = AttachTarget::Existing {
-        conversation: conversation.clone(),
-        cursor: None,
+    let target = match (fresh, backend) {
+        (true, BackendId::Pi) => AttachTarget::NewPi {
+            cwd: None,
+            executable: None,
+            project_approval: None,
+            route: route.clone(),
+        },
+        (true, BackendId::Codex) => AttachTarget::NewCodex {
+            cwd: None,
+            executable: None,
+            route: route.clone(),
+        },
+        _ => AttachTarget::Existing {
+            conversation: conversation.clone(),
+            cursor: None,
+        },
     };
     let serve = async {
         let mut peer = listener.accept().await?.negotiate().await?;
-        assert!(
-            matches!(peer.recv().await?, Some(ClientMessage::Attach { target: AttachTarget::Existing { conversation: id, cursor: None } }) if id == conversation)
-        );
+        match peer.recv().await? {
+            Some(ClientMessage::Attach {
+                target:
+                    AttachTarget::Existing {
+                        conversation: id,
+                        cursor: None,
+                    },
+            }) if !fresh => assert_eq!(id, conversation),
+            Some(ClientMessage::Attach {
+                target:
+                    AttachTarget::NewPi {
+                        route: selected, ..
+                    }
+                    | AttachTarget::NewCodex {
+                        route: selected, ..
+                    },
+            }) if fresh => assert_eq!(selected, route),
+            _ => panic!("unexpected attachment"),
+        }
         peer.send(&ServerMessage::Attached {
             conversation,
-            backend: BackendId::Pi,
-            route: None,
+            backend,
+            route,
             cwd: endpoint.state_dir().into(),
             title: "test".into(),
             seed_draft: None,
@@ -188,14 +236,7 @@ async fn open<'a>(
         Ok::<_, anyhow::Error>(peer)
     };
     let (attached, peer) = tokio::try_join!(attach(endpoint, target), serve)?;
-    let client = new_client(
-        attached,
-        Config::default(),
-        vec![],
-        None,
-        &mut HashMap::new(),
-    )
-    .await?;
+    let client = new_client(attached, config, vec![], None, &mut HashMap::new()).await?;
     Ok((Pane::new(client), peer))
 }
 
@@ -207,6 +248,187 @@ async fn apply(pane: &mut Pane<'_>, endpoint: &Endpoint) -> anyhow::Result<()> {
             .apply(event, endpoint, &mut None, &mut HashMap::new())
             .await?
     );
+    Ok(())
+}
+
+async fn type_keys(pane: &mut Pane<'_>, text: &str) -> anyhow::Result<()> {
+    for ch in text.chars() {
+        let code = match ch {
+            '\n' => KeyCode::Enter,
+            '\x1b' => KeyCode::Esc,
+            ch => KeyCode::Char(ch),
+        };
+        let event = Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::NONE));
+        pane.client
+            .terminal(
+                event,
+                TerminalSize {
+                    width: 100,
+                    height: 32,
+                },
+                &pane.presentation,
+                Path::new("."),
+                None,
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+async fn next_action(peer: &mut Connection, expected: u64) -> anyhow::Result<Action> {
+    let Some(ClientMessage::Act { id, action, .. }) =
+        tokio::time::timeout(Duration::from_secs(3), peer.recv()).await??
+    else {
+        panic!("expected a mutation")
+    };
+    assert_eq!(id, expected);
+    Ok(action)
+}
+
+#[tokio::test]
+async fn delayed_reply_separates_keystrokes_and_recovers_rejected_input() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let endpoint = Endpoint::new(tmp.path().join("state"))?;
+    let mut listener = endpoint.listen()?;
+    let (mut pane, mut peer) = open(&endpoint, &mut listener).await?;
+    type_keys(&mut pane, "你好\n你好B\n").await?;
+    assert!(
+        matches!(next_action(&mut peer, 1).await?, Action::Submit { text, .. } if text == "你好")
+    );
+    assert_eq!(
+        pane.client.state.lock().unwrap().interaction.input.buf,
+        "你好B"
+    );
+    peer.send(&ServerMessage::Reply { id: 1, error: None })
+        .await?;
+    apply(&mut pane, &endpoint).await?;
+    assert_eq!(
+        pane.client.state.lock().unwrap().interaction.input.history,
+        ["你好"]
+    );
+    type_keys(&mut pane, "!\n").await?;
+    assert!(
+        matches!(next_action(&mut peer, 2).await?, Action::Submit { text, .. } if text == "你好B!")
+    );
+    peer.send(&ServerMessage::Reply {
+        id: 2,
+        error: Some("rejected".into()),
+    })
+    .await?;
+    apply(&mut pane, &endpoint).await?;
+    assert_eq!(
+        pane.client.state.lock().unwrap().interaction.input.buf,
+        "你好B!"
+    );
+    type_keys(&mut pane, "\nC").await?;
+    assert!(
+        matches!(next_action(&mut peer, 3).await?, Action::Submit { text, .. } if text == "你好B!")
+    );
+    peer.send(&ServerMessage::RecoveryRequired { id: 3 })
+        .await?;
+    apply(&mut pane, &endpoint).await?;
+    pane.client.confirm_recovery(false).await?;
+    assert!(matches!(
+        next_action(&mut peer, 4).await?,
+        Action::ConfirmRecovery {
+            request: 3,
+            proceed: false
+        }
+    ));
+    peer.send(&ServerMessage::Reply { id: 4, error: None })
+        .await?;
+    apply(&mut pane, &endpoint).await?;
+    let state = pane.client.state.lock().unwrap();
+    assert_eq!(state.interaction.input.buf, "C");
+    assert_eq!(state.interaction.input.history.last().unwrap(), "你好B!");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cold_start_effort_is_qualified_before_the_first_submission() -> anyhow::Result<()> {
+    use e_runtime::agent::{ModelDescriptor, ModelProvider, ModelReasoning, ReasoningEffort};
+    use e_tui::model_picker::ModelDiscovery;
+    let tmp = tempfile::tempdir()?;
+    let endpoint = Endpoint::new(tmp.path().join("state"))?;
+    let mut listener = endpoint.listen()?;
+    for (backend, fresh, early, supported, expected) in [
+        (BackendId::Pi, true, true, true, Some("low")),
+        (BackendId::Codex, true, false, true, Some("low")),
+        (BackendId::Pi, true, false, false, None),
+        (BackendId::Codex, false, false, true, None),
+    ] {
+        let mut config = Config::default().for_backend(backend.name());
+        config.model_default_efforts.set("p", "m", "low");
+        let model = ModelSelection {
+            provider: "p".into(),
+            model: "m".into(),
+            reasoning_effort: None,
+        };
+        let (mut pane, mut peer) = open_route(
+            &endpoint,
+            &mut listener,
+            backend,
+            Some(model),
+            fresh,
+            config,
+        )
+        .await?;
+        if early {
+            type_keys(&mut pane, "A\n\x1b").await?;
+            assert_eq!(pane.client.state.lock().unwrap().interaction.input.buf, "A");
+            type_keys(&mut pane, "\nB").await?;
+            pane.client.selection = Some(route_intent(BackendId::Codex, None));
+        }
+        let catalog = ModelDiscovery::Available {
+            note: None,
+            providers: vec![ModelProvider {
+                id: "p".into(),
+                name: "p".into(),
+                models: vec![ModelDescriptor {
+                    id: "m".into(),
+                    name: "m".into(),
+                    description: None,
+                    context_window: None,
+                    reasoning: supported.then(|| ModelReasoning {
+                        default_effort: None,
+                        efforts: vec![ReasoningEffort {
+                            id: "low".into(),
+                            name: "Low".into(),
+                            description: None,
+                        }],
+                    }),
+                }],
+            }],
+        };
+        pane.apply(
+            PaneEvent::Models(Some(models::Update::Models(backend, catalog))),
+            &endpoint,
+            &mut None,
+            &mut HashMap::new(),
+        )
+        .await?;
+        if !early {
+            type_keys(&mut pane, "A\n").await?;
+        }
+        let Action::Submit { route, text, .. } = next_action(&mut peer, 1).await? else {
+            panic!("expected a submit")
+        };
+        assert_eq!(route.backend, backend);
+        assert_eq!(
+            route.model.unwrap().reasoning_effort.as_deref(),
+            expected,
+            "{backend:?}"
+        );
+        assert_eq!(text, "A");
+        if early {
+            peer.send(&ServerMessage::Reply { id: 1, error: None })
+                .await?;
+            apply(&mut pane, &endpoint).await?;
+            type_keys(&mut pane, "\n").await?;
+            assert!(matches!(next_action(&mut peer, 2).await?,
+                Action::Submit { route: Route { backend: BackendId::Codex, model: None }, text, .. } if text == "B"));
+        }
+    }
     Ok(())
 }
 
@@ -248,12 +470,10 @@ async fn pane_reconnect_after_gap_preserves_edited_draft_and_sibling_control() -
         pane.client.state.lock().unwrap().interaction.input.buf,
         "newer"
     );
-    pane.client
-        .prompt(PromptInput::text("unknown"), PromptDelivery::Asap)
-        .await?;
+    type_keys(&mut pane, "\n").await?;
     assert!(matches!(
-        peer.recv().await?,
-        Some(ClientMessage::Act { id: 2, .. })
+        next_action(&mut peer, 2).await?,
+        Action::Submit { text, .. } if text == "newer"
     ));
     peer.send(&ServerMessage::Update {
         sequence: 3,

@@ -47,6 +47,7 @@ enum PaneEvent {
     Shell(EffectResult),
     File(Result<(), String>),
     Models(Option<models::Update>),
+    ModelTimeout,
     Picker(u64, crate::resume_picker::Update),
 }
 
@@ -96,10 +97,14 @@ impl<'a> Pane<'a> {
                 )));
             }
             self.uncertain = client.pending.take().map(|pending| {
-                let message = format!(
-                    "Request {} has no reply; outcome unknown. It was not retried.",
-                    pending.id
-                );
+                let message = match pending.request {
+                    PendingRequest::WaitingForModels { .. } => {
+                        "Disconnected before model discovery finished; nothing was sent.".into()
+                    }
+                    PendingRequest::Sent(id) => {
+                        format!("Request {id} has no reply; outcome unknown. It was not retried.")
+                    }
+                };
                 client.recover_draft(pending, message)
             });
             let mcp_pending = {
@@ -169,7 +174,9 @@ impl<'a> Pane<'a> {
     }
 
     async fn next(&mut self) -> PaneEvent {
+        let model_deadline = self.client.model_deadline();
         tokio::select! {
+            _ = wait_for_deadline(model_deadline) => PaneEvent::ModelTimeout,
             msg = async { self.client.subscription.as_mut().unwrap().next().await }, if self.client.subscription.is_some() => PaneEvent::Message(msg),
             result = wait_attachment(&mut self.opening) => PaneEvent::Opened(result),
             result = wait_attachment(&mut self.reconnecting) => PaneEvent::Reconnected(result),
@@ -316,8 +323,23 @@ impl<'a> Pane<'a> {
             PaneEvent::Shell(result) => client.complete_local_shell(result).await,
             PaneEvent::File(Err(error)) => client.error(error),
             PaneEvent::File(Ok(())) => {}
-            PaneEvent::Models(None) => self.models = None,
+            PaneEvent::ModelTimeout | PaneEvent::Models(None) => {
+                if matches!(event, PaneEvent::Models(None)) {
+                    self.models = None;
+                }
+                client
+                    .qualify_startup(&e_tui::model_picker::ModelDiscovery::Unavailable {
+                        reason: "Model discovery did not finish".into(),
+                    })
+                    .await?;
+            }
             PaneEvent::Models(Some(models::Update::Agents(agents))) => {
+                if !agents.contains(client.backend) {
+                    client.startup_effort = None;
+                    if client.waiting_for_models() {
+                        client.cancel_unsent("Agent disabled; nothing was sent");
+                    }
+                }
                 client.config.agents = agents.clone();
                 let mut state = client.state.lock().unwrap();
                 if client
@@ -333,11 +355,16 @@ impl<'a> Pane<'a> {
                 }
                 state.update_agents(agents);
             }
-            PaneEvent::Models(Some(models::Update::Models(backend, result))) => client
-                .state
-                .lock()
-                .unwrap()
-                .publish_model_discovery(backend, result),
+            PaneEvent::Models(Some(models::Update::Models(backend, result))) => {
+                if backend == client.backend {
+                    client.qualify_startup(&result).await?;
+                }
+                client
+                    .state
+                    .lock()
+                    .unwrap()
+                    .publish_model_discovery(backend, result);
+            }
             PaneEvent::Picker(generation, update) => {
                 Picker::apply(&client.state, generation, update)
             }
@@ -402,9 +429,6 @@ impl<'a> Pane<'a> {
                 client
                     .prompt(next.prompt, PromptDelivery::AfterTurn)
                     .await?;
-                if let Some(pending) = &mut client.pending {
-                    pending.draft_unchanged = false;
-                }
             }
         }
         Ok(())
@@ -862,7 +886,7 @@ impl<'a> Workspace<'a> {
         let Some(side) = self.side.take() else {
             return;
         };
-        let removed = if self.focus_side {
+        let mut removed = if self.focus_side {
             side
         } else {
             std::mem::replace(&mut self.main, side)
@@ -876,6 +900,9 @@ impl<'a> Workspace<'a> {
             state.viewport = None;
         }
         if removed.client.attached {
+            if let Some(pending) = removed.client.pending.take_if(|p| p.prompt.is_some()) {
+                removed.client.recover_draft(pending, String::new());
+            }
             let input = removed
                 .client
                 .state
