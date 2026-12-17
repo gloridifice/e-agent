@@ -1056,12 +1056,23 @@ impl Desktop {
         self.branches.watch(visible, w, cx);
         list
     }
-    fn header(&mut self, d: &Dock, w: &mut Window, cx: &mut Cx) -> Div {
+    fn header(&mut self, d: &Dock, width: f32, w: &mut Window, cx: &mut Cx) -> Div {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let id = d.id;
         let key = d.active;
         let handle = self.tab_scroll.entry(id).or_default().clone();
+        let reveal = w.with_global_id(("tab-reveal", id).into(), |element, w| {
+            w.with_element_state(element, |previous, _| {
+                let layout = (
+                    key,
+                    width,
+                    d.tabs.len(),
+                    self.layout.maximized() == Some(id),
+                );
+                (previous != Some(layout), layout)
+            })
+        });
         let selected = (key != 0 || d.tabs.len() > 1).then_some(key);
         let highlights = crate::motion::SlidingHighlights::new(("tab-highlights", id), selected, w);
         let mut list = row()
@@ -1166,7 +1177,7 @@ impl Desktop {
                         cx.notify();
                     }),
                 );
-            if self.tab_motion.opening(k) && k == key {
+            if k == key && (reveal || self.tab_motion.opening(k)) {
                 handle.scroll_to_item(index);
             }
             list = list.child(self.tab_motion.slot(d, index, tab, cx));
@@ -1480,7 +1491,7 @@ impl Render for Desktop {
             }
             corners.push((id, rect));
             let key = d.active;
-            let head = self.header(&d, w, cx);
+            let head = self.header(&d, rect.w, w, cx);
             let body = if key == 0 {
                 self.explorer(rect.w, w, cx)
             } else if let Some(panel) = self.panels.get(&key) {

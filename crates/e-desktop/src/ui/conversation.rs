@@ -457,14 +457,16 @@ fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div>
     );
     let cancel = tr("取消", "Cancel");
     let trust = tr("信任并发送", "Trust and send");
+    let short = w.viewport_size().height < px(500.);
     Some(
         column()
             .w_full()
             .max_w(px(920.))
             .flex_shrink_0()
             .text_size(type_size(13.))
-            .p(px(12.))
-            .gap(px(8.))
+            .px(px(12.))
+            .py(px(if short { 6. } else { 12. }))
+            .gap(px(if short { 4. } else { 8. }))
             .bg(mix(colors.panel, colors.warning, 0.1))
             .inset_stroke(cx)
             .child(
@@ -472,15 +474,24 @@ fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div>
                     .text_size(type_size(16.))
                     .child(tr("信任此 Cursor 工作区？", "Trust this Cursor workspace?")),
             )
-            .child(div().child(warning))
             .child(
-                div()
+                column()
                     .id(("cursor-trust-scope", nonce))
                     .w_full()
-                    .max_h((w.viewport_size().height * 0.3).min(px(160.)))
+                    .max_h(if short {
+                        px(70.)
+                    } else {
+                        (w.viewport_size().height * 0.4).min(px(240.))
+                    })
                     .overflow_y_scroll()
-                    .text_color(rgb(colors.accent))
-                    .child(workspace.clone()),
+                    .gap(px(4.))
+                    .child(div().flex_shrink_0().child(warning))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(colors.accent))
+                            .child(workspace.clone()),
+                    ),
             )
             .child(
                 row()

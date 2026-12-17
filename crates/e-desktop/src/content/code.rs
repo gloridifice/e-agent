@@ -129,10 +129,24 @@ struct Line {
 }
 
 impl Line {
-    fn render(&self, index: usize, colors: crate::theme::Colors, light: bool, cx: &App) -> Div {
+    fn render(
+        &self,
+        index: usize,
+        colors: crate::theme::Colors,
+        light: bool,
+        failed: bool,
+        cx: &App,
+    ) -> Div {
         let highlights = styled(&self.spans, light && !self.terminal).map(|(range, mut style)| {
             if self.terminal && style.color.is_some() {
-                style.color = Some(rgb(colors.activity_detail).into());
+                style.color = Some(
+                    rgb(if failed {
+                        colors.error
+                    } else {
+                        colors.activity_detail
+                    })
+                    .into(),
+                );
             }
             (range, style)
         });
@@ -177,7 +191,13 @@ impl Line {
                     .min_w_0()
                     .flex_1()
                     .when(!diff, |s| s.pl(px(16.)))
-                    .when(self.terminal, |s| s.text_color(rgb(colors.activity)))
+                    .when(self.terminal, |s| {
+                        s.text_color(rgb(if failed {
+                            colors.error
+                        } else {
+                            colors.activity
+                        }))
+                    })
                     .child(
                         base::SelectableText::new(("line", index), self.body.clone())
                             .document_order(index as u64)
@@ -191,6 +211,7 @@ impl Line {
 pub(super) struct Listing {
     lines: Vec<Line>,
     clipped: bool,
+    failed: bool,
 }
 
 fn hunk_start(header: &str) -> Option<(usize, usize)> {
@@ -332,18 +353,26 @@ impl Listing {
     pub(super) fn new(label: &str, detail: &ToolDetail) -> Self {
         let mut listing = Self {
             clipped: detail.raw.len() > MAX_BYTES,
+            failed: detail.facts.status == e_runtime::shared_session::ToolStatus::Failed,
             ..Self::default()
         };
         let body = &detail.raw[..detail.raw.floor_char_boundary(MAX_BYTES)];
         if detail.sections.is_empty() {
             listing.append(&legacy(label, body), body);
         } else {
+            let mut last_path = None;
             for (range, kind) in &detail.sections {
                 if range.start >= body.len() || listing.lines.len() >= MAX_ROWS {
                     listing.clipped = true;
                     break;
                 }
-                listing.append(kind, &body[range.start..range.end.min(body.len())]);
+                let text = &body[range.start..range.end.min(body.len())];
+                // A Read can name the same path as primary, item label and reference.
+                if matches!(kind, Section::Name | Section::Path) && last_path == Some(text) {
+                    continue;
+                }
+                last_path = matches!(kind, Section::Path).then_some(text);
+                listing.append(kind, text);
             }
         }
         listing
@@ -478,7 +507,7 @@ pub(super) fn tool(listing: &Listing, cx: &App) -> AnyElement {
                 .lines
                 .iter()
                 .enumerate()
-                .map(|(index, line)| line.render(index, colors, light, cx)),
+                .map(|(index, line)| line.render(index, colors, light, listing.failed, cx)),
         )
         .when(listing.clipped, |s| {
             s.child(
@@ -563,7 +592,13 @@ mod tests {
                 reference: Some(ToolReference::Path {
                     path: "src/脚本.py".into(),
                 }),
-                items: vec![],
+                items: vec![e_runtime::agent::ToolItem {
+                    id: "file".into(),
+                    label: "src/脚本.py".into(),
+                    reference: ToolReference::Path {
+                        path: "src/脚本.py".into(),
+                    },
+                }],
                 preview: Some(ToolPreview {
                     name: "read".into(),
                     secondary: None,
