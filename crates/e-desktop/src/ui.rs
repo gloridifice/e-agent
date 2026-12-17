@@ -66,6 +66,11 @@ const CHEVRON: f32 = 12.;
 
 type TreeRow = (Key, Option<String>);
 
+fn agent_group_height(extent: f32, row_height: f32, child_height: f32) -> f32 {
+    let bottom = (row_height - child_height) * 0.5;
+    extent * child_height + bottom * extent.min(1.)
+}
+
 struct ProjectFrame {
     project: effects::SlotFrame<std::path::PathBuf, usize>,
     sessions: Vec<effects::SlotFrame<TreeRow, ()>>,
@@ -413,11 +418,20 @@ impl Desktop {
                 top + PROJECT_HEADER * project.extent
             };
             let mut height = 0.;
-            for session in &sessions {
-                if follow && expanded && session.active && session.key == (followed, None) {
-                    target_top = Some(branch_top + height);
+            let child_height = effects::agent_row_height(w);
+            for group in sessions.chunk_by(|a, b| a.key.0 == b.key.0) {
+                let mut children = 0.;
+                for session in group {
+                    if session.key.1.is_some() {
+                        children += session.extent;
+                    } else {
+                        if follow && expanded && session.active && session.key.0 == followed {
+                            target_top = Some(branch_top + height);
+                        }
+                        height += session.extent * row_height;
+                    }
                 }
-                height += session.extent * row_height;
+                height += agent_group_height(children, row_height, child_height);
             }
             height *= reveal;
             total = branch_top + height;
@@ -654,6 +668,7 @@ impl Desktop {
                         Glyph::Square,
                         tr("停止子代理", "Stop child agent"),
                     )
+                    .map_button(|b| b.h(px(18.)))
                     .on_click(click(cx, move |s, _, _| {
                         s.dispatch(Command::CancelChild(key, id.clone()));
                     })),
@@ -665,17 +680,11 @@ impl Desktop {
             .gap(px(8.))
             .text_size(type_size(12.))
             .text_color(rgb(colors.text_secondary))
-            .child(if task.retrying && !child.waiting {
-                div().child(glyph(Glyph::RefreshCw, 13.).text_color(rgb(colors.warning)))
-            } else {
-                status_icon(
-                    if child.waiting {
-                        Status::Blocked
-                    } else {
-                        Status::Working
-                    },
-                    cx,
-                )
+            .when(child.waiting, |line| {
+                line.child(status_icon(Status::Blocked, cx))
+            })
+            .when(task.retrying && !child.waiting, |line| {
+                line.child(glyph(Glyph::RefreshCw, 13.).text_color(rgb(colors.warning)))
             })
             .child(
                 div()
@@ -697,6 +706,7 @@ impl Desktop {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let row_height = effects::row_height(w);
+        let child_height = effects::agent_row_height(w);
         let mut list = div().relative().size_full();
         let mut visible = Vec::new();
         for frame in frames {
@@ -732,38 +742,77 @@ impl Desktop {
             let mut rows = column().relative().flex_1().h_full().opacity(reveal);
             if height > 0. && branch_top < viewport.end {
                 let scope: std::sync::Arc<std::path::Path> = project.key.as_path().into();
-                let selected = sessions
-                    .iter()
-                    .filter(|s| s.active)
-                    .position(|s| s.key == (self.current, None));
+                let mut selected = None;
                 let mut y = 0.;
-                for effects::SlotFrame {
+                let mut group_end = 0.;
+                let mut sessions = sessions.into_iter();
+                while let Some(effects::SlotFrame {
                     key: (key, child),
                     opacity,
                     extent,
                     active,
                     ..
-                } in sessions
+                }) = sessions.next()
                 {
+                    if child.is_none() {
+                        y = group_end;
+                    }
                     let top = y;
-                    y += row_height * extent;
-                    if branch_top + y <= viewport.start {
-                        continue;
+                    if active && child.is_none() && key == self.current {
+                        selected = Some(top);
                     }
                     if branch_top + top >= viewport.end || top >= height {
                         break;
                     }
                     if let Some(id) = child {
-                        if active && expanded {
+                        y += child_height * extent;
+                        if active && expanded && branch_top + y > viewport.start {
                             rows = rows.child(
                                 self.agent_tree_row(key, id, w, cx)
                                     .absolute()
                                     .top(px(top))
                                     .w_full()
                                     .opacity(opacity)
-                                    .h(px(row_height - 1.)),
+                                    .h(px(child_height - 1.)),
                             );
                         }
+                        continue;
+                    }
+                    y += row_height * extent;
+                    let children = sessions
+                        .as_slice()
+                        .iter()
+                        .take_while(|s| s.key.0 == key && s.key.1.is_some())
+                        .map(|s| s.extent)
+                        .sum();
+                    group_end = y + agent_group_height(children, row_height, child_height);
+                    if branch_top + group_end <= viewport.start {
+                        continue;
+                    }
+                    let a = effects::fade(("selected-row", key), self.current == key, 160., w, cx);
+                    if a > 0. {
+                        let height = (group_end - top - 1.).max(0.);
+                        let fill = rgb(colors.active).opacity(a * opacity);
+                        let background = if height > y - top {
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(fill, (y - top) / height),
+                                linear_color_stop(fill.opacity(0.), 1.),
+                            )
+                        } else {
+                            fill.into()
+                        };
+                        rows = rows.child(
+                            div()
+                                .absolute()
+                                .top(px(top))
+                                .w_full()
+                                .h(px(height))
+                                .rounded(px(radius.md.into()))
+                                .bg(background),
+                        );
+                    }
+                    if branch_top + y <= viewport.start {
                         continue;
                     }
                     // Only painted rows need a title snapshot for their exit animation.
@@ -797,15 +846,18 @@ impl Desktop {
                         continue;
                     }
                     let c = &self.chats[&key];
-                    let a = effects::fade(("selected-row", key), self.current == key, 160., w, cx);
                     let (session, over) = interactive(("session", key), w, cx);
                     let ink = if c.session.status == Status::Unread {
                         colors.text
                     } else {
                         colors.text_secondary
                     };
-                    let bg = mix(colors.panel, colors.active, a)
-                        .blend(rgb(colors.hover).opacity(NAV_HOVER * over * (1. - a)));
+                    let is_candidate = candidate == Some(key);
+                    let bg = if is_candidate {
+                        rgb(colors.accent).opacity(0.16)
+                    } else {
+                        rgb(colors.hover).opacity(NAV_HOVER * over * (1. - a))
+                    };
                     let count = c.session.info.worktree_count;
                     let badge = effects::presence(
                         ("worktree-count", key),
@@ -907,10 +959,7 @@ impl Desktop {
                             .cursor_pointer()
                             .text_color(mix(ink, colors.text, a))
                             .bg(bg)
-                            .when(candidate == Some(key), |row| {
-                                row.bg(bg.blend(rgb(colors.accent).opacity(0.16)))
-                                    .text_color(rgb(colors.accent))
-                            })
+                            .when(is_candidate, |row| row.text_color(rgb(colors.accent)))
                             .child(status(
                                 ("tree-status", key),
                                 c.session.status,

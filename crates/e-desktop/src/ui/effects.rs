@@ -10,6 +10,10 @@ pub(super) fn row_height(w: &Window) -> f32 {
     (f32::from(w.rem_size()) * 1.35 + 6.).max(30.)
 }
 
+pub(super) fn agent_row_height(w: &Window) -> f32 {
+    (f32::from(w.rem_size()) * 1.25).max(20.)
+}
+
 #[derive(Default)]
 pub(crate) struct TabMotion {
     entering: std::collections::HashMap<Key, Instant>,
@@ -100,26 +104,26 @@ impl TabMotion {
 pub(super) fn marker(
     mut rows: Div,
     project: usize,
-    active: Option<usize>,
+    active: Option<f32>,
     w: &mut Window,
     cx: &App,
 ) -> Div {
     let colors = crate::theme::colors(cx);
     let (old, progress) = switch(("marker", project), active, 200., w, cx);
     let height = row_height(w);
-    let bar = |index: f32, alpha: f32| {
+    let bar = |top: f32, alpha: f32| {
         div()
             .absolute()
             .left_0()
-            .top(px(index * height + (height - 17.) * 0.5))
+            .top(px(top + (height - 17.) * 0.5))
             .w(px(3.))
             .h(px(16.))
             .rounded_full()
             .bg(rgb(colors.accent).opacity(alpha))
     };
     if let Some(b) = active {
-        let nearby = old.is_some_and(|a| a.abs_diff(b) <= 3);
-        let position = scalar_when(("marker-position", project), b as f32, 200., nearby, w, cx);
+        let nearby = old.is_some_and(|a| (a - b).abs() <= 3. * height);
+        let position = scalar_when(("marker-position", project), b, 200., nearby, w, cx);
         if nearby {
             return rows.child(bar(position, 1.));
         }
@@ -127,10 +131,10 @@ pub(super) fn marker(
     if let Some(i) = old
         && progress < 1.
     {
-        rows = rows.child(bar(i as f32, 1. - progress));
+        rows = rows.child(bar(i, 1. - progress));
     }
     if let Some(i) = active {
-        rows = rows.child(bar(i as f32, progress));
+        rows = rows.child(bar(i, progress));
     }
     rows
 }
