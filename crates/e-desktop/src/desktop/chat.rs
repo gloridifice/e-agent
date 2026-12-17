@@ -35,7 +35,6 @@ pub struct SessionState {
 
 #[derive(Default)]
 pub struct Composer {
-    pub voice_preview: Option<String>,
     pub selection: Option<Route>,
     pub pending: Option<String>,
     pub queue_edit: Option<QueueEdit>,

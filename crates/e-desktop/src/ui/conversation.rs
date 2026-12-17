@@ -1,3 +1,4 @@
+use super::dictation::VoicePreview;
 use super::*;
 use crate::{
     content,
@@ -124,7 +125,7 @@ impl Desktop {
                 style: self.attachment_style,
                 images: self.card_images.clone(),
             };
-            let transcript = chat(k, c, chat_width, deck, w, cx);
+            let transcript = chat(k, c, chat_width, deck, self.voice.preview(k), w, cx);
             let ty = typography::current(cx);
             let pane = div()
                 .relative()
@@ -278,6 +279,7 @@ fn chat(
     c: &mut Chat,
     width: f32,
     deck: Deck,
+    voice: Option<VoicePreview>,
     w: &mut Window,
     cx: &mut Cx,
 ) -> impl IntoElement + use<> {
@@ -304,6 +306,7 @@ fn chat(
         w,
     );
     let frame = ChatFrame {
+        voice,
         k,
         width,
         deck,
@@ -511,6 +514,7 @@ fn chat_inset(width: f32) -> f32 {
 }
 
 struct ChatFrame {
+    voice: Option<VoicePreview>,
     responding: bool,
     k: Key,
     width: f32,
@@ -768,7 +772,7 @@ impl ChatFrame {
                 .gap(px(6.))
                 .children(child_rows(k, c, w, cx))
                 .children(queue::strip(k, c, w, cx))
-                .child(composer(k, c, deck, w, cx)),
+                .child(composer(k, c, deck, self.voice.as_ref(), w, cx)),
         )
     }
 }
@@ -931,7 +935,14 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     Some(rows)
 }
 
-fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
+fn composer(
+    k: Key,
+    c: &Chat,
+    deck: &Deck,
+    voice: Option<&VoicePreview>,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> Div {
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     let width = deck.width;
@@ -957,7 +968,9 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
     let files = deck.draft(k, &c.composer.attachments, &hover, w, cx);
     let editor = c.composer.editor.as_ref().unwrap();
     let busy = c.session.status == Status::Working && c.session.controller;
-    let sendable = c.session.connected
+    let voice_blocks_send = voice.is_some() && !busy;
+    let sendable = !voice_blocks_send
+        && c.session.connected
         && c.session.controller
         && c.session.decision.is_none()
         && c.composer.pending.is_none();
@@ -1019,6 +1032,12 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
                 .child(glyph(Glyph::ChevronDown, 11.)),
         );
     }
+    let (mic, mic_label) = match voice {
+        None => (Glyph::Mic, tr("语音输入", "Voice input").into()),
+        Some(v) if v.recording() => (Glyph::Square, tr("结束录音", "Finish recording").into()),
+        Some(v) => (Glyph::LoaderCircle, v.label.clone()),
+    };
+    let processing = voice.is_some_and(|v| !v.recording());
     let (send, over) = interactive(("send", k), w, cx);
     let t = effects::fade(("busy", k), busy, 140., w, cx);
     let enabled = effects::fade(("enabled", k), sendable || busy, 140., w, cx);
@@ -1061,24 +1080,36 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
         )
         .child(
             icon_button(w, cx, ("dictate", k))
-                .aria_label(tr("语音输入", "Voice input"))
-                .child(glyph(
-                    if c.composer.voice_preview.is_some() {
-                        Glyph::Square
-                    } else {
-                        Glyph::Mic
-                    },
-                    16.,
-                ))
+                .aria_label(mic_label.clone())
+                .tooltip(e_desktop::components::tooltip(mic_label))
+                .child(
+                    svg()
+                        .path(mic.path())
+                        .size(px(16.))
+                        .when(voice.is_some(), |icon| {
+                            icon.text_color(rgb(colors.link_hover))
+                        })
+                        .when(processing && !cx.reduce_motion(), |icon| {
+                            icon.with_timed_transformation(TimedTransformation::rotation(
+                                Duration::from_millis(1200),
+                                Transformation::default(),
+                            ))
+                        }),
+                )
                 .on_mouse_down(MouseButton::Left, |_, w, cx| {
                     w.prevent_default();
                     cx.stop_propagation();
                 })
-                .on_click(click(cx, move |s, w, cx| s.toggle_voice(k, false, w, cx))),
+                .when(processing, |button| button.cursor_default())
+                .when(!processing, |button| {
+                    button.on_click(click(cx, move |s, w, cx| s.toggle_voice(k, false, w, cx)))
+                }),
         )
         .child(
             send.relative()
-                .cursor_pointer()
+                .when(voice_blocks_send, |button| {
+                    button.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                })
                 .flex_shrink_0()
                 .size(px(32.))
                 .rounded_full()
@@ -1089,32 +1120,33 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
                 .opacity(0.5 + 0.5 * enabled)
                 .when(t < 1., |el| el.child(icon(Glyph::ArrowUp, 1. - t)))
                 .when(t > 0., |el| el.child(icon(Glyph::Square, t)))
-                .on_click(click(cx, move |s, w, cx| {
-                    if busy {
-                        s.dispatch(Command::Interrupt(k));
-                    } else {
-                        s.send(k, e_runtime::prompt_queue::PromptDelivery::Asap, w, cx);
-                    }
-                })),
+                .when(!voice_blocks_send, |button| {
+                    button.cursor_pointer().on_click(click(cx, move |s, w, cx| {
+                        if busy {
+                            s.dispatch(Command::Interrupt(k));
+                        } else {
+                            s.send(k, e_runtime::prompt_queue::PromptDelivery::Asap, w, cx);
+                        }
+                    }))
+                }),
         );
     let field = column()
         .flex_shrink_0()
         .composer(cx)
         .px(size.input_px())
         .py(px(TOOL_INSET))
-        .gap(px(8.))
-        .when_some(c.composer.voice_preview.clone(), |el, label| {
-            el.child(
-                row()
-                    .gap(px(8.))
-                    .text_color(rgb(colors.text_secondary))
-                    .child(div().flex_1().min_w_0().truncate().child(label))
-                    .child(
-                        composer_button(w, cx, ("cancel-voice", k))
-                            .child(tr("取消", "Cancel"))
-                            .on_click(click(cx, |s, _, _| s.cancel_voice())),
-                    ),
-            )
+        .when_some(voice, |el, v| {
+            el.child(v.strip(k, w, cx))
+                .when(editor.read(cx).text().len() > 0, |el| {
+                    el.child(
+                        div()
+                            .mx(size.input_px())
+                            .mt(px(4.))
+                            .text_color(rgb(colors.text_secondary))
+                            .truncate()
+                            .child(v.label.clone()),
+                    )
+                })
         })
         .capture_action(cx.listener(move |s, _: &base::input::Paste, w, cx| {
             cx.stop_propagation();
@@ -1124,16 +1156,20 @@ fn composer(k: Key, c: &Chat, deck: &Deck, w: &mut Window, cx: &mut Cx) -> Div {
             }
         }))
         .child(hinted_textarea(
-            div().min_h(px(48.)).cursor_text().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, w, cx| {
-                    if let Some(editor) = &s.chats[&k].composer.editor {
-                        cx.focus_view(editor, w);
-                    }
-                }),
-            ),
+            div()
+                .mb(px(8.))
+                .when(voice.is_none(), |el| el.min_h(px(48.)))
+                .cursor_text()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, w, cx| {
+                        if let Some(editor) = &s.chats[&k].composer.editor {
+                            cx.focus_view(editor, w);
+                        }
+                    }),
+                ),
             editor,
-            c.composer.composer_hint.clone(),
+            voice.map_or_else(|| c.composer.composer_hint.clone(), |v| v.label.clone()),
             size,
             cx,
             |textarea| {

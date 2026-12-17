@@ -1,8 +1,10 @@
 use super::*;
+mod preview;
 use crate::voice::{
     Config, Event, Job,
     downloads::{Action, Manager, Phase, Progress},
 };
+pub(super) use preview::VoicePreview;
 use std::{ops::Range, path::PathBuf};
 use yummy_gpui::kit::component::input::{InputState, TextareaState};
 
@@ -84,10 +86,7 @@ struct Session {
     selection: Range<usize>,
     job: Job,
     raw: Option<String>,
-    preview: String,
-    start: Instant,
-    wave: String,
-    stopped: bool,
+    preview: VoicePreview,
 }
 impl Dictation {
     pub fn new(config: Config, dir: PathBuf, demo: bool, w: &mut Window, cx: &mut Cx) -> Self {
@@ -165,7 +164,13 @@ impl Dictation {
     pub(super) fn recording(&self) -> bool {
         self.session
             .as_ref()
-            .is_some_and(|session| !session.stopped)
+            .is_some_and(|session| session.preview.recording())
+    }
+    pub(super) fn preview(&self, key: Key) -> Option<VoicePreview> {
+        self.session
+            .as_ref()
+            .filter(|s| s.key == key)
+            .map(|s| s.preview.clone())
     }
     pub fn active(&self) -> Option<Key> {
         self.session.as_ref().map(|s| s.key)
@@ -175,11 +180,7 @@ impl Dictation {
 impl Desktop {
     pub(crate) fn cancel_voice(&mut self) {
         self.voice.space = None;
-        if let Some(session) = self.voice.session.take()
-            && let Some(chat) = self.chats.get_mut(&session.key)
-        {
-            chat.composer.voice_preview = None;
-        }
+        self.voice.session = None;
     }
     pub(crate) fn voice_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) -> bool {
         let key = e.keystroke.key.as_str();
@@ -197,7 +198,6 @@ impl Desktop {
             return true;
         }
         if e.is_held
-            || self.demo
             || !self.voice.config.hold_space
             || self.menu.is_some()
             || self.viewer.is_some()
@@ -247,19 +247,11 @@ impl Desktop {
     }
     fn stop_voice(&mut self, cx: &mut Cx) {
         if let Some(s) = &mut self.voice.session
-            && !s.stopped
+            && s.preview.recording()
         {
-            s.stopped = true;
+            s.preview.transcribing();
             s.job.stop();
-            self.preview_voice(tr("正在识别…", "Transcribing…").into());
             cx.notify();
-        }
-    }
-    fn preview_voice(&mut self, label: String) {
-        if let Some(k) = self.voice.active()
-            && let Some(c) = self.chats.get_mut(&k)
-        {
-            c.composer.voice_preview = Some(label);
         }
     }
     pub(crate) fn toggle_voice(&mut self, k: Key, held: bool, w: &mut Window, cx: &mut Cx) {
@@ -268,13 +260,11 @@ impl Desktop {
             return;
         }
         let config = self.voice.settings(cx);
-        if self.demo || !config.ready(&self.voice.dir) {
+        if !self.demo && !config.ready(&self.voice.dir) {
             self.popup(Menu::Settings, w, cx);
             self.menu_index = 4;
             self.voice.message = Some(
-                if self.demo {
-                    tr("演示模式禁用录音", "Recording is disabled in demo mode")
-                } else if config.cloud {
+                if config.cloud {
                     tr(
                         "请检查服务地址、模型和密钥环境变量",
                         "Check endpoint, model and API key environment variable",
@@ -297,7 +287,14 @@ impl Desktop {
             return;
         }
         cx.focus_view(&editor, w);
-        let job = Job::record(config, self.voice.dir.clone());
+        let job = if self.demo {
+            Job::preview(tr(
+                "模拟听写：请帮我总结一下这个项目最近的改动。",
+                "Simulated dictation: Summarize the recent changes to this project.",
+            ))
+        } else {
+            Job::record(config, self.voice.dir.clone())
+        };
         let events = job.events.clone();
         self.voice.serial += 1;
         let id = self.voice.serial;
@@ -309,12 +306,8 @@ impl Desktop {
             editor,
             job,
             raw: None,
-            preview: String::new(),
-            start: Instant::now(),
-            wave: String::new(),
-            stopped: false,
+            preview: VoicePreview::new(self.demo),
         });
-        self.preview_voice(tr("正在开启麦克风…", "Starting microphone…").into());
         cx.notify();
         cx.spawn_in(w, async move |view, cx| {
             while let Ok(event) = events.recv().await {
@@ -348,31 +341,10 @@ impl Desktop {
             cx.notify();
             return false;
         }
-        let label = match event {
-            Event::Level(level) if !session.stopped => {
-                if session.wave.chars().count() >= 12 {
-                    session.wave.remove(0);
-                }
-                session
-                    .wave
-                    .push(['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(level * 7.) as usize]);
-                let sec = session.start.elapsed().as_secs();
-                format!(
-                    "● {:02}:{:02}  {}  {}",
-                    sec / 60,
-                    sec % 60,
-                    session.wave,
-                    session.preview
-                )
-            }
-            Event::Partial(text) => {
-                session.preview = text;
-                return true;
-            }
-            Event::Transcribing => {
-                session.stopped = true;
-                tr("正在识别…", "Transcribing…").into()
-            }
+        match event {
+            Event::Level(level) if session.preview.recording() => session.preview.level(level),
+            Event::Partial(text) if session.preview.recording() => session.preview.partial(text),
+            Event::Transcribing => session.preview.transcribing(),
             Event::Error(error) => {
                 self.cancel_voice();
                 self.error = Some(error);
@@ -381,8 +353,8 @@ impl Desktop {
             }
             Event::Final(text) => {
                 session.raw = Some(text.clone());
+                session.preview.refining();
                 if self.voice.config.refine && self.dispatch(Command::Refine(k, id, text)) {
-                    self.preview_voice(tr("正在润色…", "Refining…").into());
                     cx.notify();
                     cx.spawn_in(w, async move |view, cx| {
                         cx.background_executor()
@@ -397,8 +369,7 @@ impl Desktop {
                 return false;
             }
             _ => return true,
-        };
-        self.preview_voice(label);
+        }
         cx.notify();
         true
     }
@@ -419,7 +390,6 @@ impl Desktop {
         let Some(c) = self.chats.get_mut(&k) else {
             return;
         };
-        c.composer.voice_preview = None;
         cx.notify();
         let Some(raw) = session.raw else { return };
         if c.composer.editor.as_ref() != Some(&session.editor)
