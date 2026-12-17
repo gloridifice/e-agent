@@ -35,7 +35,7 @@ Use the interface font for labels and prose. Use the configured monospace font f
 
 Use the shared `OptionsPopup` for menus and pickers. Align icons, left-aligned names and right-aligned monospace shortcuts across the entire list. Omit a column when no item uses it. Reserve icons for prominent actions, checked choices and destructive items. Mark destructive choices in red. When space runs short, truncate the label before crowding the shortcut or shrinking its hit target.
 
-Keep the [composer completion list](../specs/presentation.md#native-desktop-workspace) on a raised surface without a backdrop. Use the full row as the hit target. Set command descriptions in the interface font below the name, align source labels at the trailing edge and use the accent for matches. Keep filenames prominent and their parent paths quieter. Preserve the filename extension and the end of the directory when space runs short.
+Keep the [composer completion list](../specs/presentation.md#native-desktop-workspace) on a raised surface without a backdrop. Use one compact line per suggestion and make the full row clickable. Place the description beside the command or skill name in a quieter interface font. Give the name priority, truncate long descriptions and show their full text on hover. Align source labels at the trailing edge and use the accent for matches. Keep filenames prominent and their parent paths quieter. Preserve the filename extension and the end of the directory when space runs short.
 
 Keep the composer in the reading flow. In a narrow split, let the side panel yield space before squeezing the conversation. Judge the result at the width of the dock, not just the width of the window.
 

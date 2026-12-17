@@ -106,11 +106,7 @@ impl Desktop {
         let active = session.can_accept();
         let rem = w.rem_size();
         let header_height = header_height(rem);
-        let row_height = if matches!(session.query.kind, Kind::Path | Kind::Model) {
-            (rem * 2.1).max(px(28.))
-        } else {
-            (rem * 2.9).max(px(40.))
-        };
+        let row_height = (rem * 2.1).max(px(28.));
         let selected = session.selected;
         let scroll = session.scroll.clone();
         let mut panel = column()
@@ -423,26 +419,44 @@ impl Suggestion {
         let name = row()
             .gap(px(8.))
             .min_w_0()
-            .child(primary.child(matched(label, highlights(label, needle), c.accent)))
-            .children(self.aliases().iter().map(|alias| {
-                div().text_color(rgb(c.text_secondary)).child(matched(
-                    alias,
-                    highlights(alias, needle),
-                    c.accent,
-                ))
-            }));
-        let mut text = column().flex_1().child(name);
+            .when(!self.description.is_empty(), |name| {
+                name.min_w(relative(0.32))
+                    .max_w(relative(0.56))
+                    .flex_shrink_0()
+            })
+            .child(
+                primary
+                    .text_ellipsis_middle()
+                    .when(!self.aliases().is_empty(), |name| name.flex_shrink_0())
+                    .child(matched(label, highlights(label, needle), c.accent)),
+            )
+            .when(!self.aliases().is_empty(), |name| {
+                let aliases = self.aliases().join("  ");
+                name.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(c.text_secondary))
+                        .child(matched(&aliases, highlights(&aliases, needle), c.accent)),
+                )
+            });
+        let mut line = body.child(name);
         if !self.description.is_empty() {
             let spans = if needle.len() > 1 && self.description.to_lowercase().contains(needle) {
                 highlights(&self.description, needle)
             } else {
                 vec![]
             };
-            text = text.child(secondary.child(matched(&self.description, spans, c.accent)));
+            line = line.child(secondary.flex_1().child(matched(
+                &self.description,
+                spans,
+                c.accent,
+            )));
         }
-        body.child(text).when(!tag.is_empty(), |b| {
+        line.when(!tag.is_empty(), |b| {
             b.child(
                 div()
+                    .ml_auto()
                     .text_size(type_size(11.))
                     .text_color(rgb(c.text_secondary))
                     .flex_shrink_0()
