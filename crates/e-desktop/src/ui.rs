@@ -524,7 +524,7 @@ impl Desktop {
                         .child(tr("没有匹配的会话", "No matching conversations")),
                 )
             }))
-            .children(self.usage.footer(width, cx))
+            .children(self.usage.footer(width, w, cx))
     }
     fn project_header(
         &self,

@@ -3,10 +3,19 @@ use e_runtime::BackendId;
 use e_server::usage::{SUPPORTED, Window as Quota};
 use std::{collections::HashMap, f32::consts::TAU};
 
+const METER_SCALE: f32 = 0.8;
+const FADE_MS: f32 = 150.;
+const CLOSE_DELAY: Duration = Duration::from_millis(500);
+
+fn meter_px(value: f32) -> Pixels {
+    px(value * METER_SCALE)
+}
+
 #[derive(Default)]
 pub(crate) struct Usage {
     accounts: HashMap<BackendId, (Vec<Quota>, bool)>,
     hover: Option<BackendId>,
+    close_timer: Option<Task<()>>,
     pinned: Option<BackendId>,
 }
 
@@ -24,29 +33,59 @@ impl Usage {
     pub(crate) fn remove(&mut self, id: BackendId) {
         self.accounts.remove(&id);
         if self.hover == Some(id) {
-            self.hover = None;
+            self.set_hover(None);
         }
         if self.pinned == Some(id) {
             self.pinned = None;
         }
     }
 
-    pub(super) fn footer(&self, width: f32, cx: &Cx) -> Option<impl IntoElement + use<>> {
+    fn set_hover(&mut self, id: Option<BackendId>) {
+        self.close_timer = None;
+        self.hover = id;
+    }
+
+    fn on_hover(&mut self, id: BackendId, over: bool, cx: &mut Cx) {
+        if over {
+            self.set_hover(Some(id));
+        } else if self.hover != Some(id) {
+            return;
+        } else if self.pinned.is_some() {
+            self.set_hover(None);
+        } else {
+            self.close_timer = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(CLOSE_DELAY).await;
+                let _ = view.update(cx, |s, cx| {
+                    s.usage.set_hover(None);
+                    cx.notify();
+                });
+            }));
+            return;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn footer(
+        &self,
+        width: f32,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> Option<impl IntoElement + use<>> {
         if self.accounts.is_empty() {
             return None;
         }
         let colors = crate::theme::colors(cx);
         let active = self.pinned.or(self.hover);
-        let slot = (width - 42.) / self.accounts.len() as f32;
+        let slot = (width / METER_SCALE - 42.) / self.accounts.len() as f32;
         let inner_gap = ((slot - 48.) / 3.).clamp(5., 11.);
         let mut bar = row()
             .id("usage")
             .relative()
             .flex_shrink_0()
             .justify_center()
-            .px(px(21.))
-            .gap(px(4.))
-            .py(px(7.))
+            .px(meter_px(21.))
+            .gap(meter_px(4.))
+            .py(meter_px(7.))
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 if s.usage.pinned.take().is_some() {
                     cx.notify();
@@ -56,64 +95,65 @@ impl Usage {
             let Some((windows, stale)) = self.accounts.get(&id) else {
                 continue;
             };
+            let highlight = effects::fade(
+                ("quota-highlight", id as usize),
+                self.pinned == Some(id) || self.hover == Some(id),
+                FADE_MS,
+                w,
+                cx,
+            );
+            let icon = mix(colors.activity, colors.text_secondary, highlight);
             bar = bar.child(
                 row()
                     .id(("quota", id as usize))
-                    .w(px(80.))
-                    .min_w(px(42.))
-                    .h(px(40.))
+                    .w(meter_px(80.))
+                    .min_w(meter_px(42.))
+                    .h(meter_px(40.))
                     .justify_center()
-                    .gap(px(inner_gap))
-                    .rounded(px(9.))
+                    .gap(meter_px(inner_gap))
+                    .rounded(meter_px(9.))
                     .cursor_pointer()
-                    .when(active == Some(id), |el| el.bg(rgb(colors.hover)))
+                    .bg(rgb(colors.hover).opacity(highlight))
                     .when(*stale, |el| el.opacity(0.6))
-                    .child(
-                        agent_mark(id)
-                            .size(px(17.))
-                            .text_color(rgb(colors.text_secondary)),
-                    )
-                    .child(ring(windows[0].remaining, cx))
+                    .child(agent_mark(id).size(meter_px(17.)).text_color(icon))
+                    .child(ring(windows[0].remaining, highlight, cx))
                     .on_hover(cx.listener(move |s, over: &bool, _, cx| {
-                        if *over {
-                            s.usage.hover = Some(id);
-                        } else if s.usage.hover == Some(id) {
-                            s.usage.hover = None;
-                        }
-                        cx.notify();
+                        s.usage.on_hover(id, *over, cx);
                     }))
                     .on_click(click(cx, move |s, _, _| {
                         s.usage.pinned = (s.usage.pinned != Some(id)).then_some(id);
-                        s.usage.hover = None;
+                        s.usage.set_hover(None);
                     })),
             );
         }
-        if let Some(id) = active
+        if let Some((id, opacity, live)) = effects::presence("quota-panel", active, FADE_MS, w, cx)
             && let Some((windows, stale)) = self.accounts.get(&id)
         {
-            bar = bar.child(details(id, windows, *stale, cx));
+            bar = bar.child(
+                details(id, windows, *stale, cx)
+                    .opacity(opacity)
+                    .when(live, |el| el.overflow_y_scroll().occlude()),
+            );
         }
         Some(bar)
     }
 }
 
-fn ink(remaining: u8, cx: &App) -> Rgba {
+fn ink(remaining: u8, highlight: f32, cx: &App) -> Rgba {
     let c = crate::theme::colors(cx);
     if remaining <= 5 {
-        mix(c.panel, c.error, 0.73)
+        mix(c.panel, c.error, 0.73 + 0.27 * highlight)
     } else if remaining <= 20 {
-        mix(c.panel, c.warning, 0.72)
-    } else if crate::theme::is_light(cx) {
-        rgb(0x65768b)
+        mix(c.panel, c.warning, 0.72 + 0.28 * highlight)
     } else {
-        rgb(0x8b99ac)
+        mix(c.activity_detail, c.accent, highlight)
     }
 }
 
-fn ring(remaining: u8, cx: &App) -> impl IntoElement + use<> {
+fn ring(remaining: u8, highlight: f32, cx: &App) -> impl IntoElement + use<> {
     let colors = crate::theme::colors(cx);
-    let track = mix(colors.panel, colors.text, 0.25);
-    let fill = ink(remaining, cx);
+    let track = mix(colors.activity, colors.activity_detail, highlight);
+    let fill = ink(remaining, highlight, cx);
     canvas(
         |_, _, _| (),
         move |bounds, _, w, _| {
@@ -123,14 +163,15 @@ fn ring(remaining: u8, cx: &App) -> impl IntoElement + use<> {
                 }
                 let mut path =
                     PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-                        line_width: 2.5,
+                        line_width: 2.5 * METER_SCALE,
                         ..Default::default()
                     }));
                 let center = bounds.center();
-                path.move_to(center - point(px(0.), px(7.6)));
+                let radius = meter_px(7.6);
+                path.move_to(center - point(px(0.), radius));
                 for i in 1..=amount {
                     let (sin, cos) = (TAU * f32::from(i) / 100.).sin_cos();
-                    path.line_to(center - point(px(sin * 7.6), px(cos * 7.6)));
+                    path.line_to(center - point(radius * sin, radius * cos));
                 }
                 if let Ok(path) = path.build() {
                     w.paint_path(path, color);
@@ -138,11 +179,11 @@ fn ring(remaining: u8, cx: &App) -> impl IntoElement + use<> {
             }
         },
     )
-    .size(px(19.))
+    .size(meter_px(19.))
     .flex_shrink_0()
 }
 
-fn details(id: BackendId, windows: &[Quota], stale: bool, cx: &Cx) -> impl IntoElement + use<> {
+fn details(id: BackendId, windows: &[Quota], stale: bool, cx: &Cx) -> Stateful<Div> {
     let c = crate::theme::colors(cx);
     let name = match id {
         BackendId::Codex => "Codex",
@@ -152,12 +193,11 @@ fn details(id: BackendId, windows: &[Quota], stale: bool, cx: &Cx) -> impl IntoE
     let mut card = column()
         .id(("quota-details", id as usize))
         .absolute()
-        .bottom(px(52.))
+        .bottom(meter_px(52.))
         .left(px(10.))
         .right(px(10.))
         .max_h(px(300.))
-        .overflow_y_scroll()
-        .occlude()
+        .overflow_hidden()
         .rounded(px(12.))
         .border_1()
         .border_color(rgb(c.border))
@@ -194,7 +234,7 @@ fn details(id: BackendId, windows: &[Quota], stale: bool, cx: &Cx) -> impl IntoE
             format!("{minutes}{}", tr(" 分钟", "m"))
         };
         let pct = window.remaining;
-        let color = ink(pct, cx);
+        let color = ink(pct, 0., cx);
         card = card.child(
             column()
                 .flex_shrink_0()
@@ -214,7 +254,7 @@ fn details(id: BackendId, windows: &[Quota], stale: bool, cx: &Cx) -> impl IntoE
                         .child(format!("{} {pct}%", tr("剩余", "Remaining"))),
                 )
                 .child(
-                    div().rounded_full().bg(rgb(c.border)).h(px(3.)).child(
+                    div().rounded_full().bg(rgb(c.activity)).h(px(3.)).child(
                         div()
                             .rounded_full()
                             .h_full()
