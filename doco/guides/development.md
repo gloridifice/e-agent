@@ -87,6 +87,8 @@ cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop
 .\target\debug\e-desktop.exe --fixture .\crates\e-desktop\src\demo.json
 ```
 
+In `--mock` or `--fixture`, click the composer microphone to preview dictation with simulated levels and partial text. Click again to see the transcription state for two seconds, or press Escape to cancel. The preview never opens the microphone, calls a recognizer or changes the draft.
+
 To compare attachment styles in the fixture, toggle rotation and badge alignment in Settings > Appearance > Attachments. Check both the editor and a sent message. Hover moves the existing texture without changing the card angle.
 
 With fresh desktop state, `--mock` opens **图片预览** (image previews) and a build report with a table and line chart. The image demo simulates six live reads using bundled illustrations. Send a number from `1` to `6` for a new gallery, `errors` to mix a valid image with missing and oversized files, or `unload` to push older images out of the retention window. Scroll back to check that only the tool rows remain. Open the code and formulas conversation for a flowchart or the build breakdown conversation for a pie chart. To try a different scenario, copy the JSON file, edit its sessions and pass the new path to `--fixture`. IDs must be unique. Mock replies are local and last only for this process. A service error never selects mock mode. Use `--state-dir DIR` for a separate desktop layout and service store, and `--cwd DIR` for the default project directory. A separate state directory does not isolate native credentials or change the shared `config.toml` location.

@@ -252,7 +252,7 @@ impl Drop for Job {
     }
 }
 impl Job {
-    fn start(f: impl FnOnce(&Worker) -> Result<Event> + Send + 'static) -> Self {
+    fn start(f: impl FnOnce(&Worker) -> Result<()> + Send + 'static) -> Self {
         let (tx, events) = async_channel::unbounded();
         let control = Arc::new(Control::default());
         let worker = Worker {
@@ -260,13 +260,34 @@ impl Job {
             control: control.clone(),
         };
         std::thread::spawn(move || {
-            let result = f(&worker);
-            worker.emit(result.unwrap_or_else(|e| Event::Error(e.to_string())));
+            if let Err(error) = f(&worker) {
+                worker.emit(Event::Error(error.to_string()));
+            }
         });
         Self { events, control }
     }
     pub fn stop(&self) {
         self.control.stop.store(true, Relaxed);
+    }
+    pub fn preview(sample: &'static str) -> Self {
+        Self::start(move |worker| {
+            let start = Instant::now();
+            let mut shown = false;
+            while !worker.control.stop.load(Relaxed) && start.elapsed() < RECORD_LIMIT {
+                worker.check()?;
+                let t = start.elapsed().as_secs_f32();
+                if !shown && t >= 2. {
+                    worker.emit(Event::Partial(sample.into()));
+                    shown = true;
+                }
+                let envelope = (t * 2.).sin().abs();
+                worker.emit(Event::Level(envelope * (0.6 + 0.4 * (t * 17.).sin())));
+                std::thread::sleep(METER_INTERVAL);
+            }
+            worker.emit(Event::Transcribing);
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(())
+        })
     }
     pub fn record(config: Config, dir: PathBuf) -> Self {
         Self::start(move |worker| record(worker, config, dir))
@@ -306,7 +327,10 @@ where
     )?)
 }
 
-fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<Event> {
+const RECORD_LIMIT: Duration = Duration::from_secs(120);
+const METER_INTERVAL: Duration = Duration::from_millis(70);
+
+fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<()> {
     ensure!(config.ready(&dir), "Configure voice input first");
     ensure!(
         !config.vocabulary.contains('\0') && config.vocabulary.len() <= 4096,
@@ -359,7 +383,8 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<Event> {
     let mut preview = Instant::now();
     let mut peak = 0f32;
     let mut voiced = false;
-    while !worker.control.stop.load(Relaxed) && audio.len() < 16000 * 120 {
+    let max_samples = 16000 * RECORD_LIMIT.as_secs() as usize;
+    while !worker.control.stop.load(Relaxed) && audio.len() < max_samples {
         worker.check()?;
         ensure!(!lost.load(Relaxed), "Microphone disconnected or audio lost");
         let chunk = rx
@@ -381,7 +406,7 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<Event> {
                 }
             }
         }
-        if meter.elapsed() >= Duration::from_millis(70) {
+        if meter.elapsed() >= METER_INTERVAL {
             voiced |= peak > 0.006;
             worker.emit(Event::Level((peak * 4.).min(1.)));
             peak = 0.;
@@ -409,5 +434,6 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<Event> {
     };
     let text = text.trim();
     ensure!(!text.is_empty(), "No speech detected");
-    Ok(Event::Final(text.into()))
+    worker.emit(Event::Final(text.into()));
+    Ok(())
 }
