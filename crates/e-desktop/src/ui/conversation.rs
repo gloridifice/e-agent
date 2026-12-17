@@ -196,6 +196,12 @@ impl Desktop {
                 );
             body = body.child(handle);
         }
+        if let Some((nonce, DecisionReview::Standard(message))) = &c.session.decision
+            && c.session.controller
+            && c.session.connected
+        {
+            body = body.child(approval_overlay(k, *nonce, message, c, rect, w, cx));
+        }
         if std::mem::take(&mut c.viewport.scrolling_up) && c.transcript.older {
             let near_top = if let Some(list) = &c.viewport.list {
                 let top = list.logical_scroll_top();
@@ -442,6 +448,95 @@ fn chat(
         .children(button)
 }
 
+fn approval_overlay(
+    k: Key,
+    nonce: u64,
+    message: &str,
+    chat: &Chat,
+    rect: Rect,
+    w: &mut Window,
+    cx: &Cx,
+) -> Div {
+    let colors = crate::theme::colors(cx);
+    let mut actions = row().gap(px(8.)).flex_wrap().flex_shrink_0();
+    let readable = rect.w >= 240. && rect.h >= 210.;
+    for (allow, label) in [
+        (false, tr("拒绝", "Deny")),
+        (true, tr("允许此次操作", "Allow this action")),
+    ] {
+        if allow && !readable {
+            continue;
+        }
+        actions = actions.child(
+            button(w, cx, format!("decision-{k}-{nonce}-{allow}"))
+                .child(label)
+                .on_click(click(cx, move |s, _, _| {
+                    if s.chats.get(&k).is_some_and(|c| {
+                        c.session.connected
+                            && c.session.controller
+                            && c.session
+                                .decision
+                                .as_ref()
+                                .is_some_and(|(id, _)| *id == nonce)
+                    }) {
+                        s.dispatch(Command::Decide(k, nonce, allow));
+                    }
+                })),
+        );
+    }
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(rgb(colors.panel).opacity(0.88))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(12.))
+        .child(
+            column()
+                .w_full()
+                .max_w(px(840.))
+                .h_full()
+                .max_h(px(620.))
+                .min_h_0()
+                .p(px(14.))
+                .gap(px(10.))
+                .rounded(px(crate::theme::radius(cx).lg.into()))
+                .bg(rgb(colors.panel))
+                .inset_stroke(cx)
+                .child(
+                    div()
+                        .text_size(type_size(16.))
+                        .text_color(rgb(colors.warning))
+                        .child(tr("等待确认", "Decision required")),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("decision-body-{k}-{nonce}")))
+                        .track_scroll(&chat.session.review_scroll)
+                        .min_h_0()
+                        .flex_1()
+                        .overflow_scroll()
+                        .text_size(type_size(14.))
+                        .child(message.to_owned()),
+                )
+                .when_some(chat.session.error.as_deref(), |el, msg| {
+                    el.child(
+                        div()
+                            .max_h(px(42.))
+                            .overflow_hidden()
+                            .text_color(rgb(colors.error))
+                            .child(msg.to_owned()),
+                    )
+                })
+                .when(!readable, |el| {
+                    el.child(tr("请放大面板", "Enlarge this pane to approve"))
+                })
+                .child(actions),
+        )
+}
+
 fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div> {
     let (nonce, DecisionReview::WorkspaceTrust { workspace }) = c.session.decision.as_ref()? else {
         return None;
@@ -589,7 +684,6 @@ impl ChatFrame {
 
     fn render(&self, c: &Chat, row_index: Option<usize>, w: &mut Window, cx: &mut Cx) -> Div {
         let colors = crate::theme::colors(cx);
-        let radius = crate::theme::radius(cx);
         let Self {
             k,
             width,
@@ -711,32 +805,6 @@ impl ChatFrame {
         }
         if !c.transcript.items.is_empty() && row_index.is_none() {
             stack = stack.child(div().flex_1());
-        }
-        if let Some((nonce, DecisionReview::Standard(msg))) = &c.session.decision {
-            let nonce = *nonce;
-            let mut banner = column()
-                .p(px(12.))
-                .bg(mix(colors.panel, colors.error, 0.14))
-                .inset_stroke(cx)
-                .rounded(px(radius.lg.into()))
-                .gap(px(8.))
-                .flex_shrink_0()
-                .child(msg.clone());
-            if c.session.controller {
-                let mut actions = row().gap(px(6.));
-                for (allow, label) in [
-                    (false, tr("拒绝", "Deny")),
-                    (true, tr("允许此次操作", "Allow this action")),
-                ] {
-                    actions = actions.child(button(w, cx, (label, k)).child(label).on_click(
-                        click(cx, move |s, _, _| {
-                            s.dispatch(Command::Decide(k, nonce, allow));
-                        }),
-                    ));
-                }
-                banner = banner.child(actions);
-            }
-            stack = stack.child(banner);
         }
         if let Some(msg) = &c.session.error {
             stack = stack.child(

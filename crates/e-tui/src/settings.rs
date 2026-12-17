@@ -224,6 +224,17 @@ pub static ITEMS: &[ItemDef] = &[
     },
     ItemDef {
         category: 1,
+        key: "auto_approve",
+        label: "settings.item.auto_approve.label",
+        desc: "settings.item.auto_approve.desc",
+        kind: ItemKind::Choice {
+            options: BOOL_OPTIONS,
+        },
+        get: |c| bool_value(c.auto_approve),
+        apply: |c, v| c.auto_approve = v == "on",
+    },
+    ItemDef {
+        category: 1,
         key: "copy_toast_secs",
         label: "settings.item.copy_toast_secs.label",
         desc: "settings.item.copy_toast_secs.desc",

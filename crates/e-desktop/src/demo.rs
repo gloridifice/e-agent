@@ -328,6 +328,8 @@ impl Demo {
                 self.pending = self.pending.drain().map(|(i, n)| (indices[i], n)).collect();
                 batch.push(Event::ProjectDeleted(path, Ok(())));
             }
+            Command::ReadPermissions => (),
+            Command::SetAutoApprove(_, enabled) => batch.push(Event::AutoApprove(Some(enabled))),
             Command::PasteLimit(bytes) => {
                 if let Err(error) = self.prefs.set_paste_limit(bytes) {
                     return vec![Event::Error(None, error.to_string())];

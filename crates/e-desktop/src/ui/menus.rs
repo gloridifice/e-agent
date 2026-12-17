@@ -336,6 +336,12 @@ impl Desktop {
             _ => None,
         };
         if m == Menu::Settings {
+            if self.demo {
+                self.auto_approve.get_or_insert(true);
+            } else {
+                self.auto_approve = None;
+                self.dispatch(Command::ReadPermissions);
+            }
             self.shortcut_menu = None;
             self.shortcuts.capture = None;
             self.paste_limit.update(cx, |field, cx| {

@@ -49,8 +49,10 @@ pub fn save(config: &Config) -> Result<(), String> {
     let path = config_path();
     let edit = e_server::storage::ConfigEdit::begin(&path).map_err(|e| e.to_string())?;
     let mut config = config.clone();
+    let mut document = toml::Table::new();
     match std::fs::read_to_string(&path) {
         Ok(text) => {
+            document = toml::from_str(&text).map_err(|e| e.to_string())?;
             config.agents = toml::from_str::<e_runtime::AgentSettings>(&text)
                 .map_err(|e| e.to_string())?
                 .agents
@@ -58,6 +60,7 @@ pub fn save(config: &Config) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(e.to_string()),
     }
-    let text = toml::to_string_pretty(&config).map_err(|error| error.to_string())?;
+    document.extend(toml::Table::try_from(&config).map_err(|e| e.to_string())?);
+    let text = toml::to_string_pretty(&document).map_err(|error| error.to_string())?;
     edit.persist(&text).map_err(|error| error.to_string())
 }

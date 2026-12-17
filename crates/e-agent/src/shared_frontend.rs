@@ -63,6 +63,7 @@ fn queue_acknowledgment_preserves_a_newer_composer() {
         .input
         .restore_text("new draft\nsecond line".into());
     let mut pending = Pending {
+        permission_edit: false,
         id: 1,
         prompt: Some(PromptInput::text("accepted text")),
         draft_unchanged: true,
@@ -757,6 +758,7 @@ fn queue_projection(entries: &[Submission]) -> Vec<PendingPrompt> {
 
 struct Pending {
     id: u64,
+    permission_edit: bool,
     prompt: Option<PromptInput>,
     draft_unchanged: bool,
     recovery: Option<RequestKey>,
@@ -922,7 +924,11 @@ impl Client {
     fn disconnect(&mut self) {
         self.workspace_trust = None;
         if let Some(subscription) = self.subscription.take() {
-            self.disconnected = Some(subscription.resume_point());
+            let mut resume = subscription.resume_point();
+            if self.state.lock().unwrap().interaction.approval.is_some() {
+                resume.require_snapshot();
+            }
+            self.disconnected = Some(resume);
         }
     }
 
@@ -1163,6 +1169,11 @@ impl Client {
             }
         }
         let approval = interaction.approval.clone();
+        let old_policy = self.config.auto_approve;
+        let was_settings = matches!(
+            interaction.input_page.as_ref().map(|p| &p.page),
+            Some(e_tui::input_page::InputPage::Settings(_))
+        );
         let state = Arc::clone(&self.state);
         let mut actions = RuntimeController::apply_terminal_route(
             route,
@@ -1203,6 +1214,27 @@ impl Client {
                 state.worktree_command.take(),
             )
         };
+        if old_policy != self.config.auto_approve {
+            let enabled = self.config.auto_approve;
+            actions.retain(|a| !matches!(a, UiAction::PersistConfig(_)));
+            self.config.auto_approve = old_policy;
+            self.state.lock().unwrap().tui.config.auto_approve = old_policy;
+            self.request(Some(Action::SetAutoApprove { enabled }), None)
+                .await?;
+        } else if !was_settings
+            && matches!(
+                self.state
+                    .lock()
+                    .unwrap()
+                    .interaction
+                    .input_page
+                    .as_ref()
+                    .map(|p| &p.page),
+                Some(e_tui::input_page::InputPage::Settings(_))
+            )
+        {
+            self.refresh_permissions();
+        }
         if answered_question {
             let needs_restore = self.state.lock().unwrap().interaction.input_page.is_none();
             if needs_restore {
@@ -1419,6 +1451,9 @@ impl Client {
                     return Ok(None);
                 }
                 let mut pending = self.pending.take().context("missing frontend request")?;
+                if pending.permission_edit {
+                    self.refresh_permissions();
+                }
                 if std::mem::take(&mut self.choosing_branch) {
                     self.branch_choices = Some(Err(anyhow::anyhow!(
                         error.unwrap_or_else(|| "Missing branch choices".into())
@@ -1853,6 +1888,7 @@ impl Client {
             self.error(message);
             return Ok(());
         }
+        let permission_edit = matches!(intent, Intent::Act(Action::SetAutoApprove { .. }));
         let dismissed_task = match &intent {
             Intent::Act(Action::DismissTask { task }) => Some(task.clone()),
             _ => None,
@@ -1882,6 +1918,7 @@ impl Client {
         }
         self.pending = Some(Pending {
             id,
+            permission_edit,
             prompt,
             draft_unchanged: true,
             recovery: None,
@@ -1992,6 +2029,15 @@ impl Client {
             }
         }
         Ok(false)
+    }
+
+    fn refresh_permissions(&mut self) {
+        let preference = e_server::permissions::preference();
+        if let Err(error) = &preference {
+            self.error(error.to_string());
+        }
+        self.config.auto_approve = preference.unwrap_or(false);
+        self.state.lock().unwrap().tui.config.auto_approve = self.config.auto_approve;
     }
 
     async fn agent_request(&mut self, request: AgentRequest) -> anyhow::Result<()> {

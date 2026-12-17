@@ -268,6 +268,10 @@ async fn run(
                 }
                 continue;
             }
+            Command::ReadPermissions => {
+                publish_permissions(&out).await?;
+                continue;
+            }
             Command::PasteLimit(bytes) => {
                 match tokio::task::spawn_blocking(move || Preferences::save_paste_limit(bytes))
                     .await?
@@ -475,6 +479,7 @@ async fn run(
             | Command::StopAll(key)
             | Command::ResumeCallbacks(key)
             | Command::CancelChild(key, _)
+            | Command::SetAutoApprove(key, _)
             | Command::Decide(key, ..)
             | Command::Native(key, ..)
             | Command::Send(key, ..) => key,
@@ -565,6 +570,15 @@ async fn delete_temporary(maintenance: &WorkspaceMaintenance, id: &str) -> Resul
     }
 }
 
+async fn publish_permissions(out: &Sender<Event>) -> Result<()> {
+    let value = tokio::task::spawn_blocking(e_server::permissions::preference).await?;
+    if let Err(error) = &value {
+        out.send(Event::Error(None, error.to_string())).await?;
+    }
+    out.send(Event::AutoApprove(value.ok())).await?;
+    Ok(())
+}
+
 async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
     let event = match command {
         Command::Send(_, text, ..) | Command::Native(_, text, ..) => {
@@ -606,7 +620,25 @@ async fn subscribe(
     loop {
         let connected = std::time::Instant::now();
         let result = client.listen(&mut subscription, rx).await;
-        let resume = subscription.resume_point();
+        let mut resume = subscription.resume_point();
+        if client.decisions.blocked() || client.pending.as_ref().is_some_and(|r| r.deciding) {
+            resume.require_snapshot();
+        }
+        if client
+            .pending
+            .as_ref()
+            .is_some_and(|r| r.deciding || r.permission_edit)
+        {
+            out.send(Event::Error(
+                Some(key),
+                tr(
+                    "连接中断，决定是否送达未知；不会重试，正在同步",
+                    "Disconnected. Decision delivery unknown; syncing without retry.",
+                )
+                .into(),
+            ))
+            .await?;
+        }
         drop(subscription);
         if client.transcript.deadline.is_some() {
             client.flush().await?;
@@ -670,6 +702,8 @@ struct Request {
     text: Option<String>,
     recovering: bool,
     edit: bool,
+    deciding: bool,
+    permission_edit: bool,
 }
 
 const HISTORY_BATCH: usize = 50;
@@ -955,6 +989,7 @@ impl Client {
             return Ok(());
         }
         let deciding = matches!(command, Command::Decide(..));
+        let permission_edit = matches!(command, Command::SetAutoApprove(..));
         let blocked = if matches!(&command, Command::Send(_, text, ..) | Command::Native(_, text, ..) | Command::Edit(_, _, text) if text.len() > MAX_TEXT_BYTES)
         {
             Some(tr(
@@ -1051,6 +1086,7 @@ impl Client {
             Command::Rename(_, title) => Some(Action::Rename { title }),
             Command::Refine(_, request, text) => Some(Action::Refine { request, text }),
             Command::TakeControl(_) => None,
+            Command::SetAutoApprove(_, enabled) => Some(Action::SetAutoApprove { enabled }),
             Command::Decide(_, nonce, allow) => {
                 let Some(action) = self.decisions.answer(nonce, allow) else {
                     reject(
@@ -1063,20 +1099,13 @@ impl Client {
                     return Ok(());
                 };
                 if matches!(action, Action::ConfirmRecovery { .. }) {
-                    let original = self.pending.take().context("missing recovery owner")?;
+                    let original = self.pending.as_ref().context("missing recovery owner")?;
                     confirmation = Some(Intent::Confirm {
-                        original: original.key,
+                        original: original.key.clone(),
                         proceed: allow,
                     });
-                    text = original.text;
-                    if !allow && let Some(original) = text.take() {
-                        self.out
-                            .send(Event::Rejected(
-                                self.key,
-                                original,
-                                tr("已取消恢复，未发送", "Recovery canceled. Not sent.").into(),
-                            ))
-                            .await?;
+                    if allow {
+                        text = original.text.clone();
                     }
                 }
                 Some(action)
@@ -1097,7 +1126,12 @@ impl Client {
                     "请求未发送，请检查会话状态",
                     "Request not sent. Check session state.",
                 );
-                let event = if edit {
+                let event = if permission_edit {
+                    Event::Error(None, reason.into())
+                } else if deciding {
+                    self.decisions.changed = true;
+                    Event::Error(Some(self.key), reason.into())
+                } else if edit {
                     Event::Edited(self.key, Err(reason.into()))
                 } else if let Some(text) = text {
                     Event::Rejected(self.key, text, reason.into())
@@ -1110,8 +1144,24 @@ impl Client {
                 return Ok(());
             }
         };
+        if deciding {
+            self.decisions.sent();
+            if text.is_none()
+                && let Some(original) = self.pending.as_mut().and_then(|r| r.text.take())
+            {
+                self.out
+                    .send(Event::Rejected(
+                        self.key,
+                        original,
+                        tr("已取消恢复，未发送", "Recovery canceled. Not sent.").into(),
+                    ))
+                    .await?;
+            }
+        }
         self.pending = Some(Request {
             key,
+            deciding,
+            permission_edit,
             text,
             recovering: false,
             edit,
@@ -1159,7 +1209,15 @@ impl Client {
             }
             ServerMessage::Reply { error, .. } => {
                 let request = self.pending.take().context("missing desktop request")?;
-                if request.edit {
+                if request.deciding && error.is_some() {
+                    self.decisions.changed = true;
+                }
+                if request.permission_edit {
+                    publish_permissions(&self.out).await?;
+                    if let Some(error) = error {
+                        self.out.send(Event::Error(None, error)).await?;
+                    }
+                } else if request.edit {
                     let result = match error {
                         Some(error) => Err(error),
                         None => Ok(request.text.context("Missing edited text")?),

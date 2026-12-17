@@ -291,49 +291,54 @@ impl Decisions {
         Some((self.nonce, review))
     }
 
-    pub fn answer(&mut self, nonce: u64, allow: bool) -> Option<Action> {
+    pub fn sent(&mut self) {
+        self.shown = None;
+        if self.recovery.take().is_some() {
+            self.changed = true;
+        }
+    }
+
+    pub fn answer(&self, nonce: u64, allow: bool) -> Option<Action> {
         if self.changed || self.shown != Some(nonce) {
             return None;
         }
-        self.shown = None;
-        self.changed = true;
         let decision = if allow {
             ApprovalDecision::Approve
         } else {
             ApprovalDecision::Deny
         };
-        Some(if let Some(review) = self.workspace_trust.take() {
+        Some(if let Some(review) = self.workspace_trust.as_ref() {
             Action::DecideWorkspaceTrust {
                 key: review.key,
                 trust: allow,
             }
-        } else if let Some((request, _)) = self.recovery.take() {
+        } else if let Some((request, _)) = &self.recovery {
             Action::ConfirmRecovery {
-                request,
+                request: *request,
                 proceed: allow,
             }
-        } else if let Some(approval) = self.approval.take() {
-            if let Some(session_id) = approval.confirmation_session {
+        } else if let Some(approval) = &self.approval {
+            if let Some(session_id) = &approval.confirmation_session {
                 Action::AnswerConfirmation {
-                    session_id,
-                    request_id: approval.key.request_id,
+                    session_id: session_id.clone(),
+                    request_id: approval.key.request_id.clone(),
                     allow,
                 }
             } else {
                 Action::DecideApproval {
-                    key: approval.key,
+                    key: approval.key.clone(),
                     decision,
                 }
             }
         } else {
-            let child = self.children.remove(self.child()?);
-            let ChildReview::Approval { review, .. } = child.review else {
+            let child = &self.children[self.child()?];
+            let ChildReview::Approval { review, .. } = &child.review else {
                 return None;
             };
             Action::RespondToChild {
-                task: child.task,
+                task: child.task.clone(),
                 response: ChildResponse::Approval {
-                    key: review.key,
+                    key: review.key.clone(),
                     decision,
                 },
             }

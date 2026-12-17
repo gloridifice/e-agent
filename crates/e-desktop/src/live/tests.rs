@@ -213,6 +213,14 @@ async fn gallery_fixture_reads_only_new_samples_after_reattach() -> Result<()> {
 
 #[tokio::test]
 async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<()> {
+    async fn next(events: &Events) -> Event {
+        loop {
+            match super::tests::next(events).await {
+                Event::Usage(..) => continue,
+                event => return event,
+            }
+        }
+    }
     let (commands, events, _) = crate::demo::start("[]")?;
     commands.send(Command::List).await?;
     let Event::Models(models) = next(&events).await else {
@@ -226,6 +234,11 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
     assert!(matches!(next(&events).await, Event::Preferences(None, _)));
     assert!(matches!(next(&events).await, Event::Sessions(_)));
     assert!(matches!(next(&events).await, Event::PasteLimit(4096)));
+    commands.send(Command::SetAutoApprove(1, false)).await?;
+    assert!(matches!(
+        next(&events).await,
+        Event::AutoApprove(Some(false))
+    ));
     commands.send(Command::PasteLimit(0)).await?;
     assert!(matches!(next(&events).await, Event::PasteLimit(0)));
     use crate::port::ModelPreference::{Mark, Startup};
@@ -1121,6 +1134,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
     commands.send(Command::Decide(1, clicks[0], true)).await?;
     commands.send(Command::Decide(1, clicks[1], false)).await?;
     let Some(ClientMessage::Act {
+        id,
         generation: 8,
         binding: Some(current),
         action:
@@ -1135,6 +1149,28 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
     };
     assert_eq!(current, binding);
     assert_eq!(key.request_id, "2");
+    ipc.send(&ServerMessage::Reply {
+        id,
+        error: Some("not delivered".into()),
+    })
+    .await?;
+    while !matches!(timeout(Duration::from_secs(5), events.recv()).await??, Event::Error(Some(1), reason) if reason == "not delivered")
+    {
+    }
+    let retry = loop {
+        if let Event::Decision(1, Some((nonce, crate::port::DecisionReview::Standard(text)))) =
+            next(&events).await
+        {
+            assert!(text.contains("echo 2"));
+            assert_ne!(nonce, clicks[1]);
+            break nonce;
+        }
+    };
+    commands.send(Command::Decide(1, retry, true)).await?;
+    assert!(
+        matches!(timeout(Duration::from_secs(5), ipc.recv()).await??,
+        Some(ClientMessage::Act {action: Action::DecideApproval { key: accepted, decision: ApprovalDecision::Approve }, ..}) if accepted == key)
+    );
     let facts = [
         TimelineFact::AssistantChunk {
             text: "partial".into(),
@@ -1198,14 +1234,13 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         target:
             AttachTarget::Existing {
                 conversation,
-                cursor: Some(cursor),
+                cursor: None,
             },
     }) = resumed.recv().await?
     else {
-        panic!("lost subscription cursor")
+        panic!("unknown approval delivery requires an authoritative snapshot")
     };
     assert_eq!(conversation, "test");
-    assert_eq!((cursor.stream.as_str(), cursor.sequence), ("test", 4));
     resumed
         .send(&ServerMessage::Attached {
             conversation,
@@ -1214,17 +1249,26 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             cwd: tmp.path().into(),
             title: "test".into(),
             seed_draft: None,
-            stream: cursor.stream,
-            mode: AttachMode::Resume,
+            stream: "test".into(),
+            mode: AttachMode::Snapshot {
+                durable_through: 0,
+                state_events: 0,
+            },
             worktree_count: 0,
             sequence: 4,
             control: Control {
                 generation: 10,
                 controller: true,
             },
-            binding: None,
+            binding: Some(binding),
             before: None,
             worktree_discovery_us: None,
+        })
+        .await?;
+    resumed
+        .send(&ServerMessage::History {
+            before: None,
+            entries: vec![],
         })
         .await?;
     while !matches!(

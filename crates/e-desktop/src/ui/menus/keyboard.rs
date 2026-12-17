@@ -150,6 +150,31 @@ impl Desktop {
             return escape;
         }
         if terminal.is_none()
+            && let Some(chat) = self.chats.get(&k)
+            && let Some((nonce, crate::port::DecisionReview::Standard(_))) = &chat.session.decision
+        {
+            let scroll = &chat.session.review_scroll;
+            if key.modifiers.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                let mut offset = scroll.offset();
+                let step = if key.code == KeyCode::Up { 24. } else { -24. };
+                offset.y = (offset.y + px(step)).clamp(-scroll.max_offset().y, px(0.));
+                scroll.set_offset(offset);
+                return true;
+            }
+            match self
+                .shortcuts
+                .active
+                .resolve_stack(&[Scope::MessageIdle, Scope::Global], &key)
+            {
+                Some(action @ (PageUp | PageDown | MoveStart | MoveEnd)) => {
+                    self.navigate_page(PageTarget::Decision(k, *nonce), action, cx);
+                    return true;
+                }
+                Some(PrintHelp | PreviousSession | NextSession | PreviousTab | NextTab) => (),
+                _ => return true,
+            }
+        }
+        if terminal.is_none()
             && key.modifiers.is_empty()
             && matches!(key.code, KeyCode::Esc | KeyCode::Enter)
             && let Some(chat) = self.chats.get(&k)

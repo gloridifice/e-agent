@@ -435,6 +435,14 @@ impl Desktop {
                 ),
                 cx,
             ))
+            .child(section(tr("工具权限", "Tool permissions"), cx).mt(px(10.)))
+            .child(Toggle::new("settings-auto-approve", tr("自动批准主代理与子任务的工具请求", "Auto-approve tools for agents and subtasks"), self.auto_approve.unwrap_or(false))
+                .disabled(self.auto_approve.is_none() || (!self.demo && !self.chats.get(&self.current).is_some_and(|c| c.session.controller && c.session.connected)))
+                .on_toggle(w, cx, click(cx, |s, _, _| {
+                    if let Some(value) = s.auto_approve { s.dispatch(Command::SetAutoApprove(s.current, !value)); }
+                })))
+            .child(description(tr("与终端共用。可无人执行命令、修改文件。关闭即停止新自动审批；已授权限和当前任务继续，启动策略须新建会话。不会批准永久信任。需控制会话才能修改。", "Shared with the terminal. Allows unattended commands and file edits. Off stops new automatic grants; existing access and work continue. Start a new session for launch changes. Never grants permanent trust. Requires session control."), cx))
+            .when_some(self.error.clone(), |r, error| r.child(description(error, cx)))
             .child(section(tr("服务", "Service"), cx).mt(px(10.)))
             .child(service)
     }

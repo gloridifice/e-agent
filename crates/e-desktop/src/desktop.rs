@@ -64,6 +64,7 @@ pub struct Desktop {
     pub marks: Vec<(char, Route)>,
     pub language: Language,
     pub paste_file_bytes: usize,
+    pub auto_approve: Option<bool>,
     pub paste_limit: Entity<InputState>,
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub shortcut_menu: Option<crate::ui::ShortcutMenu>,
@@ -316,6 +317,7 @@ impl Desktop {
             ),
             settings_path: path,
             paste_file_bytes: 4096,
+            auto_approve: None,
             attachment_style,
             card_images: Default::default(),
             paste_limit,
@@ -1421,6 +1423,7 @@ impl Desktop {
                 }
             }
             Refined(k, request, text) => self.refined(k, request, text, w, cx),
+            AutoApprove(value) => self.auto_approve = value,
             PasteLimit(limit) => {
                 self.paste_file_bytes = limit;
                 self.paste_limit
@@ -1677,7 +1680,10 @@ impl Desktop {
                         );
                         c.invalidate_images(&evicted);
                     }
-                    Decision(_, d) => c.session.decision = d,
+                    Decision(_, d) => {
+                        c.session.review_scroll = ScrollHandle::new();
+                        c.session.decision = d;
+                    }
                     Queue(_, rows) => c.session.waiting = rows,
                     Edited(_, result) => {
                         if let Some(edit) = &mut c.composer.queue_edit {

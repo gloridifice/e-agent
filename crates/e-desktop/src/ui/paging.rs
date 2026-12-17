@@ -5,6 +5,7 @@ use e_frontend::key_mapping::Action;
 pub(super) enum PageTarget {
     Projects,
     Transcript(Key),
+    Decision(Key, u64),
     Preview(Key, Option<usize>),
 }
 
@@ -89,6 +90,11 @@ impl Desktop {
         match target {
             PageTarget::Projects if self.current == 0 => {
                 Some(Viewport::Plain(&self.project_scroll))
+            }
+            PageTarget::Decision(k, nonce) if k == self.current => {
+                let session = &self.chats.get(&k)?.session;
+                (session.decision.as_ref()?.0 == nonce)
+                    .then_some(Viewport::Plain(&session.review_scroll))
             }
             PageTarget::Preview(k, selected) if k == self.current => {
                 let chat = self.chats.get(&k)?;

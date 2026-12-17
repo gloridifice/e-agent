@@ -29,6 +29,7 @@ pub struct SessionState {
     pub controller: bool,
     pub error: Option<String>,
     pub decision: Option<(u64, crate::port::DecisionReview)>,
+    pub review_scroll: ScrollHandle,
     pub children: Vec<crate::port::ChildRow>,
     pub callbacks_paused: bool,
 }
@@ -103,6 +104,7 @@ impl Chat {
                 controller: false,
                 error: None,
                 decision: None,
+                review_scroll: ScrollHandle::new(),
                 children: Vec::new(),
                 callbacks_paused: false,
             },
