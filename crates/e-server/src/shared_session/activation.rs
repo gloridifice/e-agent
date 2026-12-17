@@ -12,6 +12,14 @@ use crate::{
 
 use super::{antigravity, claude, codex, cursor, dsh, pi};
 
+const DESKTOP_GUIDANCE: &str =
+    "When presenting generated or modified images, use Markdown image syntax like `![description](output/image.png)` \
+     with an absolute or workspace-relative local path for inline preview. Wrap paths containing spaces in angle brackets.\n\n\
+     When a chart helps, use a fenced `echart` block with Vega-Lite subset JSON, not Apache ECharts. \
+     Use inline data.values and mark bar/line/area with encoding.x.field (unique categories in row order) \
+     and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \
+     Provide final single-series data without transforms, aggregation, scales or URLs.";
+
 pub(super) struct New {
     pub project_approval: Option<bool>,
     pub backend: BackendId,
@@ -43,8 +51,9 @@ impl Plan {
         pi_approval: Option<bool>,
         dsh: Option<dsh::Options>,
         fresh: bool,
-        chart_guidance: Option<&'static str>,
+        desktop_controller: bool,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
+        let desktop_guidance = desktop_controller.then_some(DESKTOP_GUIDANCE);
         match backend {
             BackendId::Codex => {
                 let bridge = Bridge::shared_codex().await?;
@@ -56,7 +65,7 @@ impl Plan {
                     binding,
                     previous_workspace,
                     bridge.host_mcp(),
-                    chart_guidance,
+                    desktop_guidance,
                 )
                 .await?;
                 Ok((Self::Codex(plan, bridge), worker))
@@ -75,7 +84,7 @@ impl Plan {
                     aliases.path(),
                     pi_approval,
                     fresh,
-                    chart_guidance,
+                    desktop_guidance,
                 )
                 .await?;
                 Ok((Self::Pi(plan, bridge, aliases), worker))
@@ -90,7 +99,7 @@ impl Plan {
                     binding,
                     previous_workspace,
                     bridge.host_mcp(),
-                    chart_guidance,
+                    desktop_guidance,
                 )
                 .await?;
                 Ok((Self::Antigravity(plan, bridge), worker))
@@ -103,7 +112,7 @@ impl Plan {
                     route,
                     binding,
                     previous_workspace,
-                    chart_guidance,
+                    desktop_guidance,
                 )
                 .await?;
                 Ok((Self::Cursor(plan), worker))
@@ -116,7 +125,7 @@ impl Plan {
                     route,
                     binding,
                     previous_workspace,
-                    chart_guidance,
+                    desktop_guidance,
                 )
                 .await?;
                 Ok((Self::Claude(plan), worker))
@@ -136,7 +145,7 @@ impl Plan {
                     options,
                     binding,
                     bridge.as_ref().map(Bridge::host_mcp),
-                    chart_guidance,
+                    desktop_guidance,
                 )
                 .await?;
                 Ok((Self::Dsh(plan, bridge), worker))

@@ -344,18 +344,18 @@ fn chat(
             c.motion.flight = None;
             cx.notify();
         }));
+    let inset = f32::from(content::activity_text_inset(cx));
+    let gallery_width = (width.min(920.) - 2. * chat_inset(width) - inset).max(1.);
+    if c.gallery.width != gallery_width {
+        c.gallery.width = gallery_width;
+        c.gallery.heights.clear();
+        c.gallery.dirty = true;
+    }
     let viewport = if let Some(state) = c.viewport.list.clone() {
         let view = cx.weak_entity();
         let frame = std::rc::Rc::new(frame);
         let measure = frame.clone();
         let monitor = view.clone();
-        let inset = f32::from(content::activity_text_inset(cx));
-        let gallery_width = (width.min(920.) - 2. * chat_inset(width) - inset).max(1.);
-        if c.gallery.width != gallery_width {
-            c.gallery.width = gallery_width;
-            c.gallery.heights.clear();
-            c.gallery.dirty = true;
-        }
         container
             .child(
                 list(state, move |index, w, cx| {

@@ -1038,6 +1038,14 @@ impl Desktop {
             .filter(|action| *action != RowAction::Stop)
     }
 
+    pub(crate) fn close_shortcut(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = self.shortcut_row_action(k) {
+            self.run_row_action(k, action, w, cx);
+        } else {
+            self.request_close(k, w, cx);
+        }
+    }
+
     pub(crate) fn run_row_action(
         &mut self,
         k: Key,

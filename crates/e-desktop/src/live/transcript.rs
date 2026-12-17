@@ -647,8 +647,10 @@ impl Transcript {
             id,
             if thinking {
                 Item::Thinking(text)
-            } else {
+            } else if done {
                 Item::Answer(text.into())
+            } else {
+                Item::Answer(Answer::streaming(text))
             },
             done,
         );
@@ -1784,14 +1786,16 @@ mod tests {
         transcript.idle();
         let items = transcript.items(&Decisions::default());
         let [
-            Item::Answer(_),
+            Item::Answer(first),
             Item::Answer(partial),
             Item::Answer(final_answer),
         ] = items.as_slice()
         else {
             panic!("expected three answers")
         };
-        assert!(partial.completed.is_none());
+        assert!(!first.unfinished && first.completed.is_none());
+        assert!(partial.unfinished && partial.completed.is_none());
+        assert!(!final_answer.unfinished);
         assert!(
             chrono::NaiveTime::parse_from_str(final_answer.completed.as_deref().unwrap(), "%H:%M")
                 .is_ok()

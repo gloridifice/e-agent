@@ -676,15 +676,6 @@ impl Actor {
         result
     }
 
-    fn chart_guidance(&self) -> Option<&'static str> {
-        self.subscriptions.charts().then_some(
-            "When a chart helps, use a fenced `echart` block with Vega-Lite subset JSON, not Apache ECharts. \
-             Use inline data.values and mark bar/line/area with encoding.x.field (unique categories in row order) \
-             and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \
-             Provide final single-series data without transforms, aggregation, scales or URLs.",
-        )
-    }
-
     fn worktree_count(&self) -> u32 {
         self.worktree_counts
             .borrow()
@@ -1404,7 +1395,7 @@ impl Actor {
             }),
             self.dsh.clone(),
             fresh || self.bindings.fresh(),
-            self.chart_guidance(),
+            self.subscriptions.desktop_controller(),
         )
         .await?;
         self.bindings.start(bindings::Preparation::new(

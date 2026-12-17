@@ -11,6 +11,8 @@ use gpui::{
 };
 use yummy_gpui::kit;
 
+mod images;
+
 fn press(handle: AnyWindowHandle, cx: &mut TestAppContext, key: &'static str, repeat: bool) {
     cx.update_window(handle, |_, w, cx| {
         let keystroke = Keystroke::parse(key).unwrap();
@@ -457,6 +459,111 @@ fn close_shortcut_keeps_work_running_but_hides_idle_conversations(cx: &mut TestA
             .unwrap();
         assert!(!s.matches(hidden, "") && s.matches(hidden, "Example"));
     });
+}
+
+#[gpui::test]
+fn slash_quit_aliases_are_local_and_obey_the_close_shortcut(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    let submit = |cx: &mut TestAppContext, text: &'static str| {
+        cx.update_window(app.handle, |_, w, cx| {
+            app.view.update(cx, |s, cx| {
+                s.activate(k, None, w, cx);
+                let editor = s.chats[&k].composer.editor.clone().unwrap();
+                editor.update(cx, |e, cx| e.set_value(text, w, cx));
+                s.send(k, PromptDelivery::AfterTurn, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let suggestions = cx.update(|cx| app.view.read(cx).suggestions(k));
+    for name in ["/quit", "/q", "/exit"] {
+        assert_eq!(
+            suggestions.iter().filter(|row| row.value == name).count(),
+            1
+        );
+    }
+    submit(cx, "/exit extra");
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.is_open_chat(k) && s.chats[&k].session.error.is_some());
+    });
+    app.tx.try_send(Event::State(k, Status::Blocked)).unwrap();
+    cx.run_until_parked();
+    submit(cx, "/quit");
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.is_open_chat(k));
+        assert_eq!(
+            s.chats[&k]
+                .composer
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value(),
+            "/quit"
+        );
+    });
+    app.tx.try_send(Event::State(k, Status::Working)).unwrap();
+    cx.run_until_parked();
+    submit(cx, "/q ");
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(!s.is_open_chat(k) && s.matches(k, ""));
+        assert!(
+            s.chats[&k]
+                .composer
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value()
+                .is_empty()
+        );
+    });
+    assert!(app.rx.is_empty());
+    app.tx.try_send(Event::State(k, Status::Idle)).unwrap();
+    cx.run_until_parked();
+    submit(cx, "/exit");
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Detach(key)) if key == k));
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
+fn slash_quit_deletes_an_idle_temporary_workspace_once(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    app.tx.try_send(Event::State(app.k, Status::Idle)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            let chat = s.chats.get_mut(&app.k).unwrap();
+            chat.session.info.temporary = true;
+            let editor = chat.composer.editor.clone().unwrap();
+            editor.update(cx, |e, cx| {
+                e.focus(w, cx);
+                e.set_value("/qui", w, cx);
+                e.set_selected_range(4..4, cx);
+            });
+            s.refresh_completion(app.k, &editor, w, cx);
+        });
+    })
+    .unwrap();
+    press(app.handle, cx, "enter", false);
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.is_open_chat(app.k));
+        let editor = s.chats[&app.k].composer.editor.as_ref().unwrap();
+        assert_eq!(editor.read(cx).value().as_str(), "/quit ");
+    });
+    assert!(app.rx.is_empty());
+    press(app.handle, cx, "enter", false);
+    cx.update(|cx| assert!(!app.view.read(cx).is_open_chat(app.k)));
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::DeleteTemporary(k, id)) if k == app.k && id == "test")
+    );
+    assert!(app.rx.is_empty());
 }
 
 #[gpui::test]

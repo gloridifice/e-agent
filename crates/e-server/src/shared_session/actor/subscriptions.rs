@@ -115,10 +115,10 @@ impl SubscriptionSet {
         self.generation
     }
 
-    pub(super) fn charts(&self) -> bool {
+    pub(super) fn desktop_controller(&self) -> bool {
         self.controller
             .and_then(|client| self.peers.get(&client))
-            .is_some_and(|peer| peer.charts)
+            .is_some_and(|peer| peer.charts && !peer.out.is_closed())
     }
 
     fn control(&self, client: u64) -> Control {
@@ -296,4 +296,27 @@ impl SubscriptionSet {
             self.direct(client, message);
         }
     }
+}
+
+#[test]
+fn desktop_guidance_follows_only_the_live_controller() {
+    let history = Arc::new(ServerMessage::History {
+        before: None,
+        entries: vec![],
+    });
+    let mut peers = SubscriptionSet::new("test".into(), history, None);
+    let (terminal, _terminal_rx) = mpsc::channel(8);
+    let (desktop, desktop_rx) = mpsc::channel(8);
+    for (client, charts, out) in [(1, false, terminal), (2, true, desktop)] {
+        let join = peers.prepare(client, None).unwrap();
+        peers.register(client, charts, out, join.sequence, None, &mut vec![]);
+        assert!(!peers.desktop_controller());
+    }
+    peers.take_control(2).unwrap();
+    assert!(peers.desktop_controller());
+    peers.take_control(1).unwrap();
+    assert!(!peers.desktop_controller());
+    peers.take_control(2).unwrap();
+    drop(desktop_rx);
+    assert!(!peers.desktop_controller());
 }

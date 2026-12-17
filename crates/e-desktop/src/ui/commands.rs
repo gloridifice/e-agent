@@ -2,6 +2,7 @@ use super::*;
 use crate::i18n::tr;
 use crate::port::{Item, Suggestion};
 
+const QUIT: [&str; 3] = ["/quit", "/q", "/exit"];
 const LOCAL: &[(&str, &str, &str)] = &[
     ("/help", "打开帮助", "Open help"),
     ("/settings", "打开设置", "Open settings"),
@@ -16,6 +17,10 @@ const LOCAL: &[(&str, &str, &str)] = &[
     ),
 ];
 
+fn is_local(name: &str) -> bool {
+    QUIT.contains(&name) || LOCAL.iter().any(|&(value, ..)| value == name)
+}
+
 impl Desktop {
     pub(crate) fn suggestions(&self, k: Key) -> Vec<Suggestion> {
         let mut rows: Vec<_> = LOCAL
@@ -26,16 +31,28 @@ impl Desktop {
                 skill: false,
             })
             .collect();
+        let close = if self.chats.get(&k).is_some_and(|c| c.session.info.temporary) {
+            tr(
+                "关闭标签页，空闲时删除临时会话及工作区",
+                "Close tab and delete the temporary session and workspace if idle",
+            )
+        } else {
+            tr(
+                "关闭标签页，空闲时隐藏会话",
+                "Close tab and hide the conversation if idle",
+            )
+        };
+        rows.extend(QUIT.map(|value| Suggestion {
+            value: value.into(),
+            description: close.into(),
+            skill: false,
+        }));
         if let Some(directory) = self
             .chats
             .get(&k)
             .and_then(|chat| chat.session.directory.as_ref())
         {
-            rows.extend(
-                directory
-                    .suggestions()
-                    .filter(|row| !LOCAL.iter().any(|&(value, ..)| value == row.value)),
-            );
+            rows.extend(directory.suggestions().filter(|row| !is_local(&row.value)));
         }
         rows
     }
@@ -50,7 +67,7 @@ impl Desktop {
         let Some(name) = text.split_whitespace().next() else {
             return false;
         };
-        if !LOCAL.iter().any(|&(value, ..)| value == name) {
+        if !is_local(name) {
             return false;
         }
         let chat = self.chats.get_mut(&k).unwrap();
@@ -61,8 +78,17 @@ impl Desktop {
             ));
             return true;
         }
+        if QUIT.contains(&name) && chat.blocks_shortcuts() {
+            return true;
+        }
         chat.session.error = None;
         match name {
+            _ if QUIT.contains(&name) => {
+                self.close_shortcut(k, w, cx);
+                if self.is_open_chat(k) && self.menu.is_none() {
+                    return true;
+                }
+            }
             "/help" => self.popup(Menu::Help, w, cx),
             "/settings" => self.popup(Menu::Settings, w, cx),
             "/model" => self.open_picker(Menu::Models(k), w, cx),

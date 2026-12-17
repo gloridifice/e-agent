@@ -13,7 +13,7 @@ impl MarkdownWorkspace {
     pub(crate) fn new(cwd: &Path) -> Self {
         let cwd = Arc::<Path>::from(cwd);
         let extensions = inner_extensions()
-            .plugin(Table(cwd.clone()))
+            .plugin(Table(cwd.clone(), None))
             .raw_html(false);
         let no_links = extensions.clone().plugin(Icons::default());
         Self {
@@ -23,8 +23,20 @@ impl MarkdownWorkspace {
         }
     }
 
-    pub(super) fn view(&self, view: base::TextView, icons: Icons, cx: &App) -> base::TextView {
-        let extensions = if icons.is_empty() {
+    pub(super) fn view(
+        &self,
+        view: base::TextView,
+        icons: Icons,
+        images: Option<crate::ui::ReplyImages>,
+        cx: &App,
+    ) -> base::TextView {
+        let extensions = if let Some(images) = images {
+            inner_extensions()
+                .plugin(Table(self.cwd.clone(), Some(images.clone())))
+                .raw_html(false)
+                .plugin(icons)
+                .plugin(images)
+        } else if icons.is_empty() {
             self.no_links.clone()
         } else {
             self.extensions.clone().plugin(icons)
@@ -199,7 +211,7 @@ pub(super) fn delimiters(body: &str) -> String {
 
 // TextView's table_actions hook only supports a footer. Keep its native
 // table layout in a nested view, without reapplying the table wrapper.
-struct Table(Arc<std::path::Path>);
+struct Table(Arc<Path>, Option<crate::ui::ReplyImages>);
 impl MarkdownPlugin for Table {
     fn name(&self) -> &str {
         "desktop-table"
@@ -219,18 +231,17 @@ impl MarkdownPlugin for Table {
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let raw = node.data::<SharedString>().unwrap().clone();
         let offset = node.source_range().map_or(0, |range| range.start);
-        let (display, icons) = links::icons::decorate(
-            raw.clone(),
-            &self.0,
-            true,
-            ("table-links", offset),
-            window,
-            cx,
-        );
+        let (display, extensions) = match self.1.as_ref().and_then(|images| images.table(&raw, cx))
+        {
+            Some((text, images)) => (text, inner_extensions().plugin(images)),
+            None => (raw.clone(), inner_extensions()),
+        };
+        let (display, icons) =
+            links::icons::decorate(display, &self.0, true, ("table-links", offset), window, cx);
         let table = markdown(
             base::TextView::markdown(("table", offset), display),
             self.0.clone(),
-            inner_extensions().plugin(icons),
+            extensions.plugin(icons),
             cx,
         );
         controls::block_copy(

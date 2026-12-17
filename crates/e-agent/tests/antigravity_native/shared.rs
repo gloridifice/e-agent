@@ -532,6 +532,7 @@ pub(super) fn fixture(cwd: &str) {
                     .as_str()
                     .unwrap();
                 assert!(guidance.contains("Markdown") && !guidance.contains("e_delegate"));
+                assert!(!guidance.contains("![") && !guidance.contains("echart"));
                 super::reply(id, json!({"sessionId":NATIVE,"cwd":cwd}));
             }
             "session/prompt" => {

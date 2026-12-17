@@ -71,16 +71,17 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    client
-        .send(&ClientMessage::Attach {
-            target: AttachTarget::NewAntigravity {
-                route: None,
-                cwd: Some(cwd.clone()),
-                executable: Some(std::env::current_exe().unwrap()),
-            },
-        })
-        .await
-        .unwrap();
+    let target = AttachTarget::NewAntigravity {
+        route: None,
+        cwd: Some(cwd.clone()),
+        executable: Some(std::env::current_exe().unwrap()),
+    };
+    let attach = if live.is_none() {
+        ClientMessage::AttachWithCharts { target }
+    } else {
+        ClientMessage::Attach { target }
+    };
+    client.send(&attach).await.unwrap();
     let ServerMessage::Attached {
         conversation,
         stream,
@@ -508,12 +509,14 @@ pub(super) fn fixture(cwd: &str) {
             "session/new" => {
                 assert!(authenticated);
                 let servers = p["mcpServers"].as_array().unwrap();
+                let guidance = p["_meta"]["antigravity"]["systemPrompt"]["append"]
+                    .as_str()
+                    .unwrap_or_default();
+                assert_eq!(guidance.contains("!["), !servers.is_empty());
+                assert_eq!(guidance.contains("echart"), !servers.is_empty());
                 if !servers.is_empty() {
                     assert_eq!(servers.len(), 1);
-                    assert!(p["_meta"]["antigravity"]["systemPrompt"]["append"]
-                        .as_str()
-                        .unwrap()
-                        .contains("`e_delegate`"));
+                    assert!(guidance.contains("`e_delegate`"));
                     mcp = Some(Mcp::open(&servers[0]));
                 }
                 super::reply(id, json!({"sessionId":"fixture-session","cwd":cwd}));

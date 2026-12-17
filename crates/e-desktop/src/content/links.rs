@@ -1,4 +1,5 @@
 pub(super) mod icons;
+pub(crate) mod images;
 mod target;
 #[cfg(test)]
 mod tests;

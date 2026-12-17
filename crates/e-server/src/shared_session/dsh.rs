@@ -68,7 +68,7 @@ impl Plan {
         options: Options,
         binding: Binding,
         host_mcp: Option<e_runtime::HostMcpServer>,
-        chart_guidance: Option<&'static str>,
+        desktop_guidance: Option<&'static str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let watermark = lease.watermark().await?;
         let acp = options.is_acp();
@@ -80,7 +80,7 @@ impl Plan {
                     cwd.to_owned(),
                     executable,
                     host_mcp,
-                    chart_guidance,
+                    desktop_guidance,
                 )
             }
             Options::Bridge { url, mode } => DshFactory::new(url, mode, MAX_WIRE_FRAME_BYTES)

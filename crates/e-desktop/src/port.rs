@@ -183,11 +183,21 @@ pub struct Session {
 pub struct Answer {
     pub text: String,
     #[serde(skip)]
+    pub unfinished: bool,
+    #[serde(skip)]
     pub completed: Option<String>,
 }
 
 impl Answer {
+    pub fn streaming(text: String) -> Self {
+        Self {
+            unfinished: true,
+            ..text.into()
+        }
+    }
+
     pub fn finish(&mut self) {
+        self.unfinished = false;
         self.completed = Some(chrono::Local::now().format("%H:%M").to_string());
     }
 }
@@ -196,6 +206,7 @@ impl<T: Into<String>> From<T> for Answer {
     fn from(text: T) -> Self {
         Self {
             text: text.into(),
+            unfinished: false,
             completed: None,
         }
     }

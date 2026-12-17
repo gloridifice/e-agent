@@ -3,16 +3,19 @@ use crate::port::transcript::{Index, Source};
 use crate::{desktop::Chat, port::Item};
 use std::collections::HashMap;
 
+mod replies;
+pub(crate) use replies::ReplyImages;
+
 const SOURCE_LIMIT: usize = 20 * 1024 * 1024;
 const PIXEL_LIMIT: u32 = 32_000_000;
 const GAP: f32 = 6.;
-const MAX_RESIDENT: usize = 192 * 1024 * 1024;
 
 fn decode_source(bytes: &[u8]) -> Option<DynamicImage> {
     decode_limited(bytes, PIXEL_LIMIT, PIXEL_LIMIT)
 }
 
 struct Photo {
+    name: String,
     source: Arc<Vec<u8>>,
     image: Arc<RenderImage>,
     ratio: f32,
@@ -31,6 +34,7 @@ impl Photo {
             source
         };
         Some(Self {
+            name: Path::new(path).file_name()?.to_string_lossy().into_owned(),
             source: Arc::new(bytes),
             image: render_image(preview),
             ratio,
@@ -39,12 +43,29 @@ impl Photo {
         })
     }
 
+    fn resident_bytes(&self) -> usize {
+        self.source.len() + self.image.as_bytes(0).map_or(0, <[u8]>::len)
+    }
+
+    fn install(self, w: &Window, cx: &mut Cx) -> Entity<Self> {
+        let entity = cx.new(|cx| {
+            cx.on_release_in(w, |photo: &mut Photo, w, cx| {
+                cx.drop_image(photo.image.clone(), Some(w))
+            })
+            .detach();
+            self
+        });
+        cx.observe(&entity, |_, _, cx| cx.notify()).detach();
+        entity
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) {
         let source = self.source.clone();
+        let decoders = cx.default_global::<ImageBudget>().decoders.clone();
         self.copying = Some(cx.spawn(async move |photo, cx| {
             let png = cx
                 .background_spawn(async move {
-                    let _permit = DECODERS.acquire().await.ok()?;
+                    let _permit = decoders.acquire().await.ok()?;
                     let mut png = Cursor::new(Vec::new());
                     decode_source(&source)?
                         .write_to(&mut png, image::ImageFormat::Png)
@@ -163,10 +184,11 @@ impl Gallery {
             }
             let cwd = cwd.to_owned();
             let path = read.path.clone();
+            let decoders = cx.default_global::<ImageBudget>().decoders.clone();
             let task = cx.spawn_in(w, async move |view, cx| {
                 let result = cx
                     .background_spawn(async move {
-                        let _permit = DECODERS.acquire().await.ok()?;
+                        let _permit = decoders.acquire().await.ok()?;
                         std::panic::catch_unwind(|| Photo::load(&cwd, &path))
                             .ok()
                             .flatten()
@@ -184,14 +206,7 @@ impl Gallery {
                     }
                     chat.gallery.entries.remove(&id);
                     let Some(photo) = result else { return };
-                    let entity = cx.new(|cx| {
-                        cx.on_release_in(w, |photo: &mut Photo, w, cx| {
-                            cx.drop_image(photo.image.clone(), Some(w))
-                        })
-                        .detach();
-                        photo
-                    });
-                    cx.observe(&entity, |_, _, cx| cx.notify()).detach();
+                    let entity = photo.install(w, cx);
                     chat.gallery.entries.insert(id, Entry::Ready(entity));
                     let mut bytes = 0;
                     let mut removed = Vec::new();
@@ -203,8 +218,7 @@ impl Gallery {
                         .flat_map(Item::read_images)
                     {
                         if let Some(Entry::Ready(photo)) = chat.gallery.entries.get(&r.id) {
-                            let p = photo.read(cx);
-                            bytes += p.source.len() + p.image.as_bytes(0).map_or(0, <[u8]>::len);
+                            bytes += photo.read(cx).resident_bytes();
                             if bytes > MAX_RESIDENT {
                                 removed.push(r.id);
                             }
@@ -262,7 +276,6 @@ impl Gallery {
         if tiles.is_empty() {
             return None;
         }
-        let colors = crate::theme::colors(cx);
         let mut gallery = div()
             .relative()
             .w_full()
@@ -270,84 +283,86 @@ impl Gallery {
             .mt(px(GAP))
             .h(px(height));
         for tile in tiles {
-            let id = tile.id;
-            let Entry::Ready(entity) = &self.entries[&id] else {
+            let Entry::Ready(entity) = &self.entries[&tile.id] else {
                 continue;
             };
-            let photo = entity.read(cx);
-            let image = photo.image.clone();
-            let source = photo.source.clone();
-            let copied = photo.copied;
-            let path = &items
-                .iter()
-                .flat_map(Item::read_images)
-                .find(|r| r.id == id)?
-                .path;
-            let name = Path::new(path).file_name()?.to_string_lossy().into_owned();
-            let (button, hover) = interactive(("read-image", id), w, cx);
-            let copy = entity.downgrade();
-            gallery = gallery.child(
-                button
-                    .absolute()
-                    .left(px(tile.x))
-                    .top(px(tile.y))
-                    .w(px(tile.width))
-                    .h(px(tile.height))
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .on_click(click(cx, move |s, w, cx| {
-                        let bytes = source.clone();
-                        let picture = cx.new(|cx| {
-                            Picture::load_with(w, cx, move || {
-                                Some(render_image(decode_source(&bytes)?))
-                            })
-                        });
-                        s.show_picture(name.clone(), picture, w, cx);
-                    }))
-                    .child(
-                        img(image)
-                            .size_full()
-                            .rounded(px(6.))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(rgb(colors.border)),
-                    )
-                    .when(hover > 0. || copied, |tile| {
-                        tile.child(
-                            row()
-                                .id(("copy-image", id))
-                                .absolute()
-                                .top(px(4.))
-                                .right(px(4.))
-                                .size(px(26.))
-                                .justify_center()
-                                .rounded(px(6.))
-                                .bg(rgb(colors.surface))
-                                .opacity(if copied { 1. } else { hover })
-                                .child(
-                                    glyph(if copied { Glyph::Check } else { Glyph::Copy }, 15.)
-                                        .text_color(rgb(if copied {
-                                            colors.success
-                                        } else {
-                                            colors.text
-                                        })),
-                                )
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    let _ = copy.update(cx, Photo::copy);
-                                }),
-                        )
-                    }),
-            );
+            gallery = gallery.child(tile.render(entity, cx.weak_entity(), w, cx));
         }
         Some(gallery)
+    }
+}
+
+impl Tile {
+    fn render(
+        self,
+        entity: &Entity<Photo>,
+        view: WeakEntity<Desktop>,
+        w: &mut Window,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let colors = crate::theme::colors(cx);
+        let photo = entity.read(cx);
+        let image = photo.image.clone();
+        let source = photo.source.clone();
+        let copied = photo.copied;
+        let name = photo.name.clone();
+        let id = entity.entity_id();
+        let (button, hover) = interactive(("gallery-image", id), w, cx);
+        let copy = entity.downgrade();
+        button
+            .debug_selector(|| "gallery-image".into())
+            .absolute()
+            .left(px(self.x))
+            .top(px(self.y))
+            .w(px(self.width))
+            .h(px(self.height))
+            .rounded(px(6.))
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                let bytes = source.clone();
+                let picture = cx.new(|cx| {
+                    Picture::load_with(w, cx, move || Some(render_image(decode_source(&bytes)?)))
+                });
+                let _ = view.update(cx, |s, cx| s.show_picture(name.clone(), picture, w, cx));
+            })
+            .child(
+                img(image)
+                    .size_full()
+                    .rounded(px(6.))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(colors.border)),
+            )
+            .when(hover > 0. || copied, |tile| {
+                tile.child(
+                    row()
+                        .id(("copy-image", id))
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(4.))
+                        .size(px(26.))
+                        .justify_center()
+                        .rounded(px(6.))
+                        .bg(rgb(colors.surface))
+                        .opacity(if copied { 1. } else { hover })
+                        .child(
+                            glyph(if copied { Glyph::Check } else { Glyph::Copy }, 15.)
+                                .text_color(rgb(if copied { colors.success } else { colors.text })),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = copy.update(cx, Photo::copy);
+                        }),
+                )
+            })
     }
 }
 
@@ -398,6 +413,24 @@ mod tests {
                 .all(|p| p[1].x == 0. && p[1].y >= p[0].y + p[0].height + 6.)
         );
         assert_eq!(masonry(900., &pictures[1..2]).0[0].width, 480.);
+    }
+
+    #[test]
+    fn gallery_decodes_supported_formats_and_uses_the_first_gif_frame() {
+        use image::{Frame, RgbImage, Rgba, RgbaImage, codecs::gif::GifEncoder};
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["image.png", "image.jpg", "image.webp", "image.bmp"] {
+            RgbImage::new(8, 4).save(dir.path().join(name)).unwrap();
+            let photo = Photo::load(dir.path(), name).unwrap();
+            assert_eq!(photo.ratio, 0.5, "{name}");
+        }
+        let mut gif = Vec::new();
+        let colors = [Rgba([255, 0, 0, 255]), Rgba([0, 0, 255, 255])];
+        GifEncoder::new(&mut gif)
+            .encode_frames(colors.map(|color| Frame::new(RgbaImage::from_pixel(2, 2, color))))
+            .unwrap();
+        let frame = super::decode_source(&gif).unwrap().to_rgba8();
+        assert_eq!(*frame.get_pixel(0, 0), colors[0]);
     }
 
     #[test]

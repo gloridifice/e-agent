@@ -20,6 +20,10 @@ pub(super) fn resolve(raw: &str, cwd: &Path) -> Option<Target> {
         let url = Url::parse(raw).ok()?;
         return url.has_host().then_some(Target::Web(url));
     }
+    resolve_local(local_path(raw)?, cwd)
+}
+
+pub(super) fn local_path(raw: &str) -> Option<PathBuf> {
     let path = if raw
         .get(..6)
         .is_some_and(|s| s.eq_ignore_ascii_case("file:/"))
@@ -64,7 +68,11 @@ pub(super) fn resolve(raw: &str, cwd: &Path) -> Option<Target> {
     {
         return None;
     }
-    let path = if relative {
+    Some(path)
+}
+
+pub(super) fn resolve_local(path: PathBuf, cwd: &Path) -> Option<Target> {
+    let path = if path.is_relative() {
         let root = cwd.canonicalize().ok()?;
         let file = root.join(path).canonicalize().ok()?;
         if !file.starts_with(root) {

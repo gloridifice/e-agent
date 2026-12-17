@@ -51,7 +51,7 @@ impl Actor {
             None,
             None,
             fresh || route.backend != BackendId::Pi,
-            self.chart_guidance(),
+            self.subscriptions.desktop_controller(),
         )
         .await;
         let (plan, worker) = match prepared {

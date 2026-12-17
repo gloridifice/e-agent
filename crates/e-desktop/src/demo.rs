@@ -20,6 +20,7 @@ pub fn answer<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Answer, D::E
         Reply::Plain(text) => text.into(),
         Reply::Timed { text, completed } => Answer {
             text,
+            unfinished: false,
             completed: Some(completed),
         },
     })
@@ -575,8 +576,10 @@ impl Demo {
                 } else {
                     r.info.route = route;
                     r.status = Status::Working;
-                    r.items
-                        .extend([Item::submitted(text), Item::Answer("".into())]);
+                    r.items.extend([
+                        Item::submitted(text),
+                        Item::Answer(Answer::streaming(String::new())),
+                    ]);
                     self.pending.insert(i, 0);
                     batch.extend([
                         Event::Accepted(key),

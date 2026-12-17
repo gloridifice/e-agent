@@ -20,6 +20,7 @@ use std::{rc::Rc, sync::Arc};
 
 use yummy_gpui::kit::{
     assets::IconName,
+    base::ElementExt,
     component::{Icon, Sizable, h_flex, v_flex},
     prelude::FluentBuilder,
     *,
@@ -591,11 +592,17 @@ pub fn transcript(
                 );
             }
             Item::Answer(answer) => {
-                let (body, prose, icons) =
+                let (body, prose, icons, images) =
                     window.with_element_namespace(("reply-body", key), |window| {
                         window.with_element_namespace(token, |window| {
                             let body = shared_body("source", &answer.text, window);
                             let prose = rich::prose(body.clone(), "tex", window, cx);
+                            let (prose, images) =
+                                if !answer.unfinished && links::images::candidate(&prose) {
+                                    crate::ui::ReplyImages::prepare(chat, i, prose, window, cx)
+                                } else {
+                                    (prose, None)
+                                };
                             let (prose, icons) = links::icons::decorate(
                                 prose,
                                 &chat.session.info.cwd,
@@ -604,7 +611,7 @@ pub fn transcript(
                                 window,
                                 cx,
                             );
-                            (body, prose, icons)
+                            (body, prose, icons, images)
                         })
                     });
                 let reply = reveal.reply(token, prose, window, cx);
@@ -612,7 +619,14 @@ pub fn transcript(
                     div()
                         .w_full()
                         .min_w_0()
-                        .child(chat.markdown().view(reply, icons, cx)),
+                        .when_some(images.clone(), |row, images| {
+                            row.on_prepaint(move |bounds, w, cx| {
+                                if bounds.intersects(&w.content_mask().bounds) {
+                                    images.load(key, w, cx);
+                                }
+                            })
+                        })
+                        .child(chat.markdown().view(reply, icons, images, cx)),
                 );
                 if matches!(
                     items.get(i + 1),
@@ -829,6 +843,7 @@ pub(crate) fn detail(
         container.child(chat.markdown().view(
             base::TextView::markdown(("detail-markdown", key), prose),
             icons,
+            None,
             cx,
         ))
     } else {

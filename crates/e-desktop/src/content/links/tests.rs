@@ -48,6 +48,7 @@ impl Render for Reply {
             .child(MarkdownWorkspace::new(cwd).view(
                 base::TextView::markdown("reply", body),
                 icons,
+                None,
                 cx,
             ))
             .child(overlay(w, cx))

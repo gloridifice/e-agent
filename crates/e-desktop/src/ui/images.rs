@@ -1,7 +1,7 @@
 use super::*;
 pub(super) mod deck;
 mod gallery;
-pub(crate) use gallery::Gallery;
+pub(crate) use gallery::{Gallery, ReplyImages};
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use std::{
     io::{Cursor, Read},
@@ -12,7 +12,24 @@ use tokio::sync::Semaphore;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const BAR_HEIGHT: f32 = 44.;
-static DECODERS: Semaphore = Semaphore::const_new(2);
+const MAX_RESIDENT: usize = 192 * 1024 * 1024;
+
+#[derive(Clone)]
+struct ImageBudget {
+    decoders: Arc<Semaphore>,
+    reply_bytes: Arc<Semaphore>,
+}
+
+impl Global for ImageBudget {}
+
+impl Default for ImageBudget {
+    fn default() -> Self {
+        Self {
+            decoders: Arc::new(Semaphore::new(2)),
+            reply_bytes: Arc::new(Semaphore::new(MAX_RESIDENT)),
+        }
+    }
+}
 
 fn load_source(path: &Path) -> Option<DynamicImage> {
     if !path.is_absolute() {
@@ -107,8 +124,9 @@ impl Picture {
             }
         })
         .detach();
+        let decoders = cx.default_global::<ImageBudget>().decoders.clone();
         let work = cx.background_spawn(async move {
-            let _permit = DECODERS.acquire().await.ok()?;
+            let _permit = decoders.acquire().await.ok()?;
             std::panic::catch_unwind(load).ok().flatten()
         });
         let load = cx.spawn(async move |entity, cx| {
@@ -201,6 +219,14 @@ impl Desktop {
                     .truncate()
                     .child(viewer.name.clone()),
             );
+        let body = div()
+            .id("image-viewport")
+            .min_h_0()
+            .flex_1()
+            .when(active, |v| {
+                v.overflow_scroll().on_click(click(cx, Self::close_image))
+            })
+            .when(!active, |v| v.overflow_hidden());
         let body = if let Picture::Ready(image) = picture {
             let viewport = w.viewport_size();
             let size = image.size(0).map(|d| px(d.0 as f32 / w.scale_factor()));
@@ -235,6 +261,7 @@ impl Desktop {
                     )
                     .child(
                         ghost_button(w, cx, "image-in")
+                            .debug_selector(|| "image-in".into())
                             .aria_label(tr("放大", "Zoom in"))
                             .child(glyph(Glyph::Plus, 15.))
                             .on_click(set_zoom(Some((zoom * 1.25).min(8.)))),
@@ -250,30 +277,25 @@ impl Desktop {
                             .on_click(set_zoom(Some(1.))),
                     );
             }
-            div()
-                .id("image-viewport")
-                .min_h_0()
-                .flex_1()
-                .when(active, |v| v.overflow_scroll())
-                .when(!active, |v| v.overflow_hidden())
-                .child(
-                    row()
-                        .flex_shrink_0()
-                        .min_w_full()
-                        .min_h_full()
-                        .w(size.width * scale)
-                        .h(size.height * scale)
-                        .justify_center()
-                        .child(
-                            img(image.clone())
-                                .flex_shrink_0()
-                                .w(size.width * scale)
-                                .h(size.height * scale),
-                        ),
-                )
-                .into_any_element()
+            body.child(
+                row()
+                    .flex_shrink_0()
+                    .min_w_full()
+                    .min_h_full()
+                    .w(size.width * scale)
+                    .h(size.height * scale)
+                    .justify_center()
+                    .child(
+                        img(image.clone())
+                            .debug_selector(|| "viewer-image".into())
+                            .when(active, |image| image.block_mouse_except_scroll())
+                            .flex_shrink_0()
+                            .w(size.width * scale)
+                            .h(size.height * scale),
+                    ),
+            )
         } else {
-            picture.placeholder(cx).flex_1().into_any_element()
+            body.child(picture.placeholder(cx))
         };
         if active {
             bar = bar.child(
@@ -288,7 +310,7 @@ impl Desktop {
                     .size_full()
                     .opacity(if active { 0.45 + 0.55 * t } else { t })
                     .when(active, |el| el.occlude())
-                    .bg(rgb(colors.background))
+                    .bg(rgb(0).opacity(0.65))
                     .child(bar)
                     .child(body),
             ),

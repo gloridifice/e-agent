@@ -30,7 +30,7 @@ impl Plan {
         binding: Binding,
         previous_workspace: bool,
         host_mcp: HostMcpServer,
-        chart_guidance: Option<&str>,
+        desktop_guidance: Option<&str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
@@ -39,7 +39,7 @@ impl Plan {
             launch = launch.with_executable(executable);
         }
         let mut guidance = Vec::new();
-        guidance.extend(chart_guidance.map(str::to_owned));
+        guidance.extend(desktop_guidance.map(str::to_owned));
         if previous_workspace {
             guidance.push("This conversation has switched worktrees. Its current working directory is authoritative. Verify historical file references against the current checkout before acting.".into());
         }

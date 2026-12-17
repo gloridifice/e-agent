@@ -52,7 +52,7 @@ impl Plan {
         aliases: &Path,
         project_approval: Option<bool>,
         fresh: bool,
-        chart_guidance: Option<&str>,
+        desktop_guidance: Option<&str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let directory = lease.pi_session_dir().await?;
@@ -122,7 +122,7 @@ impl Plan {
             .push(e_runtime::delegation_guidance::HISTORY_GUIDANCE.into());
         launch
             .system_guidance
-            .extend(chart_guidance.map(str::to_owned));
+            .extend(desktop_guidance.map(str::to_owned));
         launch.session_dir = Some(directory.clone());
         launch.session = reuse
             .as_ref()

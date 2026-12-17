@@ -56,7 +56,7 @@ impl Plan {
         binding: Binding,
         previous_workspace: bool,
         host_mcp: HostMcpServer,
-        chart_guidance: Option<&str>,
+        desktop_guidance: Option<&str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let executable =
@@ -89,7 +89,7 @@ impl Plan {
             .with_shared_steering();
         let mut system_guidance = shared_codex_orchestration_sections();
         system_guidance.push(e_runtime::delegation_guidance::HISTORY_GUIDANCE.into());
-        system_guidance.extend(chart_guidance.map(str::to_owned));
+        system_guidance.extend(desktop_guidance.map(str::to_owned));
         if previous_workspace {
             system_guidance.push("This conversation has switched worktrees. Its current working directory is authoritative. Verify historical file references against the current checkout before acting.".into());
         }

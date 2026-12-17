@@ -27,7 +27,7 @@ impl Plan {
         route: Option<ModelSelection>,
         binding: Binding,
         previous_workspace: bool,
-        chart_guidance: Option<&str>,
+        desktop_guidance: Option<&str>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
@@ -35,7 +35,7 @@ impl Plan {
         if previous_workspace {
             guidance.push("This conversation has switched worktrees. Verify historical file references against the current checkout before acting.".into());
         }
-        guidance.extend(chart_guidance.map(str::to_owned));
+        guidance.extend(desktop_guidance.map(str::to_owned));
         let worker = ClaudeFactory { executable }.open(LaunchRequest {
             binding,
             cwd: cwd.clone(),

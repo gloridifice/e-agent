@@ -29,7 +29,7 @@ pub(crate) use images::deck::CardImages;
 mod images;
 mod imports;
 pub(crate) use branches::Branches;
-pub(crate) use images::{Gallery, Viewer};
+pub(crate) use images::{Gallery, ReplyImages, Viewer};
 mod completion;
 mod composer;
 pub(crate) use completion::Completion;
