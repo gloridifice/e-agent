@@ -123,7 +123,7 @@ pub struct Desktop {
     default_dir: PathBuf,
     next: Key,
     initial: Option<Saved>,
-    loaded: bool,
+    pub(crate) loaded: bool,
     statuses: HashMap<String, Status>,
 }
 

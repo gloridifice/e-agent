@@ -16,6 +16,14 @@ All live interactive entry points use `e-server`. The desktop fixture driver is 
 
 E names the application conversation, never the native session. First send can generate an automatic title; DSH can also refresh one from a successful native compaction summary. Desktop Rename and terminal `/rename <title>` persist a manual override; Resume automatic naming or bare `/rename` allows future refreshes. Failure keeps the previous title. Attached clients receive title changes and history reads the persisted name.
 
+## Hidden desktop fixtures
+
+On Windows, `e-desktop --hidden` requires exactly one of `--mock` or `--fixture FILE`. Reject live startup before connecting to a service. Without the flag, the desktop opens normally.
+
+The [launcher](../guides/development.md#hidden-windows-fixtures) drives only its child process. Keep the native window hidden and inactive from creation through shutdown. Captures show the current client scene even when nothing is presented on the desktop. Pointer positions and deltas use physical PNG pixels. Deliver events and clipboard operations inside the application without moving or capturing the system pointer, setting foreground focus or injecting Windows input. Suppress native file dialogs and external URL or file launches through GPUI. The fixture's [local terminals](#desktop-terminals) still run real shells.
+
+Process one request at a time. Invalid commands return an error and leave the stream available for the next request. A quit request or end of input ends the session.
+
 ## Desktop dictation
 
 Use the microphone, the configurable window shortcut (Ctrl+Shift+M by default), or hold Space in the composer. Short taps type spaces. Disable hold in Voice settings. First use without a configured recognizer opens settings. Stop to insert editable text at the cursor, not to submit. Escape cancels. Recordings use the default input device for up to two minutes and are not saved.

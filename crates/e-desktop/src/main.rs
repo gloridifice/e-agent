@@ -7,6 +7,8 @@ mod content;
 mod crash;
 mod demo;
 mod desktop;
+#[cfg(windows)]
+mod hidden;
 mod i18n;
 #[cfg(all(test, windows))]
 mod interaction_perf;
@@ -37,12 +39,19 @@ fn main() -> anyhow::Result<()> {
         (std::env::var("EAGENT_TRACY").as_deref() == Ok("1")).then(tracy_client::Client::start);
     let mut args = std::env::args_os().skip(1);
     let mut source = None;
+    let mut sources = 0;
     let mut state = None;
+    let mut hidden = false;
     let mut cwd = std::env::current_dir()?;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--mock") => source = Some(include_str!("demo.json").to_owned()),
+            Some("--hidden") => hidden = true,
+            Some("--mock") => {
+                sources += 1;
+                source = Some(include_str!("demo.json").to_owned());
+            }
             Some("--fixture") => {
+                sources += 1;
                 source = Some(std::fs::read_to_string(
                     args.next().context("missing JSON file")?,
                 )?)
@@ -60,15 +69,26 @@ fn main() -> anyhow::Result<()> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "e-desktop [--cwd DIR] [--state-dir DIR] [--mock | --fixture FILE]\nDefault: local e-server. --mock and --fixture never connect to the server."
+                    "e-desktop [--cwd DIR] [--state-dir DIR] [--mock | --fixture FILE] [--hidden]\nDefault: local e-server. --mock and --fixture never connect to the server.\n--hidden: Windows fixture testing over stdin/stdout (JSONL). Requires --mock or --fixture."
                 );
                 return Ok(());
             }
             _ => bail!("unknown argument: {}", arg.to_string_lossy()),
         }
     }
-    e_server::storage::initialize_environment()?;
     let demo = source.is_some();
+    anyhow::ensure!(!hidden || cfg!(windows), "--hidden requires Windows");
+    anyhow::ensure!(
+        !hidden || sources == 1,
+        "--hidden requires exactly one of --mock or --fixture FILE"
+    );
+    let scratch = (hidden && state.is_none())
+        .then(tempfile::tempdir)
+        .transpose()?;
+    if let Some(dir) = &scratch {
+        state = Some(dir.path().to_owned());
+    }
+    e_server::storage::initialize_environment()?;
     crash::install(state.clone());
     let path = Saved::path(demo, state.as_deref())?;
     let (commands, events, statuses) = if let Some(source) = source {
@@ -88,7 +108,7 @@ fn main() -> anyhow::Result<()> {
         cwd,
         path,
     };
-    application().with_assets(DesktopAssets).run(move |cx| {
+    let open = move |cx: &mut App| {
         kit::init(cx);
         component::set_locale("zh-CN");
         if let Err(error) = typography::register_fonts(cx) {
@@ -137,7 +157,13 @@ fn main() -> anyhow::Result<()> {
         kit::open_window(options, cx, move |w, cx| {
             cx.new(|cx| Desktop::new(start, fonts, w, cx))
         })
-        .expect("open e Desktop");
+    };
+    #[cfg(windows)]
+    if hidden {
+        return hidden::run(open);
+    }
+    application().with_assets(DesktopAssets).run(move |cx| {
+        open(cx).expect("open e Desktop");
         cx.activate(true);
     });
     Ok(())

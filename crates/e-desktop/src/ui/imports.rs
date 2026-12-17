@@ -45,7 +45,7 @@ impl Desktop {
                 .strip_prefix('/')
                 .is_some_and(|tail| tail.starts_with(|c: char| c.is_ascii_alphabetic()));
         if threshold != 0 && !command && !starts_command {
-            let Some(raw) = source_text(&text, threshold) else {
+            let Some(raw) = source_text(&text, threshold, cx) else {
                 self.paste_error(k, cx);
                 return;
             };
@@ -109,10 +109,17 @@ impl Desktop {
     }
 }
 
-fn source_text(text: &str, _threshold: usize) -> Option<std::borrow::Cow<'_, str>> {
+fn source_text<'a>(
+    text: &'a str,
+    _threshold: usize,
+    _cx: &App,
+) -> Option<std::borrow::Cow<'a, str>> {
     // GPUI folds CRLF on Windows. Recover the original only when it could become a file.
     #[cfg(windows)]
-    if text.len() * 2 > _threshold && text.contains('\n') {
+    if !_cx.has_global::<crate::hidden::Hidden>()
+        && text.len() * 2 > _threshold
+        && text.contains('\n')
+    {
         let raw = arboard::Clipboard::new().ok()?.get_text().ok()?;
         return (raw.replace("\r\n", "\n") == text).then(|| raw.into());
     }

@@ -273,7 +273,17 @@ impl Desktop {
             .child(chrome::title_drag_space());
         #[cfg(target_os = "windows")]
         {
-            bar = bar.child(chrome::window_controls(w, cx, |_, w, _| w.remove_window()));
+            let controls = chrome::window_controls(w, cx, |_, w, _| w.remove_window());
+            // Keyboard activation of a caption button can show a hidden HWND.
+            bar = bar.child(
+                controls.when(cx.has_global::<crate::hidden::Hidden>(), |controls| {
+                    controls.capture_key_down(|event, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                        }
+                    })
+                }),
+            );
         }
         bar
     }

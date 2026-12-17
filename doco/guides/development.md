@@ -90,6 +90,36 @@ Live sends use the same [native launch permissions](../specs/runtime-and-adapter
 
 The composer’s `+` picker, file drops and clipboard imports create [indexed local references](../specs/interaction-and-sessions.md#desktop-attachments), not file uploads. The Help menu lists desktop gestures. Use File to add a project or refresh the conversation list, and View to restore the default workspace. Run `cargo test --locked -p e-desktop` for layout, Preview and isolated service checks.
 
+### Hidden Windows fixtures
+
+Use an interactive Windows desktop with DirectX. Build only the client with `cargo build --locked -p e-desktop --bin e-desktop`. Launch it with redirected stdin and stdout. Pick `--mock` or substitute `--fixture FILE` to load custom sessions. The default [layout](../specs/configuration-and-storage.md#desktop-state) is temporary. Pass `--state-dir DIR` to reuse it.
+
+```powershell
+@(
+    '{"op":"wait","ms":300}'
+    '{"op":"screenshot"}'
+    '{"op":"quit"}'
+) | .\target\debug\e-desktop.exe --hidden --mock
+```
+
+For interactive acceptance, use the [project skill](../../.agents/skills/desktop-hidden-test/SKILL.md) and its [Node launcher](../../.agents/skills/desktop-hidden-test/scripts/desktop.mjs). Keep the same process alive while inspecting frames. Avoid desktop capture tools that show a hidden window to read it. See the [isolation contract](../specs/interaction-and-sessions.md#hidden-desktop-fixtures).
+
+Read the initial line with `"event":"ready"` before sending commands. It reports `pid`, `hidden`, `width`, `height` and `scale`. Write one UTF-8 JSON object per line (up to 64 KiB including the newline). Read one line per request. Success includes `"ok":true`. Command errors include `"ok":false` and an `error` message. Startup and transport failures exit with a nonzero code. Diagnostics go to stderr. Treat input success as dispatch and check the next frame for the intended result.
+
+| Example request | Effect |
+| --- | --- |
+| `{"op":"status"}` | Check that the window is hidden and its UI thread has no native focus or mouse capture. Read current client dimensions and scale. |
+| `{"op":"screenshot"}` | Render a fresh PNG. Read the returned absolute `path` and remove that temporary file when done. |
+| `{"op":"resize","width":1080,"height":760}` | Request a client size in physical pixels. Each dimension accepts 1–4096. Windows may constrain it. Use the returned size. |
+| `{"op":"move","x":120,"y":300}` | Hover at a point in the latest full-size PNG, relative to the top left. |
+| `{"op":"click","x":24,"y":22}` | Click once with the left button. Optional fields include `button` (`left`, `right`, `middle`), `count` (1–3) and `modifiers` such as `{"shift":true}`. Boolean modifier names are `control` (or `ctrl`), `alt`, `shift`, `platform` and `function`. |
+| `{"op":"drag","x":275,"y":425,"to_x":335,"to_y":425}` | Drag with the left button between two points inside the client. |
+| `{"op":"scroll","x":620,"y":350,"dy":350}` | Scroll at the point by signed pixel deltas. Positive `dy` scrolls up. Optional `dx` defaults to zero. |
+| `{"op":"key","key":"ctrl-k"}` | Press and release a GPUI key or chord, such as `escape` or `shift-enter`. |
+| `{"op":"text","text":"表格"}` | Send Unicode text to the focused editor. This bypasses native IME composition. |
+| `{"op":"wait","ms":250}` | Advance frames for 0–10000 ms to allow transitions and asynchronous updates to settle. |
+| `{"op":"quit"}` | Acknowledge and exit. Closing stdin also exits. |
+
 ### Local Windows packaging
 
 From a Visual Studio x64 developer shell with PowerShell 7.2+, CMake, libclang and Inno Setup 6.7.4, run `pwsh -File tools/windows/package.ps1 -Compiler 'C:\path\to\ISCC.exe'` (omit `-Compiler` if ISCC is on PATH). The script builds the locked release binaries and writes a per-user Setup and portable ZIP under the Cargo target directory in `windows-pack/dist/`. The speech build caches the verified Sherpa archive and Cargo outputs in `$env:TEMP/ev-desktop`; use `-VoiceTargetDir` to choose another short path for MSBuild. These are unsigned local packages, not GitHub updates. Do not publish them over an existing tag.

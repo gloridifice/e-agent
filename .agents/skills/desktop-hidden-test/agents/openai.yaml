@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hidden Desktop Tests"
+  short_description: "Test Windows e-desktop fixtures without taking focus"
+  default_prompt: "Use $desktop-hidden-test to verify the requested e-desktop UI change against a hidden Windows fixture."
