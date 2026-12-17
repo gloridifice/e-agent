@@ -442,6 +442,14 @@ fn chat(
         .children(button)
 }
 
+fn compact_trust(c: &Chat, w: &Window) -> bool {
+    w.viewport_size().height < px(500.)
+        && matches!(
+            c.session.decision,
+            Some((_, DecisionReview::WorkspaceTrust { .. }))
+        )
+}
+
 fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div> {
     let (nonce, DecisionReview::WorkspaceTrust { workspace }) = c.session.decision.as_ref()? else {
         return None;
@@ -457,7 +465,7 @@ fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div>
     );
     let cancel = tr("取消", "Cancel");
     let trust = tr("信任并发送", "Trust and send");
-    let short = w.viewport_size().height < px(500.);
+    let short = compact_trust(c, w);
     Some(
         column()
             .w_full()
@@ -622,7 +630,9 @@ impl ChatFrame {
             .flex_shrink_0()
             .px(px(inset))
             .when(first, |s| s.pt(px(9.)))
-            .when(footer, |s| s.pb(px(16.)))
+            .when(footer, |s| {
+                s.pb(px(if compact_trust(c, w) { 8. } else { 16. }))
+            })
             .when(footer && !first, |s| s.pt(px(14.)))
             .gap(px(14.));
         if c.transcript.items.is_empty() {
@@ -1198,7 +1208,9 @@ fn composer(
         .child(hinted_textarea(
             div()
                 .mb(px(8.))
-                .when(voice.is_none(), |el| el.min_h(px(48.)))
+                .when(voice.is_none() && !compact_trust(c, w), |el| {
+                    el.min_h(px(48.))
+                })
                 .cursor_text()
                 .on_mouse_down(
                     MouseButton::Left,
