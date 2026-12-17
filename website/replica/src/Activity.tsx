@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
-import { activity, type Item, type Activity } from './simulation'
+import { activity, protectedDetail, type Item, type Activity } from './simulation'
 import { CopyButton, useText, useWidth } from './controls'
 
 interface Call {
@@ -32,7 +32,7 @@ export function groups(items: Item[]) {
 export function Label({ value }: { value: Activity }) {
   const t = useText()
   const [verb, ...parts] = value.label.split(' ')
-  const detail = parts.join(' ')
+  const detail = parts.join(' ').replace(protectedDetail, t('protectedDetail'))
   return (
     <>
       <b>{value.thinking ? t('thinking') : verb}</b>{' '}
@@ -113,7 +113,7 @@ export function Activities({
                 {row.map(({ value, index }, n) => (
                   <button
                     key={index}
-                    title={value.label || value.detail}
+                    title={value.label.replace(protectedDetail, t('protectedDetail')) || value.detail}
                     className={index === selected ? 'selected' : ''}
                     onClick={(e) => pick(index, e.detail === 2)}
                   >

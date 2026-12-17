@@ -37,11 +37,52 @@ export type Fixture = {
   route: { backend: Agent; model: null | { model: string; reasoning_effort?: string } }
   items?: Item[]
   status?: 'Working' | 'Blocked' | 'Idle' | 'Unread'
-  children?: { label: string; task: string; backend: string; model?: string | null; retrying?: boolean }[]
+  worktree_count?: number
+  children?: {
+    label: string
+    task: string
+    backend: string
+    model?: string | null
+    retrying?: boolean
+    worktree_branch?: string
+  }[]
+}
+export const protectedDetail = '(Sensitive information protected)'
+
+// The browser demo uses only fictitious credentials and workspace names.
+function withAgentExamples(rows: Fixture[]): Fixture[] {
+  return rows.map((row) => {
+    if (row.id !== 'demo-children') return row
+    const branches: Record<string, string> = { layout: 'ui/layout', keyboard: 'fix/keyboard' }
+    const items = [...(row.items ?? [])]
+    items.splice(
+      1, 0,
+      {
+        Tool: {
+          label: 'bash git worktree list',
+          detail: Object.entries(branches).map(([dir, branch]) => `../${dir}  [${branch}]`).join('\n'),
+          timing: { Finished: 56 },
+        },
+      },
+      {
+        Tool: {
+          label: `bash ${protectedDetail}`,
+          detail: '$ cat .env.example\n\n# Demo only\nAPI_HOST=https://example.invalid\nAPI_KEY=example-not-a-real-key\n\n[checks]\n    layout = true\n    keyboard = true',
+          timing: { Finished: 105 },
+        },
+      },
+    )
+    return {
+      ...row,
+      items,
+      worktree_count: Object.keys(branches).length,
+      children: row.children?.map((child) => ({ ...child, worktree_branch: branches[child.task] })),
+    }
+  })
 }
 export const fixtures: Record<Language, Fixture[]> = {
-  'zh-CN': chinese as Fixture[],
-  en: english as Fixture[],
+  'zh-CN': withAgentExamples(chinese as Fixture[]),
+  en: withAgentExamples(english as Fixture[]),
 }
 const reply = ['received', 'demoReply', 'streaming', 'notifications'] as const
 type Turn = { input: string; chunks: number; completed?: string }
@@ -73,6 +114,7 @@ export const activity = (item: Item): Activity | undefined =>
       ? { label: '', detail: item.Thinking, thinking: true }
       : undefined
 export const busy = (s: Session) => s.status === 'Working' || !!s.children?.length
+export const stopChild = (s: Session, id: string) => ({ tasks: s.tasks?.filter((task) => task !== id) })
 
 const unload = (input: string) => input === '卸载' || input === 'unload'
 const report = Array.from(
@@ -141,6 +183,7 @@ function session(row: Omit<Fixture, 'title'>, now: number): SessionState {
     route: row.route,
     context: row.context,
     status: row.status,
+    worktree_count: row.worktree_count,
     gallery: row.gallery,
     tasks: row.children?.map((child) => child.task),
     turns: [],
@@ -172,7 +215,8 @@ export function initial({ language, showDiff }: { language: Language; showDiff: 
 }
 type Workspace = ReturnType<typeof initial>
 export type Action =
-  | { type: 'open' | 'close' | 'settle' | 'stop'; id: string }
+  | { type: 'open' | 'close' | 'settle'; id: string }
+  | { type: 'stop'; id: string; all?: boolean }
   | { type: 'change'; id: string; patch: Partial<SessionState> }
   | { type: 'new'; cwd: string; now: number }
   | { type: 'send'; id: string; now: number }
@@ -250,6 +294,7 @@ export function update(state: Workspace, a: Action): Workspace {
                 status: 'Idle',
                 pending: undefined,
                 stopped: true,
+                tasks: a.all ? [] : s.tasks,
               },
         ),
       }

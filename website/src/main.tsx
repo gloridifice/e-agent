@@ -49,6 +49,7 @@ function Home() {
   const [theme, setTheme] = useState<keyof typeof themes>(() =>
     preference('theme') === 'light' ? 'light' : 'ferra',
   )
+  const [maskPreviews, setMaskPreviews] = useState(() => preference('maskPreviews') !== 'false')
   const swipe = useRef<React.Touch | null>(null)
   const [scene, setScene] = useState<'cover' | 'demo' | 'details'>('cover')
   const previous = useRef<'cover' | 'demo'>('cover')
@@ -170,6 +171,11 @@ function Home() {
                 theme={theme}
                 language={replicaLanguage(language)}
                 onLanguageChange={changeLanguage}
+                maskPreviews={maskPreviews}
+                onMaskChange={(enabled) => {
+                  setMaskPreviews(enabled)
+                  remember('maskPreviews', String(enabled))
+                }}
                 onThemeChange={(value) => {
                   setTheme(value)
                   remember('theme', value)

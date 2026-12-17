@@ -25,10 +25,11 @@ import {
 } from 'lucide-react'
 import * as themes from 'desktop:themes'
 import logo from '../../../readme/logo.png'
-import { initial, localizedRows, update, busy, models, type Agent, type Session } from './simulation'
+import { initial, localizedRows, update, models, type Agent, type Session } from './simulation'
 import { languages, languageNames, translate, type Language } from './i18n'
 import { Palette } from './RichText'
-import { AgentIcon, Clock, Divider, Locale, Menu, Status, useWidth, type Anchor, type Popup } from './controls'
+import { AgentIcon, Divider, Locale, Menu, Status, useWidth, type Anchor, type Popup } from './controls'
+import { SessionRow } from './SessionRow'
 import { Conversation } from './Conversation'
 import './desktop.css'
 
@@ -44,6 +45,8 @@ export function DesktopReplica({
   language: lang,
   onLanguageChange: setLang,
   onThemeChange: setTheme,
+  maskPreviews,
+  onMaskChange,
   showDiff = false,
   launch,
 }: {
@@ -51,6 +54,8 @@ export function DesktopReplica({
   language: Language
   onThemeChange: (theme: keyof typeof themes) => void
   onLanguageChange: (language: Language) => void
+  maskPreviews: boolean
+  onMaskChange: (enabled: boolean) => void
   showDiff?: boolean
   launch?: { session?: string; image?: string }
 }) {
@@ -75,7 +80,7 @@ export function DesktopReplica({
   useLayoutEffect(() => setSidebar(undefined), [compact])
   const show = sidebar ?? !compact
   const side = Math.min(
-    Math.max(188, sideWidth ?? (width - 24) * 0.186),
+    Math.max(188, sideWidth ?? Math.max(236, (width - 24) * 0.186)),
     compact ? Math.min(width - 14, 300) : width - 380,
   )
   const scrolls = useRef(new Map<string, number>())
@@ -194,6 +199,8 @@ export function DesktopReplica({
             <hr />
             {action('Ferra', () => setTheme('ferra'), '', theme === 'ferra')}
             {action(t('light'), () => setTheme('light'), '', theme === 'light')}
+            <hr />
+            {action(t('maskPreviews'), () => onMaskChange(!maskPreviews), '', maskPreviews)}
           </>
         )
       case 'file':
@@ -418,19 +425,14 @@ export function DesktopReplica({
                           {!folded && group.length > 0 && (
                             <div className="leaves">
                               {group.map((s) => (
-                                <div key={s.id} className={'session' + (active === s.id ? ' selected' : '')}>
-                                  <button title={s.title} onClick={() => open(s.id)}>
-                                    <Status row={s} />
-                                    <span>{s.title}</span>
-                                    {busy(s) && <Clock start={s.started} />}
-                                  </button>
-                                  <button
-                                    title={t('settle')}
-                                    onClick={() => close(s.id, true)}
-                                  >
-                                    <Minus />
-                                  </button>
-                                </div>
+                                <SessionRow
+                                  key={s.id}
+                                  row={s}
+                                  selected={active === s.id}
+                                  open={() => open(s.id)}
+                                  settle={() => close(s.id, true)}
+                                  dispatch={dispatch}
+                                />
                               ))}
                             </div>
                           )}
@@ -501,6 +503,7 @@ export function DesktopReplica({
                 <Conversation
                   key={active}
                   row={current}
+                  maskPreviews={maskPreviews}
                   change={change}
                   scrolls={scrolls.current}
                   menu={menu}

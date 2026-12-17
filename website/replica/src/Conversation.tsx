@@ -13,12 +13,13 @@ import {
 } from 'lucide-react'
 import { Activities, groups, Label } from './Activity'
 import { AgentIcon, Clock, CopyButton, Divider, useText, useWidth, type Popup } from './controls'
-import { activity, type Session } from './simulation'
+import { activity, protectedDetail, stopChild, type Activity, type Session } from './simulation'
 import { Answer, Source } from './RichText'
 import './conversation.css'
 
 interface Props {
   row: Session
+  maskPreviews: boolean
   change: (patch: Partial<Session>) => void
   zoom: (url: string) => void
   scrolls: Map<string, number>
@@ -50,7 +51,7 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
           <button
             className="icon"
             title={`${t('stopChild')}: ${child.label}`}
-            onClick={() => change({ tasks: s.tasks?.filter((task) => task !== child.task) })}
+            onClick={() => change(stopChild(s, child.task))}
           >
             <Square />
           </button>
@@ -115,6 +116,46 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
     </div>
   )
 }
+
+function Preview({ selected, mask, children }: { selected: Activity; mask: boolean; children: React.ReactNode }) {
+  const t = useText()
+  const [revealed, setRevealed] = useState(false)
+  const masked = mask && !revealed && selected.label.includes(protectedDetail)
+  const reveal = () => setRevealed(true)
+  return (
+    <>
+      <div className="preview-head">
+        {masked ? (
+          <button className="reveal" onClick={reveal}>
+            <span>{t('revealPreview')}</span>
+          </button>
+        ) : (
+          <>
+            <span>{selected.thinking ? t('thinking') : <Label value={selected} />}</span>
+            <CopyButton text={selected.detail} />
+          </>
+        )}
+        {children}
+      </div>
+      <div className="snapshot">
+        {masked ? (
+          <button className="masked-lines" aria-label={t('revealPreview')} onClick={reveal}>
+            {selected.detail.split('\n').map((line, i) => {
+              const text = line.trimStart()
+              const indent = Math.min(16, line.length - text.length)
+              return <i key={i} style={{ marginLeft: `${indent}ch`, width: `${text.length}ch` }} />
+            })}
+          </button>
+        ) : selected.thinking ? (
+          <Answer text={selected.detail} />
+        ) : (
+          <Source text={selected.detail} language={/\.rs\b/.test(selected.label) ? 'rust' : 'text'} />
+        )}
+      </div>
+    </>
+  )
+}
+
 export function Conversation(props: Props) {
   const { row: s, change, zoom, full, setFull, scrolls } = props
   const t = useText()
@@ -191,8 +232,8 @@ export function Conversation(props: Props) {
               const answer = typeof m.Answer === 'string' ? { text: m.Answer } : m.Answer
               const streaming = s.pending && group.index === s.items.length - 1
               if (!answer.text)
-                return streaming ? (
-                  <div key={group.index} className="child">
+                return streaming && !back ? (
+                  <div key={group.index} className="responding" role="status">
                     <LoaderCircle className="spin" />
                     {t('responding')}
                   </div>
@@ -243,9 +284,11 @@ export function Conversation(props: Props) {
       )}
       {selected && previewWidth > 0 && (
         <section className="preview" style={{ width: previewWidth }}>
-          <div className="preview-head">
-            <span>{selected.thinking ? t('thinking') : <Label value={selected} />}</span>
-            <CopyButton text={selected.detail} />
+          <Preview
+            key={`${s.preview}:${props.maskPreviews}`}
+            selected={selected}
+            mask={props.maskPreviews}
+          >
             <button
               className="icon"
               title={expanded ? t('restore') : t('maximize')}
@@ -258,14 +301,7 @@ export function Conversation(props: Props) {
                 <X />
               </button>
             )}
-          </div>
-          <div className="snapshot" key={s.preview}>
-            {selected.thinking ? (
-              <Answer text={selected.detail} />
-            ) : (
-              <Source text={selected.detail} language={/\.rs\b/.test(selected.label) ? 'rust' : 'text'} />
-            )}
-          </div>
+          </Preview>
         </section>
       )}
     </div>

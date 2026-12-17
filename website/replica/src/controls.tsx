@@ -9,8 +9,8 @@ import {
   type RefObject,
   type PointerEvent,
 } from 'react'
-import { Check, CircleAlert, CircleCheck, Copy, LoaderCircle, Pencil, X } from 'lucide-react'
-import { busy, type Session, type Agent } from './simulation'
+import { Check, CircleAlert, CircleCheck, Copy, Hourglass, LoaderCircle, Pencil, X } from 'lucide-react'
+import type { Session, Agent } from './simulation'
 import { translate } from './i18n'
 
 const marks = import.meta.glob('../../../crates/e-desktop/assets/agents/*.svg', {
@@ -45,8 +45,10 @@ export function Status({ row }: { row: Session }) {
     <span className="status">
       {row.status === 'Blocked' ? (
         <CircleAlert className="error" />
-      ) : busy(row) ? (
+      ) : row.status === 'Working' ? (
         <LoaderCircle className="spin" />
+      ) : row.children?.length ? (
+        <Hourglass className="hourglass" />
       ) : row.status === 'Unread' ? (
         <CircleCheck className="success" />
       ) : row.draft.trim() ? (
