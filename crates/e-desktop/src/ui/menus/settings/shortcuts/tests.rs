@@ -1283,6 +1283,9 @@ fn background_snapshot_and_retirement_leave_the_active_picker_and_draft_local(
     .unwrap();
     tx.try_send(Event::State(k, Status::Idle)).unwrap();
     cx.run_until_parked();
+    cx.update(|cx| assert_eq!(view.read(cx).chats[&k].session.status, Status::Idle));
+    tx.try_send(Event::State(k, Status::Unread)).unwrap();
+    cx.run_until_parked();
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| {
             assert_eq!(s.chats[&k].session.status, Status::Unread);
@@ -1580,11 +1583,18 @@ fn desktop_workspace_trust_defaults_to_cancel_and_retains_newer_edits(cx: &mut T
     let editor = cx.update(|cx| view.read(cx).chats[&k].composer.editor.clone().unwrap());
     cx.update_window(handle, |_, w, cx| {
         editor.update(cx, |field, cx| {
-            field.set_value("new draft after the submitted message", w, cx);
+            field.set_value("unsent question", w, cx);
             field.focus(w, cx);
         });
     })
     .unwrap();
+    press(handle, cx, "enter", false);
+    let Command::Send(_, submitted, ..) = rx.try_recv().unwrap() else {
+        panic!("expected a send")
+    };
+    tx.try_send(Event::Accepted(k)).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(editor.read(cx).value().is_empty()));
     let workspace = format!("C:\\庭園\\{}\\最后目录", "道路 with spaces\\".repeat(24));
     for (nonce, key) in [(7, "enter"), (8, "escape")] {
         tx.try_send(Event::Decision(
@@ -1603,13 +1613,28 @@ fn desktop_workspace_trust_defaults_to_cancel_and_retains_newer_edits(cx: &mut T
             matches!(rx.try_recv(), Ok(Command::Decide(chat, request, false)) if chat == k && request == nonce)
         );
         assert!(rx.is_empty());
+        tx.try_send(Event::Decision(k, None)).unwrap();
+        tx.try_send(Event::State(k, Status::Idle)).unwrap();
+        tx.try_send(Event::TrustCanceled(k, submitted.clone()))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(!view.read(cx).chats[&k].busy());
+            assert!(rx.is_empty());
+        });
+        if nonce == 7 {
+            cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), submitted));
+            press(handle, cx, "enter", false);
+            assert!(matches!(rx.try_recv(), Ok(Command::Send(..))));
+            tx.try_send(Event::Accepted(k)).unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| {
+                editor.update(cx, |field, cx| field.set_value("newer", w, cx))
+            })
+            .unwrap();
+        }
     }
-    cx.update(|cx| {
-        assert_eq!(
-            editor.read(cx).value().as_str(),
-            "new draft after the submitted message"
-        )
-    });
+    cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "newer"));
 }
 
 #[gpui::test]

@@ -184,7 +184,7 @@ fn status_icon(state: Status, cx: &App) -> Div {
             Status::Idle => Indicator::Idle,
             Status::ChildrenOnly => Indicator::Background,
             Status::Working => Indicator::Working,
-            Status::Blocked => Indicator::Blocked,
+            Status::Blocked | Status::Failed => Indicator::Blocked,
             Status::Unread => Indicator::Complete,
         },
         cx,

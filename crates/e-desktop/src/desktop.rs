@@ -936,7 +936,12 @@ impl Desktop {
                 chat.composer.input_history.navigation = Default::default();
             }
             match event {
-                InputEvent::Change => this.refresh_completion(key, editor, w, cx),
+                InputEvent::Change => {
+                    if let Some(c) = this.chats.get_mut(&key) {
+                        c.composer.cleared_send = false;
+                    }
+                    this.refresh_completion(key, editor, w, cx);
+                }
                 InputEvent::Blur => {
                     if this.voice.active() == Some(key) {
                         this.cancel_voice();
@@ -1394,6 +1399,7 @@ impl Desktop {
             c.composer
                 .input_history
                 .record(editor.read(cx), &c.composer.attachments);
+            c.composer.cleared_send = false;
             c.composer.pending = Some(text);
         }
     }
@@ -1519,6 +1525,7 @@ impl Desktop {
                     | Queue(k, _)
                     | Edited(k, _)
                     | Accepted(k)
+                    | TrustCanceled(k, _)
                     | Rejected(k, ..)
                     | Error(Some(k), _) => *k,
                     _ => unreachable!(),
@@ -1530,7 +1537,7 @@ impl Desktop {
                 let watching = c.session.settled == Some(Settlement::Watching);
                 let blocked = matches!(
                     other,
-                    State(_, Status::Blocked) | Rejected(..) | Disconnected(..)
+                    State(_, Status::Blocked | Status::Failed) | Rejected(..) | Disconnected(..)
                 );
                 let finished = matches!(other, State(_, Status::Idle | Status::Unread))
                     && c.composer.pending.is_none();
@@ -1554,13 +1561,7 @@ impl Desktop {
                             c.composer.composer_hint =
                                 self.shortcuts.composer_hint(s == Status::Working).into();
                         }
-                        c.session.set_status(
-                            if c.session.status.session_working() && s == Status::Idle {
-                                Status::Unread
-                            } else {
-                                s
-                            },
-                        );
+                        c.session.set_status(s);
                     }
                     Transcript(_, batch) => {
                         zone!("Session.ApplyTranscript");
@@ -1700,6 +1701,11 @@ impl Desktop {
                         }
                     }
                     Accepted(_) => c.composer.accepted(w, cx),
+                    TrustCanceled(_, text) => {
+                        if std::mem::take(&mut c.composer.cleared_send) {
+                            c.restore_unsent(&text, w, cx);
+                        }
+                    }
                     Rejected(_, text, err) => {
                         c.motion.flight = None;
                         c.session.error = Some(err);
@@ -1729,7 +1735,9 @@ impl Desktop {
                 }
                 if watching && (blocked || finished) {
                     if blocked {
-                        c.session.set_status(Status::Blocked);
+                        if c.session.status != Status::Failed {
+                            c.session.set_status(Status::Blocked);
+                        }
                         if let Some(error) = &c.session.error {
                             self.error = Some(error.clone());
                         }

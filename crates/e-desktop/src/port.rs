@@ -364,6 +364,7 @@ pub enum Status {
     Working,
     ChildrenOnly,
     Blocked,
+    Failed,
     Unread,
 }
 
@@ -506,6 +507,7 @@ pub enum Event {
     Queue(Key, Vec<Arc<Queued>>),
     Edited(Key, Result<String, String>),
     Accepted(Key),
+    TrustCanceled(Key, String),
     Rejected(Key, String, String),
     Error(Option<Key>, String),
     Disconnected(Key, String),
