@@ -12,7 +12,17 @@
   Dependencies: 1.2, 1.3
   Acceptance: Record scoped tests, hidden fixture, formatting, Clippy and Doco results and gaps.
 
+- [x] 2.2 Resolve the independent review findings on native rules, manual approvals, service authority, WebSocket decisions and pinned identity.
+  Dependencies: 2.1
+  Acceptance: Preserve native execution policy, present confirmed local Codex reviews, show the serving process's setting across config roots, relay one-time DSH decisions and keep the child and scope visible through scrolling.
+
 ## Verification
+
+Recheck on Windows after the independent review:
+
+- Isolated Codex CLI 0.173.0 and 0.178.0 with a loopback Responses fixture and real PTY: local reviews displayed and denied. Also checked one-time approval, switching off a live binding, invalid settings and a native forbidden rule on 0.178.0. No alternative shell was registered or started. A split-root PTY showed the server's Off → On → Off across acknowledged edits.
+- `cargo test --locked -p e-agent --test dsh_shared` (3), `bridge` `npm test` (115), protocol and release asset checks passed. `npm run verify-dsh-upgrade` passed on an isolated deployed copy with DSH 0.1.1-rc.2. A loopback WebSocket smoke also checked host abort, late response, deny and allow-once with a simulated host callback. No provider or running user service was used.
+- Repeated the native adapter fixtures, shared frontend, service policy, eligibility, IPC and desktop driver checks. Hidden desktop fixture with a synthetic 140-line child patch and the production formatter and renderer kept the task, action, scope and controls visible at the tail at 2400×1600 and 1120×760. Workspace formatting, Clippy (warnings only) and diff checks passed. Independent re-acceptance pending.
 
 Development checks on Windows, with isolated config and state:
 
