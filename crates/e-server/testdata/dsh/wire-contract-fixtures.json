@@ -1,6 +1,6 @@
 {
   "generatedFrom": "bridge/protocol-contract.json",
-  "protocolVersion": 12,
+  "protocolVersion": 13,
   "hostEventExtensions": {
     "compaction/start": {
       "minimal": {
@@ -32,12 +32,12 @@
       "minimal": {
         "type": "hello",
         "token": "contract-token",
-        "protocolVersion": 12
+        "protocolVersion": 13
       },
       "full": {
         "type": "hello",
         "token": "contract-token",
-        "protocolVersion": 12,
+        "protocolVersion": 13,
         "resumeSessionId": "session-1",
         "cwd": "C:\\workspace",
         "mode": "standard"
@@ -313,7 +313,7 @@
         "type": "welcome",
         "sessionId": "session-1",
         "status": "idle",
-        "protocolVersion": 12,
+        "protocolVersion": 13,
         "maxFrameBytes": 16777216,
         "inputAdmission": true,
         "inputSettlement": true,
@@ -604,6 +604,16 @@
         "toolName": "read",
         "reason": "sample reason",
         "callId": "call-1"
+      }
+    },
+    "approval-withdrawn": {
+      "minimal": {
+        "type": "approval-withdrawn",
+        "id": "id-1"
+      },
+      "full": {
+        "type": "approval-withdrawn",
+        "id": "id-1"
       }
     },
     "question": {

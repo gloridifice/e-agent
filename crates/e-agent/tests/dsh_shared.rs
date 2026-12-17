@@ -244,10 +244,22 @@ async fn evidence_limited(admission: Option<bool>) {
             event(&mut ws, 2, "user/message", json!({"source":{"kind":"user"}, "content":[{"type":"text", "text": INPUT}]})).await;
             event(&mut ws, 3, "assistant/chunk", json!({"turn":1,"step":1,"chunk":{"type":"text-delta","text":START}})).await;
             more_rx.await.unwrap();
-            event(&mut ws, 4, "assistant/chunk", json!({"turn":1,"step":1,"chunk":{"type":"text-delta","text":CHUNK}})).await;
+            if admission {
+                event(&mut ws, 4, "tool/call", json!({"callId":"task1","name":"bash","arguments":"{\"command\":\"echo approved\"}"})).await;
+                send(&mut ws, json!({"type":"approval","id":"unowned","callId":"stale","toolName":"bash","reason":"Missing call"})).await;
+                assert_eq!(recv(&mut ws).await, json!({"type":"approval-answer","id":"unowned","allow":false}));
+                for id in ["approval-1", "approval-2"] {
+                    send(&mut ws, json!({"type":"approval","id":id,"callId":"task1","toolName":"bash","reason":"One-time test"})).await;
+                }
+                send(&mut ws,json!({"type":"approval-withdrawn","id":"approval-1"})).await;
+                assert_eq!(recv(&mut ws).await, json!({"type":"approval-answer","id":"approval-2","allow":false}));
+                send(&mut ws,json!({"type":"approval","id":"approval-3","callId":"task1","toolName":"bash","reason":"Recheck"})).await;
+                assert_eq!(recv(&mut ws).await, json!({"type":"approval-answer","id":"approval-3","allow":true}));
+            }
+            event(&mut ws, 5, "assistant/chunk", json!({"turn":1,"step":1,"chunk":{"type":"text-delta","text":CHUNK}})).await;
             finish_rx.await.unwrap();
-            event(&mut ws, 5, "assistant/message", json!({"turn":1,"step":1,"message":{"content":[{"type":"text","text":ANSWER}]}})).await;
-            event(&mut ws, 6, "turn/end", json!({"reason":{"kind":"completed"}})).await;
+            event(&mut ws, 6, "assistant/message", json!({"turn":1,"step":1,"message":{"content":[{"type":"text","text":ANSWER}]}})).await;
+            event(&mut ws, 7, "turn/end", json!({"reason":{"kind":"completed"}})).await;
             // The unadvertised settlement claim must not release either lane.
             evidence(&mut ws, "input-settled", "one-dsh-session", 1, "native-1").await;
             send(&mut ws, json!({"type":"status","status":"idle"})).await;
@@ -260,8 +272,12 @@ async fn evidence_limited(admission: Option<bool>) {
         });
 
         let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+        let config = temp.path().join("config");
+        fs::create_dir(&config).unwrap();
+        fs::write(config.join("config.toml"), "permissions.auto_approve = false").unwrap();
         let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
             .arg("--state-dir").arg(endpoint.state_dir()).env("DSH_HOME", &home)
+            .env("EAGENT_CONFIG_DIR", &config)
             .kill_on_drop(true).spawn().unwrap();
         let mut a = loop {
             assert!(server.try_wait().unwrap().is_none());
@@ -300,6 +316,28 @@ async fn evidence_limited(admission: Option<bool>) {
         }
         assert!(mid_turn);
         more_tx.send(()).unwrap();
+        if admission {
+            use e_runtime::{ApprovalDecision, agent::InteractionEvent};
+            let mut withdrawn = false;
+            for (id, expected, decision) in [(2, "approval-2", ApprovalDecision::Deny), (3, "approval-3", ApprovalDecision::Approve)] {
+                let key = loop {
+                    if let ServerMessage::Update { update: Update::Agent(AgentEvent::Interaction(event)), .. } = next(&mut a).await {
+                        match event {
+                            InteractionEvent::ApprovalWithdrawn { key } if key.request_id == "approval-1" => withdrawn = true,
+                            InteractionEvent::Approval { review: Some(review), .. } if review.key.request_id != "approval-1" => {
+                                assert!(withdrawn);
+                                assert_eq!(review.key.request_id, expected);
+                                assert!(review.fields.iter().any(|f| f.value.contains("echo approved")));
+                                break review.key;
+                            }
+                            _ => {}
+                        }
+                    }
+                };
+                a.send(&ClientMessage::Act { generation: control.generation, id, binding: Some(binding), action: Action::DecideApproval { key, decision } }).await.unwrap();
+                assert_eq!(reply(&mut a, id).await, None);
+            }
+        }
         assert_eq!(chunk(&mut a, CHUNK).await, chunk(&mut b, CHUNK).await);
         a.send(&ClientMessage::Detach).await.unwrap();
         b.send(&ClientMessage::Detach).await.unwrap();

@@ -309,6 +309,9 @@ pub enum ServerMessage {
         reason: String,
         call_id: Option<String>,
     },
+    ApprovalWithdrawn {
+        id: String,
+    },
     /// One pending user-question batch to answer in the TUI.
     Question {
         rpc_id: String,

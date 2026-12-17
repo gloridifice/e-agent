@@ -1,12 +1,6 @@
 use super::*;
-use crate::{
-    native_acp::{OwnedProcess, ProcessError},
-    storage::{ensure_private_directory, TaskChildState as State},
-};
-use std::{
-    path::{Path, PathBuf},
-    process::Stdio,
-};
+use crate::storage::{ensure_private_directory, TaskChildState as State};
+use std::path::{Path, PathBuf};
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
@@ -16,7 +10,7 @@ pub(super) struct Running {
     pub epoch: u64,
     pub cancel: watch::Sender<bool>,
     pi: Option<oneshot::Sender<Option<i32>>>,
-    log: Option<fs::File>,
+    log: fs::File,
 }
 
 impl Running {
@@ -30,7 +24,6 @@ pub(crate) struct Spec {
     pub cwd: PathBuf,
     pub command: String,
     pub timeout: u64,
-    pub backend: BackendId,
     pub log: PathBuf,
 }
 
@@ -86,26 +79,20 @@ impl Delegation {
         }
         let (cancel, rx) = watch::channel(false);
         let (tx, pi) = oneshot::channel();
-        let backend = spec.backend;
-        let (log, output) = if backend == BackendId::Pi {
-            (Some(fs::File::from_std(file)), None)
-        } else {
-            (None, Some(file))
-        };
         self.commands.insert(
             id.clone(),
             Running {
                 epoch: parent.epoch,
                 cancel: cancel.clone(),
-                pi: (backend == BackendId::Pi).then_some(tx),
-                log,
+                pi: Some(tx),
+                log: fs::File::from_std(file),
             },
         );
         let result = json!({"task_id":id,"status":"running","log":spec.log,"next":"Continue independent work. Do not poll; completion wakes this session unless paused by the user."});
         let lease = lease.clone();
         self.jobs.spawn(async move {
-            let outcome = run(&lease, spec, cancel, rx, pi, output).await;
-            (id, backend, outcome)
+            let outcome = run(&lease, spec, cancel, rx, pi).await;
+            (id, BackendId::Pi, outcome)
         });
         Ok((result, true))
     }
@@ -129,7 +116,7 @@ impl Delegation {
             .get_mut(id)
             .context("Command is not running")?;
         ensure!(job.pi.is_some(), "Command already settled");
-        let file = job.log.as_mut().context("Missing command log")?;
+        let file = &mut job.log;
         if replace {
             file.set_len(0).await?;
             file.rewind().await?;
@@ -180,30 +167,20 @@ async fn run(
     signal: watch::Sender<bool>,
     mut cancel: watch::Receiver<bool>,
     mut pi: oneshot::Receiver<Option<i32>>,
-    output: Option<std::fs::File>,
 ) -> anyhow::Result<ChildOutcome> {
     let started = Instant::now();
     lease
         .transition_task_child(spec.id.clone(), State::Queued, State::Running, None, None)
         .await?;
-    let mut owned = None;
     let status = tokio::select! {
         biased;
         _ = cancel.wait_for(|v| *v) => Err((State::Cancelled, "Cancelled".to_string())),
         _ = tokio::time::sleep(Duration::from_secs(spec.timeout)) => Err((State::Failed, "Timed out".to_string())),
-        status = async {
-            let Some(file) = output else { return Ok::<_,anyhow::Error>((&mut pi).await?) };
-            let process = owned.insert(spawn(&spec,file)?);
-            Ok(process.child.wait().await?.code())
-        } => Ok(status),
+        status = &mut pi => Ok(status),
     };
     let interrupted = status.is_err();
     let mut result = status.and_then(|s| s.map_err(|e| (State::Failed, e.to_string())));
-    if let Some(mut process) = owned {
-        if let Err(err) = process.close().await {
-            result = Err((State::Uncertain, err.to_string()));
-        }
-    } else if spec.backend == BackendId::Pi && interrupted {
+    if interrupted {
         signal.send_replace(true);
         if !matches!(
             tokio::time::timeout(Duration::from_secs(5), pi).await,
@@ -248,34 +225,4 @@ async fn run(
         state,
         first_line: Some(preview),
     })
-}
-
-fn spawn(spec: &Spec, file: std::fs::File) -> anyhow::Result<OwnedProcess> {
-    ensure!(
-        spec.backend == BackendId::Codex,
-        "Unsupported command owner"
-    );
-    #[cfg(windows)]
-    let mut cmd = {
-        let system = std::env::var_os("SystemRoot").context("Missing Windows system root")?;
-        let mut c = tokio::process::Command::new(
-            PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe"),
-        );
-        c.args(["-NoProfile", "-NonInteractive", "-Command"]);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let mut c = tokio::process::Command::new("/bin/sh");
-        c.arg("-c");
-        c
-    };
-    cmd.current_dir(&spec.cwd)
-        .arg(&spec.command)
-        .stdin(Stdio::null())
-        .stdout(file.try_clone()?)
-        .stderr(file);
-    Ok(OwnedProcess::spawn(cmd).map_err(|e| match e {
-        ProcessError::Own(e) | ProcessError::Spawn(e) => e,
-    })?)
 }

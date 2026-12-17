@@ -18,6 +18,7 @@
  *   command.js — DSH command directory/result wire projection
  *   login.js   — the /login fields and their file/credentials seams
  */
+import { installApprovalRelay } from './approval.js'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -358,32 +359,7 @@ function apply(ctx, config = {}) {
   })
 
 
-  // Approval answerer (design §4.4): a connected TUI answers for its own
-  // agent; without one the waterfall delegates to the next answerer.
-  let approvalSeq = 0
-  ctx.on('approval/request', (req, next) => {
-    const conn = conns.findAgent(req.agent.id)
-    if (!conn) return next()
-    const id = `approval-${++approvalSeq}`
-    send(conn.ws, {
-      type: 'approval',
-      id,
-      toolName: req.toolName,
-      reason: req.reason ?? '',
-      callId: req.callId,
-    })
-    return new Promise((resolve) => {
-      let settled = false
-      const done = (outcome) => {
-        if (settled) return
-        settled = true
-        conn.pending.delete(id)
-        resolve(outcome)
-      }
-      conn.pending.set(id, done)
-      req.signal?.addEventListener('abort', () => done('cancelled'), { once: true })
-    })
-  })
+  installApprovalRelay(ctx, { conns, send })
 
   installQuestionRelay(ctx, { conns, send, questionSessions })
 

@@ -393,6 +393,9 @@ pub(super) async fn background() {
     )
     .await;
     assert!(fs::read_to_string(&config).unwrap().contains("false"));
+    assert!(!e_runtime::session_client::auto_approve(&endpoint)
+        .await
+        .unwrap());
     assert!(!tool(&bridge, 20, "e_command", json!({"command":"echo disabled"})).0);
     request(
         &mut a,
@@ -404,12 +407,25 @@ pub(super) async fn background() {
     )
     .await;
     drop(observer);
-    let args = json!({"command":"echo callback-test","label":"Probe"});
-    let (ok, job) = tool(&bridge, 21, "e_command", args.clone());
-    assert!(ok, "{job}");
-    assert_eq!(
-        tool(&bridge, 21, "e_command", args).1["task_id"],
-        job["task_id"]
+    assert!(e_runtime::session_client::auto_approve(&endpoint)
+        .await
+        .unwrap());
+    let (ok, caps) = tool(&bridge, 21, "e_capabilities", json!({}));
+    assert!(ok && caps.get("commands").is_none(), "{caps}");
+    let (_, list) = mcp(&bridge, 23, "tools/list", json!({})).unwrap();
+    assert!(list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|tool| !tool["name"].as_str().unwrap().starts_with("e_command")));
+    assert!(
+        !tool(
+            &bridge,
+            24,
+            "e_command",
+            json!({"command":"echo disallowed"})
+        )
+        .0
     );
     let spawn = json!({"workspace":"other","title":"Independent","prompt":"fixture-mcp","agent":"codex","model":"test/fixture-model"});
     let (ok, other) = tool(&bridge, 22, "e_spawn_session", spawn.clone());
@@ -436,73 +452,14 @@ pub(super) async fn background() {
         "the launching parent must not own control"
     );
     independent.send(&ClientMessage::Detach).await.unwrap();
-    let slow = if cfg!(windows) {
-        "Start-Sleep -Seconds 60"
-    } else {
-        "sleep 60"
-    };
-    let (ok, second) = tool(&bridge, 23, "e_command", json!({"command":slow}));
-    assert!(ok, "{second}");
-    assert!(
-        tool(
-            &bridge,
-            24,
-            "e_command_cancel",
-            json!({"task_id":second["task_id"]})
-        )
-        .0
-    );
-    let mut outcomes = Vec::new();
-    while outcomes.len() < 2 {
-        if let ServerMessage::Update {
-            update: Update::ChildSettled {
-                task, succeeded, ..
-            },
-            ..
-        } = shared_message(&mut a).await
-        {
-            outcomes.push((task, succeeded));
-        }
-    }
-    assert!(outcomes.contains(&(job["task_id"].as_str().unwrap().into(), true)));
-    assert!(outcomes.contains(&(second["task_id"].as_str().unwrap().into(), false)));
-    let (_, status) = tool(
-        &bridge,
-        25,
-        "e_command_status",
-        json!({"task_id":job["task_id"]}),
-    );
-    assert!(status["log"]["output"]
-        .as_str()
-        .unwrap()
-        .contains("callback-test"));
-    assert_eq!(status["delivery_state"], "Pending");
     fs::write(cwd.join("release-background"), "").unwrap();
-    tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let tasks = Store::read_task_list(
-                endpoint.state_dir().to_owned(),
-                ConversationId::parse(&conversation).unwrap(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(tasks.len(), 2);
-            if tasks.iter().all(|t| {
-                t.delivery_state == TaskDeliveryState::Consumed && t.child_conversation.is_none()
-            }) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
+    assert!(Store::read_task_list(
+        endpoint.state_dir().to_owned(),
+        ConversationId::parse(&conversation).unwrap()
+    )
     .await
-    .unwrap();
-    let callbacks = fs::read_to_string(cwd.join("callback-1")).unwrap();
-    assert!(
-        !cwd.join("callback-2").exists(),
-        "compatible results should share one turn"
-    );
-    assert!(callbacks.contains("callback-test") && callbacks.contains("Cancelled"));
+    .unwrap()
+    .is_empty());
     server.kill().await.unwrap();
 }
 

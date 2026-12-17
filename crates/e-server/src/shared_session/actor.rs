@@ -1673,7 +1673,8 @@ impl Actor {
                     }
                     match &event {
                         AgentEvent::Interaction(
-                            InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },
+                            InteractionEvent::Approval { review: None, .. }
+                            | InteractionEvent::Question { .. },
                         ) => {
                             return self.broadcast(Update::Failure(
                                 "The native DSH session requested input that this shared route cannot answer".into(),

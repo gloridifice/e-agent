@@ -102,11 +102,12 @@ impl Default for Evidence {
 impl Evidence {
     pub(super) fn ready(backend: BackendId, dsh_acp: bool, caps: &Capabilities) -> Self {
         let interactive = matches!(backend, BackendId::Pi | BackendId::Codex);
+        let dsh_admission = qualify(backend == BackendId::Dsh, &caps.prompt_admission).is_ok();
         let reviews = matches!(
             backend,
             BackendId::Codex | BackendId::Antigravity | BackendId::Claude | BackendId::Cursor
-        ) || (backend == BackendId::Dsh && dsh_acp);
-        let dsh_admission = qualify(backend == BackendId::Dsh, &caps.prompt_admission).is_ok();
+        ) || dsh_admission
+            || (backend == BackendId::Dsh && dsh_acp);
         Self {
             dsh_admission,
             dsh_settlement: qualify(dsh_admission, &caps.prompt_settlement).is_ok(),
@@ -130,16 +131,17 @@ impl Evidence {
 
 pub(super) fn implements(backend: BackendId, dsh_acp: bool, action: &Action) -> bool {
     if backend == BackendId::Dsh {
-        return matches!(action, Action::DismissTask { .. })
-            || (dsh_acp
-                && matches!(
-                    action,
-                    Action::Interrupt
-                        | Action::StopAll
-                        | Action::DecideApproval { .. }
-                        | Action::CancelChild { .. }
-                        | Action::RespondToChild { .. }
-                ));
+        return matches!(
+            action,
+            Action::DismissTask { .. } | Action::DecideApproval { .. }
+        ) || (dsh_acp
+            && matches!(
+                action,
+                Action::Interrupt
+                    | Action::StopAll
+                    | Action::CancelChild { .. }
+                    | Action::RespondToChild { .. }
+            ));
     }
     match action {
         Action::ResumeCallbacks => matches!(

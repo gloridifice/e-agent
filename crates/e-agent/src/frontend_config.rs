@@ -25,7 +25,6 @@ pub(crate) fn load() -> Config {
         Ok(text) => Config::user_toml_or_default(&text),
         Err(_) => Config::default(),
     };
-    config.auto_approve = e_server::permissions::preference().unwrap_or(false);
     config.config_path_display = path.display().to_string();
     let key_path = config_dir().join("key_mapping.toml");
     let mapping = match std::fs::read_to_string(&key_path) {

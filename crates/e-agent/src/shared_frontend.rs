@@ -64,7 +64,7 @@ fn queue_acknowledgment_preserves_a_newer_composer() {
     let prompt = PromptInput::text(text);
     let pending = Pending {
         request: PendingRequest::Sent(1),
-        permission_edit: false,
+        permission_edit: None,
         draft: interaction
             .input
             .take_submitted(&prompt, &Config::default()),
@@ -781,7 +781,7 @@ enum PendingRequest {
 
 struct Pending {
     request: PendingRequest,
-    permission_edit: bool,
+    permission_edit: Option<bool>,
     prompt: Option<PromptInput>,
     draft: Option<Box<InputState>>,
     recovery: Option<RequestKey>,
@@ -1267,7 +1267,12 @@ impl Client {
                 Some(e_tui::input_page::InputPage::Settings(_))
             )
         {
-            self.refresh_permissions();
+            let value =
+                e_runtime::session_client::auto_approve(&Endpoint::new(&self.state_root)?).await;
+            if let Err(error) = &value {
+                self.error(error.to_string());
+            }
+            self.show_permissions(value.unwrap_or(false));
         }
         if answered_question {
             let needs_restore = self.state.lock().unwrap().interaction.input_page.is_none();
@@ -1487,8 +1492,8 @@ impl Client {
                     "unmatched frontend reply"
                 );
                 let mut pending = self.pending.take().context("missing frontend request")?;
-                if pending.permission_edit {
-                    self.refresh_permissions();
+                if let Some(enabled) = pending.permission_edit.filter(|_| error.is_none()) {
+                    self.show_permissions(enabled);
                 }
                 if std::mem::take(&mut self.choosing_branch) {
                     self.branch_choices = Some(Err(anyhow::anyhow!(
@@ -1950,7 +1955,10 @@ impl Client {
             self.error(message);
             return Ok(());
         }
-        let permission_edit = matches!(intent, Intent::Act(Action::SetAutoApprove { .. }));
+        let permission_edit = match &intent {
+            Intent::Act(Action::SetAutoApprove { enabled }) => Some(*enabled),
+            _ => None,
+        };
         let dismissed_task = match &intent {
             Intent::Act(Action::DismissTask { task }) => Some(task.clone()),
             _ => None,
@@ -2113,12 +2121,8 @@ impl Client {
         Ok(false)
     }
 
-    fn refresh_permissions(&mut self) {
-        let preference = e_server::permissions::preference();
-        if let Err(error) = &preference {
-            self.error(error.to_string());
-        }
-        self.config.auto_approve = preference.unwrap_or(false);
+    fn show_permissions(&mut self, enabled: bool) {
+        self.config.auto_approve = enabled;
         self.state.lock().unwrap().tui.config.auto_approve = self.config.auto_approve;
     }
 

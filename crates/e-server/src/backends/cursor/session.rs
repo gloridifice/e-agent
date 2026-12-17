@@ -551,9 +551,13 @@ impl Session {
             binding: out.binding(),
             request_id: format!("cursor-{}", self.decision_seq),
         };
-        let review = if self.requests.len() >= 4096 || !self.requests.insert(id.clone()) {
-            Err("repeated or excessive Cursor permission requests")
-        } else if self.decisions.len() >= 32 {
+        if self.requests.len() >= 4096 || !self.requests.insert(id.clone()) {
+            return Err(error(
+                Kind::Uncertain,
+                "Repeated or excessive Cursor permission identity",
+            ));
+        }
+        let review = if self.decisions.len() >= 32 {
             Err("the Cursor permission queue is full")
         } else {
             match tools::review(key, &params) {

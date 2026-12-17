@@ -144,6 +144,7 @@ pub fn normalize_server_message(message: ServerMessage) -> Option<AgentEvent> {
                 .collect(),
             current: current.map(normalize_model_selection),
         }),
+        ServerMessage::ApprovalWithdrawn { .. } => return None,
         ServerMessage::Approval {
             id,
             tool_name,

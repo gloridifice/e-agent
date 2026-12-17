@@ -568,9 +568,7 @@ impl Actor {
                     },
                 );
                 if matches!(self.backend, BackendId::Pi | BackendId::Codex) {
-                    if self.backend == BackendId::Pi
-                        || (self.evidence.full_access && crate::permissions::enabled())
-                    {
+                    if self.backend == BackendId::Pi {
                         result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
                     }
                     result["session_targets"] = json!(["pi", "codex"]);
@@ -585,8 +583,8 @@ impl Actor {
                 call_id,
             } => {
                 ensure!(
-                    self.backend == BackendId::Pi || (self.backend == BackendId::Codex && self.evidence.full_access && crate::permissions::enabled()),
-                    "Background commands require confirmed full Codex access and automatic approval or native Pi Bash"
+                    self.backend == BackendId::Pi,
+                    "Background commands require native Pi Bash; use your native command tool instead"
                 );
                 let id = if let Some(callback) = self.tasks.command_callback() {
                     bridge.scoped_id(&format!("command:{}", callback.as_str()), caller, &call_id)?
@@ -606,7 +604,6 @@ impl Actor {
                     command,
                     cwd,
                     timeout: timeout.unwrap_or(3600),
-                    backend: self.backend,
                     log: self.command_log(&id),
                 };
                 let (mut result, started) = self

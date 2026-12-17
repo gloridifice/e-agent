@@ -269,7 +269,11 @@ async fn run(
                 continue;
             }
             Command::ReadPermissions => {
-                publish_permissions(&out).await?;
+                let value = session_client::auto_approve(&endpoint).await;
+                if let Err(error) = &value {
+                    out.send(Event::Error(None, error.to_string())).await?;
+                }
+                out.send(Event::AutoApprove(value.ok())).await?;
                 continue;
             }
             Command::PasteLimit(bytes) => {
@@ -570,15 +574,6 @@ async fn delete_temporary(maintenance: &WorkspaceMaintenance, id: &str) -> Resul
     }
 }
 
-async fn publish_permissions(out: &Sender<Event>) -> Result<()> {
-    let value = tokio::task::spawn_blocking(e_server::permissions::preference).await?;
-    if let Err(error) = &value {
-        out.send(Event::Error(None, error.to_string())).await?;
-    }
-    out.send(Event::AutoApprove(value.ok())).await?;
-    Ok(())
-}
-
 async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
     let event = match command {
         Command::Send(_, text, ..) | Command::Native(_, text, ..) => {
@@ -627,7 +622,7 @@ async fn subscribe(
         if client
             .pending
             .as_ref()
-            .is_some_and(|r| r.deciding || r.permission_edit)
+            .is_some_and(|r| r.deciding || r.permission_edit.is_some())
         {
             out.send(Event::Error(
                 Some(key),
@@ -704,7 +699,7 @@ struct Request {
     recovering: bool,
     edit: bool,
     deciding: bool,
-    permission_edit: bool,
+    permission_edit: Option<bool>,
 }
 
 const HISTORY_BATCH: usize = 50;
@@ -996,7 +991,10 @@ impl Client {
             return Ok(());
         }
         let deciding = matches!(command, Command::Decide(..));
-        let permission_edit = matches!(command, Command::SetAutoApprove(..));
+        let permission_edit = match &command {
+            Command::SetAutoApprove(_, enabled) => Some(*enabled),
+            _ => None,
+        };
         let blocked = if matches!(&command, Command::Send(_, text, ..) | Command::Native(_, text, ..) | Command::Edit(_, _, text) if text.len() > MAX_TEXT_BYTES)
         {
             Some(tr(
@@ -1137,7 +1135,7 @@ impl Client {
                     "请求未发送，请检查会话状态",
                     "Request not sent. Check session state.",
                 );
-                let event = if permission_edit {
+                let event = if permission_edit.is_some() {
                     Event::Error(None, reason.into())
                 } else if deciding {
                     self.decisions.changed = true;
@@ -1226,10 +1224,11 @@ impl Client {
                 if request.deciding && error.is_some() {
                     self.decisions.changed = true;
                 }
-                if request.permission_edit {
-                    publish_permissions(&self.out).await?;
+                if let Some(enabled) = request.permission_edit {
                     if let Some(error) = error {
                         self.out.send(Event::Error(None, error)).await?;
+                    } else {
+                        self.out.send(Event::AutoApprove(Some(enabled))).await?;
                     }
                 } else if request.edit {
                     let result = match error {

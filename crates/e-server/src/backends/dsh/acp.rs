@@ -282,8 +282,8 @@ async fn drive(
                         io.send(&permission(id, None)).await?;
                         continue;
                     };
-                    if p.approvals.iter().any(|d| d.id == id) { return Err(err("Duplicate pending DSH ACP permission ID")); }
-                    if p.approvals.len() >= 32 || p.seen.len() >= 4096 || !p.seen.insert(id.clone()) || !review(ep, &session, p, id.clone(), &params, io, automatic).await? {
+                    if p.seen.len() >= 4096 || !p.seen.insert(id.clone()) { return Err(err("Repeated or excessive DSH ACP permission identity")); }
+                    if p.approvals.len() >= 32 || !review(ep, &session, p, id.clone(), &params, io, automatic).await? {
                         io.send(&permission(id, None)).await?;
                         interaction(ep, p.operation, crate::backends::review_declined("incomplete, repeated or excessive DSH tool request")).await?;
                     }

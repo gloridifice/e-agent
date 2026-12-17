@@ -1121,7 +1121,8 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
                 Some((nonce, crate::port::DecisionReview::Standard(text))),
             ) = event
             {
-                assert!(text.contains(&format!("echo {sequence}")));
+                assert!(text.details.contains(&format!("echo {sequence}")));
+                assert!(!text.heading.is_empty());
                 clicks.push(nonce);
                 break;
             }
@@ -1157,7 +1158,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         if let Event::Decision(1, Some((nonce, crate::port::DecisionReview::Standard(text)))) =
             next(&events).await
         {
-            assert!(text.contains("echo 2"));
+            assert!(text.details.contains("echo 2"));
             assert_ne!(nonce, clicks[1]);
             break nonce;
         }

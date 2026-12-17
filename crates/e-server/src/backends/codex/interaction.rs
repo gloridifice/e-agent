@@ -50,6 +50,7 @@ pub(crate) fn present(
     thread: &str,
     key: ApprovalKey,
     file_fields: Option<&[ApprovalField]>,
+    local_environment: bool,
 ) -> Option<(Kind, InteractionEvent)> {
     match method {
         "item/commandExecution/requestApproval"
@@ -57,7 +58,8 @@ pub(crate) fn present(
         | "item/permissions/requestApproval" => {
             let reason = optional_text(params, "reason")?.map(str::to_owned);
             let present = |field: &str| params.get(field).is_some_and(|value| !value.is_null());
-            if present("environmentId")
+            if (present("environmentId")
+                && (!local_environment || params["environmentId"] != "local"))
                 || params.as_object()?.iter().any(|(name, value)| {
                     !value.is_null()
                         && !matches!(
@@ -68,6 +70,7 @@ pub(crate) fn present(
                             "item/commandExecution/requestApproval" => matches!(
                                 name.as_str(),
                                 "command"
+                                    | "environmentId"
                                     | "cwd"
                                     | "kind"
                                     | "commandActions"
