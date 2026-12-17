@@ -962,6 +962,13 @@ async fn withdrawn(runtime: &mut RuntimeHandle, expected: &ApprovalKey) {
 
 async fn activity(runtime: &mut RuntimeHandle, id: &str) -> e_runtime::agent::ToolActivity {
     let event = until(runtime, |event| {
+        assert!(
+            !matches!(
+                event.kind,
+                RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { .. }))
+            ),
+            "unexpected approval before {id}"
+        );
         matches!(&event.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
             if matches!(&record.fact, TimelineFact::ToolCall(call) if call.id == id))
     }).await;
@@ -1036,8 +1043,6 @@ async fn lifecycle() {
     assert!(matches!(named.preview.unwrap().primary,
         e_runtime::tool_data::ToolPreviewPrimary::Named { tool, server: Some(server) }
             if tool == "inspect" && server == "fixture-server"));
-    let search = activity(&mut runtime, "turn:search").await;
-    assert_eq!(search.summary, "cargo profiles");
     let file = activity(&mut runtime, "turn:patch").await;
     assert_eq!(file.summary, "fixture.txt → renamed.txt (+1)");
     assert!(file
@@ -1049,6 +1054,9 @@ async fn lifecycle() {
     assert_eq!(file.items[1].label, "renamed.txt");
     assert_eq!(file.items[2].label, "other.txt");
     let file = approval(&mut runtime, ApprovalAction::FileChange, "+new-content").await;
+    // The wire emits the search after withdrawing 109. Keep 101 open until then.
+    let search = activity(&mut runtime, "turn:search").await;
+    assert_eq!(search.summary, "cargo profiles");
     agent(
         &runtime,
         5,
@@ -1893,7 +1901,6 @@ fn server() {
                     for item in [
                         json!({"id":"child","type":"subAgentActivity","agentPath":"root/child","agentThreadId":"child-thread","kind":"started"}),
                         json!({"id":"mcp","type":"mcpToolCall","tool":"inspect","server":"fixture-server","arguments":{"password":"private-marker"},"status":"completed"}),
-                        json!({"id":"search","type":"webSearch","action":{"type":"search","queries":["cargo profiles"]}}),
                     ] {
                         notify(
                             "item/completed",
@@ -1916,6 +1923,12 @@ fn server() {
                 emit(
                     json!({"id":102,"method":"item/permissions/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"grant","cwd":cwd,"permissions":{"network":{"enabled":true}}}}),
                 );
+                if interrupt_gate.is_some() {
+                    notify(
+                        "item/completed",
+                        json!({"threadId":thread,"turnId":"turn","item":{"id":"search","type":"webSearch","action":{"type":"search","queries":["cargo profiles"]}}}),
+                    );
+                }
             }
             None if id == 101 => assert_eq!(msg["result"]["decision"], "decline"),
             None if id == 102 => {
