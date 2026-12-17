@@ -25,6 +25,33 @@ pub fn answer<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Answer, D::E
     })
 }
 
+pub fn tool_detail<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolDetail, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Detail {
+        Plain(String),
+        Read { path: String, text: String },
+    }
+    Ok(match Detail::deserialize(input)? {
+        Detail::Plain(text) => text.into(),
+        Detail::Read { path, text } => {
+            use e_runtime::{
+                agent::ActivityState,
+                tool_observation::{Targets, ToolCall},
+            };
+            let call = ToolCall::Read {
+                targets: Targets::one(Some(&path)),
+                view: false,
+            };
+            let mut detail = crate::live::snapshot_detail(vec![
+                call.invoke("demo", ActivityState::Success).fact(),
+            ]);
+            detail.push(detail.result.clone(), &text);
+            detail
+        }
+    })
+}
+
 pub fn tool_timing<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolTiming, D::Error> {
     #[derive(Deserialize)]
     enum Timing {

@@ -213,6 +213,7 @@ pub enum Item {
     Thinking(String),
     Tool {
         label: String,
+        #[serde(deserialize_with = "crate::demo::tool_detail")]
         detail: ToolDetail,
         #[serde(skip)]
         snapshot: Option<Arc<Snapshot>>,
@@ -288,6 +289,8 @@ pub struct ReadImage {
 #[serde(transparent)]
 pub struct ToolDetail {
     pub raw: String,
+    #[serde(skip)]
+    pub skill_read: Option<String>,
     #[serde(skip)]
     pub restored: bool,
     #[serde(skip)]

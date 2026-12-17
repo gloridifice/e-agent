@@ -87,6 +87,7 @@ pub struct Colors {
     pub message_user: u32,
     pub message_user_text: u32,
     pub mist: u32,
+    pub rose: u32,
     pub activity: u32,
     pub activity_detail: u32,
     pub diff_added: u32,

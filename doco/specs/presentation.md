@@ -38,6 +38,8 @@ Consecutive reads and edits share a line, showing only the filename after each v
 
 Tool Preview distinguishes arguments, paths, JSON, shell commands, terminal output, source and diff hunks. Use captured line coordinates and retain addition and deletion markers in diff mode. Terminal styling must not perform terminal actions. Preview has no source-mode footer. The header copies the original available text, unaffected by syntax colors, clipping or diff layout. Keep thinking and conversation Markdown at reading line spacing.
 
+Keep each `SkillRead` on its own tool line as `read [skill] name at path`, omitting `at path` when the location is unavailable. Use a workspace-relative path when possible and retain normal Read Preview behavior. Both skill reads and explicit invocations use Rose for `[skill]` and Mist for the name in Ferra.
+
 Show a skill as `[skill] name` with its accompanying message. Keep injected instructions out of the conversation body. The Preview header’s copy action uses the original available record.
 
 When a saved conversation opens, desktop loads about 50 recent history records, or all available records if fewer remain. Scrolling upward near the top automatically loads another batch and keeps the current reading position.
