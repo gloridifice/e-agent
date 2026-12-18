@@ -9,8 +9,8 @@ use e_runtime::{
     agent::{CatalogEvent, InteractionEvent, SessionEvent, TimelineEvent},
     side::{SessionEnvelope, SessionId, SideCreation, SidePreparationResult, SideSessionSeed},
     spawn_runtime, AgentEvent, AgentRequest, BackendId, Binding, Capabilities, CommandEnvelope,
-    NativeContinuation, RuntimeCommand, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
-    RuntimeEventSender, RuntimeHandle, Support,
+    ExecutionBoundary, NativeContinuation, RuntimeCommand, RuntimeError, RuntimeErrorKind,
+    RuntimeEventKind, RuntimeEventSender, RuntimeHandle, Support,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -169,6 +169,14 @@ fn start_runtime(
     side: SidePorts,
 ) -> RuntimeHandle {
     spawn_runtime(binding, |endpoint| async move {
+        launch.validate_execution()?;
+        let execution = launch.execution;
+        if execution != ExecutionBoundary::Native && seed.is_some() {
+            return Err(RuntimeError::new(
+                RuntimeErrorKind::Rejected,
+                "Read-only Pi requires a fresh session",
+            ));
+        }
         let mut stop_rx = endpoint.shutdown;
         let prepared = tokio::select! {
             biased;
@@ -177,7 +185,10 @@ fn start_runtime(
         };
         let result = match prepared {
             Ok((mut runtime, assets)) => {
-                if runtime.adapter.shared_extension_ui {
+                if let Some(assets) = assets
+                    .as_ref()
+                    .filter(|_| runtime.adapter.shared_extension_ui)
+                {
                     runtime.adapter.permission_hook = Some((binding, assets.1.clone()));
                 }
                 let mut io = WorkerIo {
@@ -196,7 +207,7 @@ fn start_runtime(
                             tokio::time::timeout(Duration::from_secs(30), initialize_seed(&mut runtime, seed)).await
                                 .map_err(|_| "Side session initialization timed out".to_owned())??;
                         }
-                        run(&mut runtime, &assets, &mut io, WorkerInbox {
+                        run(&mut runtime, assets.as_ref(), execution, &mut io, WorkerInbox {
                             requests: endpoint.commands, preparations: side.preparations, retry_config: side.retry_config, cancellation: side.cancellation, switch_idle: side.switch_idle,
                         }).await
                     } => result,
@@ -271,12 +282,7 @@ impl e_runtime::RuntimeFactory for PiFactory {
         if let Some(executable) = &self.executable {
             options.executable = executable.clone();
         }
-        if matches!(
-            launch.policy,
-            e_runtime::LaunchPolicy::ConstrainedChild { .. }
-        ) {
-            return super::constrained_child::open(launch, options);
-        }
+        options.execution = launch.execution;
         options.system_guidance = launch.system_guidance;
         options.session = match launch.continuation {
             Some(value) if value.backend == self.backend() && !value.resume_ref.is_empty() => {
@@ -297,6 +303,7 @@ impl e_runtime::RuntimeFactory for PiFactory {
             ));
         }
         options.initial_route = launch.initial_route;
+        options.validate_execution()?;
         Ok(Self::open_session(
             launch.binding,
             options,
@@ -309,7 +316,14 @@ impl e_runtime::RuntimeFactory for PiFactory {
 async fn prepare(
     mut launch: PiLaunchOptions,
     compaction_path: Option<std::path::PathBuf>,
-) -> Result<(PiSessionRuntime, Assets), String> {
+) -> Result<(PiSessionRuntime, Option<Assets>), String> {
+    if launch.execution == ExecutionBoundary::ReadOnly {
+        launch.shared_extension_ui = true;
+        let runtime = PiSessionRuntime::spawn(&launch, None)
+            .await
+            .map_err(|error| error.to_string())?;
+        return Ok((runtime, None));
+    }
     let assets = tokio::task::spawn_blocking(Assets::materialize)
         .await
         .map_err(|error| format!("Pi companion preparation failed: {error}"))?
@@ -327,7 +341,7 @@ async fn prepare(
     let runtime = PiSessionRuntime::spawn(&launch, compaction_path)
         .await
         .map_err(|error| error.to_string())?;
-    Ok((runtime, assets))
+    Ok((runtime, Some(assets)))
 }
 
 async fn initialize_seed(
@@ -507,9 +521,24 @@ struct WorkerInbox {
     cancellation: watch::Receiver<Option<SideCreation>>,
 }
 
+fn read_only_request(command: &RuntimeCommand) -> bool {
+    match command {
+        RuntimeCommand::Agent(AgentRequest::Input { prompt }) => {
+            prompt.plain_text().is_some_and(|text| {
+                !text.trim().is_empty() && !text.trim_start().starts_with(['/', '!'])
+            })
+        }
+        RuntimeCommand::Agent(
+            AgentRequest::Interrupt | AgentRequest::Ping | AgentRequest::ModelGet,
+        ) => true,
+        _ => false,
+    }
+}
+
 async fn run(
     runtime: &mut PiSessionRuntime,
-    assets: &Assets,
+    assets: Option<&Assets>,
+    execution: ExecutionBoundary,
     io: &mut WorkerIo<'_>,
     inbox: WorkerInbox,
 ) -> Result<(), String> {
@@ -601,13 +630,20 @@ async fn run(
         if !initialized && attached && history && commands && models {
             initialized = true;
             switch_idle.send_replace(runtime.adapter.switch_idle() && requests.is_empty());
-            let available = || Support::Available {
-                constraints: Vec::new(),
+            let available = || {
+                if execution == ExecutionBoundary::Native {
+                    Support::Available {
+                        constraints: Vec::new(),
+                    }
+                } else {
+                    Support::Unsupported
+                }
             };
             io.runtime_events
                 .send(
                     None,
                     RuntimeEventKind::Ready(Capabilities {
+                        execution,
                         resume: available(),
                         steering: available(),
                         questions: available(),
@@ -639,6 +675,12 @@ async fn run(
                     }
                 };
                 if let Some(expired) = runtime.adapter.expire_extension() { io.pending.push_back(expired); }
+                if execution == ExecutionBoundary::ReadOnly && record.string("command") == Some("get_state") && record.bool("success") == Some(true) {
+                    let state = record.field("data").ok_or("Pi did not report session state")?;
+                    if !state["sessionFile"].is_null() || (!initialized && (state["isStreaming"] != false || state.get("isCompacting").is_some_and(|v| v != false) || state["sessionId"].as_str().is_none_or(str::is_empty))) {
+                        return Err("Pi did not confirm a fresh unsaved session".into());
+                    }
+                }
                 if runtime.adapter.shared_extension_ui && super::side::is_chooser(&record) {
                     return Err("Pi side-session chooser is unsupported on this binding".into());
                 }
@@ -660,6 +702,7 @@ async fn run(
                     after_agent_events = evidence;
                 }
                 if let Some(result) = runtime.side.record(&record, runtime.adapter.native_session_id(), Instant::now()) {
+                    let assets = assets.ok_or("Pi side sessions require native execution")?;
                     if let Some((operation, directory)) = shared_branch.take() {
                         let event = shared_branch_result(result, directory, assets).await;
                         io.runtime_events.send(Some(operation), event).await.map_err(|error| error.to_string())?;
@@ -723,6 +766,10 @@ async fn run(
             request = requests.recv(), if initialized => {
                 switch_idle.send_replace(false);
                 let Some(request) = request else { return Ok(()); };
+                if execution == ExecutionBoundary::ReadOnly && !read_only_request(&request.command) {
+                    io.runtime_events.send(Some(request.operation), RuntimeEventKind::Error(RuntimeError::new(RuntimeErrorKind::Unsupported, "Read-only Pi accepts ordinary text prompts, not commands or session controls"))).await.map_err(|error| error.to_string())?;
+                    continue;
+                }
                 if let Some(expired) = runtime.adapter.expire_extension() { io.pending.push_back(expired); }
                 if runtime.adapter.shared_extension_ui && matches!(request.command, RuntimeCommand::CancelSteer) {
                     steering.cancel(request.operation, &rpc).await?;
@@ -778,6 +825,10 @@ async fn run(
             requested = preparations.recv(), if initialized && !preparations.is_closed() && materializations.is_empty() => {
                 let Some(requested) = requested else { continue; };
                 if *cancellation.borrow() == Some(requested) { continue; }
+                if execution != ExecutionBoundary::Native {
+                    io.publish(SessionWorkerEvent::SidePrepared { creation: requested, result: SidePreparationResult::Unavailable, artifact: None }).await?;
+                    continue;
+                }
                 match runtime.prepare_side(requested.kind(), Instant::now()) {
                     Ok(command) => {
                         creation = Some(requested);

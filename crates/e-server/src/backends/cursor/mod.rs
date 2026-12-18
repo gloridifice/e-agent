@@ -41,6 +41,10 @@ pub(crate) fn open(
     if launch.continuation.is_some()
         || !launch.host_tools.is_empty()
         || launch.host_mcp.is_some()
+        || launch
+            .execution
+            .enforcement(e_runtime::BackendId::Cursor)
+            .is_none()
         || !matches!(launch.policy, LaunchPolicy::NativeDefault)
     {
         return Err(error(

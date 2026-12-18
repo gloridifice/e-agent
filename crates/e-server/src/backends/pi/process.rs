@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use e_runtime::{BackendId, ExecutionBoundary, RuntimeError, RuntimeErrorKind};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
@@ -67,6 +68,7 @@ impl std::fmt::Debug for PiAppBridge {
 
 #[derive(Debug, Clone)]
 pub struct PiLaunchOptions {
+    pub execution: ExecutionBoundary,
     pub cwd: PathBuf,
     pub session: Option<String>,
     pub session_dir: Option<PathBuf>,
@@ -87,6 +89,7 @@ pub struct PiLaunchOptions {
 impl PiLaunchOptions {
     pub fn for_cwd(cwd: impl Into<PathBuf>) -> Self {
         Self {
+            execution: ExecutionBoundary::Native,
             cwd: cwd.into(),
             session: None,
             session_dir: None,
@@ -124,14 +127,61 @@ impl PiLaunchOptions {
         }
     }
 
+    pub(super) fn validate_execution(&self) -> Result<(), RuntimeError> {
+        if self.execution.enforcement(BackendId::Pi).is_none() {
+            return Err(RuntimeError::new(
+                RuntimeErrorKind::Unsupported,
+                "Pi cannot enforce workspace write",
+            ));
+        }
+        if self.execution == ExecutionBoundary::ReadOnly
+            && (self.session.is_some()
+                || self.executable_args.iter().any(|arg| arg.starts_with('-'))
+                || !self.extension_paths.is_empty()
+                || self.app_bridge.is_some()
+                || self.model_aliases_file.is_some()
+                || !self.system_guidance.is_empty()
+                || self.initial_route.as_ref().is_some_and(|route| {
+                    [&route.provider, &route.model]
+                        .into_iter()
+                        .chain(route.reasoning_effort.iter())
+                        .any(|arg| arg.starts_with('-'))
+                }))
+        {
+            return Err(RuntimeError::new(
+                RuntimeErrorKind::Rejected,
+                "Read-only Pi requires a fresh session, a valid route and no host resources",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn args(&self, system_prompt_file: Option<&Path>) -> Vec<String> {
         let mut args = vec!["--mode".into(), "rpc".into()];
-        match self.trust {
-            ProjectTrust::Native => {}
-            ProjectTrust::Approve => args.push("--approve".into()),
-            ProjectTrust::Reject => args.push("--no-approve".into()),
+        if self.execution != ExecutionBoundary::Native {
+            args.extend(
+                [
+                    "--no-approve",
+                    "--no-extensions",
+                    "--no-mcp",
+                    "--no-prompt-templates",
+                    "--no-themes",
+                    "--no-skills",
+                    "--no-context-files",
+                    "--offline",
+                    "--tools",
+                    "read,grep,find,ls",
+                ]
+                .map(String::from),
+            );
+        } else {
+            match self.trust {
+                ProjectTrust::Native => {}
+                ProjectTrust::Approve => args.push("--approve".into()),
+                ProjectTrust::Reject => args.push("--no-approve".into()),
+            }
         }
-        if self.delegated_child {
+        if self.delegated_child || self.execution != ExecutionBoundary::Native {
             args.push("--no-session".into());
         } else {
             if let Some(dir) = &self.session_dir {
@@ -151,6 +201,9 @@ impl PiLaunchOptions {
             if let Some(effort) = &route.reasoning_effort {
                 args.extend(["--thinking".into(), effort.clone()]);
             }
+        }
+        if self.execution != ExecutionBoundary::Native {
+            return args;
         }
         for extension in &self.extension_paths {
             args.extend([
@@ -186,6 +239,7 @@ pub struct PiProcess {
 
 impl PiProcess {
     pub async fn spawn(options: &PiLaunchOptions) -> anyhow::Result<Self> {
+        options.validate_execution()?;
         let guidance = if options.system_guidance.is_empty() {
             None
         } else {
@@ -193,33 +247,7 @@ impl PiProcess {
             Some(tokio::task::spawn_blocking(move || materialize_guidance(&text)).await??)
         };
         let args = options.args(guidance.as_ref().map(|(_, path)| path.as_path()));
-        Self::spawn_with_args(options, args, guidance.map(|(dir, _)| dir))
-    }
-
-    pub(crate) fn spawn_constrained(options: &PiLaunchOptions) -> anyhow::Result<Self> {
-        let args = [
-            "--mode",
-            "rpc",
-            "--no-session",
-            "--no-approve",
-            "--no-extensions",
-            "--no-mcp",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-skills",
-            "--no-context-files",
-            "--offline",
-            "--tools",
-            "read,grep,find,ls",
-        ];
-        Self::spawn_with_args(options, args.into_iter().map(String::from), None)
-    }
-
-    fn spawn_with_args(
-        options: &PiLaunchOptions,
-        args: impl IntoIterator<Item = String>,
-        guidance_dir: Option<tempfile::TempDir>,
-    ) -> anyhow::Result<Self> {
+        let guidance_dir = guidance.map(|(dir, _)| dir);
         let executable = resolve_executable(&options.executable);
         let mut command = e_runtime::background_process::async_command(&executable);
         crate::backends::detach_pane_context(&mut command);

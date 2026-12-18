@@ -41,6 +41,7 @@ impl Plan {
                 cwd: cwd.clone(),
                 continuation: None,
                 initial_route: route.clone(),
+                execution: e_runtime::ExecutionBoundary::Native,
                 policy: crate::permissions::registry::launch(
                     BackendId::Cursor,
                     lease.id().as_str(),

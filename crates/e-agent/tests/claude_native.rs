@@ -56,6 +56,7 @@ fn main() {
                     assert_eq!(flag, "--real-claude");
                     real::run(Path::new(path)).await;
                 } else {
+                    read_only().await;
                     prompt_refresh().await;
                     owned_turns().await;
                     failure_cases().await;
@@ -65,6 +66,70 @@ fn main() {
             .await
             .expect("Claude native IPC suite timed out");
         });
+}
+
+async fn read_only() {
+    use e_runtime::{
+        AgentRequest, CommandEnvelope, ExecutionBoundary, LaunchPolicy, LaunchRequest, OperationId,
+        PromptInput, RuntimeCommand, RuntimeEventKind, RuntimeFactory,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let factory = e_server::composition::claude::ClaudeFactory {
+        executable: Some(env::current_exe().unwrap()),
+    };
+    for scenario in ["read-only", "wider-tools"] {
+        let cwd = root.path().join(scenario);
+        fs::create_dir(&cwd).unwrap();
+        let mut worker = factory
+            .open(LaunchRequest {
+                binding: Binding {
+                    instance: 1,
+                    epoch: 1,
+                },
+                cwd,
+                execution: ExecutionBoundary::ReadOnly,
+                policy: LaunchPolicy::FullAccess,
+                continuation: None,
+                initial_route: None,
+                host_tools: vec![],
+                host_mcp: None,
+                system_guidance: vec![],
+            })
+            .unwrap();
+        loop {
+            match worker.recv().await.unwrap().kind {
+                RuntimeEventKind::Ready(_) => worker
+                    .command_sender()
+                    .send(CommandEnvelope {
+                        operation: OperationId(1),
+                        command: RuntimeCommand::Agent(AgentRequest::Input {
+                            prompt: PromptInput::text("inspect"),
+                        }),
+                    })
+                    .await
+                    .unwrap(),
+                RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::PromptSettlement {
+                        confirmed: true, ..
+                    },
+                )) => {
+                    assert_eq!(scenario, "read-only");
+                    worker.shutdown().await.unwrap();
+                    break;
+                }
+                RuntimeEventKind::Error(error) => {
+                    assert_eq!(scenario, "wider-tools", "{error}");
+                    assert!(
+                        error.message.contains("outside the requested profile"),
+                        "{error}"
+                    );
+                    assert!(worker.shutdown().await.is_err());
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn isolated(executable: &Path, root: &Path) -> Command {

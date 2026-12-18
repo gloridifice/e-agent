@@ -58,6 +58,7 @@ fn launch() -> LaunchRequest {
         cwd: std::env::current_dir().unwrap(),
         continuation: None,
         initial_route: None,
+        execution: e_runtime::ExecutionBoundary::Native,
         policy: LaunchPolicy::NativeDefault,
         host_tools: vec![],
         host_mcp: None,

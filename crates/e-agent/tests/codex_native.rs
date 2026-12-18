@@ -866,6 +866,7 @@ fn launch() -> LaunchRequest {
         cwd: std::env::current_dir().unwrap(),
         continuation: None,
         initial_route: None,
+        execution: e_runtime::ExecutionBoundary::Native,
         policy: LaunchPolicy::NativeDefault,
         host_tools: vec![],
         host_mcp: None,
@@ -1238,37 +1239,23 @@ async fn continuation_and_policy() {
             assert!(runtime.shutdown().await.is_err());
         }
     }
-    for sandbox in [SandboxMode::ReadOnly, SandboxMode::WorkspaceWrite] {
+    use ExecutionBoundary::{ReadOnly, WorkspaceWrite};
+    for (execution, effective) in [
+        (ReadOnly, ReadOnly),
+        (WorkspaceWrite, WorkspaceWrite),
+        (WorkspaceWrite, ReadOnly),
+    ] {
         let mut request = launch();
-        let boundary = LaunchBoundary {
-            workspace: request.cwd.clone(),
-            readable_roots: ReadableRoots::NativeAmbient,
-            sandbox,
-            approval_ceiling: ApprovalCeiling::Never,
-        };
-        let mut broad = boundary.clone();
-        broad.approval_ceiling = ApprovalCeiling::AskOnce;
-        request.policy = LaunchPolicy::ConstrainedChild {
-            requested: broad,
-            parent: boundary.clone(),
-        };
-        assert!(
-            matches!(factory().open(request.clone()), Err(e) if e.kind == RuntimeErrorKind::Rejected)
-        );
-        let mut limited = boundary.clone();
-        limited.readable_roots = ReadableRoots::Only(vec![request.cwd.clone()]);
-        request.policy = LaunchPolicy::ConstrainedChild {
-            requested: limited,
-            parent: boundary.clone(),
-        };
-        assert!(
-            matches!(factory().open(request.clone()), Err(e) if e.kind == RuntimeErrorKind::Unsupported)
-        );
-        request.policy = LaunchPolicy::ConstrainedChild {
-            requested: boundary.clone(),
-            parent: boundary,
-        };
-        if sandbox == SandboxMode::ReadOnly {
+        request.execution = execution;
+        request.policy = LaunchPolicy::Managed(LivePermissions::new(|| PermissionLevel::Full));
+        if execution != effective {
+            request.initial_route = Some(ModelSelection {
+                provider: "test".into(),
+                model: "fixture-narrowed".into(),
+                reasoning_effort: None,
+            });
+        }
+        if execution == ReadOnly {
             let mut with_mcp = request.clone();
             with_mcp.host_mcp = Some(host_mcp());
             assert!(
@@ -1279,10 +1266,21 @@ async fn continuation_and_policy() {
             assert!(
                 matches!(factory().open(with_guidance), Err(e) if e.kind == RuntimeErrorKind::Rejected)
             );
+        }
+        let violations: &[&str] = match (execution, effective) {
+            (ReadOnly, _) => &[
+                "fixture-widened-sandbox",
+                "fixture-escalation",
+                "fixture-network",
+            ],
+            (WorkspaceWrite, WorkspaceWrite) => &["fixture-extra-root", "fixture-temp"],
+            _ => &[],
+        };
+        for &model in violations {
             let mut widened = request.clone();
             widened.initial_route = Some(ModelSelection {
                 provider: "test".into(),
-                model: "fixture-widened-sandbox".into(),
+                model: model.into(),
                 reasoning_effort: None,
             });
             let mut runtime = factory().open(widened).unwrap();
@@ -1296,7 +1294,7 @@ async fn continuation_and_policy() {
             assert!(runtime.shutdown().await.is_err());
         }
         let mut runtime = factory().open(request).unwrap();
-        until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Ready(c) if c.history_export == Support::Unsupported)).await;
+        until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Ready(c) if c.history_export == Support::Unsupported && c.execution == effective && !c.full_access)).await;
         input(&runtime, 20, "fixture-child").await;
         until(&mut runtime, |e| {
             matches!(
@@ -1540,12 +1538,21 @@ fn server() {
                 } else if let Some(sandbox) = p["sandbox"].as_str() {
                     assert_eq!(p["approvalPolicy"], "never");
                     assert_eq!(p["ephemeral"], true);
+                    assert_eq!(p["config"]["features.multi_agent_v2"], false);
+                    assert_eq!(p["config"]["agents.enabled"], false);
+                    assert_eq!(p["config"]["features.plugins"], false);
+                    assert_eq!(p["config"]["web_search"], "disabled");
                     child = Some(sandbox.to_owned());
                     response["approvalPolicy"] = json!("never");
                     response["sandbox"] = if p["model"] == "fixture-widened-sandbox" {
                         assert_eq!(sandbox, "read-only");
                         response["model"] = p["model"].clone();
                         json!({"type":"workspaceWrite","networkAccess":false,"excludeSlashTmp":true,"excludeTmpdirEnvVar":true,"writableRoots":[cwd]})
+                    } else if p["model"] == "fixture-narrowed" {
+                        assert_eq!(sandbox, "workspace-write");
+                        response["model"] = p["model"].clone();
+                        child = Some("read-only".into());
+                        json!({"type":"readOnly","networkAccess":false})
                     } else if sandbox == "read-only" {
                         json!({"type":"readOnly"})
                     } else {
@@ -1556,6 +1563,21 @@ fn server() {
                         );
                         json!({"type":"workspaceWrite","excludeSlashTmp":true,"excludeTmpdirEnvVar":true,"writableRoots":[]})
                     };
+                    match p["model"].as_str() {
+                        Some("fixture-escalation") => {
+                            response["approvalPolicy"] = json!("on-request")
+                        }
+                        Some("fixture-network") => {
+                            response["sandbox"]["networkAccess"] = json!(true)
+                        }
+                        Some("fixture-extra-root") => {
+                            response["sandbox"]["writableRoots"] = json!([format!("{cwd}/..")])
+                        }
+                        Some("fixture-temp") => {
+                            response["sandbox"]["excludeSlashTmp"] = json!(false)
+                        }
+                        _ => {}
+                    }
                 }
                 reply(id, response);
             }
@@ -1580,6 +1602,7 @@ fn server() {
                 mcp_reloaded = true;
                 reply(id, json!({}));
             }
+            Some("mcpServerStatus/list") if child.is_some() => reply(id, json!({"data":[]})),
             Some("mcpServerStatus/list") => {
                 assert_eq!(p["threadId"], thread);
                 assert_eq!(p["detail"], "toolsAndAuthOnly");
@@ -1781,7 +1804,9 @@ fn server() {
                     match child.as_deref() {
                         Some("read-only") => assert_eq!(p["sandboxPolicy"]["type"], "readOnly"),
                         Some("workspace-write") => {
-                            assert_eq!(p["sandboxPolicy"]["writableRoots"], json!([cwd]))
+                            assert_eq!(p["sandboxPolicy"]["writableRoots"], json!([cwd]));
+                            assert_eq!(p["sandboxPolicy"]["excludeSlashTmp"], true);
+                            assert_eq!(p["sandboxPolicy"]["excludeTmpdirEnvVar"], true);
                         }
                         _ => panic!("child sandbox not set"),
                     }

@@ -18,7 +18,7 @@ use tokio::time::{sleep_until, timeout, Duration, Instant};
 use super::{
     catalog, history,
     interaction::{self, Kind, Pending},
-    policy::ChildPolicy,
+    policy::Sandbox,
     process,
     protocol::{
         self, Delta, Page, ScopedItem, ScopedTurn, Thread, ThreadReply, ThreadStatus, Turn,
@@ -97,7 +97,7 @@ struct Actor {
     managed_full: bool,
     native_auto: bool,
     local_environment: bool,
-    child_policy: Option<ChildPolicy>,
+    sandbox: Option<Sandbox>,
     system_guidance: Vec<String>,
     requests: std::collections::HashSet<Id>,
     managed: Option<(e_runtime::LivePermissions, bool)>,
@@ -211,7 +211,7 @@ impl Actor {
             managed_full: false,
             native_auto: false,
             local_environment: false,
-            child_policy: None,
+            sandbox: None,
             system_guidance: Vec::new(),
             requests: Default::default(),
             managed: None,
@@ -267,14 +267,24 @@ impl Actor {
         use e_runtime::LaunchPolicy;
 
         let full_access = launch.policy == LaunchPolicy::FullAccess;
-        let additional_context = !matches!(launch.policy, LaunchPolicy::ConstrainedChild { .. })
-            && !launch.system_guidance.is_empty();
+        let additional_context = !launch.system_guidance.is_empty();
         wire.initialize(additional_context).await?;
         let cwd = launch.cwd.to_str().ok_or_else(|| {
             RuntimeError::new(Rejected, "Codex requires a Unicode workspace path")
         })?;
         let mut params = json!({});
-        let managed = if let LaunchPolicy::Managed(source) = &launch.policy {
+        let managed = if launch.execution != e_runtime::ExecutionBoundary::Native {
+            let config = wire
+                .exchange("config/read", json!({"cwd":cwd,"includeLayers":false}))
+                .await?;
+            self.sandbox = Some(Sandbox::configure_thread(
+                launch.execution,
+                cwd,
+                &config,
+                &mut params,
+            )?);
+            None
+        } else if let LaunchPolicy::Managed(source) = &launch.policy {
             let config = wire
                 .exchange("config/read", json!({"cwd":cwd,"includeLayers":false}))
                 .await?;
@@ -292,10 +302,7 @@ impl Actor {
         } else {
             None
         };
-        self.child_policy = ChildPolicy::from_launch(launch, cwd);
-        if let Some(policy) = &self.child_policy {
-            policy.configure_thread(&mut params);
-        } else {
+        if self.sandbox.is_none() {
             if let Some(policy) = &managed {
                 policy.configure(&mut params);
             } else if full_access {
@@ -355,8 +362,8 @@ impl Actor {
                 error
             }
         })?;
-        if let Some(policy) = &self.child_policy {
-            policy.confirm_thread(&reply)?;
+        if let Some(policy) = &mut self.sandbox {
+            policy.confirm_thread(&reply).await?;
         } else if let Some(policy) = managed {
             policy.confirm(&reply)?;
             self.managed_full = policy.full;
@@ -379,6 +386,12 @@ impl Actor {
             _ => false,
         };
         if !self.local_environment && !environments.is_null() {
+            if self.sandbox.is_some() {
+                return Err(RuntimeError::new(
+                    Rejected,
+                    "Bounded Codex execution requires a single local workspace",
+                ));
+            }
             self.command_approvals = false;
         }
         let reply: ThreadReply = decode_value(reply)?;
@@ -397,6 +410,22 @@ impl Actor {
                 Rejected,
                 "Codex attached a thread in a different workspace",
             ));
+        }
+        if self.sandbox.is_some() {
+            let servers = wire
+                .exchange(
+                    "mcpServerStatus/list",
+                    json!({"threadId":reply.thread.id,"limit":1,"detail":"toolsAndAuthOnly"}),
+                )
+                .await?;
+            if !servers["data"].as_array().is_some_and(Vec::is_empty)
+                || !servers["nextCursor"].is_null()
+            {
+                return Err(RuntimeError::new(
+                    Rejected,
+                    "Bounded Codex execution requires a thread without MCP servers",
+                ));
+            }
         }
         let current = reply.current();
         if !protocol::valid_id(&current.provider) || !protocol::valid_id(&current.model) {
@@ -475,8 +504,7 @@ impl Actor {
         )
         .await?;
         self.catalog(None).await?;
-        let persistent = self.child_policy.is_none();
-        if persistent {
+        if self.sandbox.is_none() {
             self.output
                 .send(
                     None,
@@ -494,8 +522,13 @@ impl Actor {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let persistent = self.child_policy.is_none();
+        let persistent = self.sandbox.is_none();
         Capabilities {
+            execution: self
+                .sandbox
+                .as_ref()
+                .map(|s| s.execution)
+                .unwrap_or_default(),
             full_access: self.managed_full,
             resume: if persistent {
                 available("Exact thread and verified workspace; persisted native thread required")
@@ -566,7 +599,7 @@ impl Actor {
                     .await
             }
             AgentRequest::ModelGet => self.catalog(Some(operation)).await,
-            AgentRequest::Mcp(request) if self.child_policy.is_none() => {
+            AgentRequest::Mcp(request) if self.sandbox.is_none() => {
                 if self.active.is_some()
                     || self.pending.is_some()
                     || self.interrupt.is_some()
@@ -1001,9 +1034,7 @@ impl Actor {
         if self.shared_steering {
             params["clientUserMessageId"] = json!(self.client_input_id(operation));
         }
-        if let Some(policy) = &self.child_policy {
-            policy.configure_turn(&mut params);
-        } else if !self.system_guidance.is_empty() {
+        if !self.system_guidance.is_empty() {
             let context = codex_additional_context(&self.system_guidance)
                 .into_iter()
                 .map(|(key, value)| (key, json!({"kind":"application", "value":value})))
@@ -1026,7 +1057,9 @@ impl Actor {
                 .await?;
         }
         self.native_auto = level == Some(e_runtime::PermissionLevel::Automatic);
-        if level.is_some() && !full {
+        if let Some(policy) = &self.sandbox {
+            policy.configure_turn(&mut params);
+        } else if level.is_some() && !full {
             params["approvalPolicy"] = json!("on-request");
             params["approvalsReviewer"] = json!(if self.native_auto {
                 "auto_review"
@@ -1603,7 +1636,7 @@ impl Actor {
                 })
                 && self.waiting.len() < 32
                 && self.interrupt.is_none()
-                && self.child_policy.is_none()
+                && self.sandbox.is_none()
                 && (method == "item/tool/requestUserInput" || self.command_approvals)
         }) {
             self.next_interaction = self
@@ -1661,7 +1694,7 @@ impl Actor {
         let Some(active) = self.active.as_ref().filter(|_| in_scope) else {
             return Ok(());
         };
-        let reason = if self.child_policy.is_some() || !self.command_approvals {
+        let reason = if self.sandbox.is_some() || !self.command_approvals {
             "this Codex binding does not permit escalation"
         } else if self.interrupt.is_some() {
             "the Codex turn is being interrupted"
@@ -1731,9 +1764,9 @@ impl Actor {
         operation: OperationId,
         request: HistoryExportRequest,
     ) -> Result<(), RuntimeError> {
-        if self.child_policy.is_some() {
+        if self.sandbox.is_some() {
             return Err(unsupported(
-                "Ephemeral Codex children have no history export",
+                "Ephemeral Codex threads have no history export",
             ));
         }
         if self.active.is_some() || self.interrupt.is_some() {

@@ -1,36 +1,20 @@
 use std::path::Path;
 
-use e_runtime::{
-    ApprovalCeiling, LaunchPolicy, LaunchRequest, ReadableRoots, RuntimeError, RuntimeErrorKind,
-    SandboxMode,
-};
+use e_runtime::{ExecutionBoundary, LaunchRequest, RuntimeError, RuntimeErrorKind};
 use serde_json::{json, Value};
 
 pub(crate) fn validate(launch: &LaunchRequest) -> Result<(), RuntimeError> {
-    let LaunchPolicy::ConstrainedChild { requested, parent } = &launch.policy else {
+    if launch.execution == ExecutionBoundary::Native {
         return Ok(());
-    };
+    }
     if launch.continuation.is_some()
         || !launch.host_tools.is_empty()
         || launch.host_mcp.is_some()
         || !launch.system_guidance.is_empty()
-        || requested.workspace != launch.cwd
-        || requested.workspace != parent.workspace
-        || requested.sandbox > parent.sandbox
-        || requested.approval_ceiling > parent.approval_ceiling
     {
         return Err(RuntimeError::new(
             RuntimeErrorKind::Rejected,
-            "Codex child would exceed or change its parent boundary",
-        ));
-    }
-    if requested.readable_roots != ReadableRoots::NativeAmbient
-        || parent.readable_roots != ReadableRoots::NativeAmbient
-        || requested.approval_ceiling != ApprovalCeiling::Never
-    {
-        return Err(RuntimeError::new(
-            RuntimeErrorKind::Unsupported,
-            "Codex child launch requires native ambient reads and no approval escalation",
+            "Bounded Codex execution requires a fresh thread without host resources",
         ));
     }
     Ok(())
@@ -191,67 +175,100 @@ fn permissions_require_native_evidence_and_respect_restrictions() {
     assert!(ManagedPolicy::from_config(&json!({"config":{}}), &none, true).is_err());
 }
 
-pub(crate) struct ChildPolicy {
-    mode: SandboxMode,
+pub(super) struct Sandbox {
+    pub execution: ExecutionBoundary,
     cwd: String,
 }
 
-impl ChildPolicy {
-    pub(crate) fn from_launch(launch: &LaunchRequest, cwd: &str) -> Option<Self> {
-        let LaunchPolicy::ConstrainedChild { requested, .. } = &launch.policy else {
-            return None;
-        };
-        Some(Self {
-            mode: requested.sandbox,
-            cwd: cwd.into(),
-        })
-    }
-
-    pub(crate) fn configure_thread(&self, params: &mut Value) {
-        params["sandbox"] = json!(match self.mode {
-            SandboxMode::ReadOnly => "read-only",
-            SandboxMode::WorkspaceWrite => "workspace-write",
+impl Sandbox {
+    pub fn configure_thread(
+        mut execution: ExecutionBoundary,
+        cwd: &str,
+        config: &Value,
+        params: &mut Value,
+    ) -> Result<Self, RuntimeError> {
+        let settings = config
+            .get("config")
+            .filter(|v| v.is_object())
+            .ok_or_else(unconfirmed)?;
+        if !settings["default_permissions"].is_null()
+            || !settings["permissions"].is_null()
+            || !settings["profile"].is_null()
+        {
+            return Err(unconfirmed());
+        }
+        match &settings["sandbox_mode"] {
+            v if v == "read-only" => execution = ExecutionBoundary::ReadOnly,
+            v if v.is_null() || v == "workspace-write" || v == "danger-full-access" => {}
+            _ => return Err(unconfirmed()),
+        }
+        params["sandbox"] = json!(if execution == ExecutionBoundary::WorkspaceWrite {
+            "workspace-write"
+        } else {
+            "read-only"
         });
         params["approvalPolicy"] = json!("never");
         params["approvalsReviewer"] = json!("user");
         params["ephemeral"] = json!(true);
-        params["config"] = match self.mode {
-            SandboxMode::ReadOnly => json!({
-                "web_search": "disabled", "mcp_servers": {},
-                "features.multi_agent": false, "features.apps": false, "features.plugins": false
-            }),
-            SandboxMode::WorkspaceWrite => json!({"sandbox_workspace_write":{
+        params["config"] = json!({
+            "web_search": "disabled", "mcp_servers": {}, "plugins": {},
+            "agents.enabled": false, "features.multi_agent": false, "features.multi_agent_v2": false,
+            "features.apps": false, "features.plugins": false, "features.hooks": false,
+            "features.js_repl": false, "features.image_generation": false,
+            "sandbox_workspace_write": {
                 "writable_roots":[],"network_access":false,"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true
-            }}),
-        };
+            }
+        });
+        // Native tables merge across layers; an empty table alone need not clear entries.
+        for key in ["mcp_servers", "plugins"] {
+            if let Some(entries) = settings[key].as_object() {
+                for name in entries.keys() {
+                    params["config"][key][name] = json!({"enabled":false});
+                }
+            }
+        }
+        Ok(Self {
+            execution,
+            cwd: cwd.into(),
+        })
     }
 
-    pub(crate) fn confirm_thread(&self, reply: &Value) -> Result<(), RuntimeError> {
+    pub async fn confirm_thread(&mut self, reply: &Value) -> Result<(), RuntimeError> {
         let sandbox = &reply["sandbox"];
-        let confirmed = reply["approvalPolicy"] == "never"
-            && !sandbox["networkAccess"].as_bool().unwrap_or(false)
-            && sandbox.get("networkAccess").is_none_or(Value::is_boolean)
-            && match self.mode {
-                SandboxMode::ReadOnly => sandbox["type"] == "readOnly",
-                SandboxMode::WorkspaceWrite => {
-                    sandbox["type"] == "workspaceWrite"
-                        && sandbox["excludeSlashTmp"] == true
-                        && sandbox["excludeTmpdirEnvVar"] == true
-                        && sandbox.get("writableRoots").is_none_or(|roots| {
-                            roots.as_array().is_some_and(|roots| {
-                                roots.iter().all(|root| {
-                                    root.as_str()
-                                        .is_some_and(|root| Path::new(root) == Path::new(&self.cwd))
-                                })
-                            })
-                        })
+        for roots in [
+            reply.get("runtimeWorkspaceRoots"),
+            reply["thread"]["environments"][0].get("runtimeWorkspaceRoots"),
+            sandbox.get("writableRoots"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for root in roots.as_array().ok_or_else(unconfirmed)? {
+                let path = root.as_str().ok_or_else(unconfirmed)?;
+                if !super::same_workspace(Path::new(&self.cwd), Path::new(path)).await {
+                    return Err(unconfirmed());
                 }
-            };
-        if !confirmed {
-            return Err(RuntimeError::new(
-                RuntimeErrorKind::Rejected,
-                "Codex did not confirm the constrained sandbox and approval policy",
-            ));
+            }
+        }
+        if reply["approvalPolicy"] != "never"
+            || reply.get("approvalsReviewer").is_some_and(|v| v != "user")
+            || reply["thread"].get("ephemeral").is_some_and(|v| v != true)
+            || sandbox.get("networkAccess").is_some_and(|v| v != false)
+        {
+            return Err(unconfirmed());
+        }
+        if sandbox["type"] == "readOnly"
+            && sandbox
+                .get("writableRoots")
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+        {
+            self.execution = ExecutionBoundary::ReadOnly;
+        } else if self.execution != ExecutionBoundary::WorkspaceWrite
+            || sandbox["type"] != "workspaceWrite"
+            || sandbox["excludeSlashTmp"] != true
+            || sandbox["excludeTmpdirEnvVar"] != true
+        {
+            return Err(unconfirmed());
         }
         Ok(())
     }
@@ -260,11 +277,17 @@ impl ChildPolicy {
         params["cwd"] = json!(self.cwd);
         params["approvalPolicy"] = json!("never");
         params["approvalsReviewer"] = json!("user");
-        params["sandboxPolicy"] = match self.mode {
-            SandboxMode::ReadOnly => json!({"type":"readOnly","networkAccess":false}),
-            SandboxMode::WorkspaceWrite => {
-                json!({"type":"workspaceWrite","writableRoots":[self.cwd],"networkAccess":false,"excludeSlashTmp":true,"excludeTmpdirEnvVar":true})
-            }
+        params["sandboxPolicy"] = if self.execution == ExecutionBoundary::WorkspaceWrite {
+            json!({"type":"workspaceWrite","writableRoots":[self.cwd],"networkAccess":false,"excludeSlashTmp":true,"excludeTmpdirEnvVar":true})
+        } else {
+            json!({"type":"readOnly","networkAccess":false})
         };
     }
+}
+
+fn unconfirmed() -> RuntimeError {
+    RuntimeError::new(
+        RuntimeErrorKind::Rejected,
+        "Codex did not confirm the constrained sandbox and approval policy",
+    )
 }
