@@ -39,6 +39,7 @@ pub enum ClientMessage {
     WatchPresence {
         conversations: Vec<String>,
     },
+    ReadAutoApprove,
     Act {
         generation: u64,
         id: u64,

@@ -18,6 +18,20 @@ pub use requests::{Intent, RequestKey, SendError};
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Read the policy of the service owning this state root, not the client's config.
+pub async fn auto_approve(endpoint: &crate::local_ipc::Endpoint) -> io::Result<bool> {
+    tokio::time::timeout(WRITE_TIMEOUT, async {
+        let mut connection = endpoint.connect().await?;
+        connection.send(&ClientMessage::ReadAutoApprove).await?;
+        connection
+            .recv::<Result<bool, String>>()
+            .await?
+            .ok_or_else(|| invalid("Missing permission setting"))?
+            .map_err(io::Error::other)
+    })
+    .await?
+}
+
 pub enum Advertisement {
     Standard,
     Charts,

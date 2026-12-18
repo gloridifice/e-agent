@@ -9,11 +9,11 @@ use e_runtime::{
 };
 
 use crate::i18n::tr;
-use crate::port::{DecisionReview, Item};
+use crate::port::{DecisionReview, Item, ReviewText};
 
 struct Approval {
     key: ApprovalKey,
-    text: String,
+    text: ReviewText,
     confirmation_session: Option<String>,
 }
 
@@ -30,7 +30,7 @@ pub(super) struct Decisions {
     shown: Option<u64>,
 }
 
-fn details(label: &str, reason: &str, review: &ApprovalReview) -> String {
+fn details(label: &str, reason: &str, review: &ApprovalReview, owner: Option<&str>) -> ReviewText {
     let scope = match review.scope {
         ApprovalScope::Once => tr("仅此次", "Once"),
         ApprovalScope::Turn => tr("当前回合", "This turn"),
@@ -40,10 +40,11 @@ fn details(label: &str, reason: &str, review: &ApprovalReview) -> String {
         ApprovalAction::FileChange => tr("修改文件", "Modify files"),
         ApprovalAction::Permission => tr("授予权限", "Grant permission"),
     };
-    let mut lines = vec![format!("{label} · {action} · {scope}")];
-    if let Some(task) = &review.child_task {
-        lines.push(format!("{}{task}", tr("子任务：", "Subtask: ")));
+    let mut heading = format!("{action} · {scope}");
+    if let Some(task) = owner.or(review.child_task.as_deref()) {
+        heading.push_str(&format!("\n{}{task}", tr("子任务：", "Subtask: ")));
     }
+    let mut lines = vec![label.to_owned()];
     if !reason.is_empty() {
         lines.push(reason.into());
     }
@@ -58,7 +59,10 @@ fn details(label: &str, reason: &str, review: &ApprovalReview) -> String {
             .iter()
             .map(|field| format!("{}{}{}", field.label, tr("：", ": "), field.value)),
     );
-    lines.join("\n")
+    ReviewText {
+        heading,
+        details: lines.join("\n"),
+    }
 }
 
 fn question_text(questions: &[Question]) -> String {
@@ -166,7 +170,7 @@ impl Decisions {
                         )
                     );
                     Approval {
-                        text: details(&label, &reason, &review),
+                        text: details(&label, &reason, &review, None),
                         key: review.key,
                         confirmation_session: None,
                     }
@@ -176,10 +180,10 @@ impl Decisions {
                         tr("缺少审批详情", "Missing approval details")
                     );
                     Approval {
-                        text: format!(
-                            "{} · {label}\n{reason}",
-                            tr("Pi 扩展确认", "Pi extension confirmation")
-                        ),
+                        text: ReviewText {
+                            heading: tr("Pi 扩展确认", "Pi extension confirmation").into(),
+                            details: format!("{label}\n{reason}"),
+                        },
                         key: ApprovalKey {
                             binding,
                             request_id: id,
@@ -263,7 +267,7 @@ impl Decisions {
                 workspace: review.workspace.clone(),
             }
         } else if let Some((_, text)) = &self.recovery {
-            DecisionReview::Standard(text.clone())
+            DecisionReview::Standard(text.as_str().into())
         } else if let Some(approval) = &self.approval {
             DecisionReview::Standard(approval.text.clone())
         } else {
@@ -279,12 +283,7 @@ impl Decisions {
             if !review.is_reviewable(label) {
                 return None;
             }
-            DecisionReview::Standard(format!(
-                "{} {}\n{}",
-                tr("子任务", "Subtask"),
-                child.task,
-                details(label, reason, review)
-            ))
+            DecisionReview::Standard(details(label, reason, review, Some(&child.task)))
         };
         self.nonce = self.nonce.checked_add(1)?;
         self.shown = Some(self.nonce);

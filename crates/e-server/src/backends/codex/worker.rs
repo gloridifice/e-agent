@@ -95,6 +95,7 @@ struct Actor {
     pending: Option<Pending>,
     waiting: VecDeque<(Pending, InteractionEvent)>,
     managed_full: bool,
+    local_environment: bool,
     child_policy: Option<ChildPolicy>,
     system_guidance: Vec<String>,
     requests: std::collections::HashSet<Id>,
@@ -207,6 +208,7 @@ impl Actor {
             pending: None,
             waiting: VecDeque::new(),
             managed_full: false,
+            local_environment: false,
             child_policy: None,
             system_guidance: Vec::new(),
             requests: Default::default(),
@@ -362,6 +364,17 @@ impl Actor {
                 Rejected,
                 "Codex did not confirm full access and no approval prompts",
             ));
+        }
+        let environments = &reply["thread"]["environments"];
+        self.local_environment = match environments.as_array().map(Vec::as_slice) {
+            Some([env]) if env["environmentId"] == "local" => match env["cwd"].as_str() {
+                Some(cwd) => same_workspace(&launch.cwd, cwd.as_ref()).await,
+                None => false,
+            },
+            _ => false,
+        };
+        if !self.local_environment && !environments.is_null() {
+            self.command_approvals = false;
         }
         let reply: ThreadReply = decode_value(reply)?;
         if launch
@@ -1587,9 +1600,15 @@ impl Actor {
                 .and_then(|a| a.file_reviews.get(item_id))
                 .map(Vec::as_slice);
             let key = self.approval_key(local_id.clone());
-            if let Some((kind, event)) =
-                interaction::present(method, &params, &local_id, &self.thread, key, file_fields)
-            {
+            if let Some((kind, event)) = interaction::present(
+                method,
+                &params,
+                &local_id,
+                &self.thread,
+                key,
+                file_fields,
+                self.local_environment,
+            ) {
                 if let Kind::Approval(grant) = &kind {
                     if self.managed_full && crate::permissions::enabled() {
                         wire.reply(

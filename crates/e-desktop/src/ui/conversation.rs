@@ -449,7 +449,7 @@ fn chat(
 fn approval_overlay(
     k: Key,
     nonce: u64,
-    message: &str,
+    message: &crate::port::ReviewText,
     chat: &Chat,
     rect: Rect,
     w: &mut Window,
@@ -457,7 +457,8 @@ fn approval_overlay(
 ) -> Div {
     let colors = crate::theme::colors(cx);
     let mut actions = row().gap(px(8.)).flex_wrap().flex_shrink_0();
-    let readable = rect.w >= 240. && rect.h >= 210.;
+    let min_height = 210. + 30. * message.heading.lines().count() as f32;
+    let readable = rect.w >= 240. && rect.h >= min_height;
     for (allow, label) in [
         (false, tr("拒绝", "Deny")),
         (true, tr("允许此次操作", "Allow this action")),
@@ -507,8 +508,17 @@ fn approval_overlay(
                     div()
                         .text_size(type_size(16.))
                         .text_color(rgb(colors.warning))
+                        .flex_shrink_0()
                         .child(tr("等待确认", "Decision required")),
                 )
+                .when(!message.heading.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(type_size(14.))
+                            .child(message.heading.clone()),
+                    )
+                })
                 .child(
                     div()
                         .id(SharedString::from(format!("decision-body-{k}-{nonce}")))
@@ -517,7 +527,7 @@ fn approval_overlay(
                         .flex_1()
                         .overflow_scroll()
                         .text_size(type_size(14.))
-                        .child(message.to_owned()),
+                        .child(message.details.clone()),
                 )
                 .when_some(chat.session.error.as_deref(), |el, msg| {
                     el.child(

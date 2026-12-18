@@ -13,7 +13,7 @@ pub(crate) mod model_aliases;
 pub mod model_probes;
 mod native_acp;
 mod native_process;
-pub mod permissions;
+mod permissions;
 #[doc(hidden)]
 pub mod shared_session;
 pub mod storage;

@@ -8,7 +8,7 @@ Do not edit capacities, rosters, or payload fields here by hand.
 
 | Field | Value |
 |---|---:|
-| Protocol version | 12 |
+| Protocol version | 13 |
 | Snapshot surface events | 600 |
 | History page events | 2000 |
 | Maximum normal frame | 16777216 bytes |
@@ -201,6 +201,7 @@ Do not edit capacities, rosters, or payload fields here by hand.
 - `title`
 - `login`
 - `approval`
+- `approval-withdrawn`
 - `question`
 - `question-resolved`
 - `commands`
@@ -318,6 +319,12 @@ Do not edit capacities, rosters, or payload fields here by hand.
 | required | `toolName` | `string` |
 | required | `reason` | `string` |
 | optional | `callId` | `string` |
+
+### `approval-withdrawn`
+
+| Presence | Field | Type |
+|---|---|---|
+| required | `id` | `string` |
 
 ### `question`
 

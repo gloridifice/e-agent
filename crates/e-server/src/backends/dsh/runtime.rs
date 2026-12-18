@@ -26,6 +26,8 @@ use super::{
     transport_port::BridgeTransportPort,
 };
 
+mod reviews;
+
 pub struct DshFactory {
     pub url: String,
     pub default_mode: String,
@@ -182,6 +184,7 @@ async fn run(
     let mut session = String::new();
     let (mut admits, mut settles) = (false, false);
     let mut prompt: Option<SharedPrompt> = None;
+    let mut reviews = reviews::Reviews::default();
     let transport_port = PromptStateTransport::new(bridge.outbound.clone());
     let (mut attached, mut snapshot, mut commands, mut models, mut ready) =
         (false, false, false, false, false);
@@ -191,6 +194,23 @@ async fn run(
             msg = bridge.inbound.recv() => {
                 let msg = msg.ok_or_else(|| transport("bridge disconnected"))?;
                 if shared {
+                    match msg {
+                        ServerMessage::Approval { id, call_id, tool_name, reason } => {
+                            reviews.request(&endpoint.events, bridge, id, call_id, tool_name, reason).await?;
+                            continue;
+                        }
+                        ServerMessage::ApprovalWithdrawn { id } => {
+                            reviews.revoke(&endpoint.events, &id).await?;
+                            continue;
+                        }
+                        ServerMessage::Status { ref status } if matches!(status.as_str(), "idle" | "error") => {
+                            reviews.inactive(&endpoint.events).await?;
+                        }
+                        ServerMessage::Event { ref event } => {
+                            reviews.observe(&endpoint.events, &event.kind).await?;
+                        }
+                        _ => {}
+                    }
                     match &msg {
                         ServerMessage::Welcome { protocol_version, session_id, input_admission, input_settlement, .. } => {
                             if attached || *protocol_version != Some(WIRE_PROTOCOL_VERSION) || (*input_settlement && !*input_admission) {
@@ -213,11 +233,13 @@ async fn run(
                                     && current.admission_deadline.is_some()
                                     && !message_id.is_empty() && message_id.len() <= 256
                                     && !message_id.chars().any(char::is_control) => {
+                                    reviews.admit();
                                     current.message_id = Some(message_id.clone());
                                     current.admission_deadline = None;
                                     InteractionEvent::PromptAdmission { request_id, session_id, expects_run: true }
                                 }
                                 ServerMessage::InputSettled { .. } if settles && current.message_id.as_ref() == Some(message_id) => {
+                                    reviews.clear(&endpoint.events).await?;
                                     prompt = None;
                                     InteractionEvent::PromptSettlement { request_id, session_id, confirmed: true }
                                 }
@@ -269,6 +291,11 @@ async fn run(
                             Err(RuntimeError::new(RuntimeErrorKind::Rejected, "Shared DSH input requires ordinary text and no unresolved input"))
                         }
                     }
+                    RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) if shared => {
+                        reviews.decide(&endpoint.events, bridge, key, decision).await?;
+                        Ok(())
+                    }
+                    RuntimeCommand::Agent(AgentRequest::ApprovalAnswer { .. }) if shared => Err(RuntimeError::new(RuntimeErrorKind::Rejected, "Shared DSH approvals require a binding-owned decision")),
                     RuntimeCommand::Agent(request) => transport_port.send_request(request).await.map_err(|error| RuntimeError::new(RuntimeErrorKind::Rejected, error)),
                     RuntimeCommand::CancelSteer => Err(RuntimeError::new(RuntimeErrorKind::Unsupported, "DSH cannot withdraw native steering")),
                     RuntimeCommand::HostToolResponse(_) => Err(RuntimeError::new(RuntimeErrorKind::Unsupported, "DSH does not expose application host tools")),

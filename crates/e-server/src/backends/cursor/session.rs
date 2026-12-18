@@ -535,6 +535,14 @@ impl Session {
                 "Cursor repeated a pending ACP callback identity",
             ));
         }
+        if method == "session/request_permission"
+            && (self.requests.len() >= 4096 || !self.requests.insert(id.clone()))
+        {
+            return Err(error(
+                Kind::Uncertain,
+                "Repeated or excessive Cursor permission identity",
+            ));
+        }
         if method != "session/request_permission"
             || params["sessionId"].as_str() != Some(&self.id)
             || self.turn.as_ref().is_none_or(|p| p.cancel)
@@ -551,9 +559,7 @@ impl Session {
             binding: out.binding(),
             request_id: format!("cursor-{}", self.decision_seq),
         };
-        let review = if self.requests.len() >= 4096 || !self.requests.insert(id.clone()) {
-            Err("repeated or excessive Cursor permission requests")
-        } else if self.decisions.len() >= 32 {
+        let review = if self.decisions.len() >= 32 {
             Err("the Cursor permission queue is full")
         } else {
             match tools::review(key, &params) {

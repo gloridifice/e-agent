@@ -1339,7 +1339,7 @@ fn command_review(id: i32, cwd: &str, command: &str) {
         "late-cmd"
     };
     emit(
-        json!({"id":id,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn","itemId":item,"cwd":cwd,"command":command,"reason":"Fixture-only request; no command executes"}}),
+        json!({"id":id,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn","itemId":item,"environmentId":"local","cwd":cwd,"command":command,"reason":"Fixture-only request; no command executes","availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["example"]}},"cancel"],"proposedExecpolicyAmendment":["example"]}}),
     );
 }
 fn mark(label: &str) {
@@ -1473,7 +1473,7 @@ fn server() {
                         std::path::Path::new(&cwd).canonicalize().unwrap()
                     );
                 }
-                let mut response = json!({"cwd":cwd,"model":"fixture-model","modelProvider":"test","thread":{"id":thread,"cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}});
+                let mut response = json!({"cwd":cwd,"model":"fixture-model","modelProvider":"test","thread":{"id":thread,"cwd":cwd,"environments":[{"environmentId":"local","cwd":cwd}],"preview":"","createdAt":0,"status":{"type":"idle"}}});
                 if p["model"] == "fixture-parent" {
                     assert_eq!(
                         p["config"]["mcp_servers.e-agent"],
@@ -1646,6 +1646,9 @@ fn server() {
                         json!({"id":202,"method":"item/permissions/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"grant","cwd":cwd,"permissions":{"network":{"enabled":true}}}}),
                     );
                     emit(
+                        json!({"id":204,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"not-local","command":"echo private","cwd":cwd,"environmentId":"remote"}}),
+                    );
+                    emit(
                         json!({"id":203,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"unknown","command":"PRIVATE_NO_CWD"}}),
                     );
                     continue;
@@ -1655,20 +1658,6 @@ fn server() {
                     notify("turn/started", scoped(&thread, "inProgress"));
                     wait_for_gate("release-background");
                     notify("turn/completed", scoped(&thread, "completed"));
-                    continue;
-                }
-                if text.contains("<e_command_result>") {
-                    result_turns += 1;
-                    let key = format!("callback-{result_turns}");
-                    fs::write(&key, text).unwrap();
-                    reply(
-                        id,
-                        json!({"turn":{"id":key,"status":"inProgress","items":[]}}),
-                    );
-                    notify(
-                        "turn/completed",
-                        json!({"threadId":thread,"turn":{"id":key,"status":"completed","items":[]}}),
-                    );
                     continue;
                 }
                 if text == "fixture-mcp" {
@@ -1827,6 +1816,7 @@ fn server() {
                 msg["result"],
                 json!({"permissions":{"network":{"enabled":true}},"scope":"turn"})
             ),
+            None if id == 204 => assert_eq!(msg["result"], json!({"decision":"decline"})),
             None if id == 203 => {
                 assert_eq!(msg["result"], json!({"decision":"decline"}));
                 if decision_scope == "parent" {

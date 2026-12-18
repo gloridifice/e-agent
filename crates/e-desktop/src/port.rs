@@ -466,8 +466,23 @@ pub struct ChildRow {
     pub waiting: bool,
 }
 
+#[derive(Clone)]
+pub struct ReviewText {
+    pub heading: String,
+    pub details: String,
+}
+
+impl From<&str> for ReviewText {
+    fn from(details: &str) -> Self {
+        Self {
+            heading: String::new(),
+            details: details.into(),
+        }
+    }
+}
+
 pub enum DecisionReview {
-    Standard(String),
+    Standard(ReviewText),
     WorkspaceTrust { workspace: String },
 }
 

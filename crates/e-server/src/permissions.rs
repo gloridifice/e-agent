@@ -56,7 +56,7 @@ fn read(path: &Path) -> Result<(DocumentMut, bool)> {
     Ok((doc, enabled))
 }
 
-pub fn preference() -> Result<bool> {
+pub(crate) fn preference() -> Result<bool> {
     read(&path()?).map(|(_, enabled)| enabled)
 }
 

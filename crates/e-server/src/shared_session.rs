@@ -334,6 +334,13 @@ impl Service {
         let (target, charts) = match timeout(WRITE_TIMEOUT, connection.recv()).await?? {
             Some(ClientMessage::Attach { target }) => (target, false),
             Some(ClientMessage::AttachWithCharts { target }) => (target, true),
+            Some(ClientMessage::ReadAutoApprove) => {
+                let value = tokio::task::spawn_blocking(crate::permissions::preference)
+                    .await
+                    .map_err(io::Error::other)?
+                    .map_err(|e| e.to_string());
+                return timeout(WRITE_TIMEOUT, connection.send(&value)).await?;
+            }
             Some(ClientMessage::WatchPresence { conversations }) => {
                 return presence::watch(&self.0, connection, conversations).await;
             }
@@ -390,7 +397,7 @@ impl Service {
                 loop {
                     match reader.recv().await? {
                         None | Some(ClientMessage::Detach) => return Ok(()),
-                        Some(ClientMessage::Attach { .. } | ClientMessage::AttachWithCharts { .. } | ClientMessage::WatchPresence { .. }) => return Err(io::Error::new(io::ErrorKind::InvalidData, "connection already subscribed")),
+                        Some(ClientMessage::Attach { .. } | ClientMessage::AttachWithCharts { .. } | ClientMessage::WatchPresence { .. } | ClientMessage::ReadAutoApprove) => return Err(io::Error::new(io::ErrorKind::InvalidData, "connection already subscribed")),
                         Some(message) => tx.send(Command::Message {client, message}).await.map_err(closed)?,
                     }
                 }
