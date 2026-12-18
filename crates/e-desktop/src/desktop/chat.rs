@@ -65,6 +65,7 @@ pub struct Viewport {
     pub scroll: ScrollHandle,
     pub scrolling_up: bool,
     pub manual_scroll: bool,
+    pub scrollbar_timer: Option<Task<()>>,
     pub transcript_scope: base::TextSelectionScopeId,
 }
 
@@ -118,6 +119,7 @@ impl Chat {
                 scroll: ScrollHandle::new(),
                 scrolling_up: false,
                 manual_scroll: false,
+                scrollbar_timer: None,
                 transcript_scope: base::TextSelectionScopeId::new(),
             },
             preview: PreviewPane {
@@ -446,9 +448,9 @@ impl Chat {
                 });
             }
         } else {
-            // Pixel paging needs one measured page above the viewport. Unmeasured rows
-            // have zero height, so a larger upward seek could skip the entire history.
-            let list = ListState::new(count + 1, ListAlignment::Bottom, viewport_height);
+            // Include unseen history in the thumb range until layout measures each row.
+            let list = ListState::new(count + 1, ListAlignment::Bottom, viewport_height)
+                .with_uniform_item_height(px(72.));
             list.set_follow_mode(FollowMode::Tail);
             if old != 0 && !self.viewport.at_end() {
                 list.scroll_to(ListOffset {

@@ -1421,7 +1421,7 @@ impl Render for Desktop {
         });
         let on_release = cx.listener(|s, e: &MouseUpEvent, w, cx| {
             s.finish_selection(w, cx);
-            if matches!(s.drag, Some(Drag::Sidebar(_))) {
+            if matches!(s.drag, Some(Drag::Sidebar(_) | Drag::Thumb(_))) {
                 s.release(e, w, cx);
                 cx.stop_propagation();
             }

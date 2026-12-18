@@ -61,6 +61,8 @@ fn selection_pane(
 
 mod panels;
 mod queue;
+mod scrollbar;
+pub(super) use scrollbar::ThumbDrag;
 pub(super) fn preview_title() -> &'static str {
     tr("工具预览", "Tool Preview")
 }
@@ -126,7 +128,9 @@ impl Desktop {
                 images: self.card_images.clone(),
             };
             let frame = transcript_frame(k, c, self.message_clock.clone(), w, cx);
+            let held = matches!(&self.drag, Some(Drag::Thumb(d)) if d.key == k);
             let transcript = chat(frame, c, chat_width, deck, self.voice.preview(k), w, cx);
+            let bar = scrollbar::overlay(k, c, held, w, cx);
             let ty = typography::current(cx);
             let pane = div()
                 .relative()
@@ -134,7 +138,8 @@ impl Desktop {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(ty.pane(ty.conversation, transcript));
+                .child(ty.pane(ty.conversation, transcript))
+                .child(bar);
             body = body.child(selection_pane(
                 pane.key_context("Transcript"),
                 c.viewport.transcript_scope,
@@ -237,6 +242,7 @@ fn return_button(
         let remaining = motion.sample(0., 240., !cx.reduce_motion(), w).min(gap);
         if remaining <= 0. {
             c.motion.return_to_bottom = None;
+            c.show_scrollbar(k, cx);
             w.request_animation_frame();
             if let Some(list) = &c.viewport.list {
                 list.set_follow_mode(FollowMode::Tail);
@@ -277,6 +283,7 @@ fn return_button(
                     .child(glyph(Glyph::ArrowDown, 18.))
                     .on_click(click(cx, move |s, _, cx| {
                         let c = s.chats.get_mut(&k).unwrap();
+                        c.show_scrollbar(k, cx);
                         c.motion.return_to_bottom = Some(Transition::new(c.viewport.bottom_gap()));
                         cx.notify();
                     })),
@@ -340,6 +347,7 @@ fn chat(
         deck,
         transcript,
         visible_heights: Default::default(),
+        reading_history: c.viewport.list.is_some() && !c.viewport.at_end(),
         top: c
             .viewport
             .list
@@ -358,6 +366,7 @@ fn chat(
         .items_center()
         .on_scroll(cx.listener(move |s, event: &ScrollEvent, _, cx| {
             let c = s.chats.get_mut(&k).unwrap();
+            c.show_scrollbar(k, cx);
             c.viewport.scrolling_up = match event.delta {
                 gpui::ScrollDelta::Lines(p) => p.y > 0.,
                 gpui::ScrollDelta::Pixels(p) => p.y > px(0.),
@@ -787,6 +796,7 @@ struct ChatFrame {
     deck: Deck,
     visible_heights: std::cell::RefCell<Vec<(usize, f32)>>,
     top: Option<Pixels>,
+    reading_history: bool,
 }
 
 impl ChatFrame {
@@ -1005,7 +1015,20 @@ impl ChatFrame {
                 .gap(px(6.))
                 .children(queue::strip(k, c, w, cx))
                 .children(child_rows(k, c, w, cx))
-                .child(composer(k, c, deck, self.voice.as_ref(), w, cx)),
+                .child(composer(k, c, deck, self.voice.as_ref(), w, cx))
+                .when(self.reading_history, |footer| {
+                    // A focused composer re-entering after resize asks to reveal its caret.
+                    // Retrying list prepaint would register the same accessibility nodes twice.
+                    footer.child(
+                        canvas(
+                            |_, w, _| {
+                                let _ = w.take_autoscroll();
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute(),
+                    )
+                }),
         )
     }
 }

@@ -2,6 +2,7 @@ use super::*;
 use crate::{layout::Grip, settings::Preview};
 
 pub enum Drag {
+    Thumb(conversation::ThumbDrag),
     Sidebar(Box<sidebar::SidebarDrag>),
     Tabs {
         from: Id,
@@ -214,6 +215,7 @@ impl Desktop {
         let x = f32::from(p.x);
         let y = f32::from(p.y);
         match &mut drag {
+            Drag::Thumb(drag) => drag.update(p.y, self),
             Drag::Sidebar(drag) => drag.update(p),
             Drag::Tabs {
                 from,
@@ -310,11 +312,16 @@ impl Desktop {
         cx.notify();
     }
     pub(super) fn release(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Cx) {
-        if matches!(self.drag, Some(Drag::Detail { .. })) {
+        if matches!(self.drag, Some(Drag::Detail { .. } | Drag::Thumb(_))) {
             self.drag_to(e.position, cx);
         }
         let Some(drag) = self.drag.take() else { return };
         match drag {
+            Drag::Thumb(drag) => {
+                if let Some(chat) = self.chats.get_mut(&drag.key) {
+                    chat.show_scrollbar(drag.key, cx);
+                }
+            }
             Drag::Sidebar(drag) => self.release_sidebar(drag, e.position, w, cx),
             Drag::Tabs {
                 from,

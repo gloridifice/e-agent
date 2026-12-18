@@ -113,10 +113,11 @@ impl Desktop {
         }
     }
 
-    pub(super) fn navigate_page(&mut self, target: PageTarget, action: Action, cx: &Cx) {
+    pub(super) fn navigate_page(&mut self, target: PageTarget, action: Action, cx: &mut Cx) {
         if let PageTarget::Transcript(k) = target
             && let Some(chat) = self.chats.get_mut(&k)
         {
+            chat.show_scrollbar(k, cx);
             chat.viewport.manual_scroll = true;
             chat.viewport.scrolling_up = matches!(action, Action::MoveStart | Action::PageUp);
             chat.motion.flight = None;
@@ -149,7 +150,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn tick_paging(&mut self, w: &mut Window, cx: &Cx) {
+    pub(super) fn tick_paging(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(mut motion) = self.paging.take() else {
             return;
         };
@@ -186,6 +187,8 @@ impl Desktop {
             motion.last = now;
             self.paging = Some(motion);
             w.request_animation_frame();
+        } else if let PageTarget::Transcript(k) = motion.target {
+            self.chats.get_mut(&k).unwrap().show_scrollbar(k, cx);
         }
     }
 }
