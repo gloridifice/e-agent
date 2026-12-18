@@ -16,6 +16,20 @@
   Dependencies: 2.1
   Acceptance: Preserve native execution policy, present confirmed local Codex reviews, show the serving process's setting across config roots, relay one-time DSH decisions and keep the child and scope visible through scrolling.
 
+## Remaining independent checks
+
+The recheck of `18d9125` stopped after building the hidden live desktop probe. It produced partial logs and fixture screenshots, not a final verdict. The two DSH scenarios below reproduced defects on that revision; their successful probe exits meant the defects were observed. Run the corrected expectations against `bb7d93f` or its successor. The checked tasks above describe implementation, not independent sign-off.
+
+- [ ] 3.1 Recheck DSH turn and nested-call ownership over the deployed WebSocket bridge, not just ACP.
+  Dependencies: 2.2
+  Acceptance: After `turn/end` and idle, a late call must be refused without a dialog even if settlement is still unknown. A new turn without fresh admission must not reopen reviews. A complete `tool/code-dispatch-start` under the matching live `run_code` parent and root must offer one manual decision. Reject a missing parent, mismatched root, completed subcall or retired ancestor. Check that abort withdraws the right request without answering its successor.
+- [ ] 3.2 Finish the connected desktop and terminal checks against the same isolated service.
+  Dependencies: 2.2
+  Acceptance: Use distinct client and server config roots. Both clients must show the service value on reopening settings and reflect acknowledged edits; an observer cannot change it. Check a long child review at both ends of the scroll range, including the task, action, scope and controls. Verify that takeover, withdrawal and disconnect cannot replay a decision or apply a stale click to the next request. Keep the hidden-window captures and a chronological overview.
+- [ ] 3.3 Obtain a final independent verdict on the candidate before merging.
+  Dependencies: 3.1, 3.2
+  Acceptance: Confirm the original five findings and both DSH follow-ups against the same candidate. Include Codex native rule enforcement, direct bridge refusal, one-time local allow and deny, invalid settings, unknown environments, constrained children and non-tool decisions. Check duplicate answered request IDs on Cursor and DSH ACP for a second response. Record the revision, evidence, remaining failures and the distinction between real CLI runs and simulated peers. Keep this change active until the independent reviewer reports a pass.
+
 ## Verification
 
 Recheck on Windows after the independent review:

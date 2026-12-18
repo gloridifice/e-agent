@@ -11,4 +11,4 @@ Both clients expose one default-on user preference. The service authorizes only 
 
 ## Result
 
-Pending independent acceptance.
+Independent acceptance is still open. The first review found a Codex command-policy bypass, missing manual approvals, inconsistent setting displays, missing DSH WebSocket reviews and lost attribution in long desktop reviews. The fixes passed development checks. The independent recheck stopped before a verdict and exposed two more DSH cases: late requests after turn end and nested Code Mode calls. Both now have regression fixes awaiting independent verification. See [remaining checks](work/tasks.md#remaining-independent-checks).
