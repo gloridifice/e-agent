@@ -11,4 +11,4 @@ Both clients expose one default-on user preference. The service authorizes only 
 
 ## Result
 
-Independent acceptance is still open. The first review found a Codex command-policy bypass, missing manual approvals, inconsistent setting displays, missing DSH WebSocket reviews and lost attribution in long desktop reviews. The fixes passed development checks. The independent recheck stopped before a verdict and exposed two more DSH cases: late requests after turn end and nested Code Mode calls. Both now have regression fixes awaiting independent verification. See [remaining checks](work/tasks.md#remaining-independent-checks).
+The Codex native policy and manual review checks, deployed DSH WebSocket scenarios and connected desktop and terminal checks passed. The recheck found that Cursor and DSH ACP could send a second refusal when an answered request returned after settlement. Both adapters now retain request identities until the next prompt, and the same probes observed only one reply. Independent sign-off on the corrected candidate is still pending. See [acceptance checks](work/tasks.md#independent-checks).

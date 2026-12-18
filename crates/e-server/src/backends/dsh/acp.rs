@@ -108,7 +108,6 @@ struct Prompt {
     cancel: Option<Instant>,
     tools: HashMap<String, Tool>,
     approvals: std::collections::VecDeque<Pending>,
-    seen: std::collections::HashSet<Value>,
     decisions: u64,
 }
 
@@ -214,6 +213,7 @@ async fn drive(
     let automatic =
         std::env::var_os("DSH_PERMISSION_MODE").is_none() && crate::permissions::enabled();
     let mut active: Option<Prompt> = None;
+    let mut requests = std::collections::HashSet::new();
     loop {
         let cancel_at = active.as_ref().and_then(|prompt| prompt.cancel);
         tokio::select! {
@@ -229,7 +229,8 @@ async fn drive(
                         let (native_text, delivered) = e_runtime::delegation_guidance::acp_prompt_with_instructions(&text, &instructions, instructed);
                         let id = io.request("session/prompt", json!({"sessionId":session,"prompt":[{"type":"text","text":native_text}]})).await?;
                         instructed = delivered;
-                        active = Some(Prompt { id, operation: op, text: Some(text), cancel: None, tools: HashMap::new(), approvals: Default::default(), seen: Default::default(), decisions: 0 });
+                        requests.clear();
+                        active = Some(Prompt { id, operation: op, text: Some(text), cancel: None, tools: HashMap::new(), approvals: Default::default(), decisions: 0 });
                         interaction(ep, op, InteractionEvent::PromptDispatched { record_id: None, request_id: id.to_string(), session_id: session.clone() }).await?;
                         status(ep, op, AgentStatus::Running).await?;
                     }
@@ -278,11 +279,11 @@ async fn drive(
                 }
                 Frame::Notification { .. } => (),
                 Frame::Call { id, method, params } if method == "session/request_permission" => {
+                    if requests.len() >= 4096 || !requests.insert(id.clone()) { return Err(err("Repeated or excessive DSH ACP permission identity")); }
                     let Some(p) = active.as_mut().filter(|p| p.cancel.is_none() && params["sessionId"] == session) else {
                         io.send(&permission(id, None)).await?;
                         continue;
                     };
-                    if p.seen.len() >= 4096 || !p.seen.insert(id.clone()) { return Err(err("Repeated or excessive DSH ACP permission identity")); }
                     if p.approvals.len() >= 32 || !review(ep, &session, p, id.clone(), &params, io, automatic).await? {
                         io.send(&permission(id, None)).await?;
                         interaction(ep, p.operation, crate::backends::review_declined("incomplete, repeated or excessive DSH tool request")).await?;
