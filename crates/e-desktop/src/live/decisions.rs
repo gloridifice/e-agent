@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use e_runtime::{
-    ApprovalAction, ApprovalDecision, ApprovalKey, ApprovalReview, ApprovalScope, BackendId,
-    Binding,
+    ApprovalDecision, ApprovalKey, ApprovalReview, BackendId, Binding,
     agent::{InteractionEvent, Question},
     shared_session::{
         Action, ChildDecision, ChildResponse, ChildReview, WorkspaceTrustKey, WorkspaceTrustReview,
@@ -9,7 +8,7 @@ use e_runtime::{
 };
 
 use crate::i18n::tr;
-use crate::port::{DecisionReview, Item, ReviewText};
+use crate::port::{DecisionReview, Item, ReviewText, ToolReview};
 
 struct Approval {
     key: ApprovalKey,
@@ -30,21 +29,8 @@ pub(super) struct Decisions {
     shown: Option<u64>,
 }
 
-fn details(label: &str, reason: &str, review: &ApprovalReview, owner: Option<&str>) -> ReviewText {
-    let scope = match review.scope {
-        ApprovalScope::Once => tr("仅此次", "Once"),
-        ApprovalScope::Turn => tr("当前回合", "This turn"),
-    };
-    let action = match review.action {
-        ApprovalAction::Command => tr("执行命令", "Run command"),
-        ApprovalAction::FileChange => tr("修改文件", "Modify files"),
-        ApprovalAction::Permission => tr("授予权限", "Grant permission"),
-    };
-    let mut heading = format!("{action} · {scope}");
-    if let Some(task) = owner.or(review.child_task.as_deref()) {
-        heading.push_str(&format!("\n{}{task}", tr("子任务：", "Subtask: ")));
-    }
-    let mut lines = vec![label.to_owned()];
+fn details(label: &str, reason: &str, review: &ApprovalReview, source: String) -> ReviewText {
+    let mut lines = Vec::new();
     if !reason.is_empty() {
         lines.push(reason.into());
     }
@@ -53,16 +39,20 @@ fn details(label: &str, reason: &str, review: &ApprovalReview, owner: Option<&st
     {
         lines.push(extra.clone());
     }
-    lines.extend(
-        review
-            .fields
-            .iter()
-            .map(|field| format!("{}{}{}", field.label, tr("：", ": "), field.value)),
-    );
     ReviewText {
-        heading,
+        heading: label.into(),
         details: lines.join("\n"),
+        tool: Some(ToolReview {
+            source,
+            action: review.action,
+            scope: review.scope,
+            fields: review.fields.clone(),
+        }),
     }
+}
+
+fn subtask(task: &str) -> String {
+    format!("{} · {task}", tr("子任务", "Subtask"))
 }
 
 fn question_text(questions: &[Question]) -> String {
@@ -170,7 +160,15 @@ impl Decisions {
                         )
                     );
                     Approval {
-                        text: details(&label, &reason, &review, None),
+                        text: details(
+                            &label,
+                            &reason,
+                            &review,
+                            review
+                                .child_task
+                                .as_deref()
+                                .map_or_else(|| backend.display_name().to_owned(), subtask),
+                        ),
                         key: review.key,
                         confirmation_session: None,
                     }
@@ -183,6 +181,7 @@ impl Decisions {
                         text: ReviewText {
                             heading: tr("Pi 扩展确认", "Pi extension confirmation").into(),
                             details: format!("{label}\n{reason}"),
+                            tool: None,
                         },
                         key: ApprovalKey {
                             binding,
@@ -283,7 +282,7 @@ impl Decisions {
             if !review.is_reviewable(label) {
                 return None;
             }
-            DecisionReview::Standard(details(label, reason, review, Some(&child.task)))
+            DecisionReview::Standard(details(label, reason, review, subtask(&child.task)))
         };
         self.nonce = self.nonce.checked_add(1)?;
         self.shown = Some(self.nonce);

@@ -471,19 +471,44 @@ fn approval_overlay(
     w: &mut Window,
     cx: &Cx,
 ) -> Div {
+    use e_desktop::components::action::{Variant, button_with};
+    use e_runtime::{ApprovalAction, ApprovalScope};
+
     let colors = crate::theme::colors(cx);
-    let mut actions = row().gap(px(8.)).flex_wrap().flex_shrink_0();
-    let min_height = 210. + 30. * message.heading.lines().count() as f32;
-    let readable = rect.w >= 240. && rect.h >= min_height;
-    for (allow, label) in [
-        (false, tr("拒绝", "Deny")),
-        (true, tr("允许此次操作", "Allow this action")),
+    let scale = (f32::from(w.rem_size()) / 16.).max(1.);
+    let error_space = if chat.session.error.is_some() {
+        60.
+    } else {
+        0.
+    };
+    let readable = rect.w >= 76. + 240. * scale && rect.h >= 150. + 160. * scale + error_space;
+    let mut actions = row().gap(px(10.)).justify_end().flex_wrap().flex_shrink_0();
+    if chat.session.review_scroll.max_offset().y > px(0.) && rect.w >= 76. + 380. * scale {
+        actions = actions.child(
+            div()
+                .flex_1()
+                .text_size(type_size(12.))
+                .text_color(rgb(colors.text_secondary))
+                .child(tr("↑ ↓  滚动详情", "↑ ↓  Scroll details")),
+        );
+    }
+    let grant = match message.tool.as_ref().map(|tool| tool.scope) {
+        Some(ApprovalScope::Once) => tr("仅允许一次", "Allow once"),
+        Some(ApprovalScope::Turn) => tr("本回合允许", "Allow for this turn"),
+        None => tr("允许此次操作", "Allow this action"),
+    };
+    for (allow, label, variant, icon) in [
+        (false, tr("拒绝", "Deny"), Variant::Default, Glyph::Ban),
+        (true, grant, Variant::Primary, Glyph::Check),
     ] {
         if allow && !readable {
             continue;
         }
         actions = actions.child(
-            button(w, cx, format!("decision-{k}-{nonce}-{allow}"))
+            button_with(w, cx, format!("decision-{k}-{nonce}-{allow}"), variant)
+                .justify_center()
+                .min_w(type_size(86.))
+                .child(glyph(icon, 15.))
                 .child(label)
                 .on_click(click(cx, move |s, _, _| {
                     if s.chats.get(&k).is_some_and(|c| {
@@ -499,11 +524,110 @@ fn approval_overlay(
                 })),
         );
     }
+    let mut header = column().gap(px(8.)).flex_shrink_0();
+    let mut body = column()
+        .id(SharedString::from(format!("decision-body-{k}-{nonce}")))
+        .track_scroll(&chat.session.review_scroll)
+        .min_h_0()
+        .overflow_scroll()
+        .gap(px(8.))
+        .text_size(type_size(14.))
+        .line_height(relative(1.5));
+    if let Some(tool) = &message.tool {
+        let (icon, title) = match tool.action {
+            ApprovalAction::Command => (Glyph::SquareTerminal, tr("执行命令", "Run command")),
+            ApprovalAction::FileChange => (Glyph::Pencil, tr("修改文件", "Modify files")),
+            ApprovalAction::Permission => (Glyph::CircleAlert, tr("授予权限", "Grant permission")),
+        };
+        let scope = match tool.scope {
+            ApprovalScope::Once => tr("仅此次", "Once"),
+            ApprovalScope::Turn => tr("当前回合", "This turn"),
+        };
+        header = header
+            .child(
+                row()
+                    .gap(px(10.))
+                    .flex_wrap()
+                    .child(glyph(icon, 21.).text_color(rgb(colors.accent)))
+                    .child(
+                        div()
+                            .text_size(type_size(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .px(px(9.))
+                            .py(px(3.))
+                            .rounded(px(crate::theme::radius(cx).sm.into()))
+                            .bg(mix(colors.surface, colors.accent, 0.12))
+                            .text_color(rgb(colors.accent))
+                            .text_size(type_size(12.))
+                            .child(scope),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("decision-source-{k}-{nonce}")))
+                    .max_h(type_size(44.))
+                    .overflow_scroll()
+                    .text_size(type_size(13.))
+                    .text_color(rgb(colors.text_secondary))
+                    .child(format!(
+                        "{}{}",
+                        tr("请求来源：", "Requested by: "),
+                        tool.source
+                    )),
+            );
+        body = body.child(div().flex_shrink_0().child(message.heading.clone()));
+    } else {
+        header = header.child(div().text_size(type_size(17.)).child(
+            if message.heading.is_empty() {
+                tr("等待确认", "Decision required").to_owned()
+            } else {
+                message.heading.clone()
+            },
+        ));
+    }
+    if !message.details.is_empty() {
+        body = body.child(
+            div()
+                .flex_shrink_0()
+                .text_color(rgb(colors.text_secondary))
+                .child(message.details.clone()),
+        );
+    }
+    if let Some(tool) = &message.tool {
+        for field in &tool.fields {
+            body = body.child(
+                column()
+                    .mt(px(6.))
+                    .gap(px(5.))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_size(type_size(12.))
+                            .text_color(rgb(colors.text_secondary))
+                            .child(field.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .p(px(12.))
+                            .rounded(px(crate::theme::radius(cx).md.into()))
+                            .bg(rgb(colors.panel))
+                            .font(mono_font(cx))
+                            .text_size(mono(cx, 14.))
+                            .child(field.value.clone()),
+                    ),
+            );
+        }
+    }
     div()
         .absolute()
         .inset_0()
         .occlude()
-        .bg(rgb(colors.panel).opacity(0.88))
+        .bg(rgb(colors.background).opacity(0.68))
         .flex()
         .items_center()
         .justify_center()
@@ -511,40 +635,15 @@ fn approval_overlay(
         .child(
             column()
                 .w_full()
-                .max_w(px(840.))
-                .h_full()
-                .max_h(px(620.))
+                .max_w(type_size(600.))
+                .max_h(px((rect.h - 56.).clamp(100., 620. * scale)))
                 .min_h_0()
-                .p(px(14.))
-                .gap(px(10.))
-                .rounded(px(crate::theme::radius(cx).lg.into()))
-                .bg(rgb(colors.panel))
-                .inset_stroke(cx)
-                .child(
-                    div()
-                        .text_size(type_size(16.))
-                        .text_color(rgb(colors.warning))
-                        .flex_shrink_0()
-                        .child(tr("等待确认", "Decision required")),
-                )
-                .when(!message.heading.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(type_size(14.))
-                            .child(message.heading.clone()),
-                    )
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!("decision-body-{k}-{nonce}")))
-                        .track_scroll(&chat.session.review_scroll)
-                        .min_h_0()
-                        .flex_1()
-                        .overflow_scroll()
-                        .text_size(type_size(14.))
-                        .child(message.details.clone()),
-                )
+                .p(px(if readable { 22. } else { 12. }))
+                .gap(px(if readable { 18. } else { 8. }))
+                .raised(cx)
+                .text_color(rgb(colors.text))
+                .child(header)
+                .child(body)
                 .when_some(chat.session.error.as_deref(), |el, msg| {
                     el.child(
                         div()

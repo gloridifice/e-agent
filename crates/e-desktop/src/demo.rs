@@ -73,11 +73,20 @@ struct Fixture {
     items: Vec<Item>,
     #[serde(default)]
     gallery: bool,
+    approval: Option<DemoApproval>,
     #[serde(default)]
     status: Status,
     context: Option<String>,
     #[serde(default)]
     children: Vec<ChildTaskStatus>,
+}
+
+#[derive(Deserialize)]
+struct DemoApproval {
+    label: String,
+    reason: String,
+    #[serde(flatten)]
+    tool: ToolReview,
 }
 
 impl Fixture {
@@ -273,6 +282,7 @@ impl Demo {
                     worktree_count: 0,
                 };
                 self.rows.push(Fixture {
+                    approval: None,
                     info: info.clone(),
                     gallery: false,
                     items: vec![],
@@ -465,6 +475,7 @@ impl Demo {
                             route,
                         },
                         gallery: false,
+                        approval: None,
                         items: vec![],
                         status: Status::Idle,
                         context: None,
@@ -505,18 +516,21 @@ impl Demo {
                     batch.push(r.child_rows(key));
                 }
                 if r.status == Status::Blocked {
+                    let review = match &r.approval {
+                        Some(request) => ReviewText {
+                            heading: request.label.clone(),
+                            details: request.reason.clone(),
+                            tool: Some(request.tool.clone()),
+                        },
+                        None => tr(
+                            "模拟确认：保留键盘焦点所在面板的滚动位置吗？",
+                            "Demo confirmation: Keep the focused panel's scroll position?",
+                        )
+                        .into(),
+                    };
                     batch.push(Event::Decision(
                         key,
-                        Some((
-                            1,
-                            DecisionReview::Standard(
-                                tr(
-                                    "模拟确认：保留键盘焦点所在面板的滚动位置吗？",
-                                    "Demo confirmation: Keep the focused panel's scroll position?",
-                                )
-                                .into(),
-                            ),
-                        )),
+                        Some((1, DecisionReview::Standard(review))),
                     ));
                 }
             }

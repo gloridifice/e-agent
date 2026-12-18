@@ -469,10 +469,19 @@ pub struct ChildRow {
     pub waiting: bool,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct ToolReview {
+    pub source: String,
+    pub action: e_runtime::ApprovalAction,
+    pub scope: e_runtime::ApprovalScope,
+    pub fields: Vec<e_runtime::ApprovalField>,
+}
+
 #[derive(Clone)]
 pub struct ReviewText {
     pub heading: String,
     pub details: String,
+    pub tool: Option<ToolReview>,
 }
 
 impl From<&str> for ReviewText {
@@ -480,6 +489,7 @@ impl From<&str> for ReviewText {
         Self {
             heading: String::new(),
             details: details.into(),
+            tool: None,
         }
     }
 }

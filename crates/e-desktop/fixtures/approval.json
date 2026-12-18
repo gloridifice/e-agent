@@ -1,0 +1,24 @@
+[
+  {
+    "id": "review-build",
+    "cwd": "D:/Projects/atlas",
+    "title": "验证发布构建",
+    "route": { "backend": "codex", "model": null },
+    "status": "Blocked",
+    "items": [
+      { "User": "帮我检查 Windows 发布包能否正常构建。" },
+      { "Answer": "我检查了构建配置，接下来会在本地编译发布包。" }
+    ],
+    "approval": {
+      "source": "Codex",
+      "action": "Command",
+      "scope": "Once",
+      "label": "构建 Windows 发布包",
+      "reason": "构建需要在项目目录中写入编译产物，不会上传或发布文件。",
+      "fields": [
+        { "label": "命令", "value": "cargo build --locked --release --target x86_64-pc-windows-msvc --package atlas-desktop --features native-renderer" },
+        { "label": "工作目录", "value": "D:\\Projects\\atlas" }
+      ]
+    }
+  }
+]
