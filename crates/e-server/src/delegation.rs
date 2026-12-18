@@ -701,8 +701,7 @@ pub(crate) struct Targets {
 impl Targets {
     fn shared() -> Self {
         Self {
-            dsh_acp: cfg!(windows)
-                && std::env::var("EAGENT_EXPERIMENTAL_DSH_ACP").as_deref() == Ok("1"),
+            dsh_acp: cfg!(windows) && crate::backends::dsh::acp::requested(),
         }
     }
 

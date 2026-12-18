@@ -44,6 +44,17 @@ pub fn current_dsh_home() -> PathBuf {
     )
 }
 
+pub(crate) fn installed_executable() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let names = ["dsh.exe", "dsh.cmd"];
+    #[cfg(not(windows))]
+    let names = ["dsh"];
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| names.map(|name| dir.join(name)))
+        .find(|path| path.is_file())
+}
+
 pub(crate) fn command_exists(cmd: &str) -> bool {
     #[cfg(windows)]
     let out = e_runtime::background_process::command("where")

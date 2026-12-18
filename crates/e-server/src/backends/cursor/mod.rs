@@ -65,6 +65,13 @@ pub(crate) fn open(
     Ok((worker, retry))
 }
 
+pub(crate) fn cli_available() -> bool {
+    configured_launcher(None)
+        .ok()
+        .and_then(Launcher::resolve)
+        .is_some_and(|launcher| launcher.files().all(Path::is_file))
+}
+
 fn configured_launcher(executable: Option<PathBuf>) -> Result<Option<PathBuf>, RuntimeError> {
     let executable = executable.or_else(|| std::env::var_os(EXECUTABLE_ENV).map(PathBuf::from));
     if executable

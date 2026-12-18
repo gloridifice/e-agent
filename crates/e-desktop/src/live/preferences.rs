@@ -133,16 +133,26 @@ impl Preferences {
         Ok(())
     }
 
-    pub(super) fn save_agent(backend: BackendId, enabled: bool) -> Result<Self> {
-        Self::save_agent_at(&path()?, backend, enabled)
+    pub(super) fn configured_agents() -> Result<Option<e_runtime::AgentRegistry>> {
+        #[derive(Deserialize)]
+        struct Config {
+            agents: Option<e_runtime::AgentRegistry>,
+        }
+        Ok(toml::from_str::<Config>(&read(&path()?)?)?.agents)
     }
 
-    fn save_agent_at(path: &Path, backend: BackendId, enabled: bool) -> Result<Self> {
+    pub(super) fn save_agents(changes: &[(BackendId, bool)]) -> Result<Self> {
+        Self::save_agents_at(&path()?, changes)
+    }
+
+    fn save_agents_at(path: &Path, changes: &[(BackendId, bool)]) -> Result<Self> {
         let edit = ConfigEdit::begin(path)?;
         let source = read(path)?;
         let mut prefs: Self = toml::from_str(&source)?;
         let mut doc: DocumentMut = source.parse()?;
-        prefs.agents.set(backend, enabled);
+        for &(backend, enabled) in changes {
+            prefs.agents.set(backend, enabled);
+        }
         let disabled: Array = prefs
             .agents
             .disabled_names()
@@ -394,9 +404,10 @@ mod tests {
             "agents = { disabled = ['future'] }\nstartup_model = { agent = 'pi', provider = 'p', model = 'm' }\n",
         )?;
         let concurrent_edit = ConfigEdit::begin(&path)?;
-        assert!(Preferences::save_agent_at(&path, BackendId::Pi, false).is_err());
+        let edits = [(BackendId::Pi, false), (BackendId::Codex, false)];
+        assert!(Preferences::save_agents_at(&path, &edits).is_err());
         drop(concurrent_edit);
-        Preferences::save_agent_at(&path, BackendId::Pi, false)?;
+        Preferences::save_agents_at(&path, &edits)?;
         let saved: Preferences = toml::from_str(&read(&path)?)?;
         let mut routes = Vec::new();
         assert!(matches!(
@@ -404,8 +415,8 @@ mod tests {
             Event::Preferences(None, _)
         ));
         assert!(routes.is_empty());
-        let restored = Preferences::save_agent_at(&path, BackendId::Pi, true)?;
-        assert_eq!(restored.agents.disabled_names(), &["future"]);
+        let restored = Preferences::save_agents_at(&path, &[(BackendId::Pi, true)])?;
+        assert_eq!(restored.agents.disabled_names(), &["future", "codex"]);
         restored.project(&mut routes, None);
         assert_eq!(routes, [exact(BackendId::Pi, "p", "m")]);
         Ok(())

@@ -44,6 +44,7 @@ ratex-types = "=0.1.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+sys-locale = "0.3"
 e-frontend.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 toml = "1.1"

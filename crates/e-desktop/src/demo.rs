@@ -354,7 +354,21 @@ impl Demo {
                 batch.push(Event::PasteLimit(bytes));
             }
             Command::RetryDiscovery(_) => {}
-            Command::List | Command::Preference(..) | Command::SetAgent(..) => {
+            Command::ScanAgents(token) => batch.push(Event::SetupScan(
+                token,
+                vec![BackendId::Codex, BackendId::Claude, BackendId::Pi],
+                Some(self.prefs.agents.clone()),
+            )),
+            Command::List
+            | Command::Preference(..)
+            | Command::SetAgent(..)
+            | Command::ApplySetup(_) => {
+                let setup = matches!(command, Command::ApplySetup(_));
+                if let Command::ApplySetup(changes) = &command {
+                    for &(id, enabled) in changes {
+                        self.prefs.agents.set(id, enabled);
+                    }
+                }
                 if let Command::SetAgent(id, enabled) = command {
                     self.prefs.agents.set(id, enabled);
                 }
@@ -439,6 +453,9 @@ impl Demo {
                 }
                 batch.push(Event::Efforts(efforts));
                 batch.push(prefs);
+                if setup {
+                    batch.push(Event::SetupSaved(Ok(())));
+                }
                 if list {
                     batch.push(Event::Sessions(
                         self.rows.iter().map(|r| r.info.clone()).collect(),
