@@ -1,0 +1,33 @@
+name: Feature request / 功能建议
+description: Describe a workflow you would like to improve. / 描述希望改进的使用场景。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        - Search existing issues first. Use English or Chinese and keep to one topic per issue.
+        - Describe what you observed in your own words. AI assistance is welcome, but verify the details and distinguish guesses from facts.
+        - Do not disclose vulnerabilities publicly. Remove secrets, credentials, private conversations, and sensitive project data from text and attachments.
+
+        - 请先搜索已有 Issue，避免重复提交。可用中文或英文，每条只讨论一个问题。
+        - 请用自己的话描述亲身经历。可以用 AI 辅助整理，但请自行核实，区分推测与事实。
+        - 请勿公开安全漏洞。发布前请从正文和附件中移除密钥、凭据、私人会话和敏感项目内容。
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and context / 问题与使用场景
+      description: What are you trying to do, and where do you get stuck? Mention the frontend or agent if relevant. / 你想完成什么，遇到了什么困难？如与特定前端或智能体有关，请注明。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired behavior / 期望的行为
+      description: Describe the outcome. An implementation plan is not required. / 描述期望的结果即可，无需提供技术方案。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Current workaround or alternatives / 现有做法或替代方案
+      placeholder: What do you do today, and what falls short? / 目前如何解决这个问题？现有方案有什么不足？

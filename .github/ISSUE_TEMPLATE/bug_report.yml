@@ -1,0 +1,85 @@
+name: Bug report / 缺陷报告
+description: Report incorrect behavior or a crash. / 报告异常行为或崩溃。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        - Search existing issues first. Use English or Chinese and keep to one topic per issue.
+        - Describe what you observed in your own words. AI assistance is welcome, but verify the details and distinguish guesses from facts.
+        - Do not disclose vulnerabilities publicly. Remove secrets, credentials, private conversations, and sensitive project data from text and attachments.
+
+        - 请先搜索已有 Issue，避免重复提交。可用中文或英文，每条只讨论一个问题。
+        - 请用自己的话描述亲身经历。可以用 AI 辅助整理，但请自行核实，区分推测与事实。
+        - 请勿公开安全漏洞。发布前请从正文和附件中移除密钥、凭据、私人会话和敏感项目内容。
+  - type: input
+    id: version
+    attributes:
+      label: e version or commit / e 版本或提交
+      placeholder: "0.2.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system / 操作系统
+      options:
+        - Windows
+        - Linux
+        - macOS
+        - Other / 其他
+    validations:
+      required: true
+  - type: dropdown
+    id: frontend
+    attributes:
+      label: Frontend / 使用的前端
+      options:
+        - Desktop / 桌面端
+        - TUI / 终端界面
+        - Both / 两者均涉及
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent / 智能体
+      multiple: true
+      options:
+        - Pi
+        - Codex
+        - Claude Code
+        - Cursor
+        - Antigravity
+        - DeepSeek Harness (DSH)
+        - Other / 其他
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent CLI version / 智能体 CLI 版本
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: If intermittent, describe what you were doing and how often it happens. / 如无法稳定复现，请描述当时的操作和出现频率。
+      placeholder: |
+        1. Open a saved conversation. / 打开已有会话。
+        2. Switch projects. / 切换项目。
+        3. Return to the conversation. / 返回原会话。
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior / 预期与实际表现
+      description: Include any relevant error message. / 如有报错，请附上相关信息。
+      placeholder: |
+        Expected / 预期：
+        Actual / 实际：
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Additional evidence / 补充材料
+      description: Sanitized logs, screenshots, recordings, or a verified cause. / 可附脱敏日志、截图、录屏或已验证的原因。

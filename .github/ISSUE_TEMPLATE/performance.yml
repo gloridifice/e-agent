@@ -1,0 +1,85 @@
+name: Performance issue / 性能问题
+description: Report slow interactions, high resource use, or a regression. / 报告卡顿、资源占用过高或性能退化。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        - Search existing issues first. Use English or Chinese and keep to one topic per issue.
+        - Describe what you observed in your own words. AI assistance is welcome, but verify the details and distinguish guesses from facts.
+        - Do not disclose vulnerabilities publicly. Remove secrets, credentials, private conversations, and sensitive project data from text and attachments.
+
+        - 请先搜索已有 Issue，避免重复提交。可用中文或英文，每条只讨论一个问题。
+        - 请用自己的话描述亲身经历。可以用 AI 辅助整理，但请自行核实，区分推测与事实。
+        - 请勿公开安全漏洞。发布前请从正文和附件中移除密钥、凭据、私人会话和敏感项目内容。
+  - type: input
+    id: version
+    attributes:
+      label: e version or commit / e 版本或提交
+      placeholder: "0.2.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system / 操作系统
+      options:
+        - Windows
+        - Linux
+        - macOS
+        - Other / 其他
+    validations:
+      required: true
+  - type: dropdown
+    id: frontend
+    attributes:
+      label: Frontend / 使用的前端
+      options:
+        - Desktop / 桌面端
+        - TUI / 终端界面
+        - Both / 两者均涉及
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent / 智能体
+      multiple: true
+      options:
+        - Pi
+        - Codex
+        - Claude Code
+        - Cursor
+        - Antigravity
+        - DeepSeek Harness (DSH)
+        - Other / 其他
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent CLI version / 智能体 CLI 版本
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware or terminal emulator / 硬件或终端模拟器
+      placeholder: Ryzen 7 9700X, 32 GB RAM, Windows Terminal
+  - type: textarea
+    id: workload
+    attributes:
+      label: Steps and workload / 复现步骤与负载
+      description: Describe the operation, approximate conversation size, and whether an agent was running. / 请描述具体操作、会话的大致规模，以及当时是否有智能体在运行。
+      placeholder: Scroll through 2,000 messages while an agent replies. / 在智能体回复时滚动浏览约 2,000 条消息。
+    validations:
+      required: true
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: Observed performance / 实际表现
+      description: What slowed down or used more resources than expected? How often? Estimates are fine. / 哪个操作变慢或占用了过多资源？出现频率如何？可以提供估计值。
+      placeholder: Scrolling stutters on every reply. / 每次智能体回复时滚动都会卡顿。
+    validations:
+      required: true
+  - type: textarea
+    id: measurements
+    attributes:
+      label: Measurements or comparison / 测量或对比结果
+      description: If available, include the process measured, measurement method, or last known good version. / 如有，请提供测量的进程、测量方式或最后一个表现正常的版本。
