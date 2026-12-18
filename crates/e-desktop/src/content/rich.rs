@@ -249,7 +249,7 @@ impl MarkdownPlugin for Table {
             Glyph::Table,
             || crate::i18n::tr("复制表格", "Copy table"),
             raw,
-            table,
+            div().w_full().min_w_0().pr(px(30.)).child(table),
         )
     }
 }

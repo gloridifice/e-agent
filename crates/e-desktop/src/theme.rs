@@ -2,7 +2,7 @@ use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
 use std::{cell::OnceCell, fs, io::ErrorKind, path::Path};
 use yummy_gpui::kit::{
-    App, FontWeight, Global, StyleRefinement, Styled, base,
+    App, FontWeight, Global, Overflow, StyleRefinement, Styled, base,
     component::theme::{Theme, ThemeMode},
     px, rems, rgb, transparent_black,
 };
@@ -136,18 +136,18 @@ pub fn markdown_style(cx: &App) -> &base::TextViewStyle {
     cx.global::<Themes>().markdown.get_or_init(|| {
         let colors = colors(cx);
         let radius = radius(cx);
+        let mut table = StyleRefinement::default()
+            .border_0()
+            .bg(transparent_black())
+            .rounded(px(radius.md.into()));
+        table.overflow.x = Some(Overflow::Scroll);
         base::TextViewStyle::from_theme(&base::Theme::global(cx))
             .with_foreground(rgb(colors.message).into())
             .with_muted_foreground(rgb(colors.message_secondary).into())
             .with_link(rgb(colors.link).into())
             .with_paragraph_gap(rems(0.55))
             .with_border(rgb(colors.activity_detail).opacity(0.30).into())
-            .with_table(
-                StyleRefinement::default()
-                    .border_0()
-                    .bg(transparent_black())
-                    .rounded(px(radius.md.into())),
-            )
+            .with_table(table)
             .with_table_head(
                 StyleRefinement::default()
                     .bg(rgb(colors.surface))
@@ -158,8 +158,7 @@ pub fn markdown_style(cx: &App) -> &base::TextViewStyle {
             .with_table_cell(
                 StyleRefinement::default()
                     .border_color(transparent_black())
-                    .pl(px(10.))
-                    .pr(px(30.))
+                    .px(px(8.))
                     .py(px(5.)),
             )
             .with_table_row_hover(transparent_black())
