@@ -47,7 +47,6 @@ impl AdapterOutput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingExtensionUi {
     Select,
-    ToolPermission { allow: String, deny: String },
     Confirm,
     Input,
     Editor,
@@ -153,6 +152,8 @@ pub struct PiAdapter {
     preparing_tools: HashMap<u64, tool::PreparingTool>,
     extension_ui: HashMap<String, PendingExtensionUi>,
     pub(crate) shared_extension_ui: bool,
+    pub(super) permission_hook: Option<(e_runtime::Binding, String)>,
+    extension_expiry: Option<(String, std::time::Instant)>,
     pending_queue: queue::PendingQueue,
     pending_stats_request: Option<String>,
     stats_refresh_queued: bool,
@@ -267,6 +268,8 @@ impl PiAdapter {
             preparing_tools: HashMap::new(),
             extension_ui: HashMap::new(),
             shared_extension_ui: false,
+            permission_hook: None,
+            extension_expiry: None,
             pending_queue: queue::PendingQueue::default(),
             pending_stats_request: None,
             stats_refresh_queued: false,
@@ -276,6 +279,34 @@ impl PiAdapter {
     pub fn with_compaction_model_path(mut self, path: std::path::PathBuf) -> Self {
         self.compaction_model_path = Some(path);
         self
+    }
+
+    pub(super) fn extension_deadline(&self) -> Option<std::time::Instant> {
+        self.extension_expiry
+            .as_ref()
+            .filter(|(id, _)| self.extension_ui.contains_key(id))
+            .map(|(_, at)| *at)
+    }
+
+    pub(super) fn expire_extension(&mut self) -> Option<AgentEvent> {
+        if self.extension_deadline()? > std::time::Instant::now() {
+            return None;
+        }
+        let (request_id, _) = self.extension_expiry.take()?;
+        let (binding, _) = self.permission_hook.as_ref()?;
+        let event = match self.extension_ui.remove(&request_id)? {
+            PendingExtensionUi::Confirm => InteractionEvent::ApprovalWithdrawn {
+                key: e_runtime::ApprovalKey {
+                    binding: *binding,
+                    request_id,
+                },
+            },
+            _ => InteractionEvent::QuestionResolved {
+                request_id,
+                outcome: "expired".into(),
+            },
+        };
+        Some(AgentEvent::Interaction(event))
     }
 
     pub fn mcp_deadline(&self) -> Option<std::time::Instant> {

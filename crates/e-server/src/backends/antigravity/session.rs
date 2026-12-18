@@ -87,6 +87,8 @@ impl Replay {
 }
 
 struct Session {
+    permissions_source: Option<e_runtime::LivePermissions>,
+    native_auto: bool,
     id: String,
     cwd: PathBuf,
     native: NativeCapabilities,
@@ -101,6 +103,7 @@ struct Session {
     prompt: Option<Prompt>,
     next_turn: u32,
     tools: HashMap<String, (ToolInvocation, ToolResult)>,
+    evidence: HashMap<String, crate::native_acp::tool::Evidence>,
     settled: HashSet<String>,
     permissions: VecDeque<PendingPermission>,
     permission_ids: std::collections::HashSet<Value>,
@@ -158,7 +161,7 @@ pub(crate) async fn run(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
     permission_review: bool,
-    managed: (bool, Option<Value>, Option<crate::prompts::Inputs>),
+    managed: (bool, Option<Value>, Option<crate::backends::Guidance>),
     mut endpoint: RuntimeEndpoint,
 ) -> Result<(), RuntimeError> {
     if *endpoint.shutdown.borrow() {
@@ -241,7 +244,7 @@ async fn setup(
     (authenticate, managed_mcp_stdio, prompts): (
         bool,
         Option<Value>,
-        Option<crate::prompts::Inputs>,
+        Option<crate::backends::Guidance>,
     ),
     endpoint: &RuntimeEndpoint,
 ) -> Result<Session, RuntimeError> {
@@ -266,9 +269,8 @@ async fn setup(
     let capture_tools = managed_mcp_stdio.is_some();
     let managed_mcp = capture_tools && personal_oauth;
     if let Some(prompts) = prompts {
-        launch.system_guidance = prompts
-            .compose(e_runtime::BackendId::Antigravity, managed_mcp)
-            .map_err(|reason| error(RuntimeErrorKind::Rejected, reason))?;
+        launch.system_guidance =
+            prompts(managed_mcp).map_err(|reason| error(RuntimeErrorKind::Rejected, reason))?;
     }
     if !managed_mcp && capture_tools {
         launch.host_mcp = None;
@@ -373,6 +375,11 @@ async fn setup(
             .into()
     };
     let mut session = Session {
+        permissions_source: match &launch.policy {
+            e_runtime::LaunchPolicy::Managed(source) => Some(source.clone()),
+            _ => None,
+        },
+        native_auto: false,
         id,
         cwd: launch.cwd,
         native,
@@ -386,6 +393,7 @@ async fn setup(
         prompt: None,
         next_turn: 0,
         tools: HashMap::new(),
+        evidence: HashMap::new(),
         settled: HashSet::new(),
         permissions: VecDeque::new(),
         permission_ids: Default::default(),
@@ -969,6 +977,33 @@ impl Session {
             ));
         }
         let (mut blocks, display) = build_prompt(prompt, self.native.images())?;
+        if let Some(source) = self.permissions_source.clone() {
+            let mode = self.catalog.mode.as_ref();
+            let auto = source.level() == e_runtime::PermissionLevel::Automatic
+                && mode.is_some_and(|m| {
+                    m.offers("auto")
+                        && m.offers("default")
+                        && matches!(m.current.as_str(), "default" | "auto")
+                });
+            if auto
+                || self.native_auto
+                || mode.is_some_and(|m| matches!(m.current.as_str(), "auto" | "auto_edit" | "yolo"))
+            {
+                self.mutate(
+                    transport,
+                    Field::Mode,
+                    if auto { "auto" } else { "default" },
+                    Some(endpoint),
+                )
+                .await?;
+                self.native_auto = auto;
+                if auto && source.level() != e_runtime::PermissionLevel::Automatic {
+                    self.mutate(transport, Field::Mode, "default", Some(endpoint))
+                        .await?;
+                    self.native_auto = false;
+                }
+            }
+        }
         let mut carries_guidance = false;
         if !display.trim_start().starts_with('/') && !self.guidance_delivered {
             let leading = blocks.first_mut().filter(|block| block["type"] == "text");
@@ -1010,6 +1045,7 @@ impl Session {
                 }
             })?;
         self.settled.clear();
+        self.evidence.clear();
         self.permission_ids.clear();
         self.prompt = Some(Prompt {
             id,
@@ -1502,7 +1538,11 @@ impl Session {
             Some("cancelled") => Some(ActivityState::Cancelled),
             _ => None,
         };
+        let conflict = !self.evidence.entry(id.into()).or_default().observe(update);
         if terminal.is_some() {
+            self.evidence.remove(id);
+        }
+        if terminal.is_some() || conflict {
             self.withdraw_matching(transport, endpoint, |pending| pending.tool_id == id)
                 .await?;
         }
@@ -1653,7 +1693,18 @@ impl Session {
                 "Antigravity repeated or exceeded the prompt permission identity limit",
             ));
         }
-        let mcp = crate::permissions::Acp::mcp(&params["toolCall"]);
+        let tool = &params["toolCall"];
+        let conflict = tool["toolCallId"]
+            .as_str()
+            .filter(|id| wire::valid_id(id))
+            .is_some_and(|tool_id| {
+                !self
+                    .evidence
+                    .entry(tool_id.to_owned())
+                    .or_default()
+                    .observe(tool)
+            });
+        let mcp = crate::permissions::handlers::Acp::mcp(tool);
         let native_tool = params["_meta"].is_null()
             && params["toolCall"]["_meta"].is_null()
             && params["toolCall"]["name"].is_null()
@@ -1686,7 +1737,16 @@ impl Session {
                 "Antigravity permission ID limit",
             )
         })?;
-        let (mut review, allowed_once) = match self.review(&request, &key) {
+        let review = if conflict {
+            self.withdraw_matching(transport, endpoint, |pending| {
+                pending.tool_id == request.tool_call.tool_call_id
+            })
+            .await?;
+            Err("the Antigravity permission contains conflicting evidence")
+        } else {
+            self.review(&request, &key)
+        };
+        let (mut review, allowed_once) = match review {
             Ok(review) => review,
             Err(reason) => {
                 transport
@@ -1706,10 +1766,11 @@ impl Session {
         };
         self.admit(endpoint).await?;
         if !self.uncertain {
-            use crate::permissions::{AcpCall, Handler};
+            use crate::permissions::handlers::{AcpCall, Handler};
             let tool = &request.tool_call;
             let input = tool.raw_input.as_ref();
-            let exact = native_tool
+            let exact = !self.native_auto
+                && native_tool
                 && !self
                     .tools
                     .get(&tool.tool_call_id)
@@ -1722,7 +1783,7 @@ impl Session {
                             })
                         })
                 });
-            review.automation = super::PermissionHandler.operation(AcpCall {
+            review.automation = super::permission::Handler.operation(AcpCall {
                 kind: tool.kind.as_deref(),
                 command: input.and_then(command_line).flatten(),
                 mcp,
@@ -1769,7 +1830,13 @@ impl Session {
         {
             return Err("the Antigravity tool is no longer pending");
         }
-        if request.is_question() || self.permissions.len() == MAX_PERMISSIONS {
+        if request.is_question()
+            || tool
+                .raw_input
+                .as_ref()
+                .is_some_and(crate::permissions::handlers::Acp::consent)
+            || self.permissions.len() == MAX_PERMISSIONS
+        {
             return Err("unsupported Antigravity interaction or permission queue full");
         }
         let allowed = single_option(request, "allow_once")
@@ -1891,7 +1958,7 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
         tool.kind.as_deref(),
         Some("execute" | "edit" | "move" | "delete" | "read")
     ) {
-        let mut review = crate::permissions::Acp::fallback(
+        let mut review = crate::permissions::handlers::Acp::fallback(
             key,
             label,
             tool.kind.as_deref(),
@@ -1902,9 +1969,13 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
         review.reason = single_option(request, "allow_once").map(|opt| opt.name.clone());
         return Some(review);
     }
-    let input = tool.raw_input.as_ref()?;
+    let empty = json!({});
+    let input = tool.raw_input.as_ref().unwrap_or(&empty);
     let args = input.as_object()?;
-    if args.is_empty() || args.len() > 128 || tool.locations.len() > 128 || tool.content.len() > 128
+    if (args.is_empty() && tool.locations.is_empty() && tool.content.is_empty())
+        || args.len() > 128
+        || tool.locations.len() > 128
+        || tool.content.len() > 128
     {
         return None;
     }

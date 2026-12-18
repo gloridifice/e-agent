@@ -16,7 +16,7 @@ pub(super) fn report_rpc_error(err: RpcError, method: &str) -> RuntimeError {
 }
 
 pub(crate) fn permission_response(id: &Value, option: Option<&str>) -> Value {
-    crate::permissions::Acp::response(id, option)
+    crate::permissions::handlers::Acp::response(id, option)
 }
 
 pub(crate) fn initialize() -> Value {

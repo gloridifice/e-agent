@@ -141,9 +141,7 @@ impl ManagedPolicy {
     pub fn configure(&self, params: &mut Value) {
         params["sandbox"] = json!(self.sandbox);
         params["approvalPolicy"] = json!(self.approval);
-        if !self.full {
-            params["approvalsReviewer"] = json!("user");
-        }
+        params["approvalsReviewer"] = json!("user");
     }
 
     pub fn confirm(&self, reply: &Value) -> Result<(), RuntimeError> {

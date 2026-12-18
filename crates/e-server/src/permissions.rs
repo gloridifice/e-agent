@@ -1,12 +1,12 @@
 //! Service-owned preferences; never consult the execution directory.
 use anyhow::{ensure, Context, Result};
-use e_runtime::{BackendId, LaunchPolicy, PermissionLevel as Level, Permissions, ToolOperation};
+use e_runtime::{PermissionLevel as Level, Permissions, ToolOperation};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
-mod handlers;
-pub(crate) use handlers::*;
+pub(crate) mod handlers;
+pub(crate) mod registry;
 use tokio::sync::watch;
 use toml_edit::{value, DocumentMut, Item, Table};
 
@@ -93,10 +93,6 @@ pub(crate) fn current(id: &str) -> Permissions {
             session: None,
         })
 }
-pub(crate) use crate::backends::permission_handler as registered;
-pub(crate) fn launch(backend: BackendId, id: &str) -> LaunchPolicy {
-    registered(backend).launch(id)
-}
 static CHANGES: std::sync::LazyLock<watch::Sender<()>> =
     std::sync::LazyLock::new(|| watch::channel(()).0);
 pub(crate) fn subscribe() -> watch::Receiver<()> {
@@ -145,9 +141,6 @@ impl Broker {
     pub(crate) fn for_session(id: &str) -> Self {
         Self(current(id).effective())
     }
-    pub(crate) fn full(&self) -> bool {
-        self.0 == Level::Full
-    }
     pub(crate) fn allows(&self, operation: Option<&ToolOperation>) -> bool {
         match (self.0, operation) {
             (_, None) | (Level::Manual, _) => false,
@@ -163,6 +156,7 @@ impl Broker {
 
 #[cfg(test)]
 mod tests {
+    use super::handlers::{Acp, AcpCall, Handler};
     use super::*;
     #[test]
     fn permission_broker_requires_operation_and_exact_inspection_evidence() {
@@ -186,18 +180,6 @@ mod tests {
             );
             assert!(Broker(Level::Full).allows(op.as_ref()));
             assert!(!Broker(Level::Manual).allows(op.as_ref()));
-        }
-        for (title, message) in [
-            ("Continue?", "Bash: pwd"),
-            ("Permission required", "Sign in"),
-            ("Allow command?", "Always allow this tool?"),
-            ("Tool permission", "Write: "),
-        ] {
-            assert!(!Broker(Level::Full).allows(
-                registered(BackendId::Pi)
-                    .confirmation(Confirmation { title, message })
-                    .as_ref()
-            ));
         }
         for options in [
             serde_json::json!([{"kind":"allow_always","optionId":"yes"}]),

@@ -116,14 +116,35 @@ impl fmt::Debug for NativeContinuation {
     }
 }
 
+#[derive(Clone)]
+pub struct LivePermissions(std::sync::Arc<dyn Fn() -> crate::PermissionLevel + Send + Sync>);
+
+impl LivePermissions {
+    pub fn new(resolve: impl Fn() -> crate::PermissionLevel + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(resolve))
+    }
+    pub fn level(&self) -> crate::PermissionLevel {
+        (self.0)()
+    }
+}
+impl std::fmt::Debug for LivePermissions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LivePermissions")
+    }
+}
+impl PartialEq for LivePermissions {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for LivePermissions {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum LaunchPolicy {
     #[default]
     NativeDefault,
     FullAccess,
-    Managed {
-        conversation: String,
-    },
+    Managed(LivePermissions),
     ConstrainedChild {
         requested: LaunchBoundary,
         parent: LaunchBoundary,

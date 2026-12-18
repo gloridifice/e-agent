@@ -37,7 +37,7 @@ settings.item.default_mode.desc: "Mode used by bare /new and a fresh TUI; stale 
 settings.item.language.label: "Language"
 settings.item.language.desc: "Language used by frontend controls and messages"
 settings.item.permission_level.label: "Default tool permissions"
-settings.item.permission_level.desc: "Shared with Desktop. Full access allows unattended tools. Automatic approves low-risk operations. Manual leaves prompts to the agent."
+settings.item.permission_level.desc: "Shared with Desktop. Full access allows unattended tools. Automatic prefers native review. Manual leaves approval requests to you."
 settings.item.session_permission.label: "Session permissions"
 settings.item.session_permission.desc: "Override the default for this conversation and its ordinary subtasks. Use /permissions to switch. Existing grants remain in effect."
 settings.choice.permission.inherit: "Use default"

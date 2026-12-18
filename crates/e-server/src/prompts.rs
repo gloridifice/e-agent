@@ -289,6 +289,10 @@ fn pi(c: &PromptContext<'_>) -> bool {
 }
 
 impl Inputs {
+    pub(crate) fn for_backend(self, backend: BackendId) -> crate::backends::Guidance {
+        Arc::new(move |managed| self.compose(backend, managed))
+    }
+
     pub fn compose(&self, backend: BackendId, managed: bool) -> Result<Vec<String>, &'static str> {
         let ctx = PromptContext {
             config: &self.config,

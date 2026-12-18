@@ -158,9 +158,9 @@ impl Reviews {
                         .is_ok_and(|v| v.is_object())
             })
             .map(|tool| ApprovalReview {
-                automation: crate::permissions::Handler::operation(
-                    &super::super::PermissionHandler,
-                    crate::permissions::DshCall::Bridge(&tool.arguments),
+                automation: crate::permissions::handlers::Handler::operation(
+                    &super::super::permission::Handler,
+                    super::super::permission::DshCall::Bridge(&tool.arguments),
                 ),
                 key: ApprovalKey {
                     binding: out.binding(),

@@ -1147,6 +1147,31 @@ async fn sharing(early_receipt: bool) {
     )
     .await;
     fs::write(cwd.join("ask"), b"").unwrap();
+    let mut presented = false;
+    loop {
+        match next(&mut b).await {
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                        id,
+                        review: None,
+                        ..
+                    })),
+                ..
+            } if id == "tool-confirm" => presented = true,
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })),
+                ..
+            } if key.request_id == "tool-confirm" => break,
+            _ => {}
+        }
+    }
+    assert!(
+        presented,
+        "an extension cannot authorize itself with a command-like title"
+    );
+    fs::write(cwd.join("expired"), b"").unwrap();
     loop {
         if matches!(next(&mut b).await, ServerMessage::Update { update: Update::Agent(AgentEvent::Interaction(
             InteractionEvent::Approval { id, label, review: None, .. })), .. }
@@ -1980,7 +2005,11 @@ fn native_fixture(args: &[String]) {
                 wait_for_file("ask");
                 managed = Some(bridge.delegate());
                 emit(
-                    json!({"type":"extension_ui_request","id":"tool-confirm","method":"confirm","title":"Tool permission","message":"Bash: echo synthetic"}),
+                    json!({"type":"extension_ui_request","id":"tool-confirm","method":"confirm","title":"Allow command?","message":"pwd","timeout":250}),
+                );
+                wait_for_file("expired");
+                emit(
+                    json!({"type":"extension_ui_request","id":"confirm-1","method":"confirm","title":"Continue fixture?","message":"Exact native reason"}),
                 );
             }
             "abort" if late_command.is_some() => {
@@ -1990,16 +2019,7 @@ fn native_fixture(args: &[String]) {
                 bridge.ok(late_command.take().unwrap());
             }
             "extension_ui_response" if request["id"] == "tool-confirm" => {
-                assert_eq!(request["confirmed"], true);
-                emit(
-                    json!({"type":"extension_ui_request","id":"tool-choice","method":"select","title":"Tool approval\nWrite: file.txt","options":["Always allow","Deny","Allow once"]}),
-                );
-            }
-            "extension_ui_response" if request["id"] == "tool-choice" => {
-                assert_eq!(request["value"], "Allow once");
-                emit(
-                    json!({"type":"extension_ui_request","id":"confirm-1","method":"confirm","title":"Continue fixture?","message":"Exact native reason"}),
-                );
+                panic!("expired native confirmation received an answer")
             }
             "extension_ui_response" if request["id"] == "confirm-1" => {
                 assert_eq!(request["confirmed"], true);

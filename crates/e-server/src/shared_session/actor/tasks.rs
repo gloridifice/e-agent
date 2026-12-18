@@ -720,7 +720,10 @@ impl Actor {
         task: &str,
         response: ChildResponse,
     ) -> anyhow::Result<()> {
-        let parent = self.task_parent()?;
+        ensure!(
+            self.operations.cancellation().is_none(),
+            "The session is stopping"
+        );
         let task = TaskId::parse(task)?;
         let request = match response {
             ChildResponse::Approval { key, decision } => {
@@ -737,22 +740,17 @@ impl Actor {
                 AgentRequest::CancelQuestions { request_id }
             }
         };
-        self.tasks
-            .coordinator
-            .answer_child(&parent, &task, &request)?;
+        self.tasks.coordinator.answer_child(&task, &request)?;
         self.sync_child_decisions()
     }
 
     pub(super) fn sync_child_decisions(&mut self) -> anyhow::Result<()> {
-        let parent = self
-            .binding()
-            .filter(|_| self.operations.cancellation().is_none())
-            .and_then(|_| self.task_parent().ok());
-        if let Some(parent) = &parent {
+        let active = self.operations.cancellation().is_none();
+        if active {
             let grants: Vec<_> = self
                 .tasks
                 .coordinator
-                .scoped_interactions(parent)
+                .live_interactions()
                 .filter_map(|(task, pending)| {
                     let PendingInteraction::Approval {
                         review: Some(review),
@@ -768,7 +766,6 @@ impl Actor {
                 .collect();
             for (task, key) in grants {
                 self.tasks.coordinator.answer_child(
-                    parent,
                     &task,
                     &AgentRequest::DecideApproval {
                         key,
@@ -777,9 +774,11 @@ impl Actor {
                 )?;
             }
         }
-        let decisions: Vec<_> = parent
-            .iter()
-            .flat_map(|parent| self.tasks.coordinator.scoped_interactions(parent))
+        let decisions: Vec<_> = self
+            .tasks
+            .coordinator
+            .live_interactions()
+            .filter(|_| active)
             .map(|(task, pending)| {
                 let review = match pending {
                     PendingInteraction::Approval {

@@ -2,7 +2,7 @@
 
 //! Native Pi RPC adapter and session lifecycle.
 
-pub(crate) use crate::permissions::Pi as PermissionHandler;
+pub(crate) mod permission;
 
 pub mod adapter;
 mod checkpoint;

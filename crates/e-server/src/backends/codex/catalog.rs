@@ -42,7 +42,7 @@ pub(crate) async fn discover(
     result
 }
 
-pub(crate) async fn usage(cwd: &Path) -> Option<Vec<crate::usage::Window>> {
+pub(crate) async fn usage(cwd: &Path) -> Option<Vec<crate::usage::window::Window>> {
     let exe = super::CodexFactory::default()
         .probe_executable(cwd)
         .await
@@ -57,7 +57,7 @@ pub(crate) async fn usage(cwd: &Path) -> Option<Vec<crate::usage::Window>> {
     windows(&result.ok()?.ok()?)
 }
 
-fn windows(data: &serde_json::Value) -> Option<Vec<crate::usage::Window>> {
+fn windows(data: &serde_json::Value) -> Option<Vec<crate::usage::window::Window>> {
     let mut windows = Vec::new();
     let mut append = |id: &str, limits: &serde_json::Value| {
         let group = if id == "codex" { "" } else { id };
@@ -66,7 +66,7 @@ fn windows(data: &serde_json::Value) -> Option<Vec<crate::usage::Window>> {
             if let (Some(used), Some(minutes)) =
                 (w["usedPercent"].as_f64(), w["windowDurationMins"].as_u64())
             {
-                windows.extend(crate::usage::Window::new(
+                windows.extend(crate::usage::window::Window::new(
                     group,
                     minutes.try_into().unwrap_or_default(),
                     100. - used,

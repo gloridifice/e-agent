@@ -74,6 +74,12 @@ struct Client {
 
 impl Client {
     async fn start(root: &Path, cwd: &Path, native: Option<&Value>) -> (Self, Child) {
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(
+            root.join("config/config.toml"),
+            "permissions.level = 'manual'\n",
+        )
+        .unwrap();
         let endpoint = Endpoint::new(root.join("state")).unwrap();
         let exe = std::env::current_exe().unwrap();
         let mut cmd = Command::new(&exe);

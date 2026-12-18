@@ -77,7 +77,13 @@ impl Plan {
         let worker = match options {
             Options::Acp { executable } => {
                 ensure!(cwd.to_str().is_some(), "DSH ACP requires a UTF-8 workspace");
-                acp::open(binding, cwd.to_owned(), executable, host_mcp, Some(prompts))
+                acp::open(
+                    binding,
+                    cwd.to_owned(),
+                    executable,
+                    host_mcp,
+                    Some(prompts.for_backend(BackendId::Dsh)),
+                )
             }
             Options::Bridge { url, mode } => DshFactory::new(url, mode, MAX_WIRE_FRAME_BYTES)
                 .shared()
@@ -86,7 +92,10 @@ impl Plan {
                     cwd: cwd.to_owned(),
                     continuation: None,
                     initial_route: None,
-                    policy: crate::permissions::launch(BackendId::Dsh, lease.id().as_str()),
+                    policy: crate::permissions::registry::launch(
+                        BackendId::Dsh,
+                        lease.id().as_str(),
+                    ),
                     host_tools: Vec::new(),
                     host_mcp: None,
                     system_guidance: Vec::new(),

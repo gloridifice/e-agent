@@ -1,6 +1,78 @@
 //! ACP fields only. Adapters choose what evidence is eligible for capture.
 use e_runtime::tool_observation::{Shell, Targets, ToolCall};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+// Keep exact approval evidence separate from the lossy, redacted timeline projection.
+#[derive(Default)]
+pub(crate) struct Evidence {
+    kind: Option<[u8; 32]>,
+    command: Option<[u8; 32]>,
+    cwd: Option<[u8; 32]>,
+    path: Option<[u8; 32]>,
+    body: Option<[u8; 32]>,
+    destination: Option<[u8; 32]>,
+    name: Option<[u8; 32]>,
+    conflict: bool,
+}
+
+impl Evidence {
+    pub(crate) fn observe(&mut self, tool: &Value) -> bool {
+        let mut bind = |slot: &mut Option<[u8; 32]>, field: &Value| {
+            if let Some(value) = field.as_str() {
+                let digest = Sha256::digest(value.as_bytes()).into();
+                self.conflict |= *slot.get_or_insert(digest) != digest;
+            } else if !field.is_null() {
+                self.conflict = true;
+            }
+        };
+        if tool["kind"] != "other" {
+            bind(&mut self.kind, &tool["kind"]);
+        }
+        let input = &tool["rawInput"];
+        for key in [
+            "CommandLine",
+            "commandLine",
+            "command_line",
+            "command",
+            "cmd",
+            "script",
+        ] {
+            bind(&mut self.command, &input[key]);
+        }
+        for key in [
+            "Cwd",
+            "cwd",
+            "WorkingDirectory",
+            "workingDirectory",
+            "working_directory",
+        ] {
+            bind(&mut self.cwd, &input[key]);
+        }
+        bind(&mut self.name, &tool["name"]);
+        for key in ["Path", "path", "AbsolutePath", "file_path", "TargetFile"] {
+            bind(&mut self.path, &input[key]);
+        }
+        for key in ["Content", "content", "newText", "FileContent"] {
+            bind(&mut self.body, &input[key]);
+        }
+        for key in ["Destination", "destination", "NewPath", "newPath"] {
+            bind(&mut self.destination, &input[key]);
+        }
+        if let Some([location]) = tool["locations"].as_array().map(Vec::as_slice) {
+            if tool["kind"] == "read" || tool["kind"] == "edit" {
+                bind(&mut self.path, &location["path"]);
+            }
+        }
+        if let Some([diff]) = tool["content"].as_array().map(Vec::as_slice) {
+            if diff["type"] == "diff" {
+                bind(&mut self.path, &diff["path"]);
+                bind(&mut self.body, &diff["newText"]);
+            }
+        }
+        !self.conflict
+    }
+}
 
 pub(crate) fn exit_code(update: &Value, previous: Option<i64>) -> Option<i64> {
     let raw = &update["rawOutput"];

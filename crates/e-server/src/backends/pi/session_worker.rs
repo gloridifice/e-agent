@@ -177,6 +177,9 @@ fn start_runtime(
         };
         let result = match prepared {
             Ok((mut runtime, assets)) => {
+                if runtime.adapter.shared_extension_ui {
+                    runtime.adapter.permission_hook = Some((binding, assets.1.clone()));
+                }
                 let mut io = WorkerIo {
                     id: SessionId(binding.instance),
                     events: &side.events,
@@ -311,6 +314,11 @@ async fn prepare(
         .await
         .map_err(|error| format!("Pi companion preparation failed: {error}"))?
         .map_err(|error| format!("Pi companion preparation failed: {error}"))?;
+    if launch.shared_extension_ui {
+        launch
+            .extension_paths
+            .push(assets.directory().join("pie-permission.mjs"));
+    }
     if !launch.delegated_child {
         launch
             .extension_paths
@@ -603,6 +611,7 @@ async fn run(
                         resume: available(),
                         steering: available(),
                         questions: available(),
+                        approvals: available(),
                         ..Capabilities::default()
                     }),
                 )
@@ -612,6 +621,7 @@ async fn run(
         let deadline = [
             runtime.adapter.retry_deadline(),
             runtime.adapter.mcp_deadline(),
+            runtime.adapter.extension_deadline(),
             runtime.side.deadline(),
             steering.deadline(),
             (!initialized).then_some(initialization_deadline),
@@ -628,6 +638,7 @@ async fn run(
                         return Err(runtime.process.exit_error().await);
                     }
                 };
+                if let Some(expired) = runtime.adapter.expire_extension() { io.pending.push_back(expired); }
                 if runtime.adapter.shared_extension_ui && super::side::is_chooser(&record) {
                     return Err("Pi side-session chooser is unsupported on this binding".into());
                 }
@@ -712,6 +723,7 @@ async fn run(
             request = requests.recv(), if initialized => {
                 switch_idle.send_replace(false);
                 let Some(request) = request else { return Ok(()); };
+                if let Some(expired) = runtime.adapter.expire_extension() { io.pending.push_back(expired); }
                 if runtime.adapter.shared_extension_ui && matches!(request.command, RuntimeCommand::CancelSteer) {
                     steering.cancel(request.operation, &rpc).await?;
                     continue;
@@ -790,6 +802,7 @@ async fn run(
                 if let Some((operation, event)) = steering.expire(Instant::now()) {
                     io.runtime_events.send(operation, event).await.map_err(|error| error.to_string())?;
                 }
+                if let Some(expired) = runtime.adapter.expire_extension() { io.pending.push_back(expired); }
                 io.output(runtime.adapter.tick_retry(Instant::now()), &rpc).await?;
                 io.output(runtime.adapter.tick_mcp(Instant::now()), &rpc).await?;
                 if runtime.side.deadline().is_some_and(|deadline| deadline <= Instant::now()) {

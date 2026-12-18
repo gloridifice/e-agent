@@ -90,7 +90,7 @@ impl Launch {
                 ))
             }
             Self::Native(launch, route) => {
-                let policy = crate::permissions::launch(launch.backend, conversation);
+                let policy = crate::permissions::registry::launch(launch.backend, conversation);
                 launch.open(binding, None, route, policy, None, Vec::new())
             }
         }
@@ -486,7 +486,7 @@ async fn execute(
                             return Ok(Outcome::uncertain("Repeated Pi child confirmation"));
                         }
                         let key = e_runtime::ApprovalKey { binding: event.binding, request_id: id.clone() };
-                        let Some(review) = crate::backends::pi::PermissionHandler::child_review(key, &label, &reason) else {
+                        let Some(review) = crate::backends::pi::permission::Handler::child_review(key, &label, &reason) else {
                             return Ok(Outcome::uncertain("Invalid Pi child confirmation"));
                         };
                         let interaction = InteractionEvent::Approval { id, label, reason, capability, review: Some(review) };
@@ -561,7 +561,7 @@ async fn execute(
             Some(reply) = replies.recv() => {
                 let reply = match reply {
                     AgentRequest::DecideApproval { key, decision } if shared_pi => {
-                        crate::permissions::registered(e_runtime::BackendId::Pi).answer(key, decision)
+                        crate::permissions::registry::registered(e_runtime::BackendId::Pi).answer(key, decision)
                     }
                     other => other,
                 };

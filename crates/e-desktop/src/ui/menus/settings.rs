@@ -491,7 +491,7 @@ impl Desktop {
             ))
             .child(section(tr("工具权限", "Tool permissions"), cx).mt(px(10.)))
             .child(setting_row(tr("默认权限", "Default access")).child(permissions))
-            .child(description(tr("与终端共用，可在输入框旁单独设置当前会话。完全访问允许无人值守执行工具；自动审批仅放行低风险操作；手动审批由 Agent 发起询问。已授予的权限不会撤销。", "Shared with the terminal. Override per conversation in the composer. Full access allows unattended tool use. Automatic approves low-risk operations. Manual leaves prompts to the agent. Existing grants remain in effect."), cx))
+            .child(description(tr("与终端共用，可在输入框旁单独设置当前会话。完全访问允许无人值守执行工具；自动审批优先使用 Agent 原生审查；手动审批由你回答授权请求。已授予的权限不会撤销。", "Shared with the terminal. Override per conversation in the composer. Full access allows unattended tool use. Automatic prefers native review. Manual leaves approval requests to you. Existing grants remain in effect."), cx))
             .when_some(self.error.clone(), |r, error| r.child(description(error, cx)))
             .child(section(tr("服务", "Service"), cx).mt(px(10.)))
             .child(service)

@@ -95,12 +95,12 @@ struct Actor {
     pending: Option<Pending>,
     waiting: VecDeque<(Pending, InteractionEvent)>,
     managed_full: bool,
+    native_auto: bool,
     local_environment: bool,
     child_policy: Option<ChildPolicy>,
     system_guidance: Vec<String>,
     requests: std::collections::HashSet<Id>,
-    managed: Option<(String, bool)>,
-    downgraded: bool,
+    managed: Option<(e_runtime::LivePermissions, bool)>,
     next_interaction: u64,
     command_approvals: bool,
     retired_turns: VecDeque<String>,
@@ -209,12 +209,12 @@ impl Actor {
             pending: None,
             waiting: VecDeque::new(),
             managed_full: false,
+            native_auto: false,
             local_environment: false,
             child_policy: None,
             system_guidance: Vec::new(),
             requests: Default::default(),
             managed: None,
-            downgraded: false,
             next_interaction: 0,
             command_approvals,
             retired_turns: VecDeque::new(),
@@ -274,7 +274,7 @@ impl Actor {
             RuntimeError::new(Rejected, "Codex requires a Unicode workspace path")
         })?;
         let mut params = json!({});
-        let managed = if let LaunchPolicy::Managed { conversation } = &launch.policy {
+        let managed = if let LaunchPolicy::Managed(source) = &launch.policy {
             let config = wire
                 .exchange("config/read", json!({"cwd":cwd,"includeLayers":false}))
                 .await?;
@@ -283,11 +283,11 @@ impl Actor {
                 .await?;
             let eligible =
                 super::policy::ManagedPolicy::from_config(&config, &requirements, true)?.full;
-            self.managed = Some((conversation.clone(), eligible));
+            self.managed = Some((source.clone(), eligible));
             Some(super::policy::ManagedPolicy::from_config(
                 &config,
                 &requirements,
-                crate::permissions::Broker::for_session(conversation).full(),
+                source.level() == e_runtime::PermissionLevel::Full,
             )?)
         } else {
             None
@@ -1010,12 +1010,14 @@ impl Actor {
                 .collect::<serde_json::Map<_, _>>();
             params["additionalContext"] = Value::Object(context);
         }
-        let full = self.managed.as_ref().is_some_and(|(id, eligible)| {
-            *eligible && crate::permissions::Broker::for_session(id).full()
-        });
+        let level = self
+            .managed
+            .as_ref()
+            .filter(|(_, eligible)| *eligible)
+            .map(|(source, _)| source.level());
+        let full = level == Some(e_runtime::PermissionLevel::Full);
         if self.managed_full != full {
             self.managed_full = full;
-            self.downgraded = !full;
             self.output
                 .send(
                     None,
@@ -1023,10 +1025,17 @@ impl Actor {
                 )
                 .await?;
         }
-        if self.downgraded {
+        self.native_auto = level == Some(e_runtime::PermissionLevel::Automatic);
+        if level.is_some() && !full {
             params["approvalPolicy"] = json!("on-request");
+            params["approvalsReviewer"] = json!(if self.native_auto {
+                "auto_review"
+            } else {
+                "user"
+            });
             params["sandboxPolicy"] = json!({"type":"readOnly","networkAccess":false});
         } else if self.managed_full {
+            params["approvalsReviewer"] = json!("user");
             params["approvalPolicy"] = json!("never");
             params["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
         }
@@ -1608,7 +1617,7 @@ impl Actor {
                 .and_then(|a| a.file_reviews.get(item_id))
                 .map(Vec::as_slice);
             let key = self.approval_key(local_id.clone());
-            if let Some((kind, event)) = interaction::present(
+            if let Some((kind, mut event)) = interaction::present(
                 method,
                 &params,
                 &local_id,
@@ -1617,6 +1626,19 @@ impl Actor {
                 file_fields,
                 self.local_environment,
             ) {
+                if self.native_auto {
+                    if let InteractionEvent::Approval {
+                        review: Some(review),
+                        ..
+                    } = &mut event
+                    {
+                        if let Some(e_runtime::ToolOperation::Command { exact, .. }) =
+                            &mut review.automation
+                        {
+                            *exact = false;
+                        }
+                    }
+                }
                 let pending = Pending {
                     wire_id: id,
                     local_id,

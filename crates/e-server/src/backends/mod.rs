@@ -5,23 +5,12 @@ pub(crate) mod cursor;
 pub mod dsh;
 pub mod pi;
 
-// Each adapter selects its typed handler. Erase the request type only for service-wide dispatch.
-pub(crate) fn permission_handler(
-    backend: e_runtime::BackendId,
-) -> &'static dyn crate::permissions::Handler {
-    use e_runtime::BackendId;
-    match backend {
-        BackendId::Pi => &pi::PermissionHandler,
-        BackendId::Codex => &codex::PermissionHandler,
-        BackendId::Claude => &claude::PermissionHandler,
-        BackendId::Antigravity => &antigravity::PermissionHandler,
-        BackendId::Cursor => &cursor::PermissionHandler,
-        BackendId::Dsh => &dsh::PermissionHandler,
-    }
-}
-
 #[cfg(test)]
 mod tool_contract;
+
+// ACP learns whether host tools are available only after the native handshake.
+pub(crate) type Guidance =
+    std::sync::Arc<dyn Fn(bool) -> Result<Vec<String>, &'static str> + Send + Sync>;
 
 pub(crate) const REVIEW_DECLINED: &str = "native-review-declined";
 

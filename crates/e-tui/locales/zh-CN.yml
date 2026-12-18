@@ -37,7 +37,7 @@ settings.item.default_mode.desc: "裸 /new 与新开 TUI 使用的模式；失�
 settings.item.language.label: "语言"
 settings.item.language.desc: "前端控件与消息使用的语言"
 settings.item.permission_level.label: "默认工具权限"
-settings.item.permission_level.desc: "与桌面端共用。完全访问允许工具无人值守执行；自动审批仅允许低风险操作；手动审批由 Agent 发起询问。"
+settings.item.permission_level.desc: "与桌面端共用。完全访问允许工具无人值守执行；自动审批优先使用 Agent 原生审查；手动审批由你回答授权请求。"
 settings.item.session_permission.label: "当前会话权限"
 settings.item.session_permission.desc: "覆盖本会话及普通子任务的默认权限。输入 /permissions 可快速切换。已授予的权限不会撤销。"
 settings.choice.permission.inherit: "跟随默认"

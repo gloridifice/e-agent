@@ -275,11 +275,7 @@ fn route_request(
                 Some(PendingExtensionUi::Confirm) => {
                     ExtensionUiResponse::Confirmed { confirmed: allow }
                 }
-                Some(PendingExtensionUi::ToolPermission { allow: once, deny }) => {
-                    ExtensionUiResponse::Value {
-                        value: if allow { once } else { deny },
-                    }
-                }
+                None if adapter.shared_extension_ui => return AdapterOutput::default(),
                 _ => {
                     return adapter
                         .unsupported("Pi RPC does not expose a separate approval response")

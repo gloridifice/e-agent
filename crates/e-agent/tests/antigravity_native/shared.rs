@@ -528,7 +528,7 @@ pub(super) async fn sharing() {
     }
     assert_eq!(
         fs::read_to_string(cwd.join("wire")).unwrap(),
-        "initialize\nsession/new\nsession/prompt\n"
+        "initialize\nsession/new\nsession/set_mode\nsession/prompt\n"
     );
     c.send(&ClientMessage::Detach).await.unwrap();
     d.send(&ClientMessage::Detach).await.unwrap();
@@ -596,7 +596,14 @@ pub(super) fn fixture(cwd: &str) {
                     .unwrap();
                 assert!(guidance.contains("Markdown") && !guidance.contains("e_delegate"));
                 assert!(!guidance.contains("![") && !guidance.contains("echart"));
-                super::reply(id, json!({"sessionId":NATIVE,"cwd":cwd}));
+                super::reply(
+                    id,
+                    json!({"sessionId":NATIVE,"cwd":cwd,"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"auto","name":"Auto"}]}}),
+                );
+            }
+            "session/set_mode" => {
+                assert_eq!(params, &json!({"sessionId":NATIVE,"modeId":"auto"}));
+                super::reply(id, json!({}));
             }
             "session/prompt" => {
                 assert_eq!(params["sessionId"], NATIVE);
@@ -617,6 +624,38 @@ pub(super) fn fixture(cwd: &str) {
                 wait_for("joined");
                 super::update(chunk(PROGRESS));
                 wait_for("release");
+                super::update(
+                    json!({"sessionUpdate":"tool_call","toolCallId":"changed","kind":"execute","status":"pending","title":"Run command","rawInput":{"CommandLine":"pwd"}}),
+                );
+                for (tool, expected) in [
+                    (
+                        json!({"toolCallId":"changed","kind":"execute","title":"Run command","rawInput":{"CommandLine":"whoami"}}),
+                        "cancelled",
+                    ),
+                    (
+                        json!({"toolCallId":"trust","kind":"execute","title":"Trust workspace?","rawInput":{"consent":"trust workspace"}}),
+                        "cancelled",
+                    ),
+                    (
+                        json!({"toolCallId":"read","kind":"read","title":"Read file","locations":[{"path":"a.txt"}]}),
+                        "selected",
+                    ),
+                    (
+                        json!({"toolCallId":"edit","kind":"edit","title":"Edit file","content":[{"type":"diff","path":"a.txt","oldText":"a","newText":"b"}]}),
+                        "selected",
+                    ),
+                ] {
+                    super::emit(
+                        json!({"jsonrpc":"2.0","id":tool["toolCallId"],"method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":tool,"options":[{"optionId":"one","kind":"allow_once","name":"Allow once"}]}}),
+                    );
+                    let answer: Value =
+                        serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                    assert_eq!(answer["id"], tool["toolCallId"]);
+                    assert_eq!(answer["result"]["outcome"]["outcome"], expected);
+                }
+                super::update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"changed","status":"cancelled"}),
+                );
                 super::update(
                     json!({"sessionUpdate":"tool_call","toolCallId":"open","title":"Fixture background work","kind":"other","status":"in_progress"}),
                 );

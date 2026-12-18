@@ -48,7 +48,7 @@ pub(crate) fn open(
     cwd: PathBuf,
     executable: Option<PathBuf>,
     host_mcp: Option<HostMcpServer>,
-    guidance: Option<crate::prompts::Inputs>,
+    guidance: Option<crate::backends::Guidance>,
 ) -> RuntimeHandle {
     spawn_runtime(binding, |endpoint| {
         run(cwd, executable, host_mcp, guidance, endpoint)
@@ -59,7 +59,7 @@ async fn run(
     cwd: PathBuf,
     executable: Option<PathBuf>,
     host_mcp: Option<HostMcpServer>,
-    guidance: Option<crate::prompts::Inputs>,
+    guidance: Option<crate::backends::Guidance>,
     mut endpoint: RuntimeEndpoint,
 ) -> Result<(), RuntimeError> {
     if !cfg!(windows) {
@@ -146,7 +146,7 @@ async fn drive(
     io: &mut Transport,
     cwd: &std::path::Path,
     host_mcp: Option<HostMcpServer>,
-    guidance: Option<crate::prompts::Inputs>,
+    guidance: Option<crate::backends::Guidance>,
     ep: &mut RuntimeEndpoint,
 ) -> Result<Option<(String, Prompt)>, RuntimeError> {
     let initialized = setup(
@@ -172,7 +172,7 @@ async fn drive(
     };
     let created = setup(io, "session/new", json!({"cwd":cwd,"mcpServers":mcp})).await?;
     let instructions = guidance
-        .map(|inputs| inputs.compose(e_runtime::BackendId::Dsh, host_mcp.is_some()))
+        .map(|compose| compose(host_mcp.is_some()))
         .transpose()
         .map_err(err)?
         .unwrap_or_default();
@@ -538,7 +538,11 @@ async fn review(
     let Some(input) = tool.input.as_ref().and_then(Value::as_object) else {
         return Ok(false);
     };
-    use crate::permissions::{Acp, AcpCall, DshCall, Handler};
+    use super::permission::DshCall;
+    use crate::permissions::handlers::{Acp, AcpCall, Handler};
+    if tool.input.as_ref().is_some_and(Acp::consent) {
+        return Ok(false);
+    }
     let Some((allow, deny)) = Acp::choices(&params["options"]) else {
         return Ok(false);
     };
@@ -598,7 +602,7 @@ async fn review(
         && input
             .keys()
             .all(|k| matches!(k.as_str(), "command" | "cwd" | "shell" | "justification"));
-    review.automation = super::PermissionHandler.operation(DshCall::Acp(AcpCall {
+    review.automation = super::permission::Handler.operation(DshCall::Acp(AcpCall {
         kind: tool.kind.as_deref(),
         mcp: Acp::mcp(call),
         command: input.get("command").and_then(Value::as_str),
@@ -632,7 +636,7 @@ fn identifier(value: &Value) -> Option<&str> {
 }
 
 fn permission(id: Value, selected: Option<&str>) -> Value {
-    crate::permissions::Acp::response(&id, selected)
+    crate::permissions::handlers::Acp::response(&id, selected)
 }
 
 async fn withdraw(

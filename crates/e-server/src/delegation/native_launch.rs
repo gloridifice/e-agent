@@ -126,7 +126,9 @@ impl NativeLaunch {
                     None => AntigravityFactory::new(),
                 }
                 .with_permission_review();
-                factory.prompts = self.prompts;
+                factory.prompts = self
+                    .prompts
+                    .map(|inputs| inputs.for_backend(BackendId::Antigravity));
                 if let Some(mcp) = &host_mcp {
                     factory = factory.with_managed_mcp_stdio(super::mcp_stdio::descriptor(mcp)?);
                 } else {

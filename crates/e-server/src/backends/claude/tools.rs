@@ -119,7 +119,10 @@ pub(super) async fn review(
         _ => return None,
     }
     let review = ApprovalReview {
-        automation: crate::permissions::Handler::operation(&super::PermissionHandler, tool),
+        automation: crate::permissions::handlers::Handler::operation(
+            &super::permission::Handler,
+            tool,
+        ),
         key,
         action: ApprovalAction::FileChange,
         scope: ApprovalScope::Once,

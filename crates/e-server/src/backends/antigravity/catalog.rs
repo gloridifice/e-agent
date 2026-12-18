@@ -77,6 +77,9 @@ struct Choice {
 }
 
 impl Selection {
+    pub(crate) fn offers(&self, id: &str) -> bool {
+        self.choices.iter().any(|choice| choice.id == id)
+    }
     fn variant_for(&self, model: &str, effort: &str) -> Option<&str> {
         let combined = format!("{model}-{effort}");
         self.choices
@@ -108,6 +111,10 @@ impl Selection {
                 "session/set_model",
                 json!({"sessionId":session,"modelId":value}),
             )),
+            Field::Mode => Ok((
+                "session/set_mode",
+                json!({"sessionId":session,"modeId":value}),
+            )),
             Field::Effort => Err(error(
                 RuntimeErrorKind::Unsupported,
                 "No independent Antigravity effort selection",
@@ -126,6 +133,7 @@ impl Selection {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Field {
+    Mode,
     Model,
     Effort,
 }
@@ -263,6 +271,7 @@ impl Catalog {
         match field {
             Field::Model => self.model.as_ref(),
             Field::Effort => self.effort.as_ref(),
+            Field::Mode => self.mode.as_ref(),
         }
     }
 
@@ -295,26 +304,23 @@ impl Catalog {
                 ));
             }
         } else {
-            // The legacy ACP model setter has an empty success response.
-            if method != "session/set_model"
-                || !matches!(field, Field::Model)
+            let selection = match (field, method) {
+                (Field::Mode, "session/set_mode") => &mut self.mode,
+                (Field::Model, "session/set_model") => &mut self.model,
+                _ => return Err(error(RuntimeErrorKind::Uncertain, "Unexpected ACP setter")),
+            };
+            if !selection.as_ref().is_some_and(|s| s.offers(target))
                 || !(value.is_null() || value.as_object().is_some_and(|object| object.is_empty()))
             {
                 return Err(error(
                     RuntimeErrorKind::Uncertain,
-                    "Unexpected ACP model selection response",
+                    "Unexpected ACP selection response",
                 ));
             }
-            self.model
-                .as_mut()
-                .ok_or_else(|| {
-                    error(
-                        RuntimeErrorKind::Uncertain,
-                        "ACP selection disappeared during mutation",
-                    )
-                })?
-                .current = target.into();
-            self.effort = None;
+            selection.as_mut().expect("verified selection").current = target.into();
+            if matches!(field, Field::Model) {
+                self.effort = None;
+            }
         }
         Ok(())
     }

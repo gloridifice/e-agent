@@ -5,7 +5,7 @@ use e_runtime::{
     RuntimeErrorKind, RuntimeFactory, RuntimeHandle,
 };
 
-pub(super) use crate::permissions::Claude as PermissionHandler;
+pub(crate) mod permission;
 
 mod session;
 mod tools;

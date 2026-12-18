@@ -1,6 +1,6 @@
 //! Native DSH protocol, service lifecycle, and setup.
 
-pub(super) use crate::permissions::Dsh as PermissionHandler;
+pub(crate) mod permission;
 
 pub(crate) mod acp;
 pub mod bridge;

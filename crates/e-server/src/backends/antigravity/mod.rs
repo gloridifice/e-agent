@@ -1,6 +1,6 @@
 //! Native adapter for the user-installed Antigravity CLI (`agy acp`).
 
-pub(super) use crate::permissions::Acp as PermissionHandler;
+pub(crate) mod permission;
 
 mod catalog;
 mod session;
@@ -23,7 +23,7 @@ pub struct AntigravityFactory {
     permission_review: bool,
     managed_mcp_stdio: Option<serde_json::Value>,
     authenticate_managed: bool,
-    pub(crate) prompts: Option<crate::prompts::Inputs>,
+    pub(crate) prompts: Option<crate::backends::Guidance>,
 }
 
 impl AntigravityFactory {
@@ -190,7 +190,7 @@ fn error(kind: RuntimeErrorKind, text: impl Into<String>) -> RuntimeError {
     RuntimeError::new(kind, text)
 }
 
-pub(crate) async fn usage(cwd: &Path) -> Option<Vec<crate::usage::Window>> {
+pub(crate) async fn usage(cwd: &Path) -> Option<Vec<crate::usage::window::Window>> {
     let exe = AntigravityFactory::new().probe_executable(cwd).await.ok()?;
     let output = transport::query(&exe, cwd, &["usage", "--json"])
         .await
@@ -198,7 +198,7 @@ pub(crate) async fn usage(cwd: &Path) -> Option<Vec<crate::usage::Window>> {
     windows(&serde_json::from_slice(&output).ok()?)
 }
 
-fn windows(data: &serde_json::Value) -> Option<Vec<crate::usage::Window>> {
+fn windows(data: &serde_json::Value) -> Option<Vec<crate::usage::window::Window>> {
     if data["status"] != "SUCCESS" || data["command"]["name"] != "usage" {
         return None;
     }
@@ -210,7 +210,7 @@ fn windows(data: &serde_json::Value) -> Option<Vec<crate::usage::Window>> {
                 "5h" => 300,
                 _ => continue,
             };
-            windows.extend(crate::usage::Window::new(
+            windows.extend(crate::usage::window::Window::new(
                 group["name"].as_str()?,
                 minutes,
                 b["remaining_fraction"].as_f64()? * 100.,

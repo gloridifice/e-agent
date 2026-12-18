@@ -35,7 +35,7 @@ impl Plan {
             cwd: cwd.clone(),
             continuation: None,
             initial_route: route.clone(),
-            policy: crate::permissions::launch(BackendId::Claude, lease.id().as_str()),
+            policy: crate::permissions::registry::launch(BackendId::Claude, lease.id().as_str()),
             host_tools: Vec::new(),
             host_mcp: None,
             system_guidance: guidance,

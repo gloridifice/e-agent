@@ -1,4 +1,4 @@
-use crate::permissions::Acp;
+use crate::permissions::handlers::Acp;
 use e_runtime::{
     agent::{ActivityState, TimelineFact, ToolCapability},
     ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope,
@@ -30,6 +30,7 @@ pub(super) fn review(key: ApprovalKey, params: &Value) -> Result<Review, &'stati
     if tool_id.trim().is_empty()
         || tool_id.chars().any(char::is_control)
         || tool_id.starts_with("interaction_")
+        || Acp::consent(&tool["rawInput"])
         || (!tool["status"].is_null() && tool["status"] != "pending")
     {
         return Err("the Cursor tool is not pending");

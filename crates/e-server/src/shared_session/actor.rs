@@ -1275,9 +1275,14 @@ impl Actor {
                         && self.binding() == Some(key.binding),
                     "Approval is no longer pending on this binding"
                 );
-                self.dispatch(AgentRequest::DecideApproval { key, decision })
-                    .await?;
-                self.approval = None;
+                let request =
+                    crate::permissions::registry::registered(self.backend).answer(key, decision);
+                self.dispatch(request).await?;
+                if self.backend == BackendId::Pi {
+                    self.withdraw_approval()?;
+                } else {
+                    self.approval = None;
+                }
                 return Ok(None);
             }
             Action::AnswerConfirmation {
@@ -1342,9 +1347,7 @@ impl Actor {
 
     fn automatic(&self, event: &AgentEvent) -> bool {
         let AgentEvent::Interaction(InteractionEvent::Approval {
-            label,
-            reason,
-            review,
+            review: Some(review),
             ..
         }) = event
         else {
@@ -1353,23 +1356,11 @@ impl Actor {
         if self.operations.cancellation().is_some() {
             return false;
         }
-        use crate::permissions::{registered, Broker, Confirmation};
-        let broker = Broker::for_session(self.id.as_str());
-        match review {
-            Some(review) => broker.allows(review.automation.as_ref()),
-            None => broker.allows(
-                registered(self.backend)
-                    .confirmation(Confirmation {
-                        title: label,
-                        message: reason,
-                    })
-                    .as_ref(),
-            ),
-        }
+        crate::permissions::Broker::for_session(self.id.as_str()).allows(review.automation.as_ref())
     }
 
     async fn approve_operation(&mut self, key: ApprovalKey) -> anyhow::Result<()> {
-        let request = crate::permissions::registered(self.backend)
+        let request = crate::permissions::registry::registered(self.backend)
             .answer(key, e_runtime::ApprovalDecision::Approve);
         self.dispatch(request).await?;
         Ok(())
@@ -1823,9 +1814,6 @@ impl Actor {
                             binding: self.binding().context("Missing Pi decision binding")?,
                             request_id: id.clone(),
                         };
-                        if self.automatic(&event) {
-                            return self.approve_operation(key).await;
-                        }
                         self.approval = Some(key);
                     }
                     AgentEvent::Session(SessionEvent::Attached(_) | SessionEvent::List { .. })
@@ -1858,6 +1846,9 @@ impl Actor {
                                 && review.is_reviewable(label),
                             "Native approval review did not match the active binding"
                         );
+                        if is_pi {
+                            self.register_pi_decision(id)?;
+                        }
                         if self.automatic(&event) {
                             return self.approve_operation(review.key.clone()).await;
                         }

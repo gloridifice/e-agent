@@ -51,7 +51,7 @@ pub(crate) async fn discover_models(cwd: &std::path::Path) -> Result<Vec<ModelPr
     Ok(providers(&model))
 }
 
-pub(crate) async fn usage(cwd: &std::path::Path) -> Option<Vec<crate::usage::Window>> {
+pub(crate) async fn usage(cwd: &std::path::Path) -> Option<Vec<crate::usage::window::Window>> {
     let exe = transport::locate(super::executable(None).ok()?).ok()?;
     let (_stop, mut shutdown) = tokio::sync::watch::channel(false);
     transport::check_probe_version(&exe, &mut shutdown, true)
@@ -73,7 +73,7 @@ pub(crate) async fn usage(cwd: &std::path::Path) -> Option<Vec<crate::usage::Win
     windows(&result.ok()?)
 }
 
-fn windows(data: &Value) -> Option<Vec<crate::usage::Window>> {
+fn windows(data: &Value) -> Option<Vec<crate::usage::window::Window>> {
     let mut windows = Vec::new();
     if !data["rate_limits_available"].as_bool()? {
         return Some(windows);
@@ -88,7 +88,7 @@ fn windows(data: &Value) -> Option<Vec<crate::usage::Window>> {
             _ => continue,
         };
         if let Some(used) = w["utilization"].as_f64() {
-            windows.extend(crate::usage::Window::new(
+            windows.extend(crate::usage::window::Window::new(
                 group,
                 minutes,
                 100. - used,
