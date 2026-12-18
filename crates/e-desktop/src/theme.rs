@@ -138,8 +138,7 @@ pub fn markdown_style(cx: &App) -> &base::TextViewStyle {
         let radius = radius(cx);
         let mut table = StyleRefinement::default()
             .border_0()
-            .bg(transparent_black())
-            .rounded(px(radius.md.into()));
+            .bg(transparent_black());
         table.overflow.x = Some(Overflow::Scroll);
         base::TextViewStyle::from_theme(&base::Theme::global(cx))
             .with_foreground(rgb(colors.message).into())

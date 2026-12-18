@@ -239,7 +239,17 @@ impl MarkdownPlugin for Table {
         let (display, icons) =
             links::icons::decorate(display, &self.0, true, ("table-links", offset), window, cx);
         let table = markdown(
-            base::TextView::markdown(("table", offset), display),
+            base::TextView::markdown(("table", offset), display).table_actions(|_, window, cx| {
+                // gpui-base 0.11 keys the handle by source start. This nested view
+                // contains just the table, so its local start is always zero.
+                let scroll = window
+                    .use_keyed_state(("table-scroll", 0usize), cx, |_, _| ScrollHandle::default());
+                div().relative().w_full().mt(-rems(0.25)).h(px(12.)).child(
+                    base::Scrollbar::horizontal(scroll.read(cx))
+                        .viewport_from_layout()
+                        .mode(base::ScrollbarMode::Always),
+                )
+            }),
             self.0.clone(),
             extensions.plugin(icons),
             cx,
