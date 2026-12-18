@@ -1,18 +1,20 @@
 use std::path::PathBuf;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use super::Error;
 use super::{root, Result};
 #[cfg(windows)]
-use std::{fs, path::Path};
+use std::fs;
+#[cfg(any(windows, target_os = "macos"))]
+use std::path::Path;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 static DATA: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
 
 /// Pin the default roots before opening configuration, storage or IPC. Moving
 /// the portable marker must not change the environment of a running process.
 pub fn initialize_environment() -> super::Result<()> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let exe = std::env::current_exe()?;
         let dir = exe
@@ -25,6 +27,32 @@ pub fn initialize_environment() -> super::Result<()> {
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn development_root(dir: &Path) -> Result<Option<PathBuf>> {
+    if !root::check_if_exists(&dir.join(".cargo-lock"), false)?
+        && !root::check_if_exists(&dir.join(".cargo-artifact-lock"), false)?
+    {
+        return Ok(None);
+    }
+    let base =
+        directories::BaseDirs::new().ok_or(Error::Invalid("missing development data directory"))?;
+    Ok(Some(e_runtime::platform::paths::storage_path(
+        base.data_local_dir().join("e-agent-dev"),
+    )))
+}
+
+#[cfg(target_os = "macos")]
+fn select_root(dir: &Path) -> Result<Option<PathBuf>> {
+    let Some(data) = development_root(dir)? else {
+        return Ok(None);
+    };
+    if config_override().is_none() {
+        root::prepare_directory(&data, true, true)?;
+        root::private_directory(&data.join("config"), true)?;
+    }
+    Ok(Some(data))
+}
+
 #[cfg(windows)]
 fn select_root(dir: &Path) -> Result<Option<PathBuf>> {
     let portable = root::check_if_exists(&dir.join("portable.flag"), false)?;
@@ -35,15 +63,8 @@ fn select_root(dir: &Path) -> Result<Option<PathBuf>> {
             ));
         }
         dir.join("data")
-    } else if root::check_if_exists(&dir.join(".cargo-lock"), false)?
-        || root::check_if_exists(&dir.join(".cargo-artifact-lock"), false)?
-    {
-        // Cargo keeps its profile locks in the output directory, not in the
-        // install destination. This includes release and custom target paths.
-        directories::BaseDirs::new()
-            .ok_or(Error::Invalid("missing development data directory"))?
-            .data_local_dir()
-            .join("e-agent-dev")
+    } else if let Some(data) = development_root(dir)? {
+        data
     } else {
         return Ok(None);
     };
@@ -104,14 +125,20 @@ fn seed_development_config(data: &Path, config: &Path) -> Result<()> {
 }
 
 pub(super) fn state_root(override_path: Option<PathBuf>, create: bool) -> Result<PathBuf> {
-    let path = override_path.or_else(|| data_root().map(|dir| dir.join("state")));
-    root::resolve(path, create)
+    if override_path.is_none() {
+        if let Some(data) = data_root() {
+            #[cfg(target_os = "macos")]
+            root::prepare_directory(&data, create, true)?;
+            return root::resolve(Some(data.join("state")), create);
+        }
+    }
+    root::resolve(override_path, create)
 }
 
 fn data_root() -> Option<PathBuf> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return DATA.get().cloned().flatten();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     None
 }
 

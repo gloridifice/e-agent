@@ -1,4 +1,4 @@
-use std::{path::Path, process::Stdio};
+use std::{path::PathBuf, process::Stdio};
 
 use e_runtime::{
     agent::{ModelProvider, MODEL_DISCOVERY_TIMEOUT},
@@ -37,27 +37,33 @@ pub async fn discover_models(
 
 async fn probe(options: &PiLaunchOptions) -> Result<Vec<ModelProvider>, RuntimeError> {
     let launch = options.clone();
-    let executable = tokio::task::spawn_blocking(move || {
-        launch
-            .locate_executable()
-            .and_then(|path| std::path::absolute(path).ok())
+    let (node, entry, kind) = tokio::task::spawn_blocking(move || {
+        let executable = launch.locate_executable().ok_or_else(|| {
+            rejected(
+                "Pi executable not found; install Pi or configure --pi or EAGENT_PI_EXECUTABLE",
+            )
+        })?;
+        match launch.executable_args.as_slice() {
+            [] => {
+                let node = e_runtime::platform::find_executable("node").ok_or_else(|| {
+                    rejected(
+                        "Node.js not found for Pi model discovery; check Pi's Node installation",
+                    )
+                })?;
+                Ok((node, executable, "launcher"))
+            }
+            [entry]
+                if executable
+                    .file_stem()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("node")) =>
+            {
+                Ok((executable, PathBuf::from(entry), "entry"))
+            }
+            _ => Err(unsupported()),
+        }
     })
     .await
-    .map_err(|_| failure("Could not resolve the configured Pi executable"))?
-    .ok_or_else(|| {
-        rejected("Pi executable not found; install Pi or configure --pi or EAGENT_PI_EXECUTABLE")
-    })?;
-    let (node, entry, kind) = match options.executable_args.as_slice() {
-        [] => (Path::new("node"), executable.as_path(), "launcher"),
-        [entry]
-            if executable
-                .file_stem()
-                .is_some_and(|name| name.eq_ignore_ascii_case("node")) =>
-        {
-            (executable.as_path(), Path::new(entry), "entry")
-        }
-        _ => return Err(unsupported()),
-    };
+    .map_err(|_| failure("Could not resolve the configured Pi executable"))??;
     let mut child = e_runtime::background_process::async_command(node)
         .args(["--max-old-space-size=128", "--experimental-import-meta-resolve", "--input-type=module", "-e", HELPER, "--", kind])
         .arg(entry)

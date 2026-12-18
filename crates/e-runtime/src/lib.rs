@@ -13,6 +13,7 @@ pub mod link;
 pub mod local_ipc;
 pub mod mcp;
 pub mod model_preferences;
+pub mod platform;
 pub mod prompt;
 pub mod prompt_queue;
 pub mod resume;

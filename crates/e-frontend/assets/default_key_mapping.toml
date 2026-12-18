@@ -191,3 +191,31 @@ reconnect = "r"
 refresh = "f5"
 open_link = "ctrl-o"
 copy_link = "ctrl-shift-y"
+
+# Additional terminal defaults on macOS, before either user override layer.
+[tui_macos.global]
+print_help = "ctrl-h"
+enter_read_mode = "ctrl-r"
+choose_model = "ctrl-l"
+choose_effort = "ctrl-e"
+open_settings = "ctrl-s"
+resume_session = "ctrl-n"
+quit_conversation = "ctrl-q"
+toggle_preview = "ctrl-p"
+
+[tui_macos.message]
+new_line = "ctrl-j"
+toggle_multiline = "ctrl-g"
+paste = "ctrl-v"
+
+[tui_macos.message.working]
+send_after_turn = ["ctrl-enter", "ctrl-t"]
+
+[tui_macos.page.edit]
+paste = "ctrl-v"
+
+[tui_macos.page.resume]
+paste = "ctrl-v"
+
+[tui_macos.page.question.edit]
+paste = "ctrl-v"

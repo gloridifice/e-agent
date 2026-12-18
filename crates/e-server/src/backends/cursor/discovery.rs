@@ -44,7 +44,7 @@ pub(crate) async fn discover_models(cwd: &Path) -> Result<Vec<ModelProvider>, Ru
         if bytes.len() as u64 > MAX_BYTES {
             return Ok(false);
         }
-        process.child.wait().await.map(|status| status.success())
+        process.wait_success().await
     })
     .await;
     process.close().await.map_err(|_| {

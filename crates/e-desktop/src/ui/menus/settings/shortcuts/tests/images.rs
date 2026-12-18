@@ -9,6 +9,48 @@ fn click(window: &mut VisualTestContext, position: Point<Pixels>) {
     window.run_until_parked();
 }
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn macos_composer_pastes_tiff_as_a_png_attachment(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let mut window = VisualTestContext::from_window(app.handle, cx);
+    let source = image::RgbImage::from_pixel(5, 3, image::Rgb([25, 56, 129]));
+    let mut data = std::io::Cursor::new(Vec::new());
+    source
+        .write_to(&mut data, image::ImageFormat::Tiff)
+        .unwrap();
+    window.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Tiff,
+        data.into_inner(),
+    )));
+    let editor = window.update(|_, cx| {
+        app.view.read(cx).chats[&app.k]
+            .composer
+            .editor
+            .clone()
+            .unwrap()
+    });
+    window.update(|w, cx| editor.update(cx, |field, cx| field.focus(w, cx)));
+    press(app.handle, &mut window, "cmd-v", false);
+    let path = window.update(|_, cx| {
+        let chat = &app.view.read(cx).chats[&app.k];
+        assert_eq!(editor.read(cx).value().as_str(), "[#1]");
+        chat.composer.attachments.files[&1]
+            .as_ref()
+            .unwrap()
+            .path
+            .clone()
+    });
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        image::guess_format(&bytes).unwrap(),
+        image::ImageFormat::Png
+    );
+    assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgb8(), source);
+    assert!(app.rx.is_empty());
+}
+
 #[gpui::test]
 fn image_viewer_only_dismisses_on_empty_space_or_escape(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
@@ -41,8 +83,17 @@ fn image_viewer_only_dismisses_on_empty_space_or_escape(cx: &mut TestAppContext)
     assert!(visible(&mut window));
     #[cfg(debug_assertions)]
     {
-        let zoom = window.debug_bounds("image-in").unwrap().center();
-        click(&mut window, zoom);
+        if cfg!(target_os = "macos") {
+            window.simulate_event(gpui::PinchEvent {
+                position: center,
+                delta: 0.25,
+                ..Default::default()
+            });
+            window.run_until_parked();
+        } else {
+            let zoom = window.debug_bounds("image-in").unwrap().center();
+            click(&mut window, zoom);
+        }
         let image = window.debug_bounds("viewer-image").unwrap();
         assert!(image.size.height > size.height);
         window.simulate_mouse_move(center, None, Default::default());

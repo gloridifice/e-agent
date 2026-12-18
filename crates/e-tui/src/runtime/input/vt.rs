@@ -1,4 +1,4 @@
-//! Byte-stream terminal input parser for the Windows raw-input path.
+//! Byte-stream parser for Windows raw input and Unix graphics startup.
 //!
 //! crossterm's Windows backend reads console input records
 //! (`ReadConsoleInputW`) and never produces [`Event::Paste`]: the console
@@ -81,6 +81,7 @@ impl Pending {
     }
 }
 
+#[derive(Default)]
 pub struct VtInputParser {
     buf: Vec<u8>,
     probe: Option<GraphicsProbe>,
@@ -90,7 +91,7 @@ pub struct VtInputParser {
     reply: Option<(ControlReply, bool)>,
     in_paste: bool,
     out: VecDeque<Event>,
-    native_mods: Box<dyn Fn() -> NativeMods + Send>,
+    native_mods: Option<Box<dyn Fn() -> NativeMods + Send>>,
     /// Snapshot attached to the byte chunk currently being drained. Production
     /// input supplies it from the blocking reader thread; the callback remains
     /// as a deterministic fallback for parser tests and timeout paths.
@@ -101,17 +102,8 @@ pub struct VtInputParser {
 impl VtInputParser {
     pub fn new(native_mods: Box<dyn Fn() -> NativeMods + Send>) -> Self {
         Self {
-            buf: Vec::new(),
-            probe: None,
-            #[cfg(windows)]
-            cell_pixels: None,
-            filter_probe_replies: false,
-            reply: None,
-            in_paste: false,
-            out: VecDeque::new(),
-            native_mods,
-            feed_mods: None,
-            last_arrows: [None; 2],
+            native_mods: Some(native_mods),
+            ..Self::default()
         }
     }
 
@@ -147,7 +139,9 @@ impl VtInputParser {
     }
 
     fn current_native_mods(&self) -> NativeMods {
-        self.feed_mods.unwrap_or_else(|| (self.native_mods)())
+        self.feed_mods
+            .or_else(|| self.native_mods.as_ref().map(|sample| sample()))
+            .unwrap_or_default()
     }
 
     /// The physical snapshot is sampled after the read returns, so `back`
@@ -290,6 +284,10 @@ impl VtInputParser {
 
     fn consume_control(&mut self, byte: u8) {
         let event = match byte {
+            // Match Unix EventStream in raw mode: CR is Enter, LF is Ctrl+J.
+            0x08 | 0x0a if self.native_mods.is_none() => {
+                KeyEvent::new(KeyCode::Char((byte + 0x60) as char), KeyModifiers::CONTROL)
+            }
             // Windows terminals send Enter as CR; some terminals use LF.
             0x0d | 0x0a => self.enter_event(),
             0x09 => KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
@@ -677,27 +675,32 @@ impl VtInputParser {
         true
     }
 
-    /// Kitty CSI-u for the keys the client binds; other codepoints are dropped
-    /// (the client never enables the kitty protocol, so these only appear from
-    /// terminals that send CSI-u unconditionally).
     fn consume_csi_u(&mut self, params: &str) -> bool {
-        let main = params.split(':').next().unwrap_or_default();
-        let mut parts = main.split(';');
-        let Some(codepoint) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+        let mut parts = params.split(';');
+        let Some(codepoint) = parts
+            .next()
+            .and_then(|v| v.split(':').next()?.parse::<u32>().ok())
+        else {
             return false;
         };
-        let modifiers = parts
+        let mut flags = parts.next().unwrap_or("1").split(':');
+        let Some(modifiers) = flags
             .next()
-            .map(|v| v.parse::<u8>().ok())
-            .flatten()
-            .and_then(|v| csi_modifiers(v))
-            .unwrap_or(KeyModifiers::NONE);
+            .and_then(|v| v.parse().ok())
+            .and_then(csi_modifiers)
+        else {
+            return false;
+        };
+        if flags.next() == Some("3") {
+            return false;
+        }
         let code = match codepoint {
             27 => KeyCode::Esc,
             13 => KeyCode::Enter,
             9 => KeyCode::Tab,
             32 => KeyCode::Char(' '),
             127 => KeyCode::Backspace,
+            33..=126 if self.native_mods.is_none() => KeyCode::Char(codepoint as u8 as char),
             _ => return false,
         };
         self.push_key(code, modifiers);
@@ -795,6 +798,9 @@ fn csi_modifiers(value: u8) -> Option<KeyModifiers> {
     if bits & 4 != 0 {
         modifiers |= KeyModifiers::CONTROL;
     }
+    modifiers.set(KeyModifiers::SUPER, bits & 8 != 0);
+    modifiers.set(KeyModifiers::HYPER, bits & 16 != 0);
+    modifiers.set(KeyModifiers::META, bits & 32 != 0);
     Some(modifiers)
 }
 
@@ -1062,6 +1068,24 @@ mod tests {
         assert_eq!(
             feed_all(&mut parser, b"\x1b\x7f"),
             vec![key(KeyCode::Backspace, KeyModifiers::ALT)]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_graphics_startup_preserves_legacy_and_enhanced_shortcuts() {
+        let mut parser = VtInputParser::default();
+        parser.begin_probe(GraphicsProbe::default());
+        assert_eq!(
+            feed_all(&mut parser, b"\x08\n\x1b[106;5u\x1b[13;9u\x1b[104;9u\r"),
+            vec![
+                key(KeyCode::Char('h'), KeyModifiers::CONTROL),
+                key(KeyCode::Char('j'), KeyModifiers::CONTROL),
+                key(KeyCode::Char('j'), KeyModifiers::CONTROL),
+                key(KeyCode::Enter, KeyModifiers::SUPER),
+                key(KeyCode::Char('h'), KeyModifiers::SUPER),
+                key(KeyCode::Enter, KeyModifiers::NONE),
+            ]
         );
     }
 

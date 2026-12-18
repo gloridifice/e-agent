@@ -16,7 +16,7 @@ impl Desktop {
                 rows.push(
                     Entry::copy(tr("复制", "Copy"), selection)
                         .icon(Glyph::Copy)
-                        .keys("Ctrl+C"),
+                        .keys(primary_key!("C")),
                 );
             }
         }

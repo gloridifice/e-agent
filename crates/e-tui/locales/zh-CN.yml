@@ -177,7 +177,7 @@ command.custom_prompt.saved: "提示词已保存，下次发送普通消息时�
 transcript.prompt_refresh: "提示词配置已更新，Agent 已重新启动"
 command.prompt_macro.description: "定义或替换提示词宏"
 command.prompt_macro.hint: "<id> [--model <provider/model>] [--effort <level>] <prompt>"
-help.prompt_macros: "会话服务不执行提示词宏，也不支持单条消息的临时模型路由。"
+help.prompt_macros: "使用 `/prompt-macro` 定义提示词宏。在 Pi 会话中，宏可为单轮对话临时指定模型和推理强度。"
 command.help.description: "显示帮助"
 command.settings.description: "打开设置面板"
 command.permissions.description: "切换当前会话的工具权限"

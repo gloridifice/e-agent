@@ -97,6 +97,8 @@ pub struct TerminalOwner {
     counters: IoCounters,
     sync_output: bool,
     restored: bool,
+    #[cfg(unix)]
+    keyboard_flags_pushed: bool,
     graphics_probed: bool,
     graphics: Option<crate::math_graphics::TerminalGraphics>,
     #[cfg(windows)]
@@ -165,11 +167,30 @@ impl TerminalOwner {
             let _ = disable_raw_mode();
             return Err(error);
         }
+        #[cfg(unix)]
+        let keyboard_flags_pushed = {
+            use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
+            use std::io::IsTerminal;
+
+            // Unsupported terminals ignore this request. A capability query would
+            // compete with the startup input owner for keys and device replies.
+            io::stdin().is_terminal()
+                && io::stdout().is_terminal()
+                && execute!(
+                    io::stdout(),
+                    PushKeyboardEnhancementFlags(
+                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    )
+                )
+                .is_ok()
+        };
         Ok(Self {
             terminal,
             counters,
             sync_output,
             restored: false,
+            #[cfg(unix)]
+            keyboard_flags_pushed,
             graphics_probed: false,
             graphics: None,
             #[cfg(windows)]
@@ -336,15 +357,21 @@ impl TerminalOwner {
             .graphics
             .as_mut()
             .map_or(Ok(()), |graphics| graphics.clear(backend));
-        let command_result = leave_terminal_modes(backend);
-        let raw_result = disable_raw_mode();
-        remember_success(
-            &mut self.restored,
-            sync_result
-                .and(graphics_result)
-                .and(command_result)
-                .and(raw_result),
-        )
+        let result = sync_result.and(graphics_result);
+        // Pop on the same screen and at most once, even if another restore step fails.
+        #[cfg(unix)]
+        let result = if std::mem::take(&mut self.keyboard_flags_pushed) {
+            result.and(execute!(
+                backend,
+                crossterm::event::PopKeyboardEnhancementFlags
+            ))
+        } else {
+            result
+        };
+        let result = result
+            .and(leave_terminal_modes(backend))
+            .and(disable_raw_mode());
+        remember_success(&mut self.restored, result)
     }
 }
 

@@ -183,7 +183,7 @@ fn shortcuts_and_composition_retain_ownership(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     app.draft(cx, "/mo", 3);
     assert_eq!(app.candidates(cx), Some(true));
-    press(app.handle, cx, "ctrl-l", false);
+    press(app.handle, cx, "secondary-l", false);
     cx.update(|cx| assert!(matches!(app.view.read(cx).menu, Some((Menu::Models(_), _)))));
     press(app.handle, cx, "escape", false);
     app.draft(cx, "/se", 3);
@@ -215,7 +215,7 @@ fn shortcuts_and_composition_retain_ownership(cx: &mut TestAppContext) {
     std::fs::write(app._dir.path().join("file.md"), "").unwrap();
     app.draft(cx, "@file", 5);
     assert_eq!(app.candidates(cx), Some(true));
-    press(app.handle, cx, "ctrl-enter", true);
+    press(app.handle, cx, "secondary-enter", true);
     assert!(
         matches!(app.rx.try_recv(), Ok(Command::Send(k, text, _, PromptDelivery::AfterTurn)) if k == app.k && text == "@file")
     );

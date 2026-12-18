@@ -151,13 +151,17 @@ impl Desktop {
                             let _ = copy.update(cx, |s, cx| s.copy_selection(cx));
                         })
                         .icon(Glyph::Copy)
-                        .keys("Ctrl+Shift+C")
+                        .keys(if cfg!(target_os = "macos") {
+                            primary_key!("C")
+                        } else {
+                            "Ctrl+Shift+C"
+                        })
                         .enabled(selected),
                         Entry::new(tr("粘贴", "Paste"), move |_, _, cx| {
                             let _ = paste.update(cx, Screen::paste);
                         })
                         .icon(Glyph::ClipboardPaste)
-                        .keys("Ctrl+V"),
+                        .keys(primary_key!("V")),
                     ],
                     w,
                     cx,
@@ -190,6 +194,7 @@ struct Screen {
     _blur: Subscription,
     origin: Point<Pixels>,
     preedit: String,
+    preedit_selection: std::ops::Range<usize>,
     selecting: bool,
     reporting_click: bool,
     pty: Option<Pty>,
@@ -201,10 +206,9 @@ struct Screen {
 impl Screen {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let blur = cx.on_blur(&focus, w, |s, _, cx| {
+        let blur = cx.on_blur(&focus, w, |s, w, cx| {
             if !s.preedit.is_empty() {
-                s.preedit.clear();
-                cx.notify();
+                s.unmark_text(w, cx);
             }
         });
         let replies = Replies::default();
@@ -222,6 +226,7 @@ impl Screen {
             _blur: blur,
             origin: Default::default(),
             preedit: String::new(),
+            preedit_selection: 0..0,
             selecting: false,
             reporting_click: false,
             pty: None,
@@ -279,6 +284,21 @@ impl Render for Screen {
             .relative()
             .overflow_hidden()
             .cursor_text()
+            .when(
+                cfg!(target_os = "macos") && self.preedit.is_empty(),
+                |root| {
+                    use yummy_gpui::kit::base::input::{Copy, Paste};
+                    root.on_action(cx.listener(|s, _: &Paste, _, cx| s.paste(cx)))
+                        .when(
+                            self.term.selection.as_ref().is_some_and(|s| !s.is_empty()),
+                            |root| {
+                                root.on_action(cx.listener(|s, _: &Copy, _, cx| {
+                                    s.copy_selection(cx);
+                                }))
+                            },
+                        )
+                },
+            )
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))

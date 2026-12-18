@@ -25,6 +25,16 @@ use yummy_gpui::{
         *,
     },
 };
+macro_rules! primary_key {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("⌘", $key)
+        } else {
+            concat!("Ctrl+", $key)
+        }
+    };
+}
+
 mod branches;
 mod files;
 pub(crate) use files::Deck;
@@ -1429,7 +1439,7 @@ impl Render for Desktop {
         let remember_focus = cx.listener(Self::remember_context_focus);
         let wheel = cx.listener(|s, e: &ScrollEvent, w, cx| {
             s.paging = None;
-            if e.modifiers.control {
+            if e.modifiers.secondary(cx) {
                 s.zoom_wheel(e, w, cx);
             }
         });
@@ -1467,8 +1477,16 @@ impl Render for Desktop {
                     s.voice_space_up(w, cx);
                 }
                 s.pressed.remove(&e.keystroke.key);
+                #[cfg(target_os = "macos")]
+                if e.keystroke.modifiers.platform {
+                    s.pressed.remove(&format!("cmd-{}", e.keystroke.key));
+                }
             }))
             .capture_key_down(cx.listener(|s, e, w, cx| {
+                #[cfg(target_os = "macos")]
+                if s.composing(w, cx) {
+                    return;
+                }
                 if !w.default_prevented() {
                     if s.context_menu.is_none() && s.voice_key(e, w, cx) {
                         w.prevent_default();
@@ -1597,6 +1615,10 @@ impl Render for Desktop {
         // The arc overlaps the splitter by a few pixels and owns that hit area.
         for (id, rect) in corners {
             root = root.child(self.corner_handle(id, rect, w, cx));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            root = self.native_menu_actions(root, w, cx);
         }
         if self.show_key_hints {
             root = root.child(self.key_hints(hint_height, w, cx));

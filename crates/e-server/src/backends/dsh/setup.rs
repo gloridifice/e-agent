@@ -555,17 +555,11 @@ fn pnpm_error(detail: &str) -> SetupError {
 
 /// Verify the pnpm executable before setup mutates the dedicated profile.
 fn require_pnpm() -> Result<String, SetupError> {
-    let available = super::dsh_env::command_exists("pnpm");
-    require_pnpm_with(available, || {
-        #[cfg(windows)]
-        let output = Command::new("cmd")
-            .arg("/D")
-            .arg("/C")
-            .arg("pnpm")
+    let pnpm = super::dsh_env::launcher_path("pnpm");
+    require_pnpm_with(pnpm.is_ok(), || {
+        let output = e_runtime::background_process::command(pnpm?)
             .arg("--version")
             .output()?;
-        #[cfg(not(windows))]
-        let output = Command::new("pnpm").arg("--version").output()?;
         Ok((output.status.code(), output.stdout))
     })
 }
@@ -655,30 +649,14 @@ where
 }
 
 fn spawn_inherited(argv: &[String], home: &Path) -> std::io::Result<Option<i32>> {
-    #[cfg(windows)]
-    let status = {
-        // `dsh`/`npx` are `.cmd` shims on Windows and need `cmd /C`.
-        Command::new("cmd")
-            .arg("/D")
-            .arg("/C")
-            .args(argv)
-            .env("DSH_HOME", home)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()?
-    };
-    #[cfg(not(windows))]
-    let status = {
-        let mut command = Command::new(&argv[0]);
-        command
-            .args(&argv[1..])
-            .env("DSH_HOME", home)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
-        command.status()?
-    };
+    let status = Command::new(super::dsh_env::launcher_path(&argv[0])?)
+        .args(&argv[1..])
+        .env("PATH", e_runtime::platform::search_path())
+        .env("DSH_HOME", home)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()?;
     Ok(status.code())
 }
 

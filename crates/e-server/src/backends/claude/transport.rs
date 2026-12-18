@@ -43,26 +43,15 @@ fn cleanup_error() -> RuntimeError {
 }
 
 pub(super) fn locate(explicit: Option<PathBuf>) -> Result<PathBuf, RuntimeError> {
-    let name = if cfg!(windows) {
-        "claude.exe"
-    } else {
-        "claude"
-    };
-    if let Some(path) = explicit {
-        return path.is_file().then_some(path).ok_or_else(missing);
+    match explicit {
+        Some(path) => e_runtime::platform::is_executable(&path).then_some(path),
+        None => e_runtime::platform::find_executable("claude"),
     }
-    std::env::var_os("PATH")
-        .and_then(|path| {
-            std::env::split_paths(&path)
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(name))
-                .find(|path| path.is_file())
-        })
-        .ok_or_else(missing)
+    .ok_or_else(missing)
 }
 
 fn command(exe: &Path) -> Command {
-    let mut command = Command::new(exe);
+    let mut command = e_runtime::background_process::async_command(exe);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -97,14 +86,19 @@ pub(super) async fn check_probe_version(
     let result = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => None,
-        result = timeout(CONTROL_LIMIT, pipe.read_to_end(&mut output)) => Some(result),
+        result = timeout(CONTROL_LIMIT, async {
+            pipe.read_to_end(&mut output).await?;
+            if output.len() == 128 {
+                return Ok(false);
+            }
+            process.wait_success().await
+        }) => Some(result),
     };
     process.close().await.map_err(|_| cleanup_error())?;
     let Some(result) = result else {
         return Ok(());
     };
-    if !matches!(result, Ok(Ok(_)))
-        || output.len() == 128
+    if !matches!(result, Ok(Ok(true)))
         || std::str::from_utf8(&output)
             .ok()
             .and_then(|text| text.trim().strip_suffix(" (Claude Code)"))
@@ -187,7 +181,7 @@ impl Transport {
         tokio::select! {
             biased;
             frame = self.output.recv() => frame.unwrap_or_else(|| Err(eof())),
-            _ = self.process.child.wait() => Err(eof()),
+            _ = self.process.wait_success() => Err(eof()),
         }
     }
 

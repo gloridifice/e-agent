@@ -5,7 +5,7 @@ use std::{
 };
 
 use e_runtime::{agent::MODEL_DISCOVERY_TIMEOUT, RuntimeError, RuntimeErrorKind};
-use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+use tokio::{io::AsyncReadExt, time::timeout};
 
 use crate::native_acp::{OwnedProcess, ProcessError, Transport};
 
@@ -14,12 +14,7 @@ use super::error;
 const MAX_QUERY_OUTPUT: u64 = 64 * 1024;
 
 pub(crate) fn discover() -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    let name = format!("agy{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(&paths)
-        .filter(|path| path.is_absolute())
-        .map(|path| path.join(&name))
-        .find(|path| path.is_file())
+    e_runtime::platform::find_executable("agy")
 }
 
 pub(super) async fn query(
@@ -27,7 +22,7 @@ pub(super) async fn query(
     cwd: &Path,
     args: &[&'static str],
 ) -> Result<Vec<u8>, RuntimeError> {
-    let mut cmd = Command::new(program);
+    let mut cmd = e_runtime::background_process::async_command(program);
     crate::backends::detach_pane_context(&mut cmd);
     cmd.args(args)
         .current_dir(cwd)
@@ -87,7 +82,7 @@ pub(super) fn spawn(
     cwd: &Path,
     full_access: bool,
 ) -> Result<Transport, RuntimeError> {
-    let mut cmd = Command::new(program);
+    let mut cmd = e_runtime::background_process::async_command(program);
     crate::backends::detach_pane_context(&mut cmd);
     cmd.arg("acp").current_dir(cwd);
     if full_access {

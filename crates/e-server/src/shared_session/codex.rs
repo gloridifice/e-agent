@@ -61,12 +61,13 @@ impl Plan {
         let executable =
             executable.or_else(|| std::env::var_os("EAGENT_CODEX_EXECUTABLE").map(PathBuf::from));
         ensure!(
-            executable.as_ref().is_none_or(|path| path.is_absolute()
-                && path.is_file()
-                && (!cfg!(windows)
-                    || path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))),
+            executable
+                .as_ref()
+                .is_none_or(|path| e_runtime::platform::is_executable(path)
+                    && (!cfg!(windows)
+                        || path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))),
             "Configure an absolute native Codex executable path"
         );
         let profile = serde_json::json!([

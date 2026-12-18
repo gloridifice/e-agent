@@ -177,7 +177,7 @@ command.custom_prompt.saved: "Prompt saved. Changes apply on the next ordinary s
 transcript.prompt_refresh: "Prompt settings updated. Agent restarted."
 command.prompt_macro.description: "Define or replace a prompt macro"
 command.prompt_macro.hint: "<id> [--model <provider/model>] [--effort <level>] <prompt>"
-help.prompt_macros: "The session service does not execute prompt macros or temporary model routes."
+help.prompt_macros: "Use `/prompt-macro` to define a shortcut. In Pi sessions a macro can temporarily select a model and effort for one turn."
 command.help.description: "Show help"
 command.settings.description: "Open settings"
 command.permissions.description: "Change tool permissions for this conversation"

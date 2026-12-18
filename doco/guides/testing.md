@@ -164,6 +164,14 @@ cargo test -p e-server --test architecture -- e_tui_has_no_native_wire
 
 The gate checks platform-aware chords, removed defaults, disabled actions, protected pages and approvals, working queue order, atomic reload, Reading exit/Item return, and complete-source copy. Raw VT checks cover Windows BS/DEL/ETB handling, modified Enter, Kitty CSI-u, modifyOtherKeys, partial-Escape deadlines, bracketed paste, and Ctrl+V fallback delivery. These establish parser/router behavior, not physical terminal compatibility.
 
+### macOS checks
+
+For an Apple Silicon PTY run, install the pinned Pi CLI, run `npm ci --prefix tools`, then run `node tools/accept.mjs --only settings,pi-handled,pi-command,pi-route`. Leave the default macOS temporary directory in place. The runner restores the execute bit on the bundled Darwin `node-pty` spawn helper if npm omitted it. The provider is a loopback fixture, not a hosted model. The **Terminal acceptance** workflow also accepts a native runner selection.
+
+Use `cargo run --locked -p e-agent --example input_probe` with disposable text to check the actual terminal's Ctrl+J, Shift+Enter, Command and bracketed paste events. Exit with Ctrl+C and check that normal input is restored. Unix requests keyboard disambiguation on a TTY and pops the request before leaving the alternate screen; a PTY replay cannot establish physical key delivery.
+
+For Desktop, use an isolated configuration, state directory and workspace with the [packaged app](development.md#apple-silicon-macos). Check the native menus, marked text, multiline editing, clipboard, terminal cwd and interrupts. Verify that closing a tab keeps the app alive and quitting stops owned foreground jobs. Test microphone permission separately with consent. Neither a signature check nor synthetic speech proves microphone access.
+
 ### Manual matrix
 
 Before claiming compatibility for a terminal family, test Windows Terminal and ConHost, macOS terminal applications, and xterm/VTE/kitty-compatible Linux terminals independently. Record the terminal version, keyboard protocol, configured host shortcuts, and observed events using the application's [`input_probe`](../../crates/e-agent/examples/input_probe.rs) example.

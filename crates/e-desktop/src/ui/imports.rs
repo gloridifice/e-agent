@@ -127,7 +127,7 @@ fn source_text<'a>(
 }
 
 fn save_image(bytes: Vec<u8>) -> Result<Arc<File>, String> {
-    let image = images::decode_bytes(bytes).ok_or_else(|| {
+    let image = images::decode_clipboard(&bytes).ok_or_else(|| {
         tr(
             "剪贴板图片过大或格式不支持",
             "Clipboard image is too large or unsupported.",

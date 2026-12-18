@@ -56,7 +56,7 @@ fn load_source(path: &Path) -> Option<DynamicImage> {
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
-    decode_bytes(bytes)
+    decode_limited(&bytes, 8192, 16 * 1024 * 1024)
 }
 
 fn cover(source: DynamicImage, width: u32, height: u32) -> DynamicImage {
@@ -77,17 +77,29 @@ fn render_image(source: DynamicImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
 
-pub(super) fn decode_bytes(bytes: Vec<u8>) -> Option<DynamicImage> {
-    decode_limited(&bytes, 8192, 16 * 1024 * 1024)
+pub(super) fn decode_clipboard(bytes: &[u8]) -> Option<DynamicImage> {
+    #[cfg(target_os = "macos")]
+    if matches!(image::guess_format(bytes), Ok(image::ImageFormat::Tiff)) {
+        return decode_image(bytes, image::ImageFormat::Tiff, 8192, 16 * 1024 * 1024);
+    }
+    decode_limited(bytes, 8192, 16 * 1024 * 1024)
 }
 
 fn decode_limited(bytes: &[u8], edge: u32, pixels: u32) -> Option<DynamicImage> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    if !crate::attachments::image_format(reader.format()?) {
+    let format = image::guess_format(bytes).ok()?;
+    if !crate::attachments::image_format(format) {
         return None;
     }
+    decode_image(bytes, format, edge, pixels)
+}
+
+fn decode_image(
+    bytes: &[u8],
+    format: image::ImageFormat,
+    edge: u32,
+    pixels: u32,
+) -> Option<DynamicImage> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(edge);
     limits.max_image_height = Some(edge);
@@ -395,6 +407,17 @@ impl Desktop {
                             .on_click(set_zoom(Some(1.))),
                     );
             }
+            #[cfg(target_os = "macos")]
+            let body = body.when(active, |body| {
+                body.on_pinch(cx.listener(move |s, e: &PinchEvent, _, cx| {
+                    if let Some(viewer) = &mut s.viewer {
+                        let level = viewer.zoom.unwrap_or(fit) * (1. + e.delta);
+                        viewer.zoom = Some(level.clamp(fit.min(0.05), 8.));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+            });
             body.child(
                 row()
                     .flex_shrink_0()

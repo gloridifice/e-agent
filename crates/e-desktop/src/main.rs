@@ -15,6 +15,8 @@ mod i18n;
 mod interaction_perf;
 mod layout;
 mod live;
+#[cfg(target_os = "macos")]
+mod macos;
 mod motion;
 mod port;
 mod prompts;
@@ -144,11 +146,14 @@ fn main() -> anyhow::Result<()> {
         } else {
             WindowOptions::default()
         };
-        options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1440.), px(900.)),
-            cx,
-        )));
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        #[cfg(target_os = "macos")]
+        let bounds = cx.active_display().map_or(bounds, |display| {
+            let visible = display.visible_bounds();
+            let limit = size(visible.size.width * 0.9, visible.size.height * 0.9);
+            Bounds::centered_at(visible.center(), bounds.size.min(&limit))
+        });
+        options.window_bounds = Some(WindowBounds::Windowed(bounds));
         options.window_min_size = Some(size(px(560.), px(380.)));
         options.titlebar.get_or_insert_default().title = Some(
             if demo {
@@ -182,8 +187,17 @@ fn main() -> anyhow::Result<()> {
     if hidden {
         return hidden::run(open);
     }
-    application().with_assets(DesktopAssets).run(move |cx| {
-        open(cx).expect("open e Desktop");
+    let app = application().with_assets(DesktopAssets);
+    #[cfg(target_os = "macos")]
+    app.on_reopen(|cx| {
+        if let Some(window) = cx.windows().first() {
+            let _ = window.update(cx, |_, w, _| w.activate_window());
+        }
+    });
+    app.run(move |cx| {
+        let (_, _desktop) = open(cx).expect("open e Desktop");
+        #[cfg(target_os = "macos")]
+        macos::install(&_desktop, cx);
         cx.activate(true);
     });
     Ok(())

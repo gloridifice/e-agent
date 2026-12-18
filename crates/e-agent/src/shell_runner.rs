@@ -10,7 +10,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
     process::Stdio,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tokio::{
     process::{Child, Command},
@@ -32,7 +32,7 @@ pub struct ShellRunner {
 impl Default for ShellRunner {
     fn default() -> Self {
         Self {
-            program: shell_program(),
+            program: e_runtime::platform::default_shell(),
             running: None,
         }
     }
@@ -162,21 +162,12 @@ async fn run(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
     let mut child = command
         .spawn()
         .map_err(|error| format!("start shell: {error}"))?;
-    let mut cancelled = false;
-    let status = tokio::select! {
-        result = child.wait() => result,
-        _ = &mut cancel => {
-            cancelled = true;
-            terminate(&mut child).await;
-            child.wait().await
-        }
-    }
-    .map_err(|error| format!("wait for shell: {error}"))?;
+    let (status, cancelled) = wait_for_shell(&mut child, &mut cancel)
+        .await
+        .map_err(|error| format!("wait for shell: {error}"))?;
     let (output, output_truncated) = tokio::task::spawn_blocking(move || {
         let offset = file
             .metadata()?
@@ -209,26 +200,8 @@ async fn run(
     })
 }
 
-fn shell_program() -> OsString {
-    #[cfg(windows)]
-    {
-        if std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path).any(|directory| directory.join("pwsh.exe").is_file())
-        }) {
-            "pwsh.exe"
-        } else {
-            "powershell.exe"
-        }
-        .into()
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("SHELL").unwrap_or_else(|| "sh".into())
-    }
-}
-
 fn shell_command(program: OsString, source: &str) -> Command {
-    let mut command = Command::new(program);
+    let mut command = e_runtime::background_process::async_command(program);
     #[cfg(windows)]
     {
         command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
@@ -241,27 +214,56 @@ fn shell_command(program: OsString, source: &str) -> Command {
     command
 }
 
-async fn terminate(child: &mut Child) {
-    if let Some(pid) = child.id() {
-        #[cfg(windows)]
-        let mut kill = {
-            let mut command = Command::new("taskkill.exe");
-            command
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(0x0800_0000);
-            command
+async fn wait_for_shell(
+    child: &mut Child,
+    cancel: &mut oneshot::Receiver<()>,
+) -> std::io::Result<(std::process::ExitStatus, bool)> {
+    #[cfg(unix)]
+    {
+        use e_runtime::platform::process::{
+            child_exit_success, confirm_group_stop, kill_process_group,
         };
-        #[cfg(not(windows))]
-        let mut kill = {
-            let mut command = Command::new("kill");
-            command.args(["-KILL", "--", &format!("-{pid}")]);
-            command
+        use tokio::signal::unix::{signal, SignalKind};
+
+        let pid = child
+            .id()
+            .ok_or_else(|| std::io::Error::other("missing shell pid"))?;
+        // Subscribe before checking the unreaped leader, including fast exits.
+        let mut exits = signal(SignalKind::child())?;
+        let cancelled = loop {
+            if child_exit_success(pid)?.is_some() {
+                break false;
+            }
+            tokio::select! {
+                _ = exits.recv() => (),
+                _ = &mut *cancel => break true,
+            }
         };
-        kill.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let _ = tokio::time::timeout(Duration::from_secs(3), kill.status()).await;
+        let stopped = kill_process_group(pid as i32);
+        if stopped.is_err() {
+            let _ = child.start_kill();
+        }
+        let status = child.wait().await?;
+        confirm_group_stop(pid as i32, stopped)?;
+        Ok((status, cancelled))
     }
-    let _ = child.kill().await;
+    #[cfg(not(unix))]
+    {
+        tokio::select! {
+            result = child.wait() => return result.map(|status| (status, false)),
+            _ = cancel => (),
+        }
+        #[cfg(windows)]
+        if let Some(pid) = child.id() {
+            let mut kill = e_runtime::background_process::async_command("taskkill.exe");
+            kill.args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), kill.status()).await;
+        }
+        let _ = child.kill().await;
+        child.wait().await.map(|status| (status, true))
+    }
 }

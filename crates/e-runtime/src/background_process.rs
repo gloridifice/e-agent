@@ -1,14 +1,13 @@
 use std::{ffi::OsStr, process::Command};
 
 pub fn command(program: impl AsRef<OsStr>) -> Command {
-    let command = Command::new(program);
+    let mut command = Command::new(program);
+    command.env("PATH", crate::platform::search_path());
     #[cfg(windows)]
-    let command = {
+    {
         use std::os::windows::process::CommandExt;
-        let mut command = command;
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        command
-    };
+    }
     command
 }
 

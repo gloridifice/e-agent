@@ -15,10 +15,7 @@ use rustix::{
     process::{geteuid, setsid},
 };
 use sha2::{Digest, Sha256};
-use tokio::{
-    net::{UnixListener, UnixStream},
-    process::Command,
-};
+use tokio::net::{UnixListener, UnixStream};
 
 use super::{denied, Stream};
 
@@ -32,7 +29,7 @@ pub(super) struct Address {
 pub(super) fn address(path: &Path) -> io::Result<(PathBuf, Address)> {
     let uid = geteuid().as_raw();
     let parent = path.parent().unwrap().canonicalize()?;
-    check_ancestors(&parent, uid)?;
+    check_ancestors(&parent)?;
     let path = parent.join(path.file_name().unwrap());
     match fs::metadata(&path) {
         Ok(_) => (),
@@ -40,13 +37,13 @@ pub(super) fn address(path: &Path) -> io::Result<(PathBuf, Address)> {
         Err(error) => return Err(error),
     }
     let state_dir = path.canonicalize()?;
-    check_ancestors(state_dir.parent().ok_or_else(|| denied(&state_dir))?, uid)?;
+    check_ancestors(state_dir.parent().ok_or_else(|| denied(&state_dir))?)?;
     check_private_directory(&state_dir, uid)?;
 
     // A fixed, private runtime directory keeps even long state paths within
     // the OS socket pathname limit and makes discovery independent of TMPDIR.
     let temporary = Path::new("/tmp").canonicalize()?;
-    check_ancestors(&temporary, uid)?;
+    check_ancestors(&temporary)?;
     let directory = temporary.join(format!("e-session-{uid}"));
     create_dir(&directory)?;
     check_private_directory(&directory, uid)?;
@@ -70,13 +67,9 @@ fn check_private_directory(path: &Path, uid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn check_ancestors(path: &Path, uid: u32) -> io::Result<()> {
+fn check_ancestors(path: &Path) -> io::Result<()> {
     for ancestor in path.ancestors() {
-        let meta = fs::symlink_metadata(ancestor)?;
-        if !meta.is_dir()
-            || (meta.uid() != 0 && meta.uid() != uid)
-            || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0)
-        {
+        if !crate::platform::paths::trusted_ancestor(&fs::symlink_metadata(ancestor)?) {
             return Err(denied(ancestor));
         }
     }
@@ -170,7 +163,7 @@ impl Drop for Listener {
 
 #[allow(unsafe_code)]
 pub(super) fn spawn(executable: &Path, state_dir: &Path) -> io::Result<Child> {
-    let mut command = Command::new(executable);
+    let mut command = crate::background_process::async_command(executable);
     command
         .arg("--state-dir")
         .arg(state_dir)

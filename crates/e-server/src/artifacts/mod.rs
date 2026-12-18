@@ -1,7 +1,7 @@
 //! Conversation-owned immutable text files. Native visibility is not implied.
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -156,7 +156,7 @@ fn move_no_clobber(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
     let to: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: both paths point to live NUL-terminated UTF-16 buffers.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(io::Error::last_os_error().into());
+        return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
 }

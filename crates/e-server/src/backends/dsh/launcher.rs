@@ -17,7 +17,7 @@
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-#[cfg(any(not(windows), test))]
+#[cfg(test)]
 use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{error::Error, fmt};
@@ -186,21 +186,10 @@ pub fn probe(url: &str) -> bool {
 
 // ---------- dsh command resolution ----------
 
-/// Spawn the dsh command. On Windows the `dsh`/`npx` shims are `.cmd`
-/// files, which need `cmd /C` to be created as a child process.
 fn spawn_dsh(argv: &[String], full_access: bool) -> std::io::Result<Child> {
-    #[cfg(windows)]
-    let mut cmd = {
-        let mut cmd = e_runtime::background_process::command("cmd");
-        cmd.arg("/C").args(argv);
-        cmd
-    };
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..]);
-        cmd
-    };
+    let program = super::dsh_env::launcher_path(&argv[0])?;
+    let mut cmd = e_runtime::background_process::command(program);
+    cmd.args(&argv[1..]);
     if full_access && std::env::var_os("DSH_PERMISSION_MODE").is_none() {
         cmd.env("DSH_PERMISSION_MODE", "danger-full-access");
     }
@@ -284,7 +273,7 @@ fn process_exists(pid: u32) -> Option<bool> {
 
 #[cfg(not(windows))]
 fn process_exists(pid: u32) -> Option<bool> {
-    let output = Command::new("ps")
+    let output = e_runtime::background_process::command("ps")
         .args(["-p", &pid.to_string(), "-o", "pid="])
         .output()
         .ok()?;
@@ -361,7 +350,7 @@ pub fn kill_process(pid: u32) -> bool {
     }
     #[cfg(not(windows))]
     {
-        Command::new("kill")
+        e_runtime::background_process::command("kill")
             .args(["-TERM", &pid.to_string()])
             .output()
             .map(|output| output.status.success())

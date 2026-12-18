@@ -606,11 +606,22 @@ fn help_modal_is_centered_and_renders_markdown() {
 
 #[test]
 fn help_markdown_shows_bindings_without_command_catalogs() {
-    let config = crate::Config::default();
+    use crate::key_mapping::{KeyMapping, Platform};
+    let mut config = crate::Config::default();
+    config.key_mapping = KeyMapping::from_user_toml_for("", Platform::Mac).unwrap();
     let markdown = crate::help::markdown(&config);
+    assert!(markdown.contains("`⌘H / Ctrl+H`"));
+    assert!(markdown.contains("`Shift+Enter / Ctrl+J`"));
 
+    config.key_mapping = KeyMapping::from_user_toml_for(
+        "[tui.global]\nprint_help='f1'\n[message]\nnew_line=[]",
+        Platform::Mac,
+    )
+    .unwrap();
+    let markdown = crate::help::markdown(&config);
+    assert!(markdown.contains("`F1`"));
+    assert!(!markdown.contains("Ctrl+H") && !markdown.contains("Ctrl+J"));
     assert!(markdown.contains("## Global"));
-    assert!(markdown.contains("`Ctrl+H`"));
     assert!(markdown.contains("| Key | Action |"));
     assert!(!markdown.contains("Built-in commands"));
     assert!(!markdown.contains("Current runtime commands"));

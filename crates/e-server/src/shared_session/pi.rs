@@ -65,7 +65,7 @@ impl Plan {
         }
         if let Some(path) = executable {
             ensure!(
-                path.is_absolute() && path.is_file(),
+                e_runtime::platform::is_executable(&path),
                 "Configure an absolute native Pi executable path"
             );
             launch.executable = path

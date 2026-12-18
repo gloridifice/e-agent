@@ -10,7 +10,8 @@ impl Store {
     ) -> Result<(ConversationId, PathBuf)> {
         self.request(move |db| {
             let id = ConversationId::random()?;
-            let parent = parent.unwrap_or_else(|| db.root.join("cache/temporary-sessions"));
+            let parent = parent.map(e_runtime::platform::paths::storage_path)
+                .unwrap_or_else(|| db.root.join("cache/temporary-sessions"));
             workspace_path(&parent)?;
             if parent.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
                 return Err(Error::UnsafePath(parent));

@@ -2,6 +2,32 @@ use super::*;
 
 mod tool_facts;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_storage_aliases_do_not_authorize_descendant_links() -> Result<()> {
+    let temp = tempfile::tempdir_in("/tmp")?;
+    let parent = temp.path();
+    let state = resolve_state_root(Some(parent.join("state")))?;
+    assert_eq!(state, parent.canonicalize()?.join("state"));
+    let link = parent.join("link");
+    std::os::unix::fs::symlink(&state, &link)?;
+    assert!(matches!(
+        resolve_state_root(Some(link.join("other"))),
+        Err(Error::UnsafePath(_))
+    ));
+    assert!(!state.join("other").exists());
+    use std::os::unix::fs::PermissionsExt;
+    let shared = parent.join("shared");
+    fs::create_dir(&shared)?;
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777))?;
+    assert!(matches!(
+        resolve_state_root(Some(shared.join("new"))),
+        Err(Error::UnsafePath(_))
+    ));
+    assert!(!shared.join("new").exists());
+    Ok(())
+}
+
 #[tokio::test]
 async fn manual_title_and_auto_restore_survive_reopening_without_writing_history() -> Result<()> {
     let tmp = tempfile::tempdir()?;

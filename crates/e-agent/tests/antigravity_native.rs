@@ -359,10 +359,11 @@ async fn continuation_and_absence() {
 }
 
 async fn parent_guidance() {
-    let base = std::env::temp_dir().join(format!(
-        "e-antigravity-native-parent-{}",
-        std::process::id()
-    ));
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    // Match the physical cwd reported by the ACP fixture under Darwin's /var alias.
+    #[cfg(target_os = "macos")]
+    let base = base.canonicalize().unwrap();
     for scenario in ["append", "fallback", "http-disabled"] {
         let mut request = launch();
         request.cwd = base.join(scenario);
@@ -388,7 +389,7 @@ async fn parent_guidance() {
         }
         runtime.shutdown().await.unwrap();
     }
-    std::fs::remove_dir_all(base).unwrap();
+    temp.close().unwrap();
 }
 
 fn emit(value: Value) {

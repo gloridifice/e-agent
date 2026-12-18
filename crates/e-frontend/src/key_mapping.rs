@@ -422,6 +422,9 @@ impl KeyMapping {
     pub fn load(profile: Profile, text: &str, platform: Platform) -> Result<Self, String> {
         let mut defaults: toml::Table =
             toml::from_str(DEFAULT_KEY_MAPPING_SOURCE).expect("embedded bindings");
+        let macos = defaults
+            .remove("tui_macos")
+            .expect("macOS TUI alternatives");
         let mut profiles = [Profile::Tui, Profile::Desktop].map(|client| {
             let map: Scopes = Scope::ALL
                 .into_iter()
@@ -441,6 +444,25 @@ impl KeyMapping {
             .unwrap()
             .1
             .clone();
+        if profile == Profile::Tui && platform == Platform::Mac {
+            let mut alternatives = Scopes::new();
+            Self::parse_document(
+                macos.as_table().unwrap(),
+                platform,
+                Some(&source),
+                &mut alternatives,
+            )?;
+            for (scope, bindings) in alternatives {
+                for (action, keys) in bindings {
+                    source
+                        .entry(scope)
+                        .or_default()
+                        .entry(action)
+                        .or_default()
+                        .extend(keys);
+                }
+            }
+        }
         let mut overrides = Scopes::new();
         for (client, schema, _) in &profiles {
             if let Some(value) = user.remove(client.name()) {
@@ -718,6 +740,27 @@ impl KeyMapping {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mac_terminal_alternatives_are_defaults_not_aliases() {
+        let load = |profile, text| KeyMapping::load(profile, text, Platform::Mac).unwrap();
+        let global = |mapping: &KeyMapping, key| {
+            mapping.resolve(Scope::Global, &Chord::parse(key, Platform::Mac).unwrap())
+        };
+        let tui = load(Profile::Tui, "");
+        let desktop = load(Profile::Desktop, "");
+        assert_eq!(global(&tui, "ctrl-l"), Some(Action::ChooseModel));
+        assert_eq!(global(&tui, "super-l"), Some(Action::ChooseModel));
+        assert_eq!(global(&desktop, "ctrl-l"), None);
+        assert_eq!(global(&desktop, "super-l"), Some(Action::ChooseModel));
+        let custom = load(
+            Profile::Tui,
+            "[global]\nchoose_model='f1'\n[tui.global]\nchoose_effort='ctrl-l'",
+        );
+        assert_eq!(global(&custom, "ctrl-l"), Some(Action::ChooseEffort));
+        assert_eq!(global(&custom, "super-l"), None);
+        assert_eq!(global(&custom, "f1"), Some(Action::ChooseModel));
+    }
+
     #[test]
     fn overrides_replace_common_values_without_cross_client_collisions() {
         let text = "[global]\ntoggle_preview='osmain-p'\nnew_conversation='ctrl-n'\n[tui.global]\nchoose_effort=[]\n[desktop.global]\ntoggle_preview='alt-.'\n[message]\nconvert_paste_file=1";

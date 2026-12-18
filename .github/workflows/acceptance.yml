@@ -3,6 +3,11 @@ name: Terminal acceptance
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: Native host for terminal acceptance
+        type: choice
+        options: [windows-latest, macos-15, ubuntu-22.04]
+        default: windows-latest
       modules:
         description: 'tui, a comma-separated module list, or all'
         required: true
@@ -13,7 +18,10 @@ permissions:
 
 jobs:
   acceptance:
-    runs-on: windows-latest
+    runs-on: ${{ inputs.runner }}
+    defaults:
+      run:
+        shell: pwsh
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -33,7 +41,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm install --global @earendil-works/pi-coding-agent@1.10.0 @openai/codex@0.173.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm prefix --global >> $env:GITHUB_PATH
+          if ($IsWindows) { npm prefix --global >> $env:GITHUB_PATH }
       - name: Run isolated acceptance
         env:
           MODULES: ${{ inputs.modules }}

@@ -251,6 +251,57 @@ impl Desktop {
             )
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn native_menu_actions(
+        &self,
+        root: Stateful<Div>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        use crate::macos as mac;
+        let root = root
+            .on_action(|_: &mac::Minimize, w, _| w.minimize_window())
+            .on_action(|_: &mac::ZoomWindow, w, _| w.zoom_window())
+            .on_action(|_: &mac::FullScreen, w, _| w.toggle_fullscreen())
+            .on_modifiers_changed(cx.listener(|s, e: &ModifiersChangedEvent, _, _| {
+                // AppKit can omit key-up for a Command equivalent.
+                if !e.modifiers.platform {
+                    s.pressed.retain(|key| !key.starts_with("cmd-"));
+                }
+            }));
+        if self.active_menu().is_some()
+            || self.drag.is_some()
+            || self.viewer.is_some()
+            || self.composing(w, cx)
+        {
+            return root;
+        }
+        let root = root.on_action(cx.listener(|s, _: &mac::Help, w, cx| {
+            s.popup_at(Menu::Help, point(px(12.), px(s.viewport.y)), w, cx)
+        }));
+        if self
+            .chats
+            .get(&self.current)
+            .is_some_and(|c| c.blocks_shortcuts())
+        {
+            return root;
+        }
+        root.on_action(cx.listener(|s, _: &mac::Settings, w, cx| s.popup(Menu::Settings, w, cx)))
+            .on_action(cx.listener(|s, _: &mac::NewConversation, w, cx| s.execute(Op::New, w, cx)))
+            .on_action(cx.listener(|s, _: &mac::AddProject, w, cx| s.execute(Op::Add, w, cx)))
+            .on_action(cx.listener(|s, _: &mac::Search, w, cx| s.execute(Op::Search, w, cx)))
+            .on_action(cx.listener(|s, _: &mac::ToggleSidebar, w, cx| s.execute(Op::Side, w, cx)))
+            .on_action(cx.listener(|s, _: &mac::ZoomIn, _, cx| s.zoom(1, cx)))
+            .on_action(cx.listener(|s, _: &mac::ZoomOut, _, cx| s.zoom(-1, cx)))
+            .on_action(cx.listener(|s, _: &mac::ResetZoom, _, cx| s.zoom(0, cx)))
+            .when(self.current != 0, |root| {
+                root.on_action(cx.listener(|s, _: &mac::CloseTab, w, cx| {
+                    s.execute(Op::Close(s.current), w, cx);
+                    cx.notify();
+                }))
+            })
+    }
+
     pub(super) fn choose(&mut self, attachment: Option<Key>, w: &mut Window, cx: &mut Cx) {
         let files = attachment.is_some();
         let pick = cx.prompt_for_paths(PathPromptOptions {
@@ -1026,7 +1077,7 @@ impl Desktop {
                     )
                 })
                 .chain([
-                    (tr("滚轮缩放", "Wheel zoom"), "Ctrl+Scroll".into()),
+                    (tr("滚轮缩放", "Wheel zoom"), primary_key!("Scroll").into()),
                     (tr("命令和技能", "Commands and skills"), "/".into()),
                     (tr("项目路径", "Project paths"), "@".into()),
                     (tr("补全选中项", "Complete selection"), "Tab".into()),
