@@ -1737,16 +1737,50 @@ impl Session {
                 "Antigravity permission ID limit",
             )
         })?;
-        let review = if conflict {
+        if conflict {
             self.withdraw_matching(transport, endpoint, |pending| {
                 pending.tool_id == request.tool_call.tool_call_id
             })
             .await?;
-            Err("the Antigravity permission contains conflicting evidence")
-        } else {
-            self.review(&request, &key)
-        };
-        let (mut review, allowed_once) = match review {
+        }
+        let review = self
+            .review(&request, &key)
+            .and_then(|(mut review, allowed)| {
+                if self.uncertain || self.permissions_source.is_none() {
+                    return if conflict {
+                        Err("the Antigravity permission contains conflicting evidence")
+                    } else {
+                        Ok((review, allowed))
+                    };
+                }
+                use crate::permissions::handlers::{AcpCall, Handler};
+                let tool = &request.tool_call;
+                let input = tool.raw_input.as_ref();
+                let exact = !self.native_auto
+                    && native_tool
+                    && !self
+                        .tools
+                        .get(&tool.tool_call_id)
+                        .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
+                    && input.is_some_and(|v| {
+                        working_directory(v).flatten().is_some()
+                            && v.as_object().is_some_and(|args| {
+                                args.keys().all(|k| {
+                                    matches!(k.as_str(), "CommandLine" | "command" | "Cwd" | "cwd")
+                                })
+                            })
+                    });
+                let operation = super::permission::Handler.operation(AcpCall {
+                    kind: tool.kind.as_deref(),
+                    command: input.and_then(command_line).flatten(),
+                    mcp,
+                    exact,
+                });
+                review.automation =
+                    crate::permissions::handlers::Acp::correlate(operation, conflict)?;
+                Ok((review, allowed))
+            });
+        let (review, allowed_once) = match review {
             Ok(review) => review,
             Err(reason) => {
                 transport
@@ -1765,31 +1799,6 @@ impl Session {
             }
         };
         self.admit(endpoint).await?;
-        if !self.uncertain {
-            use crate::permissions::handlers::{AcpCall, Handler};
-            let tool = &request.tool_call;
-            let input = tool.raw_input.as_ref();
-            let exact = !self.native_auto
-                && native_tool
-                && !self
-                    .tools
-                    .get(&tool.tool_call_id)
-                    .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
-                && input.is_some_and(|v| {
-                    working_directory(v).flatten().is_some()
-                        && v.as_object().is_some_and(|args| {
-                            args.keys().all(|k| {
-                                matches!(k.as_str(), "CommandLine" | "command" | "Cwd" | "cwd")
-                            })
-                        })
-                });
-            review.automation = super::permission::Handler.operation(AcpCall {
-                kind: tool.kind.as_deref(),
-                command: input.and_then(command_line).flatten(),
-                mcp,
-                exact,
-            });
-        }
         let pending = PendingPermission {
             event: InteractionEvent::Approval {
                 id: key.request_id.clone(),
@@ -1831,10 +1840,10 @@ impl Session {
             return Err("the Antigravity tool is no longer pending");
         }
         if request.is_question()
-            || tool
-                .raw_input
-                .as_ref()
-                .is_some_and(crate::permissions::handlers::Acp::consent)
+            || self
+                .evidence
+                .get(&tool.tool_call_id)
+                .is_some_and(|seen| seen.consent)
             || self.permissions.len() == MAX_PERMISSIONS
         {
             return Err("unsupported Antigravity interaction or permission queue full");
@@ -1878,8 +1887,11 @@ impl Session {
                     "This Antigravity request is no longer pending",
                 )
             })?;
+        let declined = crate::permissions::handlers::Acp::declined(&pending.event, decision);
         let option = if decision == ApprovalDecision::Approve {
             Some(pending.allowed_once.as_str())
+        } else if declined {
+            None
         } else {
             pending.reject_once.as_deref()
         };
@@ -1888,6 +1900,18 @@ impl Session {
             .await?;
         let pending = self.permissions.pop_front().expect("matched permission");
         self.clear_permission(endpoint, pending).await?;
+        if declined {
+            self.prompt
+                .as_mut()
+                .expect("owned permission")
+                .unanswered_decline = true;
+            interaction(
+                endpoint,
+                self.update_operation(),
+                crate::backends::review_declined("conflicting Antigravity tool evidence"),
+            )
+            .await?;
+        }
         self.publish_status(endpoint, self.update_operation())
             .await?;
         self.publish_permission(endpoint).await

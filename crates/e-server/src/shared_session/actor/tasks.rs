@@ -747,7 +747,7 @@ impl Actor {
     pub(super) fn sync_child_decisions(&mut self) -> anyhow::Result<()> {
         let active = self.operations.cancellation().is_none();
         if active {
-            let grants: Vec<_> = self
+            let answers: Vec<_> = self
                 .tasks
                 .coordinator
                 .live_interactions()
@@ -760,18 +760,14 @@ impl Actor {
                         return None;
                     };
                     crate::permissions::Broker::for_session(self.id.as_str())
-                        .allows(review.automation.as_ref())
-                        .then(|| (task.clone(), review.key.clone()))
+                        .decide(review.automation.as_ref())
+                        .map(|decision| (task.clone(), review.key.clone(), decision))
                 })
                 .collect();
-            for (task, key) in grants {
-                self.tasks.coordinator.answer_child(
-                    &task,
-                    &AgentRequest::DecideApproval {
-                        key,
-                        decision: e_runtime::ApprovalDecision::Approve,
-                    },
-                )?;
+            for (task, key, decision) in answers {
+                self.tasks
+                    .coordinator
+                    .answer_child(&task, &AgentRequest::DecideApproval { key, decision })?;
             }
         }
         let decisions: Vec<_> = self

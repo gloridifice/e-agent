@@ -613,6 +613,54 @@ pub(super) fn fixture(cwd: &str) {
                     "session/update",
                     json!({"sessionId":"foreign","update":chunk("foreign text")}),
                 );
+                let changed_operands = |lines: &mut dyn Iterator<Item = io::Result<String>>,
+                                        phase: &str,
+                                        expected: &str| {
+                    for (kind, before, after) in [
+                        (
+                            "execute",
+                            json!({"rawInput":{"CommandLine":"pwd"}}),
+                            json!({"rawInput":{"CommandLine":"whoami","cwd":cwd}}),
+                        ),
+                        (
+                            "read",
+                            json!({"locations":[{"path":"a"},{"path":"b"}]}),
+                            json!({"locations":[{"path":"a"},{"path":"c"}]}),
+                        ),
+                        (
+                            "search",
+                            json!({"rawInput":{"Query":"first"}}),
+                            json!({"rawInput":{"Query":"second"}}),
+                        ),
+                    ] {
+                        let id = format!("{phase}-{kind}");
+                        let mut tool = json!({"toolCallId":id,"kind":kind,"title":"Native operation","status":"pending"});
+                        let mut announced = tool.clone();
+                        announced["sessionUpdate"] = json!("tool_call");
+                        announced
+                            .as_object_mut()
+                            .unwrap()
+                            .extend(before.as_object().unwrap().clone());
+                        super::update(announced);
+                        tool.as_object_mut()
+                            .unwrap()
+                            .extend(after.as_object().unwrap().clone());
+                        super::emit(
+                            json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":tool,"options":[{"optionId":"persist","kind":"allow_always","name":"Always"},{"optionId":"one","kind":"allow_once","name":"Allow once"}]}}),
+                        );
+                        let answer: Value =
+                            serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                        assert_eq!(answer["id"], id);
+                        assert_eq!(answer["result"]["outcome"]["outcome"], expected);
+                        if expected == "selected" {
+                            assert_eq!(answer["result"]["outcome"]["optionId"], "one");
+                        }
+                        super::update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"cancelled"}),
+                        );
+                    }
+                };
+                changed_operands(&mut lines, "automatic", "cancelled");
                 super::update(chunk(START));
                 super::emit(
                     json!({"jsonrpc":"2.0","id":"ordinary","method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":{"toolCallId":"ordinary","title":"Run command","kind":"execute","rawInput":{"CommandLine":"Get-ChildItem -Path ."}},"options":[{"optionId":"persist","kind":"allow_always","name":"Always"},{"optionId":"one","kind":"allow_once","name":"Run once"}]}}),
@@ -624,14 +672,8 @@ pub(super) fn fixture(cwd: &str) {
                 wait_for("joined");
                 super::update(chunk(PROGRESS));
                 wait_for("release");
-                super::update(
-                    json!({"sessionUpdate":"tool_call","toolCallId":"changed","kind":"execute","status":"pending","title":"Run command","rawInput":{"CommandLine":"pwd"}}),
-                );
+                changed_operands(&mut lines, "full", "selected");
                 for (tool, expected) in [
-                    (
-                        json!({"toolCallId":"changed","kind":"execute","title":"Run command","rawInput":{"CommandLine":"whoami"}}),
-                        "cancelled",
-                    ),
                     (
                         json!({"toolCallId":"trust","kind":"execute","title":"Trust workspace?","rawInput":{"consent":"trust workspace"}}),
                         "cancelled",
@@ -653,9 +695,6 @@ pub(super) fn fixture(cwd: &str) {
                     assert_eq!(answer["id"], tool["toolCallId"]);
                     assert_eq!(answer["result"]["outcome"]["outcome"], expected);
                 }
-                super::update(
-                    json!({"sessionUpdate":"tool_call_update","toolCallId":"changed","status":"cancelled"}),
-                );
                 super::update(
                     json!({"sessionUpdate":"tool_call","toolCallId":"open","title":"Fixture background work","kind":"other","status":"in_progress"}),
                 );

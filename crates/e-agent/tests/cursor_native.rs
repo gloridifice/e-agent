@@ -1241,11 +1241,17 @@ fn fixture(trust: bool) {
                             "Before "
                         });
                         tool("tool_call", "pending");
+                        update(
+                            json!({"sessionUpdate":"tool_call","toolCallId":"changed-read","kind":"read","title":"Read `first.txt`","status":"pending"}),
+                        );
+                        event(
+                            json!({"id":"changed-read","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"changed-read","kind":"read","title":"Read `second.txt`"},"options":[{"optionId":"once","kind":"allow_once"}]}}),
+                        );
                         event(
                             json!({"id":"conflict-path","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"file","title":"Delete `a.txt`","kind":"edit","locations":[{"path":"b.txt"}]},"options":[{"optionId":"once","kind":"allow_once"}]}}),
                         );
                         event(
-                            json!({"id":"conflict","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":TOOL,"title":"`echo synthetic`","kind":"execute","rawInput":{"command":"secret"}},"options":[{"optionId":"once","kind":"allow_once"}]}}),
+                            json!({"id":"conflict","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"inconsistent","title":"`echo synthetic`","kind":"execute","rawInput":{"command":"secret"}},"options":[{"optionId":"once","kind":"allow_once"}]}}),
                         );
                         event(
                             json!({"id":"question-fallback","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"other","title":"Choose an answer","kind":"other","status":"pending"},"options":[{"optionId":"only-option","kind":"allow_once","name":"Option"}]}}),
@@ -1368,6 +1374,12 @@ fn fixture(trust: bool) {
                 chunk("\n\n");
                 chunk("Error: 示例");
                 end(&prompt.take().unwrap(), "end_turn");
+            }
+            None if id == "changed-read" => {
+                assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"changed-read","status":"cancelled"}),
+                );
             }
             None if id == "question-fallback" || id == "conflict" || id == "conflict-path" => {
                 assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled")

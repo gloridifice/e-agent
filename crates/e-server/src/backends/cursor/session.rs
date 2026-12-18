@@ -553,7 +553,7 @@ impl Session {
             if !p.evidence.contains_key(tool_id) && p.evidence.len() >= TOOL_LIMIT {
                 return transport.send(&tools::permission(id, None)).await;
             }
-            !p.evidence.entry(tool_id.into()).or_default().observe(tool)
+            !tools::observe(p.evidence.entry(tool_id.into()).or_default(), tool)
         } else {
             false
         };
@@ -575,8 +575,12 @@ impl Session {
         } else {
             match tools::review(key, &params) {
                 Ok(review) if p.closed(&review.tool_id) => Err("the Cursor tool already ended"),
-                Ok(_) if conflict => {
-                    Err("the Cursor permission conflicts with the announced operation")
+                Ok(review)
+                    if p.evidence
+                        .get(&review.tool_id)
+                        .is_some_and(|seen| seen.consent) =>
+                {
+                    Err("unsupported Cursor interaction")
                 }
                 result => result,
             }
@@ -600,12 +604,23 @@ impl Session {
                 .tools
                 .get(&review.tool_id)
                 .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
-        review.fields.automation = super::permission::Handler.operation(AcpCall {
+        let operation = super::permission::Handler.operation(AcpCall {
             kind: tool["kind"].as_str(),
-            command: tool["rawInput"]["command"].as_str(),
+            command: tool["rawInput"]["command"]
+                .as_str()
+                .or_else(|| tool["title"].as_str().and_then(tools::unquote)),
             mcp: crate::permissions::handlers::Acp::mcp(tool),
             exact,
         });
+        review.fields.automation = match super::permission::Handler::correlate(operation, conflict)
+        {
+            Ok(operation) => operation,
+            Err(reason) => {
+                transport.send(&tools::permission(id, None)).await?;
+                return interaction(out, p.operation, crate::backends::review_declined(reason))
+                    .await;
+            }
+        };
         let event = InteractionEvent::Approval {
             id: review.fields.key.request_id.clone(),
             capability: review.capability.clone(),
@@ -699,14 +714,24 @@ impl Session {
             ));
         }
         let d = self.decisions.pop_front().expect("matched decision");
+        let declined = super::permission::Handler::declined(&d.event, decision);
         let choice = match decision {
             ApprovalDecision::Approve => Some(d.review.allow.as_str()),
+            ApprovalDecision::Deny if declined => None,
             ApprovalDecision::Deny => d.review.deny.as_deref(),
         };
         transport
             .send(&tools::permission(d.request, choice))
             .await?;
         self.withdrawn(out, d.review.fields.key).await?;
+        if declined {
+            interaction(
+                out,
+                self.turn.as_ref().unwrap().operation,
+                crate::backends::review_declined("conflicting Cursor tool evidence"),
+            )
+            .await?;
+        }
         self.publish_front(out).await
     }
 
@@ -770,7 +795,7 @@ impl Session {
                 } else {
                     let turn = self.turn.as_mut().expect("owned update");
                     let conflict = tools::call_id(&update["toolCallId"]).is_some_and(|id| {
-                        !turn.evidence.entry(id.into()).or_default().observe(update)
+                        !tools::observe(turn.evidence.entry(id.into()).or_default(), update)
                     });
                     if conflict
                         || matches!(

@@ -58,23 +58,30 @@ struct Choice<'a> {
     kind: &'a str,
 }
 impl Acp {
-    pub(crate) fn consent(input: &Value) -> bool {
-        input.as_object().is_some_and(|fields| {
-            fields.keys().any(|name| {
-                matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "consent"
-                        | "authenticate"
-                        | "authentication"
-                        | "trustworkspace"
-                        | "workspace_trust"
-                        | "workspacetrust"
-                        | "trust"
-                        | "login"
-                )
-            })
-        })
+    pub(crate) fn correlate(
+        operation: Option<Op>,
+        conflict: bool,
+    ) -> Result<Option<Op>, &'static str> {
+        if conflict {
+            operation
+                .map(|_| Some(Op::CurrentRequestOnly))
+                .ok_or("conflicting evidence for an unidentified tool")
+        } else {
+            Ok(operation)
+        }
     }
+
+    pub(crate) fn declined(
+        event: &e_runtime::agent::InteractionEvent,
+        decision: ApprovalDecision,
+    ) -> bool {
+        decision == ApprovalDecision::Deny
+            && matches!(event,
+                e_runtime::agent::InteractionEvent::Approval { review: Some(review), .. }
+                    if matches!(review.automation, Some(Op::CurrentRequestOnly))
+            )
+    }
+
     pub(crate) fn mcp(tool: &Value) -> bool {
         tool["_meta"]["is_mcp_tool_call"] == true
             && tool["name"]

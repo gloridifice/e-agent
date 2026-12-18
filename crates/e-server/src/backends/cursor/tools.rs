@@ -24,13 +24,22 @@ pub(super) fn call_id(value: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty() && id.len() <= 4096)
 }
 
+pub(super) fn observe(evidence: &mut crate::native_acp::tool::Evidence, tool: &Value) -> bool {
+    let title = tool["title"].as_str().unwrap_or_default();
+    let command = unquote(title);
+    let path = title
+        .strip_prefix("Read ")
+        .or_else(|| title.strip_prefix("Delete "))
+        .and_then(unquote);
+    evidence.observe_with_operands(tool, command, path)
+}
+
 pub(super) fn review(key: ApprovalKey, params: &Value) -> Result<Review, &'static str> {
     let tool = &params["toolCall"];
     let tool_id = call_id(&tool["toolCallId"]).ok_or("Cursor did not identify the tool")?;
     if tool_id.trim().is_empty()
         || tool_id.chars().any(char::is_control)
         || tool_id.starts_with("interaction_")
-        || Acp::consent(&tool["rawInput"])
         || (!tool["status"].is_null() && tool["status"] != "pending")
     {
         return Err("the Cursor tool is not pending");
@@ -191,7 +200,7 @@ fn details(
     Some((label, capability, fields))
 }
 
-fn unquote(text: &str) -> Option<&str> {
+pub(super) fn unquote(text: &str) -> Option<&str> {
     let inner = text.strip_prefix('`')?.strip_suffix('`')?;
     // Cursor embeds commands in a Markdown title. Do not consent to an ambiguous escape.
     (!inner.trim().is_empty() && !inner.contains('`')).then_some(inner)

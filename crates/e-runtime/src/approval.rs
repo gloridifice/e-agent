@@ -96,11 +96,16 @@ pub struct ApprovalField {
 /// Service-only evidence. Never accept policy inputs back from IPC clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolOperation {
-    Command { line: String, exact: bool },
+    Command {
+        line: String,
+        exact: bool,
+    },
     Read,
     Change,
     Grant,
     Native,
+    /// A live ACP tool callback, but not a consistent review for a narrower policy.
+    CurrentRequestOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -13,11 +13,73 @@ pub(crate) struct Evidence {
     body: Option<[u8; 32]>,
     destination: Option<[u8; 32]>,
     name: Option<[u8; 32]>,
+    arguments: std::collections::BTreeMap<[u8; 32], [u8; 32]>,
+    locations: Option<[u8; 32]>,
+    diffs: Option<[u8; 32]>,
     conflict: bool,
+    pub(crate) consent: bool,
 }
 
 impl Evidence {
     pub(crate) fn observe(&mut self, tool: &Value) -> bool {
+        self.observe_with_operands(tool, None, None)
+    }
+
+    pub(crate) fn observe_with_operands(
+        &mut self,
+        tool: &Value,
+        command: Option<&str>,
+        path: Option<&str>,
+    ) -> bool {
+        let input = &tool["rawInput"];
+        self.consent |= input.as_object().is_some_and(|fields| {
+            fields.keys().any(|name| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "consent"
+                        | "authenticate"
+                        | "authentication"
+                        | "trustworkspace"
+                        | "workspace_trust"
+                        | "workspacetrust"
+                        | "trust"
+                        | "login"
+                        | "questions"
+                        | "question"
+                )
+            })
+        });
+        if self.consent || self.conflict {
+            return false;
+        }
+        let mut bind = |slot: &mut Option<[u8; 32]>, value: &str| {
+            let digest = Sha256::digest(value.as_bytes()).into();
+            self.conflict |= *slot.get_or_insert(digest) != digest;
+        };
+        if let Some(command) = command {
+            bind(&mut self.command, command);
+        }
+        if let Some(path) = path {
+            bind(&mut self.path, path);
+        }
+        if let Some(locations) = tool["locations"]
+            .as_array()
+            .filter(|items| !items.is_empty())
+        {
+            bind(
+                &mut self.locations,
+                &serde_json::to_string(locations).unwrap(),
+            );
+        }
+        if let Some(content) = tool["content"].as_array() {
+            let diffs: Vec<_> = content
+                .iter()
+                .filter(|item| item["type"] == "diff")
+                .collect();
+            if !diffs.is_empty() {
+                bind(&mut self.diffs, &serde_json::to_string(&diffs).unwrap());
+            }
+        }
         let mut bind = |slot: &mut Option<[u8; 32]>, field: &Value| {
             if let Some(value) = field.as_str() {
                 let digest = Sha256::digest(value.as_bytes()).into();
@@ -29,7 +91,6 @@ impl Evidence {
         if tool["kind"] != "other" {
             bind(&mut self.kind, &tool["kind"]);
         }
-        let input = &tool["rawInput"];
         for key in [
             "CommandLine",
             "commandLine",
@@ -69,6 +130,20 @@ impl Evidence {
                 bind(&mut self.path, &diff["path"]);
                 bind(&mut self.body, &diff["newText"]);
             }
+        }
+        // ACP updates may add arguments incrementally. Compare only supplied keys.
+        if let Some(args) = input.as_object() {
+            for (key, value) in args {
+                let key = Sha256::digest(key.as_bytes()).into();
+                if self.arguments.len() >= 128 && !self.arguments.contains_key(&key) {
+                    self.conflict = true;
+                    break;
+                }
+                let value = Sha256::digest(value.to_string()).into();
+                self.conflict |= *self.arguments.entry(key).or_insert(value) != value;
+            }
+        } else if !input.is_null() {
+            self.conflict = true;
         }
         !self.conflict
     }

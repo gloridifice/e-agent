@@ -1345,23 +1345,26 @@ impl Actor {
         self.dispatch(request).await.map(Some)
     }
 
-    fn automatic(&self, event: &AgentEvent) -> bool {
+    fn automatic(&self, event: &AgentEvent) -> Option<e_runtime::ApprovalDecision> {
         let AgentEvent::Interaction(InteractionEvent::Approval {
             review: Some(review),
             ..
         }) = event
         else {
-            return false;
+            return None;
         };
         if self.operations.cancellation().is_some() {
-            return false;
+            return None;
         }
-        crate::permissions::Broker::for_session(self.id.as_str()).allows(review.automation.as_ref())
+        crate::permissions::Broker::for_session(self.id.as_str()).decide(review.automation.as_ref())
     }
 
-    async fn approve_operation(&mut self, key: ApprovalKey) -> anyhow::Result<()> {
-        let request = crate::permissions::registry::registered(self.backend)
-            .answer(key, e_runtime::ApprovalDecision::Approve);
+    async fn answer_operation(
+        &mut self,
+        key: ApprovalKey,
+        decision: e_runtime::ApprovalDecision,
+    ) -> anyhow::Result<()> {
+        let request = crate::permissions::registry::registered(self.backend).answer(key, decision);
         self.dispatch(request).await?;
         Ok(())
     }
@@ -1376,11 +1379,15 @@ impl Actor {
             .clone()
             .filter(|key| Some(key.binding) == self.binding())
         {
-            if self.live.pending_approval().is_some_and(|event| {
-                matches!(event,AgentEvent::Interaction(InteractionEvent::Approval{id,..}) if *id==key.request_id) && self.automatic(event)
-            }) {
-                self.approve_operation(key).await?;
-                if self.backend==BackendId::Pi {self.withdraw_approval()?;} else {self.approval=None;}
+            if let Some(decision) = self.live.pending_approval().filter(|event| {
+                matches!(event, AgentEvent::Interaction(InteractionEvent::Approval { id, .. }) if *id == key.request_id)
+            }).and_then(|event| self.automatic(event)) {
+                self.answer_operation(key, decision).await?;
+                if self.backend == BackendId::Pi {
+                    self.withdraw_approval()?;
+                } else {
+                    self.approval = None;
+                }
             }
         }
         Ok(())
@@ -1849,8 +1856,8 @@ impl Actor {
                         if is_pi {
                             self.register_pi_decision(id)?;
                         }
-                        if self.automatic(&event) {
-                            return self.approve_operation(review.key.clone()).await;
+                        if let Some(decision) = self.automatic(&event) {
+                            return self.answer_operation(review.key.clone(), decision).await;
                         }
                         self.approval = Some(review.key.clone());
                     }
