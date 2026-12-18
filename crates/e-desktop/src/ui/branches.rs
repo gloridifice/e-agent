@@ -14,11 +14,12 @@ pub(crate) struct Branches {
 #[derive(PartialEq)]
 struct Branch {
     name: String,
+    dirty: bool,
     behind: u64,
     ahead: u64,
 }
 
-fn git(path: &Path, args: &[&str]) -> Option<String> {
+fn git_command(path: &Path) -> std::process::Command {
     let mut command = e_runtime::background_process::command("git");
     for key in [
         "GIT_DIR",
@@ -30,14 +31,16 @@ fn git(path: &Path, args: &[&str]) -> Option<String> {
     ] {
         command.env_remove(key);
     }
-    let output = command
+    command
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-C")
-        .arg(path)
-        .args(args)
-        .output()
-        .ok()?;
+        .arg(path);
+    command
+}
+
+fn git(path: &Path, args: &[&str]) -> Option<String> {
+    let output = git_command(path).args(args).output().ok()?;
     output
         .status
         .success()
@@ -56,8 +59,13 @@ impl Branch {
             Some((counts.next()?.parse().ok()?, counts.next()?.parse().ok()?))
         })
         .unwrap_or_default();
+        let dirty = git_command(path)
+            .args(["diff-index", "--quiet", "HEAD", "--"])
+            .output()
+            .is_ok_and(|out| out.status.code() == Some(1));
         Some(Self {
             name,
+            dirty,
             behind,
             ahead,
         })
@@ -133,7 +141,13 @@ impl Branches {
             .text_size(super::type_size(11.))
             .text_color(rgb(colors.text_muted));
         if let Some(branch) = self.values.get(path) {
-            label = label.child(div().min_w_0().truncate().child(branch.name.clone()));
+            let mut name = row()
+                .min_w_0()
+                .child(div().min_w_0().truncate().child(branch.name.clone()));
+            if branch.dirty {
+                name = name.child(div().flex_shrink_0().child("*"));
+            }
+            label = label.child(name);
             for (count, icon, color) in [
                 (branch.behind, Glyph::ArrowDown, colors.error),
                 (branch.ahead, Glyph::ArrowUp, colors.success),
