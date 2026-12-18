@@ -483,7 +483,21 @@ fn approval_overlay(
     };
     let readable = rect.w >= 76. + 240. * scale && rect.h >= 150. + 160. * scale + error_space;
     let mut actions = row().gap(px(10.)).justify_end().flex_wrap().flex_shrink_0();
-    if chat.session.review_scroll.max_offset().y > px(0.) && rect.w >= 76. + 380. * scale {
+    let side_actions = !readable && rect.w >= 400. * scale;
+    if !readable {
+        actions = actions
+            .when(side_actions, |a| {
+                a.flex_col_reverse().justify_center().gap(px(4.))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(type_size(12.))
+                    .text_color(rgb(colors.text_secondary))
+                    .child(tr("请放大面板后允许", "Enlarge to approve")),
+            );
+    } else if chat.session.review_scroll.max_offset().y > px(0.) && rect.w >= 76. + 380. * scale {
         actions = actions.child(
             div()
                 .flex_1()
@@ -529,6 +543,8 @@ fn approval_overlay(
         .id(SharedString::from(format!("decision-body-{k}-{nonce}")))
         .track_scroll(&chat.session.review_scroll)
         .min_h_0()
+        .min_w_0()
+        .when(!readable, |b| b.flex_1())
         .overflow_scroll()
         .gap(px(8.))
         .text_size(type_size(14.))
@@ -579,7 +595,6 @@ fn approval_overlay(
                         tool.source
                     )),
             );
-        body = body.child(div().flex_shrink_0().child(message.heading.clone()));
     } else {
         header = header.child(div().text_size(type_size(17.)).child(
             if message.heading.is_empty() {
@@ -588,6 +603,13 @@ fn approval_overlay(
                 message.heading.clone()
             },
         ));
+    }
+    let mut pinned_header = Some(header);
+    if !readable {
+        body = body.children(pinned_header.take());
+    }
+    if message.tool.is_some() {
+        body = body.child(div().flex_shrink_0().child(message.heading.clone()));
     }
     if !message.details.is_empty() {
         body = body.child(
@@ -623,6 +645,15 @@ fn approval_overlay(
             );
         }
     }
+    let mut error = chat.session.error.as_ref().map(|msg| {
+        div()
+            .flex_shrink_0()
+            .text_color(rgb(colors.error))
+            .child(msg.clone())
+    });
+    if !readable {
+        body = body.children(error.take());
+    }
     div()
         .absolute()
         .inset_0()
@@ -631,30 +662,25 @@ fn approval_overlay(
         .flex()
         .items_center()
         .justify_center()
-        .p(px(12.))
+        .p(px(if readable { 12. } else { 4. }))
         .child(
             column()
                 .w_full()
                 .max_w(type_size(600.))
-                .max_h(px((rect.h - 56.).clamp(100., 620. * scale)))
+                .when(readable, |card| {
+                    card.max_h(px((rect.h - 56.).min(620. * scale)))
+                })
+                .when(!readable, |card| card.h_full())
+                .when(side_actions, |card| card.flex_row())
                 .min_h_0()
-                .p(px(if readable { 22. } else { 12. }))
+                .p(px(if readable { 22. } else { 8. }))
                 .gap(px(if readable { 18. } else { 8. }))
                 .raised(cx)
                 .text_color(rgb(colors.text))
-                .child(header)
+                .children(pinned_header)
                 .child(body)
-                .when_some(chat.session.error.as_deref(), |el, msg| {
-                    el.child(
-                        div()
-                            .max_h(px(42.))
-                            .overflow_hidden()
-                            .text_color(rgb(colors.error))
-                            .child(msg.to_owned()),
-                    )
-                })
-                .when(!readable, |el| {
-                    el.child(tr("请放大面板", "Enlarge this pane to approve"))
+                .when_some(error, |el, msg| {
+                    el.child(msg.max_h(px(42.)).overflow_hidden())
                 })
                 .child(actions),
         )
