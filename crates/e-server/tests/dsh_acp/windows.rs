@@ -336,6 +336,20 @@ async fn fixture() {
     assert_eq!(client.reply(first).await, None);
     client.finish("end_turn").await;
     let original = client.binding.expect("active DSH ACP binding");
+    let full = client
+        .act(Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Full),
+        })
+        .await;
+    assert_eq!(client.reply(full).await, None);
+    let recovery = client.submit("recovery").await;
+    assert_eq!(client.reply(recovery).await, None);
+    client.answer("recovered").await;
+    client.finish("end_turn").await;
+    let reset = client
+        .act(Action::SetSessionPermission { level: None })
+        .await;
+    assert_eq!(client.reply(reset).await, None);
     let second = client.submit("approval").await;
     assert_eq!(client.reply(second).await, None);
     let message = client.receive_until(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolCall(call) if call.id == "one-tool"))).await;
@@ -447,6 +461,7 @@ async fn fixture() {
         [
             "launch",
             "first",
+            "recovery",
             "approval",
             "cancel",
             "launch",
@@ -819,7 +834,8 @@ fn peer() {
     writeln!(trace, "launch").unwrap();
     let mut session = None;
     let mut cancelled = None;
-    for line in std::io::stdin().lock().lines() {
+    let mut lines = std::io::stdin().lock().lines();
+    while let Some(line) = lines.next() {
         let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let id = req["id"].clone();
         let params = &req["params"];
@@ -881,12 +897,74 @@ fn peer() {
                 writeln!(trace, "{input}").unwrap();
                 match input {
                     "first" | "replacement" | "refreshed" => message(&format!("answer-{input}")),
+                    "recovery" => {
+                        let raw = json!({"command":"pwd","cwd":cwd});
+                        let mut ask = |tool: Value, expected: Value| {
+                            out(
+                                json!({"id":tool["toolCallId"],"method":"session/request_permission","params":{"sessionId":session,"toolCall":tool,"options":[{"kind":"allow_once","optionId":"yes"}]}}),
+                            );
+                            let answer: Value =
+                                serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                            assert_eq!(answer["id"], tool["toolCallId"]);
+                            assert_eq!(answer["result"]["outcome"], expected, "{answer}");
+                        };
+                        for status in ["completed", "failed", "cancelled"] {
+                            for initial in [true, false] {
+                                let tool = format!("{status}-{initial}");
+                                update(
+                                    json!({"sessionUpdate":"tool_call","title":"Shell","kind":"execute","toolCallId":tool,"status":if initial {status} else {"pending"},"rawInput":raw}),
+                                );
+                                if !initial {
+                                    update(
+                                        json!({"sessionUpdate":"tool_call_update","toolCallId":tool,"status":status}),
+                                    );
+                                }
+                                if !initial {
+                                    update(
+                                        json!({"sessionUpdate":"tool_call","title":"Shell","kind":"execute","toolCallId":tool,"status":"pending","rawInput":raw}),
+                                    );
+                                }
+                                ask(
+                                    json!({"toolCallId":tool,"status":"pending","rawInput":raw}),
+                                    json!({"outcome":"cancelled"}),
+                                );
+                            }
+                        }
+                        update(
+                            json!({"sessionUpdate":"tool_call","title":"Shell","kind":"execute","toolCallId":"live"}),
+                        );
+                        ask(
+                            json!({"toolCallId":"live","rawInput":raw}),
+                            json!({"outcome":"selected","optionId":"yes"}),
+                        );
+                        ask(
+                            json!({"toolCallId":"live","rawInput":raw}),
+                            json!({"outcome":"cancelled"}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"live","status":"completed"}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call","title":"Shell","kind":"execute","toolCallId":"split","rawInput":{"command":"pwd"}}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"split","rawInput":{"cwd":cwd}}),
+                        );
+                        ask(
+                            json!({"toolCallId":"split"}),
+                            json!({"outcome":"selected","optionId":"yes"}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"split","status":"completed"}),
+                        );
+                        message("recovered");
+                    }
                     "approval" => {
                         update(
                             json!({"sessionUpdate":"tool_call","title":"reviewed-tool","toolCallId":"one-tool","kind":"execute","rawInput":{"command":"exact-request","shell":"pwsh.exe"}}),
                         );
                         out(
-                            json!({"id":"ask-once","method":"session/request_permission","params":{"sessionId":session,"toolCall":{"toolCallId":"one-tool"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
+                            json!({"id":"ask-once","method":"session/request_permission","params":{"sessionId":session,"toolCall":{"toolCallId":"one-tool","rawInput":{"cwd":cwd}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
                         );
                         cancelled = Some((id, input.into()));
                         continue;

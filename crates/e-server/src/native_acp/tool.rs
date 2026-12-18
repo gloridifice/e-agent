@@ -14,7 +14,7 @@ pub(crate) struct Evidence {
     destination: Option<[u8; 32]>,
     name: Option<[u8; 32]>,
     arguments: std::collections::BTreeMap<[u8; 32], [u8; 32]>,
-    locations: Option<[u8; 32]>,
+    locations: Vec<([u8; 32], Option<u64>)>,
     diffs: Option<[u8; 32]>,
     conflict: bool,
     pub(crate) consent: bool,
@@ -62,15 +62,6 @@ impl Evidence {
         if let Some(path) = path {
             bind(&mut self.path, path);
         }
-        if let Some(locations) = tool["locations"]
-            .as_array()
-            .filter(|items| !items.is_empty())
-        {
-            bind(
-                &mut self.locations,
-                &serde_json::to_string(locations).unwrap(),
-            );
-        }
         if let Some(content) = tool["content"].as_array() {
             let diffs: Vec<_> = content
                 .iter()
@@ -78,6 +69,29 @@ impl Evidence {
                 .collect();
             if !diffs.is_empty() {
                 bind(&mut self.diffs, &serde_json::to_string(&diffs).unwrap());
+            }
+        }
+        if let Some(locations) = tool["locations"]
+            .as_array()
+            .filter(|items| !items.is_empty())
+        {
+            if locations.len() > 128
+                || (!self.locations.is_empty() && self.locations.len() != locations.len())
+            {
+                self.conflict = true;
+                return false;
+            }
+            for (index, location) in locations.iter().enumerate() {
+                let path = Sha256::digest(location["path"].to_string()).into();
+                let line = location["line"].as_u64();
+                if let Some((prior_path, prior_line)) = self.locations.get_mut(index) {
+                    self.conflict |= *prior_path != path;
+                    if let Some(line) = line {
+                        self.conflict |= *prior_line.get_or_insert(line) != line;
+                    }
+                } else {
+                    self.locations.push((path, line));
+                }
             }
         }
         let mut bind = |slot: &mut Option<[u8; 32]>, field: &Value| {
