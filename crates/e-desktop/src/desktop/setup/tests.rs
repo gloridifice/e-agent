@@ -1,0 +1,94 @@
+use super::{BackendId, Command, Desktop, Event, Saved, Startup, theme};
+use e_runtime::shared_session::Route;
+use gpui::{AppContext, TestAppContext};
+use yummy_gpui::kit;
+
+#[gpui::test]
+fn initial_setup_waits_for_confirmation_and_agent_save_before_creating_a_draft(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("desktop-v1.json");
+    let (commands, rx) = async_channel::unbounded();
+    let (tx, events) = async_channel::unbounded();
+    let (handle, view) = cx.update(|cx| {
+        kit::init(cx);
+        crate::typography::Typography::default().install(&[], cx);
+        theme::install(Default::default(), Some(tmp.path()), cx);
+        kit::open_window(Default::default(), cx, |w, cx| {
+            cx.new(|cx| {
+                let mut desktop = Desktop::new(
+                    Startup {
+                        initial: None,
+                        demo: true,
+                        commands,
+                        events,
+                        statuses: Default::default(),
+                        cwd: tmp.path().to_owned(),
+                        path: path.clone(),
+                    },
+                    vec![],
+                    w,
+                    cx,
+                );
+                desktop.open_setup(true, w, cx);
+                desktop
+            })
+        })
+        .unwrap()
+    });
+    assert!(matches!(rx.try_recv(), Ok(Command::List)));
+    let Command::ScanAgents(token) = rx.try_recv().unwrap() else {
+        panic!("missing scan")
+    };
+    let route = |backend| Route {
+        backend,
+        model: None,
+    };
+    tx.try_send(Event::Models(vec![
+        route(BackendId::Pi),
+        route(BackendId::Codex),
+    ]))
+    .unwrap();
+    tx.try_send(Event::Sessions(vec![])).unwrap();
+    tx.try_send(Event::SetupScan(token, vec![BackendId::Codex], None))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(rx.is_empty());
+    cx.update(|cx| view.update(cx, |s, _| s.scan_setup()));
+    let Command::ScanAgents(retry) = rx.try_recv().unwrap() else {
+        panic!("missing rescan")
+    };
+    tx.try_send(Event::SetupScan(retry, vec![BackendId::Pi], None))
+        .unwrap();
+    cx.run_until_parked();
+    let next = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, w, cx| {
+            view.update(cx, |s, cx| s.setup_next(w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    for _ in 0..4 {
+        next(cx);
+    }
+    let Command::ApplySetup(changes) = rx.try_recv().unwrap() else {
+        panic!("missing preferences")
+    };
+    assert!(changes.contains(&(BackendId::Pi, false)));
+    assert!(!changes.iter().any(|(id, _)| *id == BackendId::Codex));
+    tx.try_send(Event::SetupSaved(Err("locked".into())))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!path.exists() && rx.is_empty());
+    next(cx);
+    assert!(matches!(rx.try_recv(), Ok(Command::ApplySetup(retry)) if retry == changes));
+    tx.try_send(Event::Models(vec![route(BackendId::Codex)]))
+        .unwrap();
+    tx.try_send(Event::SetupSaved(Ok(()))).unwrap();
+    cx.run_until_parked();
+    assert!(Saved::load(&path).unwrap().compact_tool_calls);
+    assert!(
+        matches!(rx.try_recv(), Ok(Command::Attach { route, .. }) if route.backend == BackendId::Codex)
+    );
+}

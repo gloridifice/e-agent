@@ -19,8 +19,10 @@ use yummy_gpui::kit::{
 };
 
 mod projects;
+mod setup;
 use crate::attachments;
 use crate::i18n::{Language, tr};
+pub(crate) use setup::Setup;
 
 pub struct QueueEdit {
     pub target: std::sync::Arc<crate::port::Queued>,
@@ -64,6 +66,7 @@ pub struct Desktop {
     pub startup: Option<Route>,
     pub marks: Vec<(char, Route)>,
     pub language: Language,
+    pub(crate) setup: Option<Setup>,
     pub paste_file_bytes: usize,
     pub auto_approve: Option<bool>,
     pub prompts: crate::prompts::Editor,
@@ -237,8 +240,10 @@ impl Desktop {
                 s.navigation = None;
                 s.shortcuts.capture = None;
                 s.shortcut_menu = None;
-                s.menu = None;
-                s.menu_terminal_focus = None;
+                if s.setup.is_none() {
+                    s.menu = None;
+                    s.menu_terminal_focus = None;
+                }
                 s.context_menu = None;
                 s.context_origin = None;
             }
@@ -254,6 +259,7 @@ impl Desktop {
                 }
             }
             if s.loaded
+                && !s.setup.as_ref().is_some_and(|setup| setup.first)
                 && let Err(e) = s.snapshot(cx).save(&s.settings_path)
             {
                 eprintln!(
@@ -289,13 +295,14 @@ impl Desktop {
                 }
             }
             let _ = view.update(cx, |this, cx| {
-                this.error.get_or_insert_with(|| {
-                    tr(
-                        "服务连接已关闭，请重新启动客户端",
-                        "Service disconnected. Restart the client.",
-                    )
-                    .into()
-                });
+                let message = tr(
+                    "服务连接已关闭，请重新启动客户端",
+                    "Service disconnected. Restart the client.",
+                );
+                if let Some(setup) = &mut this.setup {
+                    setup.error = Some(message.into());
+                }
+                this.error.get_or_insert_with(|| message.into());
                 cx.notify();
             });
         })
@@ -351,6 +358,7 @@ impl Desktop {
             receipts,
             viewer: None,
             language,
+            setup: None,
             efforts: vec![],
             layout: Layout::new(vec![]),
             chats: BTreeMap::new(),
@@ -423,6 +431,14 @@ impl Desktop {
                 return;
             }
         }
+        self.preview_language(language, w, cx);
+    }
+    pub(crate) fn preview_language(
+        &mut self,
+        language: Language,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.language = language;
         language.activate();
         if self.demo {
@@ -517,8 +533,14 @@ impl Desktop {
             show_key_hints: self.show_key_hints,
             mask_sensitive_previews: self.mask_sensitive_previews,
             compact_tool_calls: self.compact_tool_calls,
-            language: self.language,
-            theme: crate::theme::selected(cx),
+            language: self
+                .setup
+                .as_ref()
+                .map_or(self.language, |s| s.original_language),
+            theme: self
+                .setup
+                .as_ref()
+                .map_or_else(|| crate::theme::selected(cx), |s| s.original_theme),
             typography: crate::typography::current(cx).clone(),
             attachment_style: self.attachment_style,
             attachment_receipts: self.receipts.clone(),
@@ -706,6 +728,7 @@ impl Desktop {
                 .unwrap_or_default();
         }
         if self.current == 0
+            && self.setup.is_none()
             && !self.hidden_projects.contains(&self.default_dir)
             && saved
                 .as_ref()
@@ -1549,6 +1572,11 @@ impl Desktop {
                 self.dispatch(Command::List);
             }
             Sessions(rows) => self.list(rows, w, cx),
+            SetupScan(token, installed, configured) => {
+                self.setup_scan(token, Some(installed), configured)
+            }
+            SetupScanFailed(token) => self.setup_scan(token, None, None),
+            SetupSaved(result) => self.setup_saved(result, w, cx),
             Title(k, title) => {
                 let old = self.title(k);
                 if let Some(chat) = self.chats.get_mut(&k) {

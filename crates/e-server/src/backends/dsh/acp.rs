@@ -25,6 +25,14 @@ const CANCEL_LIMIT: Duration = Duration::from_secs(8);
 const MAX_TOOLS: usize = 128;
 pub(crate) const MAX_TEXT: usize = 256 * 1024;
 
+pub(crate) fn requested() -> bool {
+    std::env::var("EAGENT_EXPERIMENTAL_DSH_ACP").as_deref() == Ok("1")
+}
+
+pub(crate) fn configured_executable() -> Option<PathBuf> {
+    std::env::var_os("EAGENT_DSH_ACP_EXECUTABLE").map(PathBuf::from)
+}
+
 pub(crate) fn locate_executable(override_path: Option<PathBuf>) -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
@@ -37,10 +45,7 @@ pub(crate) fn locate_executable(override_path: Option<PathBuf>) -> Option<PathBu
             }))
         .then_some(path);
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|dir| dir.is_absolute())
-        .flat_map(|dir| [dir.join("dsh.exe"), dir.join("dsh.cmd")])
-        .find(|path| path.is_file())
+    super::dsh_env::installed_executable()
 }
 
 pub(crate) fn open(

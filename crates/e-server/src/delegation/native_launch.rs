@@ -20,12 +20,13 @@ impl NativeLaunch {
             cwd,
             prompts: None,
             executable: match backend {
-                BackendId::Codex => std::env::var_os("EAGENT_CODEX_EXECUTABLE"),
-                BackendId::Antigravity => std::env::var_os("EAGENT_ANTIGRAVITY_EXECUTABLE"),
-                BackendId::Dsh => std::env::var_os("EAGENT_DSH_ACP_EXECUTABLE"),
+                BackendId::Codex => std::env::var_os("EAGENT_CODEX_EXECUTABLE").map(PathBuf::from),
+                BackendId::Antigravity => {
+                    std::env::var_os("EAGENT_ANTIGRAVITY_EXECUTABLE").map(PathBuf::from)
+                }
+                BackendId::Dsh => acp::configured_executable(),
                 _ => None,
-            }
-            .map(PathBuf::from),
+            },
         }
     }
 

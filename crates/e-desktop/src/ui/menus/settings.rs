@@ -92,7 +92,7 @@ impl Desktop {
         }
     }
 
-    fn theme_picker(&self, w: &mut Window, cx: &Cx) -> Div {
+    pub(super) fn theme_picker(&self, w: &mut Window, cx: &Cx) -> Div {
         let colors = theme::colors(cx);
         let radius = theme::radius(cx);
         let mut choices = row().gap(px(12.)).flex_none();
@@ -176,7 +176,13 @@ impl Desktop {
                                     .child(glyph(Glyph::Check, 14.)),
                             ),
                     )
-                    .on_click(click(cx, move |s, _, cx| s.change_theme(preset, cx))),
+                    .on_click(click(cx, move |s, _, cx| {
+                        if s.setup.is_some() {
+                            theme::apply(preset, cx);
+                        } else {
+                            s.change_theme(preset, cx);
+                        }
+                    })),
             );
         }
         column()
@@ -644,6 +650,20 @@ impl Desktop {
                             .text_size(type_size(18.))
                             .child(pages[page].1),
                     )
+                    .when(page == 0, |bar| {
+                        bar.child(
+                            ghost_button(w, cx, "initial-setup")
+                                .child(glyph(Glyph::Settings2, 16.))
+                                .child(tr("初始设置", "Initial setup"))
+                                .on_click(click(cx, |s, w, cx| {
+                                    if s.prompts.saving || s.prompts.dirty(cx) {
+                                        s.dismiss_menu(w, cx);
+                                    } else {
+                                        s.open_setup(false, w, cx);
+                                    }
+                                })),
+                        )
+                    })
                     .child(
                         tool(w, cx, "close-settings", Glyph::Close, tr("关闭", "Close"))
                             .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx))),

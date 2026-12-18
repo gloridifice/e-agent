@@ -10,6 +10,7 @@ mod fonts;
 mod keyboard;
 mod models;
 mod settings;
+mod setup;
 use e_desktop::components::{
     popup::{MenuMark, PopupOption, menu_option, options_popup},
     shortcut::menu_label,
@@ -24,6 +25,7 @@ use yummy_gpui::kit::{base::ElementExt, component::native_menu::NativeMenu};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
     Settings,
+    Setup,
     File,
     Edit,
     Context,
@@ -627,7 +629,15 @@ impl Desktop {
         }
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
-        if self.viewer.is_some() {
+        if self.active_menu() == Some(Menu::Setup) {
+            if !m.modified() && !e.is_held {
+                match key {
+                    "escape" => self.setup_escape(w, cx),
+                    "enter" => self.setup_next(w, cx),
+                    _ => {}
+                }
+            }
+        } else if self.viewer.is_some() {
             if key != "escape" || m.modified() || e.is_held {
                 return;
             }
@@ -733,7 +743,7 @@ impl Desktop {
         let mut rows = vec![];
         let mut add = |text: &str, op| rows.push((text.to_owned(), op));
         match menu {
-            Menu::Settings | Menu::Models(_) => {}
+            Menu::Settings | Menu::Setup | Menu::Models(_) => {}
             Menu::File => {
                 add(tr("新建会话", "New conversation"), Op::New);
                 if let Some(chat) = self.panel_target() {
@@ -923,6 +933,7 @@ impl Desktop {
     ) -> AnyElement {
         let colors = crate::theme::colors(cx);
         match m {
+            Menu::Setup => return self.setup_modal(w, cx).into_any_element(),
             Menu::Settings => {
                 return self
                     .settings_modal(settings_progress, w, cx)
