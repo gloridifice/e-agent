@@ -60,6 +60,12 @@ OpenSpec is retired and removed. Do not recreate its tree or use its workflows.
 
 Choose validation proportionally to the change and read [doco/guides/testing.md](doco/guides/testing.md) before broad checks.
 
+- For QA acceptance, reproduce realistic user workflows and verify
+  user-observable outcomes. For UI changes, consider exercising actual
+  mouse and keyboard interactions. For agent features, prefer real
+  conversations with a low-cost model, using a more capable model only
+  when the scenario requires it. Unit tests, mocks, and internal state
+  checks complement, but do not replace, end-to-end acceptance.
 - Add tests only for real risk or regression prevention, not formal coverage.
 - Prefer scoped Rust tests. Do not run `cargo test --lib` or `cargo test` by default; trivial changes may need no tests.
 - Bridge tests use `node:test`; protocol changes also require the generated-contract check.
