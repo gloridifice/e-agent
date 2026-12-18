@@ -72,6 +72,8 @@ fn read(path: &Path, id: &str) -> Result<(DocumentMut, Permissions)> {
                 .context("Invalid session permissions")?
                 .iter()
             {
+                crate::storage::ConversationId::parse(key)
+                    .context("Invalid session permission ID")?;
                 let value = level(item)?;
                 if key == id {
                     state.session = Some(value)
@@ -216,7 +218,9 @@ mod tests {
     fn permission_edits_are_locked_preserving_and_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        assert_eq!(read(&path, "a").unwrap().1.effective(), Level::Full);
+        let id = "0123456789abcdef0123456789abcdef";
+        let other = "fedcba9876543210fedcba9876543210";
+        assert_eq!(read(&path, id).unwrap().1.effective(), Level::Full);
         for (old, expected) in [(true, Level::Automatic), (false, Level::Manual)] {
             fs::write(
                 &path,
@@ -225,12 +229,12 @@ mod tests {
                 ),
             )
             .unwrap();
-            save_at(&path, Some("a"), Some(Level::Full)).unwrap();
-            assert_eq!(read(&path, "b").unwrap().1.effective(), expected);
+            save_at(&path, Some(id), Some(Level::Full)).unwrap();
+            assert_eq!(read(&path, other).unwrap().1.effective(), expected);
             save_at(&path, None, Some(Level::Manual)).unwrap();
-            assert_eq!(read(&path, "a").unwrap().1.effective(), Level::Full);
-            save_at(&path, Some("a"), None).unwrap();
-            assert_eq!(read(&path, "a").unwrap().1.effective(), Level::Manual);
+            assert_eq!(read(&path, id).unwrap().1.effective(), Level::Full);
+            save_at(&path, Some(id), None).unwrap();
+            assert_eq!(read(&path, id).unwrap().1.effective(), Level::Manual);
             let lock = crate::storage::ConfigEdit::begin(&path).unwrap();
             assert!(save_at(&path, None, Some(Level::Full)).is_err());
             drop(lock);
@@ -244,11 +248,12 @@ mod tests {
             "permissions.auto_approve = 'false'",
             "permissions.auto_approv = false",
             "permissions.level = 'bogus'",
-            "permissions.sessions.a = true",
+            "permissions.sessions.0123456789abcdef0123456789abcdef = true",
+            "permissions.sessions.not_an_id = 'manual'",
             "permissions.level='full'\npermissions.auto_approve=false",
         ] {
             fs::write(&path, bad).unwrap();
-            assert!(read(&path, "a").is_err());
+            assert!(read(&path, id).is_err(), "accepted {bad}");
             assert!(save_at(&path, None, Some(Level::Full)).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), bad);
         }
