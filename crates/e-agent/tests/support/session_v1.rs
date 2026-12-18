@@ -56,8 +56,11 @@ async fn open(
         Some(ClientMessage::AttachWithPrompts { target, frontend }) => {
             assert_eq!(frontend == e_runtime::prompt::Frontend::Desktop, charts);
             peer.send(&e_runtime::prompt::Settings::default()).await?;
-            let sections = peer.recv::<Vec<e_runtime::prompt::Section>>().await?.unwrap();
-            assert_eq!(sections.iter().any(|s|s.id == "desktop.chart"), charts);
+            let sections = peer
+                .recv::<Vec<e_runtime::prompt::Section>>()
+                .await?
+                .unwrap();
+            assert_eq!(sections.iter().any(|s| s.id == "desktop.chart"), charts);
             target
         }
         _ => panic!("wrong attachment advertisement"),
@@ -108,6 +111,7 @@ async fn open(
         before,
         worktree_discovery_us: None,
         worktree_count: 0,
+        permissions: Default::default(),
     })
     .await?;
     if before.is_some() {

@@ -153,6 +153,8 @@ impl View {
 }
 
 struct Demo {
+    permission_level: e_runtime::PermissionLevel,
+    permission_overrides: HashMap<String, e_runtime::PermissionLevel>,
     prompts: e_runtime::prompt::Settings,
     views: HashMap<Key, View>,
     rows: Vec<Fixture>,
@@ -195,6 +197,8 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
         .name("desktop-fixture".into())
         .spawn(move || {
             let mut demo = Demo {
+                permission_level: Default::default(),
+                permission_overrides: HashMap::new(),
                 prompts: Default::default(),
                 rows,
                 samples: Default::default(),
@@ -330,13 +334,35 @@ impl Demo {
                 self.pending = self.pending.drain().map(|(i, n)| (indices[i], n)).collect();
                 batch.push(Event::ProjectDeleted(path, Ok(())));
             }
-            Command::ReadPermissions => (),
+            Command::ReadPermissions => {
+                batch.push(Event::PermissionLevel(Some(self.permission_level)))
+            }
             Command::ReadPrompts => batch.push(Event::Prompts(Ok(self.prompts.clone()))),
             Command::SavePrompts(_, edit) => {
                 self.prompts = edit.after;
                 batch.push(Event::Prompts(Ok(self.prompts.clone())));
             }
-            Command::SetAutoApprove(_, enabled) => batch.push(Event::AutoApprove(Some(enabled))),
+            Command::SetPermissionLevel(_, level) => {
+                self.permission_level = level;
+                batch.push(Event::PermissionLevel(Some(level)));
+            }
+            Command::SetSessionPermission(key, session) => {
+                if let Some(&index) = self.active.get(&key) {
+                    let id = &self.rows[index].info.id;
+                    if let Some(level) = session {
+                        self.permission_overrides.insert(id.clone(), level);
+                    } else {
+                        self.permission_overrides.remove(id);
+                    }
+                    batch.push(Event::SessionPermissions(
+                        key,
+                        e_runtime::Permissions {
+                            global: self.permission_level,
+                            session,
+                        },
+                    ));
+                }
+            }
             Command::PasteLimit(bytes) => {
                 if let Err(error) = self.prefs.set_paste_limit(bytes) {
                     return vec![Event::Error(None, error.to_string())];
@@ -483,6 +509,13 @@ impl Demo {
                 let mut view = View::default();
                 batch.extend([
                     Event::Attached(key, r.info.clone()),
+                    Event::SessionPermissions(
+                        key,
+                        e_runtime::Permissions {
+                            global: self.permission_level,
+                            session: self.permission_overrides.get(&r.info.id).copied(),
+                        },
+                    ),
                     Event::Control(key, true),
                     Event::ContextUsage(key, r.context.clone()),
                     directory(key),

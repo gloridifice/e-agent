@@ -382,7 +382,7 @@ pub struct Config {
     pub language: Language,
     pub error_auto_retry: bool,
     #[serde(skip)]
-    pub auto_approve: bool,
+    pub permissions: e_runtime::Permissions,
     pub model_marks: crate::model_marks::ModelMarks,
     pub model_default_efforts: crate::model_defaults::ModelDefaultEfforts,
     pub prompt_macros: crate::prompt_macros::PromptMacros,

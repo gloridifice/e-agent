@@ -221,6 +221,7 @@ async fn open_route<'a>(
             stream: "S".into(),
             mode: AttachMode::Initial,
             worktree_count: 0,
+            permissions: Default::default(),
             sequence: 0,
             control: Control {
                 controller: true,
@@ -535,6 +536,7 @@ async fn pane_reconnect_after_gap_preserves_edited_draft_and_sibling_control() -
             stream: "S".into(),
             mode: AttachMode::Resume,
             worktree_count: 0,
+            permissions: Default::default(),
             sequence: 1,
             control: Control {
                 controller: true,

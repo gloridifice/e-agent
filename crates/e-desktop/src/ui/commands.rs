@@ -7,6 +7,11 @@ pub(super) const QUIT: [&str; 3] = ["/quit", "/q", "/exit"];
 const LOCAL: &[(&str, &str, &str)] = &[
     ("/help", "打开帮助", "Open help"),
     ("/settings", "打开设置", "Open settings"),
+    (
+        "/permissions",
+        "切换会话工具权限",
+        "Change session tool permissions",
+    ),
     ("/new", "在当前项目新建会话", "New session in this project"),
     ("/resume", "搜索会话", "Search sessions"),
     ("/model", "选择模型", "Choose a model"),
@@ -117,6 +122,19 @@ impl Desktop {
             }
             "/help" => self.popup(Menu::Help, w, cx),
             "/settings" => self.popup(Menu::Settings, w, cx),
+            "/permissions" => {
+                if chat.session.controller && chat.session.connected {
+                    self.open_picker(Menu::Permissions(k), w, cx);
+                } else {
+                    chat.session.error = Some(
+                        tr(
+                            "请先取得会话控制权",
+                            "Take control of the conversation first",
+                        )
+                        .into(),
+                    );
+                }
+            }
             "/model" => self.open_picker(Menu::Models(k), w, cx),
             "/effort" => self.open_picker(Menu::Effort(k), w, cx),
             "/resume" => {
