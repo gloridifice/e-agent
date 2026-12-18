@@ -714,6 +714,24 @@ impl Targets {
             })
     }
 
+    pub(crate) fn resolve_child(
+        self,
+        agent: &str,
+        execution: e_runtime::ExecutionBoundary,
+    ) -> anyhow::Result<BackendId> {
+        let backend = self.resolve(agent)?;
+        if execution.enforcement(backend).is_none() {
+            let (name, _) = bridge::LIMITS
+                .into_iter()
+                .find(|(_, limit)| *limit == execution)
+                .context("Unknown execution limit")?;
+            anyhow::bail!(
+                "{agent} cannot enforce {name}; choose a compatible target from e_capabilities"
+            );
+        }
+        Ok(backend)
+    }
+
     pub(crate) fn capabilities(
         self,
         parent: BackendId,
@@ -728,8 +746,12 @@ impl Targets {
                     Ok(false) => Some(missing_executable(backend).to_owned()),
                     Err(error) => Some(error.to_string()),
                 };
+                let execution: Vec<_> = bridge::LIMITS
+                    .into_iter()
+                    .filter_map(|(key, limit)| limit.enforcement(backend).map(|_| key))
+                    .collect();
                 let mut target = json!({"agent":backend.name(), "available":reason.is_none(),
-                "mode":"native", "max_prompt_bytes":MAX_SUMMARY_BYTES});
+                "mode":"native", "execution":execution, "max_prompt_bytes":MAX_SUMMARY_BYTES});
                 if let Some(reason) = reason {
                     target["reason"] = json!(reason);
                 }

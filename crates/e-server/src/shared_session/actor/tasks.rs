@@ -7,7 +7,7 @@ use anyhow::{ensure, Context};
 use e_runtime::{
     agent::ModelSelection,
     shared_session::{ChildDecision, ChildResponse, ChildReview, ChildTaskStatus, Update},
-    AgentEvent, AgentRequest, BackendId, Binding, OperationId, PromptInput,
+    AgentEvent, AgentRequest, BackendId, Binding, ExecutionBoundary, OperationId, PromptInput,
 };
 use serde_json::{json, Value};
 
@@ -30,6 +30,7 @@ pub type Startup = Option<Result<Value, String>>;
 pub(super) struct Tasks {
     start_reply: Option<watch::Sender<Startup>>,
     launches: std::collections::HashMap<TaskId, (RunId, watch::Receiver<Startup>)>,
+    limits: std::collections::HashMap<TaskId, (RunId, ExecutionBoundary)>,
     pub coordinator: Delegation,
     pub decisions: Vec<ChildDecision>,
     pub(super) live: Vec<ChildTaskStatus>,
@@ -127,6 +128,7 @@ impl Tasks {
     ) {
         self.coordinator.retire_parent();
         self.launches.clear();
+        self.limits.clear();
         self.bridge = bridge.map(|bridge| (binding, bridge));
         self.aliases = aliases;
         self.pending_results = false;
@@ -218,8 +220,13 @@ impl Actor {
         let backend = targets.resolve(agent)?;
         let (cwd, _) = self.child_workspace(None, None).await?;
         let task = ChildTask::new(TaskId::random()?, None, brief)?;
-        self.admit_child(&parent, self.child_launch(backend, cwd, None)?, task, None)
-            .await?;
+        self.admit_child(
+            &parent,
+            self.child_launch(backend, cwd, None, ExecutionBoundary::Native)?,
+            task,
+            None,
+        )
+        .await?;
         Ok(())
     }
 
@@ -228,6 +235,7 @@ impl Actor {
         backend: BackendId,
         cwd: PathBuf,
         route: Option<ModelSelection>,
+        execution: ExecutionBoundary,
     ) -> anyhow::Result<Launch> {
         let executable = self.executable_for(backend);
         if backend == BackendId::Pi {
@@ -244,6 +252,7 @@ impl Actor {
                     .ok()
                     .context("Pi executable path must be UTF-8")?;
             }
+            options.execution = execution;
             options.initial_route = route;
             options.shared_extension_ui = true;
             options.delegated_child = true;
@@ -260,6 +269,7 @@ impl Actor {
             );
         }
         let mut native = NativeLaunch::defaults(backend, cwd);
+        native.execution = execution;
         if executable.is_some() {
             native = native.with_executable(executable);
         }
@@ -563,7 +573,12 @@ impl Actor {
                     lease.active_task_count().await?,
                     |backend| {
                         Ok(self
-                            .child_launch(backend, self.cwd.clone(), None)?
+                            .child_launch(
+                                backend,
+                                self.cwd.clone(),
+                                None,
+                                ExecutionBoundary::Native,
+                            )?
                             .executable_available())
                     },
                 );
@@ -654,6 +669,7 @@ impl Actor {
             | Action::CommandOutput { .. } => anyhow::bail!("Invalid bridge action"),
             Action::Delegate {
                 agent,
+                execution,
                 prompt,
                 label,
                 cwd,
@@ -662,7 +678,7 @@ impl Actor {
                 reasoning_effort,
                 call_id,
             } => {
-                let backend = bridge.targets.resolve(&agent)?;
+                let backend = bridge.targets.resolve_child(&agent, execution)?;
                 let (cwd, branch) = self.child_workspace(cwd, worktree).await?;
                 let route = child_route(
                     self.backend,
@@ -671,18 +687,26 @@ impl Actor {
                     model.as_deref(),
                     reasoning_effort,
                 )?;
-                let id = bridge.task_id(
-                    parent.run.as_ref().context("No active parent run")?,
-                    caller,
-                    &call_id,
-                )?;
-                self.admit_child(
-                    parent,
-                    self.child_launch(backend, cwd, route)?,
-                    ChildTask::new(id, label, prompt)?,
-                    branch,
-                )
-                .await
+                let run = parent.run.as_ref().context("No active parent run")?;
+                let id = bridge.task_id(run, caller, &call_id)?;
+                self.tasks.limits.retain(|_, (owner, _)| owner == run);
+                ensure!(
+                    self.tasks
+                        .limits
+                        .get(&id)
+                        .is_none_or(|(_, original)| *original == execution),
+                    "Application tool call identity was already used with another execution limit"
+                );
+                let result = self
+                    .admit_child(
+                        parent,
+                        self.child_launch(backend, cwd, route, execution)?,
+                        ChildTask::new(id.clone(), label, prompt)?,
+                        branch,
+                    )
+                    .await?;
+                self.tasks.limits.insert(id, (run.clone(), execution));
+                Ok(result)
             }
             Action::Status { task_id } => Ok(delegation::status(
                 &self.owned_task(parent, &task_id).await?,

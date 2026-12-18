@@ -121,8 +121,12 @@ async fn read_only() {
 }
 
 async fn check_receipts() {
-    for (early_receipt, read_only) in [(true, false), (false, true)] {
-        tokio::time::timeout(Duration::from_secs(30), sharing(early_receipt, read_only))
+    for (early_receipt, limit) in [
+        (true, None),
+        (false, Some("read_only")),
+        (false, Some("workspace_write")),
+    ] {
+        tokio::time::timeout(Duration::from_secs(30), sharing(early_receipt, limit))
             .await
             .expect("shared Pi timeout");
     }
@@ -1027,12 +1031,12 @@ async fn queue_after_turn() {
     server.kill().await.unwrap();
 }
 
-async fn sharing(early_receipt: bool, read_only: bool) {
+async fn sharing(early_receipt: bool, limit: Option<&str>) {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
-    if read_only {
-        fs::write(cwd.join("read-only-child"), []).unwrap();
+    if let Some(limit) = limit {
+        fs::write(cwd.join("child-limit"), limit).unwrap();
     }
     if early_receipt {
         fs::write(cwd.join("early-receipt"), []).unwrap();
@@ -1696,13 +1700,9 @@ impl TaskBridge {
         assert_eq!(target["available"], true);
         let mut request = json!({"action":"delegate", "call_id":"fixture-call", "agent":"codex",
             "prompt":CHILD_BRIEF, "label":"Managed"});
-        if Path::new("read-only-child").exists() {
-            assert!(target["execution"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|limit| limit == "read_only"));
-            request["execution"] = json!("read_only");
+        if let Ok(limit) = fs::read_to_string("child-limit") {
+            assert_eq!(target["execution"], json!(["read_only", "workspace_write"]));
+            request["execution"] = json!(limit);
         }
         let mut wrong_session = request.clone();
         // Pi's native file is the attachment key, not the ID inside its header.
@@ -1713,7 +1713,12 @@ impl TaskBridge {
         let result = self.ok(request.clone());
         let task = result["task_id"].clone();
         assert!(task.is_string());
-        assert_eq!(self.ok(request)["task_id"], task);
+        assert_eq!(self.ok(request.clone())["task_id"], task);
+        if request.get("execution").is_some() {
+            request.as_object_mut().unwrap().remove("execution");
+            let (code, error) = self.post(request);
+            assert_eq!(code, 409, "{error}");
+        }
         assert_eq!(
             self.ok(json!({"action":"status", "task_id":task}))["task_id"],
             task
@@ -1737,7 +1742,15 @@ impl TaskBridge {
         let delivery = receiver.join().unwrap();
         assert_eq!(delivery["task_id"], task);
         assert_eq!(delivery["agent"], "codex");
-        assert_eq!(delivery["result"], CHILD_ANSWER);
+        if fs::read_to_string("child-limit").is_ok_and(|s| s == "workspace_write") {
+            let result = delivery["result"].as_str().unwrap();
+            assert!(
+                result.contains("read_only") && result.ends_with(CHILD_ANSWER),
+                "{result}"
+            );
+        } else {
+            assert_eq!(delivery["result"], CHILD_ANSWER);
+        }
         let (code, error) = self.post(json!({"action":"status", "task_id":task}));
         assert_eq!(code, 403, "{error}");
         assert_eq!(error["code"], "parent_run_pending");
@@ -1823,8 +1836,8 @@ fn codex_fixture() {
                     requested.canonicalize().unwrap(),
                     cwd.canonicalize().unwrap()
                 );
-                let sandbox = if cwd.join("read-only-child").exists() {
-                    assert_eq!(params["sandbox"], "read-only");
+                let sandbox = if let Ok(limit) = fs::read_to_string(cwd.join("child-limit")) {
+                    assert_eq!(params["sandbox"], limit.replace('_', "-"));
                     assert_eq!(params["approvalPolicy"], "never");
                     json!({"type":"readOnly","networkAccess":false})
                 } else {
@@ -1837,8 +1850,9 @@ fn codex_fixture() {
                     "thread":{"id":"child","cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}}),
                 );
             }
+            "mcpServerStatus/list" => reply(json!({"data":[]})),
             "turn/start" => {
-                if cwd.join("read-only-child").exists() {
+                if cwd.join("child-limit").exists() {
                     assert_eq!(params["sandboxPolicy"]["type"], "readOnly");
                     assert_eq!(params["sandboxPolicy"]["networkAccess"], false);
                     assert_eq!(params["approvalPolicy"], "never");

@@ -17,8 +17,8 @@ use e_runtime::{
         TimelineEvent, TimelineFact,
     },
     delegation_guidance::format_child_task_prompt,
-    AgentEvent, AgentRequest, BackendId, Binding, CommandEnvelope, OperationId, PromptInput,
-    RuntimeCommand, RuntimeErrorKind, RuntimeEventKind, RuntimeHandle,
+    AgentEvent, AgentRequest, BackendId, Binding, CommandEnvelope, ExecutionBoundary, OperationId,
+    PromptInput, RuntimeCommand, RuntimeErrorKind, RuntimeEventKind, RuntimeHandle,
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -110,6 +110,7 @@ struct Input {
     route: Option<ModelSelection>,
     backend: BackendId,
     workspace: std::path::PathBuf,
+    execution: ExecutionBoundary,
     shared_pi: bool,
 }
 
@@ -148,6 +149,10 @@ pub(super) async fn run(
         route: launch.route().cloned(),
         backend: launch.backend(),
         workspace: launch.cwd().to_owned(),
+        execution: match &launch {
+            Launch::Pi { options, .. } => options.execution,
+            Launch::Native(native, _) => native.execution,
+        },
         shared_pi: matches!(&launch, Launch::Pi { options, .. } if options.delegated_child),
     };
     let mut phase = State::Queued;
@@ -347,6 +352,7 @@ async fn execute(
         route,
         backend,
         workspace,
+        execution,
         shared_pi,
     }: Input,
     Ports {
@@ -394,7 +400,17 @@ async fn execute(
                             )
                         });
                 }
-                RuntimeEventKind::Ready(_) => {
+                RuntimeEventKind::Ready(capabilities) => {
+                    let narrowed = execution == ExecutionBoundary::WorkspaceWrite
+                        && capabilities.execution == ExecutionBoundary::ReadOnly;
+                    if execution != ExecutionBoundary::Native
+                        && execution != capabilities.execution
+                        && !narrowed
+                    {
+                        return Err(
+                            "Child did not confirm the execution limit; no task was sent".into(),
+                        );
+                    }
                     if shared_pi && !(idle_attachment && fresh_snapshot) {
                         return Err("Pi did not confirm a fresh idle child in the selected workspace; no task was sent".into());
                     }
@@ -415,7 +431,7 @@ async fn execute(
                             activity.changed.notify_one();
                         }
                     }
-                    return Ok(());
+                    return Ok(narrowed);
                 }
                 RuntimeEventKind::Error(error) => return Err(error.message),
                 _ => {}
@@ -423,15 +439,27 @@ async fn execute(
         }
         Err("Worker closed before child readiness".into())
     });
-    tokio::select! {
+    let narrowed = tokio::select! {
         biased;
         _ = cancel.wait_for(|value| *value) => return Ok(Outcome(State::Cancelled, None, None)),
         ready = startup => match ready {
-            Ok(Ok(())) => {},
+            Ok(Ok(narrowed)) => narrowed,
             Ok(Err(reason)) => return Ok(Outcome::failed(reason)),
             Err(_) => return Ok(Outcome::failed("Child startup timed out")),
         }
-    }
+    };
+    let finish = |reason: Option<&str>, answer: String, phase| {
+        let answer = if narrowed {
+            let notice = "Execution narrowed from workspace_write to read_only.\n";
+            format!(
+                "{notice}{}",
+                truncate(&answer, MAX_SUMMARY_BYTES - notice.len())
+            )
+        } else {
+            answer
+        };
+        settled(reason, answer, phase)
+    };
     lease
         .transition_task_child(task.clone(), State::Queued, State::Running, None, None)
         .await?;
@@ -546,13 +574,13 @@ async fn execute(
                     },
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement { confirmed, .. })) if event.operation == Some(PROMPT) => {
                         return Ok(if confirmed {
-                            settled(outcome.as_deref(), answer, *phase)
+                            finish(outcome.as_deref(), answer, *phase)
                         } else {
                             Outcome::uncertain("The native runtime did not confirm child settlement")
                         });
                     }
                     RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle))) if pi && pi_run_finished => {
-                        return Ok(settled(outcome.as_deref(), answer, *phase));
+                        return Ok(finish(outcome.as_deref(), answer, *phase));
                     }
                     _ => {}
                 }

@@ -9,6 +9,7 @@ use crate::backends::{antigravity::AntigravityFactory, codex::CodexFactory, dsh:
 pub struct NativeLaunch {
     pub backend: BackendId,
     pub cwd: PathBuf,
+    pub(crate) execution: e_runtime::ExecutionBoundary,
     executable: Option<PathBuf>,
     pub(crate) prompts: Option<crate::prompts::Inputs>,
 }
@@ -18,6 +19,7 @@ impl NativeLaunch {
         Self {
             backend,
             cwd,
+            execution: e_runtime::ExecutionBoundary::Native,
             prompts: None,
             executable: match backend {
                 BackendId::Codex => std::env::var_os("EAGENT_CODEX_EXECUTABLE"),
@@ -104,7 +106,9 @@ impl NativeLaunch {
         }
         if self.backend == BackendId::Dsh {
             anyhow::ensure!(
-                continuation.is_none() && initial_route.is_none(),
+                continuation.is_none()
+                    && initial_route.is_none()
+                    && self.execution == e_runtime::ExecutionBoundary::Native,
                 "DSH managed children use the native default model in a fresh session"
             );
             return Ok(acp::open(
@@ -144,7 +148,7 @@ impl NativeLaunch {
             continuation,
             initial_route,
             policy,
-            execution: e_runtime::ExecutionBoundary::Native,
+            execution: self.execution,
             host_tools: Vec::new(),
             host_mcp,
             system_guidance,

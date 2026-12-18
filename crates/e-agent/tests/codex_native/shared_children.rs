@@ -141,6 +141,10 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
         properties["agent"]["enum"],
         json!(["codex", "pi", "antigravity"])
     );
+    assert_eq!(
+        properties["execution"]["enum"],
+        json!(["read_only", "workspace_write"])
+    );
     assert!(properties.get("cwd").is_some() && properties.get("worktree").is_some());
     let (ok, caps) = tool(endpoint, 2, "e_capabilities", json!({}));
     assert!(ok && caps["targets"][0]["available"] == true);
@@ -157,6 +161,14 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     assert_eq!(caps["unavailable_agents"][0]["agent"], "dsh");
     let args = json!({"agent":"codex","prompt":"fixture-scoped-second","label":"Managed","model":"test/fixture-model","reasoning_effort":"high"});
     let mut invalid = args.clone();
+    invalid["execution"] = Value::Null;
+    let (ok, error) = tool(endpoint, 32, "e_delegate", invalid);
+    assert!(
+        !ok && error.as_str().unwrap().contains("execution"),
+        "{error}"
+    );
+    let mut invalid = args.clone();
+    invalid["execution"] = json!("read_only");
     invalid["worktree"] = json!("another");
     let (ok, error) = tool(endpoint, 3, "e_delegate", invalid);
     assert!(
