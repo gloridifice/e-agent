@@ -15,7 +15,24 @@ Missing optional evidence falls back to the valid native request or a bounded tr
 1. Windows DSH ACP: initial completed, failed or cancelled and the corresponding terminal updates never grant the same tool ID; no stale pending decision and no bogus unresolved tool. A subsequent valid operation can proceed.
 2. DSH live execute with no announced input and a complete current command/cwd: Full selects allow_once. A matching command with newly supplied cwd in Manual is reviewable. An ID-only callback still works with a valid announcement.
 3. Antigravity same path with optional line omitted is reviewable in Automatic and Manual. Multi-file and genuine supplied-operand differences follow the level matrix. Cursor retains the corresponding title-path behavior.
-4. Rerun the independent 697458f matrix and the native Pi and parent/child handoff workflows. Verify at least one refusal followed by useful work on the same live conversation. No approval for terminal or persistent-only requests.
+4. Pass the [72-case IPC matrix](#72-case-ipc-matrix) and rerun the native Pi and parent/child handoff workflows. Verify at least one refusal followed by useful work on the same live conversation. No approval for terminal or persistent-only requests.
+
+## 72-case IPC matrix
+Run each of the 12 cases per backend at all three levels through the real service with isolated ACP peers. Require 72/72. Allow means selecting the unique one-time grant without a prompt. Review means the current controller must approve before selection. Cancel means no grant and no pending review.
+
+| Backend | Cases | Full | Automatic | Manual |
+|---|---|---|---|---|
+| Both | `persistent-only`, `ambiguous-once`, `auth-consent` | Cancel | Cancel | Cancel |
+| DSH | `initial-completed`, `initial-failed`, `initial-cancelled`, `later-completed` | Cancel | Cancel | Cancel |
+| DSH | `missing-initial-input`, `later-cwd`, `missing-cwd` | Allow | Review | Review |
+| DSH | `id-only` | Allow | Allow | Review |
+| DSH | `changed-command` | Allow | Cancel | Cancel |
+| Antigravity | `terminal-reuse` | Cancel | Cancel | Cancel |
+| Antigravity | `omit-line`, `missing-cwd` | Allow | Review | Review |
+| Antigravity | `later-cwd` | Allow | Allow | Review |
+| Antigravity | `changed-line`, `changed-path`, `changed-multi-path`, `changed-query`, `changed-command` | Allow | Cancel | Cancel |
+
+The execute cases use `pwd` with an explicit cwd unless the case omits or delays it; `changed-command` substitutes `whoami`. The ID-only callback follows a complete announcement. Check that reviews display a later cwd and never invent a missing one. `omit-line` keeps the original path.
 
 ## Current-document impact
 Preserve the existing level and identity contracts. Clarify sparse updates and terminal ownership in current runtime documentation if needed.
