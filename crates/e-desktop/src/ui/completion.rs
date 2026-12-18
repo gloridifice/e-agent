@@ -62,6 +62,12 @@ struct Session {
     scroll: UniformListScrollHandle,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Accept {
+    Complete,
+    Execute,
+}
+
 enum Phase {
     Searching,
     Ready { total: usize, partial: bool },
@@ -71,6 +77,21 @@ enum Phase {
 impl Session {
     fn can_accept(&self) -> bool {
         matches!(self.phase, Phase::Ready { .. }) && !self.rows.is_empty()
+    }
+
+    fn enter_action(&self, text: &str) -> Accept {
+        let row = &self.rows[self.selected];
+        let executable = match row.source {
+            Source::Local | Source::Extension | Source::Model => true,
+            Source::Native => row.value != suggestion::SKILL_PREFIX,
+            Source::Argument => row.value == "unset-model",
+            Source::Skill | Source::Folder | Source::File => false,
+        };
+        if executable && self.query.cursor == text.len() {
+            Accept::Execute
+        } else {
+            Accept::Complete
+        }
     }
 
     fn publish(&mut self, rows: Vec<Suggestion>, total: usize, partial: bool, refresh: bool) {
@@ -357,10 +378,17 @@ impl Desktop {
         .then(|| editor.clone())
     }
 
-    pub(super) fn completion_hint(&self, w: &Window, cx: &Cx) -> Option<(&'static str, bool)> {
-        self.completion_editor(w, cx)?;
+    pub(super) fn completion_hint(
+        &self,
+        w: &Window,
+        cx: &Cx,
+    ) -> Option<(&'static str, Option<Accept>)> {
+        let editor = self.completion_editor(w, cx)?;
         let session = self.completion.active.as_ref()?;
-        Some((session.query.kind.title(), session.can_accept()))
+        let action = session
+            .can_accept()
+            .then(|| session.enter_action(&editor.read(cx).value()));
+        Some((session.query.kind.title(), action))
     }
 
     pub(super) fn completion_key(
@@ -371,9 +399,9 @@ impl Desktop {
         cx: &mut Cx,
     ) -> bool {
         use KeyCode::*;
-        if self.completion_editor(w, cx).is_none() {
+        let Some(editor) = self.completion_editor(w, cx) else {
             return false;
-        }
+        };
         let plain = key.modifiers.is_empty();
         let session = self.completion.active.as_mut().unwrap();
         match key.code {
@@ -389,7 +417,12 @@ impl Desktop {
             Enter | Tab if plain => {
                 if !held && session.can_accept() {
                     let index = session.selected;
-                    self.accept_completion(index, w, cx);
+                    let action = if key.code == Enter {
+                        session.enter_action(&editor.read(cx).value())
+                    } else {
+                        Accept::Complete
+                    };
+                    self.accept_completion(index, action, w, cx);
                 }
             }
             _ if (plain && key.code == Esc)
@@ -405,7 +438,7 @@ impl Desktop {
         true
     }
 
-    fn accept_completion(&mut self, index: usize, w: &mut Window, cx: &mut Cx) {
+    fn accept_completion(&mut self, index: usize, action: Accept, w: &mut Window, cx: &mut Cx) {
         let Some(editor) = self.completion_editor(w, cx) else {
             return;
         };
@@ -416,12 +449,19 @@ impl Desktop {
         let session = self.completion.close().unwrap();
         let query = session.query;
         let row = &session.rows[index];
-        editor.update(cx, |state, cx| {
+        let execute = editor.update(cx, |state, cx| {
             if state.marked_text_range(w, cx).is_some() || query_at(state).as_ref() != Some(&query)
             {
-                return;
+                return false;
             }
-            let edit = query.replacement(row, &state.value());
+            let text = state.value();
+            if action == Accept::Execute {
+                let expected = format!("{}{}", &text[..query.range.start], row.value);
+                state.set_selected_range(query.range, cx);
+                state.replace(row.value.clone(), w, cx);
+                return state.value().as_str() == expected;
+            }
+            let edit = query.replacement(row, &text);
             if let Some(label) = edit.label {
                 let id = if row.source == Source::File {
                     format!("file:{}", row.value)
@@ -433,7 +473,7 @@ impl Desktop {
                     .replace_range_with_token(query.range, token, w, cx)
                     .is_err()
                 {
-                    return;
+                    return false;
                 }
             } else {
                 state.set_selected_range(query.range, cx);
@@ -441,8 +481,18 @@ impl Desktop {
             }
             state.set_selected_range(edit.cursor..edit.cursor, cx);
             state.focus(w, cx);
+            false
         });
-        self.refresh_completion(session.key, &editor, w, cx);
+        if execute {
+            self.send(
+                session.key,
+                e_runtime::prompt_queue::PromptDelivery::Asap,
+                w,
+                cx,
+            );
+        } else {
+            self.refresh_completion(session.key, &editor, w, cx);
+        }
         cx.notify();
     }
 }

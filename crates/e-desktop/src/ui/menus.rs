@@ -984,7 +984,11 @@ impl Desktop {
                     (tr("滚轮缩放", "Wheel zoom"), "Ctrl+Scroll".into()),
                     (tr("命令和技能", "Commands and skills"), "/".into()),
                     (tr("项目路径", "Project paths"), "@".into()),
-                    (tr("接受补全", "Accept completion"), "Tab / Enter".into()),
+                    (tr("补全选中项", "Complete selection"), "Tab".into()),
+                    (
+                        tr("执行选中命令或补全", "Run selected command or complete"),
+                        "Enter".into(),
+                    ),
                     (
                         tr("关闭补全并保留输入", "Dismiss completion and keep text"),
                         "Esc".into(),

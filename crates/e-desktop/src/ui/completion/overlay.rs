@@ -151,7 +151,7 @@ impl Desktop {
             let needle = session.query.needle.to_lowercase();
             let select = Rc::new(cx.listener(move |s, i: &usize, w, cx| {
                 if s.completion.id() == id {
-                    s.accept_completion(*i, w, cx);
+                    s.accept_completion(*i, Accept::Complete, w, cx);
                 }
             }));
             let list = uniform_list(("completion-rows", id), count, move |range, _, cx| {

@@ -128,11 +128,16 @@ impl Desktop {
             h.cancel();
             return;
         }
-        if let Some((name, has_rows)) = self.completion_hint(w, cx) {
+        if let Some((name, action)) = self.completion_hint(w, cx) {
             h.name = name;
-            if has_rows {
+            if let Some(action) = action {
                 h.key("↑↓", tr("选择", "Select"));
-                h.key("Tab / Enter", tr("接受补全", "Complete"));
+                if action == completion::Accept::Execute {
+                    h.key("Enter", tr("执行", "Run"));
+                    h.key("Tab", tr("补全", "Complete"));
+                } else {
+                    h.key("Tab / Enter", tr("补全", "Complete"));
+                }
             }
             h.key("Esc", tr("保留原文", "Keep text"));
             if !self.chats[&self.current].blocks_shortcuts() {

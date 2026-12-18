@@ -39,8 +39,9 @@ impl OpenDesktop {
 
     fn candidates(&self, cx: &mut TestAppContext) -> Option<bool> {
         cx.update_window(self.handle, |_, w, cx| {
-            self.view
-                .update(cx, |s, cx| s.completion_hint(w, cx).map(|(_, ready)| ready))
+            self.view.update(cx, |s, cx| {
+                s.completion_hint(w, cx).map(|(_, action)| action.is_some())
+            })
         })
         .unwrap()
     }
@@ -92,7 +93,7 @@ fn pending_search_cannot_insert_old_rows_or_reopen_after_escape(cx: &mut TestApp
             editor.update(cx, |e, cx| e.replace("zzz", w, cx));
             s.refresh_completion(app.k, &editor, w, cx);
             assert_eq!(
-                s.completion_hint(w, cx).map(|(_, ready)| ready),
+                s.completion_hint(w, cx).map(|(_, action)| action.is_some()),
                 Some(false)
             );
         });
@@ -166,7 +167,8 @@ fn completing_an_extension_before_a_newline_keeps_the_body_dispatchable(cx: &mut
         .unwrap();
     cx.run_until_parked();
     app.draft(cx, "/org\n正文", 4);
-    press(app.handle, cx, "tab", false);
+    press(app.handle, cx, "enter", false);
+    assert!(app.rx.is_empty());
     assert_eq!(app.text(cx), "/organize \n正文");
     press(app.handle, cx, "enter", false);
     let Ok(Command::Native(_, text, directory, delivery)) = app.rx.try_recv() else {
@@ -261,7 +263,7 @@ fn selection_survives_refinement_and_directory_refresh(cx: &mut TestAppContext) 
     let app = open_desktop(cx);
     app.skills(cx, &["alpha", "alpine", "delta"]);
     app.draft(cx, "/sk", 3);
-    press(app.handle, cx, "tab", false);
+    press(app.handle, cx, "enter", false);
     assert_eq!(app.text(cx), "/skill:");
     cx.simulate_input(app.handle, "a");
     press(app.handle, cx, "down", false);
@@ -271,11 +273,43 @@ fn selection_survives_refinement_and_directory_refresh(cx: &mut TestAppContext) 
     assert_eq!(app.text(cx), "/skill:alpine ");
     assert!(app.rx.is_empty());
     assert_eq!(app.candidates(cx), None);
+}
+
+#[gpui::test]
+fn enter_runs_only_complete_commands(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    app.skills(cx, &["alpha"]);
     app.draft(cx, "/compact se", 11);
-    press(app.handle, cx, "tab", false);
-    assert_eq!(app.text(cx), "/compact set-model ");
     press(app.handle, cx, "enter", false);
-    assert_eq!(app.text(cx), "/compact set-model local/test ");
+    assert_eq!(app.text(cx), "/compact set-model ");
+    assert!(app.rx.is_empty());
+    press(app.handle, cx, "enter", true);
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::Native(_, text, _, PromptDelivery::Asap)) if text == "/compact set-model local/test")
+    );
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
+fn tab_fills_but_enter_opens_the_selected_local_command(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    app.draft(cx, "/mo", 3);
+    press(app.handle, cx, "tab", false);
+    assert_eq!(app.text(cx), "/model ");
+    cx.update(|cx| assert!(app.view.read(cx).menu.is_none()));
+    #[cfg(debug_assertions)]
+    {
+        app.draft(cx, "/mo", 3);
+        let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+        let point = window.debug_bounds("completion-selected").unwrap().center();
+        window.simulate_click(point, Default::default());
+        window.run_until_parked();
+        assert_eq!(app.text(&mut window), "/model ");
+        window.update(|_, cx| assert!(app.view.read(cx).menu.is_none()));
+    }
+    app.draft(cx, "/mo", 3);
+    press(app.handle, cx, "enter", false);
+    cx.update(|cx| assert!(matches!(app.view.read(cx).menu, Some((Menu::Models(_), _)))));
     assert!(app.rx.is_empty());
 }
 
