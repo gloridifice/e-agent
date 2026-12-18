@@ -86,7 +86,7 @@ pub(super) struct Transcript {
     clipped: bool,
     turn: bool,
     pending_answer: bool,
-    tool_failure: Option<ActivityState>,
+    tool_failure: Option<(ActivityState, String)>,
     pub result: crate::port::Status,
     pub replay_possible: bool,
     awaiting_model: bool,
@@ -788,9 +788,6 @@ impl Transcript {
         truncated: bool,
         metrics: Option<ToolExecutionMetrics>,
     ) {
-        if matches!(state, ActivityState::Failure | ActivityState::Cancelled) {
-            self.tool_failure = Some(state);
-        }
         let key = Id::Activity(id);
         let mut missing = Item::Tool {
             label: tr("工具", "Tool").into(),
@@ -828,8 +825,25 @@ impl Transcript {
             detail.facts.status = tool_status(state);
             detail.succeeded = !self.restoring && state == ActivityState::Success;
             match state {
-                ActivityState::Failure => label.push_str(tr(" · 失败", " · Failed")),
-                ActivityState::Cancelled => label.push_str(tr(" · 已取消", " · Canceled")),
+                ActivityState::Failure | ActivityState::Cancelled => {
+                    let mut summary = label
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(80)
+                        .collect::<String>();
+                    let suffix = if state == ActivityState::Cancelled {
+                        tr(" · 已取消", " · Canceled").to_owned()
+                    } else if let Some(code) = metrics.and_then(|m| m.exit_code) {
+                        format!("{} {code}", tr(" · 失败，退出码", " · Failed, exit code"))
+                    } else {
+                        tr(" · 失败", " · Failed").to_owned()
+                    };
+                    label.push_str(&suffix);
+                    summary.push_str(&suffix);
+                    self.tool_failure = Some((state, summary));
+                }
                 _ => {}
             }
             if !output.sections.is_empty() {
@@ -1036,12 +1050,16 @@ impl Transcript {
                 use e_runtime::agent::TurnStop;
                 self.idle();
                 let stop = reason.as_deref().and_then(TurnStop::from_reason);
-                let failure = self.tool_failure.take();
+                // Pi ends a model step after tool execution, before the follow-up reply.
+                let failure = self
+                    .tool_failure
+                    .take()
+                    .filter(|_| !matches!(reason.as_deref(), Some("toolUse" | "tool-use")));
                 let canceled = matches!(stop, Some(TurnStop::Cancelled | TurnStop::Interrupted))
                     || (stop.is_none()
                         && error_message.is_none()
                         && error_code.is_none()
-                        && failure == Some(ActivityState::Cancelled));
+                        && matches!(failure, Some((ActivityState::Cancelled, _))));
                 let outcome = error_message.or(error_code).or_else(|| {
                     let label = match stop? {
                         TurnStop::Cancelled | TurnStop::Interrupted => tr("已中断", "Interrupted"),
@@ -1055,22 +1073,13 @@ impl Transcript {
                     };
                     Some(label.into())
                 });
-                let outcome = outcome.or_else(|| match failure {
-                    Some(ActivityState::Failure) => Some(
-                        tr(
-                            "工具执行失败，本轮没有收到回复。",
-                            "Tool failed. No reply was received this turn.",
-                        )
-                        .into(),
-                    ),
-                    Some(ActivityState::Cancelled) => Some(
-                        tr(
-                            "工具已取消，本轮没有收到回复。",
-                            "Tool canceled. No reply was received this turn.",
-                        )
-                        .into(),
-                    ),
-                    _ => None,
+                let outcome = outcome.or_else(|| {
+                    let (_, mut summary) = failure?;
+                    summary.push_str(tr(
+                        "。本轮没有收到回复。点击对应工具行查看执行详情。",
+                        ". No reply was received this turn. Click the tool row for details.",
+                    ));
+                    Some(summary)
                 });
                 if let Some(text) = outcome {
                     self.result = if canceled {
@@ -1368,41 +1377,46 @@ mod tests {
     #[test]
     fn unanswered_tool_failure_is_not_a_completed_reply() {
         let mut t = Transcript::default();
-        for answered in [true, false, true] {
+        for (reason, expected) in [
+            ("toolUse", crate::port::Status::Idle),
+            ("tool-use", crate::port::Status::Idle),
+            ("completed", crate::port::Status::Failed),
+            ("completed", crate::port::Status::Unread),
+        ] {
             t.fact(TimelineFact::TurnStart);
             t.fact(TimelineFact::ToolResult {
                 activity_id: "command".into(),
                 state: ActivityState::Failure,
-                output: "拒绝".into(),
+                output: String::new(),
                 output_truncated: false,
-                execution_metrics: None,
+                execution_metrics: Some(ToolExecutionMetrics {
+                    exit_code: Some(127),
+                    duration_ms: None,
+                    output_lines: Some(1),
+                    output_lines_truncated: false,
+                    started_unix_ms: None,
+                    ended_unix_ms: None,
+                }),
                 starts_thinking: false,
                 mutation_diff: None,
                 mutation_hunks: vec![],
             });
-            if answered {
+            if expected == crate::port::Status::Unread {
                 t.assistant(None, None, false, "recovered".into(), true);
             }
             t.fact(TimelineFact::TurnEnd {
-                reason: Some("completed".into()),
+                reason: Some(reason.into()),
                 error_message: None,
                 error_code: None,
             });
-            assert_eq!(
-                matches!(
-                    t.items(&Decisions::default()).last(),
-                    Some(Item::TurnOutcome(_))
-                ),
-                !answered
-            );
-            assert_eq!(
-                t.result,
-                if answered {
-                    crate::port::Status::Unread
-                } else {
-                    crate::port::Status::Failed
+            assert_eq!(t.result, expected, "{reason}");
+            match t.items(&Decisions::default()).last() {
+                Some(Item::TurnOutcome(text)) => {
+                    assert_eq!(expected, crate::port::Status::Failed);
+                    assert!(text.contains("127"));
                 }
-            );
+                _ => assert_ne!(expected, crate::port::Status::Failed),
+            }
         }
     }
 
