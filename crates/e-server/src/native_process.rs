@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{io, time::Duration};
 
 use tokio::{
@@ -35,12 +37,14 @@ impl OwnedProcess {
 
     pub(crate) async fn close(&mut self) -> io::Result<()> {
         let deadline = Instant::now() + CLOSE_LIMIT;
+        #[cfg(windows)]
+        let members = self.tree.members();
         let terminated = self.tree.terminate();
         let _ = self.child.start_kill();
         timeout_at(deadline, self.child.wait()).await??;
         terminated?;
         #[cfg(windows)]
-        self.tree.wait_empty(deadline).await?;
+        self.tree.wait_empty(deadline, members?).await?;
         Ok(())
     }
 }
@@ -74,12 +78,18 @@ impl ProcessTree {
 }
 
 #[cfg(windows)]
-struct ProcessTree(Option<std::os::windows::io::OwnedHandle>);
+struct ProcessTree(Option<OwnedHandle>);
+
+#[cfg(windows)]
+#[derive(Default)]
+struct JobMembers {
+    total: u32,
+    handles: Vec<OwnedHandle>,
+}
 
 #[cfg(windows)]
 impl ProcessTree {
     fn attach(child: &Child) -> io::Result<Self> {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use winapi::um::{jobapi2::*, winnt::*};
 
         // The job handle is owned by this guard and is not inheritable.
@@ -121,7 +131,6 @@ impl ProcessTree {
     }
 
     fn terminate(&mut self) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
         use winapi::um::jobapi2::TerminateJobObject;
         if let Some(job) = &self.0 {
             if unsafe { TerminateJobObject(job.as_raw_handle().cast(), 1) } == 0 {
@@ -131,27 +140,132 @@ impl ProcessTree {
         Ok(())
     }
 
-    async fn wait_empty(&mut self, deadline: Instant) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
-        use winapi::um::{jobapi2::QueryInformationJobObject, winnt::*};
+    fn accounting(
+        job: &OwnedHandle,
+    ) -> io::Result<windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>
+    {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, QueryInformationJobObject,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        };
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        if unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut accounting).cast(),
+                size_of_val(&accounting) as u32,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(accounting)
+    }
+
+    // Job accounting can reach zero before a terminating descendant signals exit.
+    // Pin the actual processes before termination, not just their reusable PIDs.
+    fn members(&self) -> io::Result<JobMembers> {
+        use windows_sys::Win32::{
+            Foundation::{ERROR_INVALID_PARAMETER, ERROR_MORE_DATA},
+            System::{
+                JobObjects::{
+                    IsProcessInJob, JobObjectBasicProcessIdList, QueryInformationJobObject,
+                    JOBOBJECT_BASIC_PROCESS_ID_LIST,
+                },
+                Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE},
+            },
+        };
+        let Some(job) = &self.0 else {
+            return Ok(JobMembers::default());
+        };
+        let total = Self::accounting(job)?.TotalProcesses;
+        let job = job.as_raw_handle();
+        const HEADER: usize = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+            / size_of::<usize>();
+        let mut buffer = vec![0usize; HEADER + 16];
+        let ids = loop {
+            // The variable-sized list has pointer alignment and a two-DWORD header.
+            let list = buffer
+                .as_mut_ptr()
+                .cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+            let size = size_of_val(buffer.as_slice())
+                .try_into()
+                .map_err(io::Error::other)?;
+            if unsafe {
+                QueryInformationJobObject(
+                    job,
+                    JobObjectBasicProcessIdList,
+                    list.cast(),
+                    size,
+                    std::ptr::null_mut(),
+                )
+            } != 0
+            {
+                let count = unsafe { (*list).NumberOfProcessIdsInList } as usize;
+                break &buffer[HEADER..HEADER + count];
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_MORE_DATA as i32)
+                || buffer.len() - HEADER >= total as usize
+            {
+                return Err(error);
+            }
+            buffer.resize(buffer.len() * 2, 0);
+        };
+        let mut handles = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let handle = unsafe {
+                OpenProcess(
+                    PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    id as u32,
+                )
+            };
+            if handle.is_null() {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                    continue; // Exited between enumeration and OpenProcess.
+                }
+                return Err(error);
+            }
+            let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+            let mut member = 0;
+            if unsafe { IsProcessInJob(handle, job, &mut member) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if member != 0 {
+                handles.push(process);
+            }
+        }
+        Ok(JobMembers { total, handles })
+    }
+
+    async fn wait_empty(&mut self, deadline: Instant, mut members: JobMembers) -> io::Result<()> {
+        use windows_sys::Win32::{
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::WaitForSingleObject,
+        };
 
         let Some(job) = &self.0 else { return Ok(()) };
         loop {
-            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION =
-                unsafe { std::mem::zeroed() };
-            if unsafe {
-                QueryInformationJobObject(
-                    job.as_raw_handle().cast(),
-                    JobObjectBasicAccountingInformation,
-                    (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                    std::mem::size_of_val(&accounting) as u32,
-                    std::ptr::null_mut(),
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
+            let accounting = Self::accounting(job)?;
+            if accounting.TotalProcesses != members.total {
+                return Err(io::Error::other(
+                    "Native process joined the job during cleanup",
+                ));
             }
-            if accounting.ActiveProcesses == 0 {
+            while let Some(process) = members.handles.last() {
+                match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+                    WAIT_OBJECT_0 => {
+                        members.handles.pop();
+                    }
+                    WAIT_TIMEOUT => break,
+                    _ => return Err(io::Error::last_os_error()),
+                }
+            }
+            if accounting.ActiveProcesses == 0 && members.handles.is_empty() {
                 self.0 = None;
                 return Ok(());
             }
@@ -169,7 +283,6 @@ impl ProcessTree {
 
 #[cfg(windows)]
 fn resume_initial_thread(pid: u32) -> io::Result<()> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use winapi::um::{
         handleapi::INVALID_HANDLE_VALUE,
         processthreadsapi::{OpenThread, ResumeThread},
