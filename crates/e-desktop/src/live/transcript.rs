@@ -40,8 +40,15 @@ enum Id {
     Submission(u64),
     SubmissionFailure(u64),
     Retry(String),
+    TurnEnd(u64),
     Compaction(String),
     Fixed,
+}
+
+// Pi may report retry cancellation before or after the aborted turn ends.
+enum Cancellation {
+    Retry,
+    Turn(u64),
 }
 
 struct Row {
@@ -85,6 +92,7 @@ pub(super) struct Transcript {
     cap: Option<Row>,
     clipped: bool,
     turn: bool,
+    cancellation: Option<Cancellation>,
     pending_answer: bool,
     tool_failure: Option<(ActivityState, String)>,
     pub result: crate::port::Status,
@@ -483,6 +491,7 @@ impl Transcript {
     pub fn rebind(&mut self, binding: Option<Binding>) {
         self.idle();
         self.scope.bind(binding);
+        self.cancellation = None;
         self.extensions.clear();
         self.compacting = None;
         for row in &mut self.rows {
@@ -492,7 +501,10 @@ impl Transcript {
                 s.phase = Phase::Unconfirmed;
                 row.correlation = Id::Fixed;
             }
-            if matches!(row.correlation, Id::Activity(_) | Id::Retry(_)) {
+            if matches!(
+                row.correlation,
+                Id::Activity(_) | Id::Retry(_) | Id::TurnEnd(_)
+            ) {
                 row.correlation = Id::Fixed;
             }
         }
@@ -937,7 +949,7 @@ impl Transcript {
             _ => None,
         };
         self.dirty();
-        self.fact(record.fact);
+        self.project(record.fact, record.sequence);
         self.pending_append = append;
     }
 
@@ -958,9 +970,16 @@ impl Transcript {
     }
 
     fn fact(&mut self, fact: TimelineFact) {
+        self.project(fact, None);
+    }
+
+    fn project(&mut self, fact: TimelineFact, sequence: Option<u64>) {
         use TimelineFact::*;
         match &fact {
-            RunStarted | UserMessage { .. } => self.tool_failure = None,
+            RunStarted | UserMessage { .. } => {
+                self.tool_failure = None;
+                self.cancellation = None;
+            }
             TurnStart | AwaitingModel | CommandStarted { .. } | SubagentStarted { .. } => {
                 self.awaiting_model = true
             }
@@ -1055,6 +1074,7 @@ impl Transcript {
                 self.assistant(turn, step, false, text, true);
             }
             TurnStart => {
+                self.cancellation = None;
                 self.turn = true;
                 self.result = crate::port::Status::Idle;
                 self.pending_answer = false;
@@ -1107,7 +1127,17 @@ impl Transcript {
                     } else {
                         crate::port::Status::Failed
                     };
-                    self.fixed(Item::TurnOutcome(text));
+                    if canceled && matches!(self.cancellation.take(), Some(Cancellation::Retry)) {
+                        return;
+                    }
+                    if canceled {
+                        self.cancellation = sequence.map(Cancellation::Turn);
+                    }
+                    self.push(
+                        sequence.map_or(Id::Fixed, Id::TurnEnd),
+                        Item::TurnOutcome(text),
+                        false,
+                    );
                     self.dirty();
                 }
             }
@@ -1207,6 +1237,18 @@ impl Transcript {
             | RetryProgress { ref id, .. }
             | RetryPaused { ref id, .. }
             | RetryFinished { ref id, .. } => {
+                let mut covered = match &fact {
+                    RetryScheduled {
+                        covered_turn_end, ..
+                    }
+                    | RetryProgress {
+                        covered_turn_end, ..
+                    }
+                    | RetryFinished {
+                        covered_turn_end, ..
+                    } => *covered_turn_end,
+                    _ => None,
+                };
                 let key = Id::Retry(id.clone());
                 let mut status = self
                     .locate(&key)
@@ -1282,6 +1324,18 @@ impl Transcript {
                     ),
                     _ => unreachable!(),
                 };
+                if phase == Phase::Cancelled {
+                    match self.cancellation.take() {
+                        Some(Cancellation::Turn(seq)) => covered = covered.or(Some(seq)),
+                        _ if self.turn => self.cancellation = Some(Cancellation::Retry),
+                        _ => {}
+                    }
+                }
+                if let Some(seq) = covered
+                    && let Some(index) = self.locate(&Id::TurnEnd(seq))
+                {
+                    self.rows.remove(index);
+                }
                 if let Some(reason) = reason {
                     status.reason = reason;
                 }
@@ -1451,6 +1505,71 @@ mod tests {
                 _ => assert_ne!(expected, crate::port::Status::Failed),
             }
         }
+    }
+
+    #[test]
+    fn cancelled_retry_replaces_only_its_own_turn_outcomes() {
+        for retry_first in [true, false] {
+            check_cancelled_retry(retry_first);
+        }
+    }
+
+    fn check_cancelled_retry(retry_first: bool) {
+        use TimelineFact::*;
+        let mut t = Transcript::default();
+        let end = |sequence, reason: &str, error: &str| TimelineRecord {
+            sequence: Some(sequence),
+            time_ms: None,
+            surface: None,
+            source_sequences: vec![],
+            fact: TurnEnd {
+                reason: Some(reason.into()),
+                error_message: Some(error.into()),
+                error_code: None,
+            },
+        };
+        t.append(end(1, "error", "ECONNRESET"));
+        for retry in 1..=3 {
+            t.fact(TurnStart);
+            t.append(end(retry + 1, "error", "ECONNRESET"));
+            t.fact(RetryScheduled {
+                id: "r".into(),
+                retry,
+                max_retries: Some(3),
+                delay_ms: None,
+                reason: Some("ECONNRESET".into()),
+                step: None,
+                covered_turn_end: Some(retry + 1),
+            });
+            t.fact(RetryStarted {
+                id: "r".into(),
+                retry,
+                step: None,
+                reason: None,
+            });
+        }
+        t.fact(TurnStart);
+        let cancel = RetryFinished {
+            id: "r".into(),
+            outcome: LifecycleOutcome::Cancelled,
+            reason: None,
+            covered_turn_end: None,
+        };
+        let aborted = end(5, "aborted", "Request was aborted");
+        if retry_first {
+            t.fact(cancel);
+            t.append(aborted);
+        } else {
+            t.append(aborted);
+            t.fact(cancel);
+        }
+        let items = t.items(&Decisions::default());
+        assert_eq!(items.len(), 2);
+        assert!(matches!(&items[0], Item::TurnOutcome(text) if text == "ECONNRESET"));
+        assert!(
+            matches!(&items[1], Item::Status(s) if s.phase == Phase::Cancelled
+            && s.text(Instant::now()).0.as_deref() == Some("3/3"))
+        );
     }
 
     #[test]
