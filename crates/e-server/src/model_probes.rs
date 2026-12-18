@@ -9,6 +9,25 @@ use crate::{
     delegation::NativeLaunch,
 };
 
+/// Filesystem lookup only. Run off the UI thread; never launch a CLI or use an installer fallback.
+pub fn installed_agents() -> Vec<BackendId> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    BackendId::ALL
+        .into_iter()
+        .filter(|&id| match id {
+            BackendId::Claude => claude::cli_available(),
+            BackendId::Cursor => cursor::cli_available(),
+            BackendId::Pi => pi::process::PiLaunchOptions::for_cwd(cwd.clone())
+                .locate_executable()
+                .is_some(),
+            BackendId::Dsh => crate::backends::dsh::dsh_env::installed_executable().is_some(),
+            BackendId::Codex | BackendId::Antigravity => NativeLaunch::defaults(id, cwd.clone())
+                .locate_executable()
+                .is_some(),
+        })
+        .collect()
+}
+
 type Directory = Result<Vec<ModelProvider>, RuntimeError>;
 
 pub struct ModelProbes {

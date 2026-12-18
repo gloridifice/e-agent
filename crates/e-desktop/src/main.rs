@@ -93,11 +93,12 @@ fn main() -> anyhow::Result<()> {
     e_server::storage::initialize_environment()?;
     crash::install(state.clone());
     let path = Saved::path(demo, state.as_deref())?;
+    let first_run = !demo && !path.try_exists()?;
     let drafts = (!demo).then(|| drafts::Drafts::start(state.clone()));
     let (commands, events, statuses) = if let Some(source) = source {
         demo::start(&source)?
     } else {
-        let (tx, rx) = live::start(state);
+        let (tx, rx) = live::start(state, first_run);
         (tx, rx, Default::default())
     };
     let initial = Saved::load(&path);
@@ -169,6 +170,9 @@ fn main() -> anyhow::Result<()> {
                         ))
                     }
                     None => {}
+                }
+                if first_run {
+                    desktop.open_setup(true, w, cx);
                 }
                 desktop
             })

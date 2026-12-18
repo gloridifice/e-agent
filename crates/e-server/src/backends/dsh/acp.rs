@@ -37,10 +37,7 @@ pub(crate) fn locate_executable(override_path: Option<PathBuf>) -> Option<PathBu
             }))
         .then_some(path);
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|dir| dir.is_absolute())
-        .flat_map(|dir| [dir.join("dsh.exe"), dir.join("dsh.cmd")])
-        .find(|path| path.is_file())
+    super::dsh_env::installed_executable()
 }
 
 pub(crate) fn open(

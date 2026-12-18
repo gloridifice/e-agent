@@ -143,13 +143,15 @@ impl Saved {
             .retain(|_, p| (0.05..=0.95).contains(&p.fraction));
         Some(saved)
     }
+    pub fn stage(&self, path: &Path) -> anyhow::Result<tempfile::TempPath> {
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(dir)?;
+        let tmp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(tmp.as_file(), self)?;
+        Ok(tmp.into_temp_path())
+    }
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(tmp, path)?;
+        self.stage(path)?.persist(path)?;
         Ok(())
     }
 }

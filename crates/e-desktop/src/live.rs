@@ -85,7 +85,7 @@ impl UsageProbes {
     }
 }
 
-pub fn start(state_dir: Option<PathBuf>) -> (Commands, Events) {
+pub fn start(state_dir: Option<PathBuf>, first_run: bool) -> (Commands, Events) {
     let (commands, inbox) = bounded(64);
     let (out, events) = bounded(16);
     let startup_errors = out.clone();
@@ -109,6 +109,7 @@ pub fn start(state_dir: Option<PathBuf>) -> (Commands, Events) {
                             inbox,
                             out.clone(),
                             std::env::current_dir().ok(),
+                            first_run,
                         )
                         .await
                     })
@@ -135,12 +136,29 @@ pub fn start(state_dir: Option<PathBuf>) -> (Commands, Events) {
     (commands, events)
 }
 
+async fn start_probes(
+    prefs: &Preferences,
+    usage: &mut UsageProbes,
+    out: &Sender<Event>,
+) -> Result<Option<e_server::model_probes::ModelProbes>> {
+    let Some(cwd) = usage.cwd.clone() else {
+        return Ok(None);
+    };
+    prefs.agents.apply(None, usage);
+    let probes = e_server::model_probes::ModelProbes::for_desktop(&prefs.agents, cwd);
+    for id in prefs.agents.iter().filter(|&id| probes.pending(id)) {
+        out.send(Event::Discovery(id, Discovery::Checking)).await?;
+    }
+    Ok(Some(probes))
+}
+
 async fn run(
     root: PathBuf,
     prefs: Preferences,
     inbox: Receiver<Command>,
     out: Sender<Event>,
     probe_cwd: Option<PathBuf>,
+    mut first_run: bool,
 ) -> Result<()> {
     let endpoint = Arc::new(Endpoint::new(&root)?);
     let snapshots: Arc<std::path::Path> = root.clone().into();
@@ -151,17 +169,14 @@ async fn run(
     let default_mode = prefs.default_mode.clone();
     let mut catalog = Catalog::new(&refresh, prefs).await?;
     let mut usage = UsageProbes {
-        cwd: probe_cwd.clone(),
+        cwd: probe_cwd,
         ..Default::default()
     };
-    catalog.prefs.agents.apply(None, &mut usage);
-    let mut probes = probe_cwd
-        .map(|cwd| e_server::model_probes::ModelProbes::for_desktop(&catalog.prefs.agents, cwd));
-    if let Some(probes) = &probes {
-        for id in catalog.prefs.agents.iter().filter(|&id| probes.pending(id)) {
-            out.send(Event::Discovery(id, Discovery::Checking)).await?;
-        }
-    }
+    let mut probes = if first_run {
+        None
+    } else {
+        start_probes(&catalog.prefs, &mut usage, &out).await?
+    };
     let (models, updates) = bounded::<Models>(16);
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
@@ -238,33 +253,77 @@ async fn run(
                 }
                 continue;
             }
-            Command::SetAgent(id, enabled) => {
-                match tokio::task::spawn_blocking(move || Preferences::save_agent(id, enabled))
-                    .await?
-                {
-                    Ok(saved) => {
-                        if let Some(probes) = &mut probes {
-                            saved.agents.apply(Some(&catalog.prefs.agents), probes);
-                            for id in saved.agents.iter().filter(|&id| {
-                                !catalog.prefs.agents.contains(id) && probes.pending(id)
-                            }) {
-                                out.send(Event::Discovery(id, Discovery::Checking)).await?;
-                            }
+            Command::ScanAgents(token) => {
+                let out = out.clone();
+                let fallback = catalog.prefs.agents.clone();
+                tokio::spawn(async move {
+                    let scan = tokio::task::spawn_blocking(move || {
+                        let configured = Preferences::configured_agents().unwrap_or(Some(fallback));
+                        (e_server::model_probes::installed_agents(), configured)
+                    });
+                    let event = match tokio::time::timeout(Duration::from_secs(8), scan).await {
+                        Ok(Ok((installed, configured))) => {
+                            Event::SetupScan(token, installed, configured)
                         }
-                        saved.agents.apply(Some(&catalog.prefs.agents), &mut usage);
-                        catalog.prefs = saved;
-                        catalog.publish(&out).await?;
+                        _ => Event::SetupScanFailed(token),
+                    };
+                    let _ = out.send(event).await;
+                });
+                continue;
+            }
+            Command::SetAgent(..) | Command::ApplySetup(_) => {
+                let setup = matches!(command, Command::ApplySetup(_));
+                let changes = match command {
+                    Command::SetAgent(id, enabled) => vec![(id, enabled)],
+                    Command::ApplySetup(changes) => changes,
+                    _ => unreachable!(),
+                };
+                let saved = match tokio::task::spawn_blocking(move || {
+                    if changes.is_empty() {
+                        Ok(Preferences::load(|error| {
+                            eprintln!("config.toml: {error:#}")
+                        }))
+                    } else {
+                        Preferences::save_agents(&changes)
                     }
+                })
+                .await?
+                {
+                    Ok(saved) => saved,
                     Err(error) => {
-                        out.send(Event::Error(
-                            None,
-                            format!(
-                                "{}: {error:#}",
-                                tr("保存 Agent 设置失败", "Failed to save agent settings")
-                            ),
-                        ))
-                        .await?
+                        let message = format!(
+                            "{}: {error:#}",
+                            tr("保存 Agent 设置失败", "Failed to save agent settings")
+                        );
+                        out.send(if setup {
+                            Event::SetupSaved(Err(message))
+                        } else {
+                            Event::Error(None, message)
+                        })
+                        .await?;
+                        continue;
                     }
+                };
+                if let Some(probes) = &mut probes {
+                    saved.agents.apply(Some(&catalog.prefs.agents), probes);
+                    for id in saved
+                        .agents
+                        .iter()
+                        .filter(|&id| !catalog.prefs.agents.contains(id) && probes.pending(id))
+                    {
+                        out.send(Event::Discovery(id, Discovery::Checking)).await?;
+                    }
+                }
+                if !first_run {
+                    saved.agents.apply(Some(&catalog.prefs.agents), &mut usage);
+                } else if setup {
+                    probes = start_probes(&saved, &mut usage, &out).await?;
+                    first_run = false;
+                }
+                catalog.prefs = saved;
+                catalog.publish(&out).await?;
+                if setup {
+                    out.send(Event::SetupSaved(Ok(()))).await?;
                 }
                 continue;
             }
@@ -409,6 +468,9 @@ async fn run(
                 match catalog::recent(&inspection).await {
                     Ok(rows) => out.send(Event::Sessions(rows)).await?,
                     Err(error) => {
+                        if first_run {
+                            out.send(Event::Sessions(vec![])).await?;
+                        }
                         out.send(Event::Error(
                             None,
                             format!(

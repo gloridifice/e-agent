@@ -53,6 +53,10 @@ impl RuntimeFactory for ClaudeFactory {
     }
 }
 
+pub(crate) fn cli_available() -> bool {
+    executable(None).and_then(transport::locate).is_ok()
+}
+
 fn executable(path: Option<PathBuf>) -> Result<Option<PathBuf>, RuntimeError> {
     let explicit = path.or_else(|| std::env::var_os("EAGENT_CLAUDE_EXECUTABLE").map(PathBuf::from));
     if explicit.as_ref().is_some_and(|path| {

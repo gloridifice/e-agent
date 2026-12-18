@@ -333,7 +333,14 @@ async fn offline_project_refusal_distinguishes_lease_from_empty_private_checkpoi
     std::fs::write(&checkpoint, "")?;
     let (commands, inbox) = bounded(1);
     let (out, events) = bounded(1);
-    let driver = tokio::spawn(run(root.clone(), Preferences::default(), inbox, out, None));
+    let driver = tokio::spawn(run(
+        root.clone(),
+        Preferences::default(),
+        inbox,
+        out,
+        None,
+        false,
+    ));
     let refusal = async || -> Result<String> {
         commands.send(Command::DeleteProject(cwd.clone())).await?;
         let Event::ProjectDeleted(path, Err(message)) = next(&events).await else {
@@ -378,7 +385,7 @@ async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_w
     let (commands, inbox) = bounded(8);
     let (out, events) = bounded(16);
     let inspection = Inspection::new(Some(root.clone()));
-    let driver = tokio::spawn(run(root, Preferences::default(), inbox, out, None));
+    let driver = tokio::spawn(run(root, Preferences::default(), inbox, out, None, false));
     let route = Route {
         backend: BackendId::Codex,
         model: None,
@@ -550,7 +557,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     });
     let (commands, inbox) = bounded(8);
     let (out, events) = bounded(8);
-    let driver = tokio::spawn(run(root, prefs, inbox, out, None));
+    let driver = tokio::spawn(run(root, prefs, inbox, out, None, false));
     commands.send(Command::List).await?;
     let Event::Models(routes) = next(&events).await else {
         panic!("missing routes")
