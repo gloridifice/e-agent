@@ -244,10 +244,16 @@ impl MarkdownPlugin for Table {
                 // contains just the table, so its local start is always zero.
                 let scroll = window
                     .use_keyed_state(("table-scroll", 0usize), cx, |_, _| ScrollHandle::default());
+                let bark = rgb(crate::theme::colors(cx).activity_detail);
                 div().relative().w_full().mt(-rems(0.25)).h(px(12.)).child(
                     base::Scrollbar::horizontal(scroll.read(cx))
                         .viewport_from_layout()
-                        .mode(base::ScrollbarMode::Always),
+                        .mode(base::ScrollbarMode::Always)
+                        .styles(|styles| {
+                            styles
+                                .track(|track| track.width(px(12.)))
+                                .thumb(|thumb| thumb.width(px(3.)).radius(px(1.5)).bg(bark))
+                        }),
                 )
             }),
             self.0.clone(),
