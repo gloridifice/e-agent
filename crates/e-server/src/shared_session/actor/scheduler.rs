@@ -20,6 +20,7 @@ pub(super) struct Scheduler {
     timings: Vec<SubmissionTiming>,
     admission: Option<Span>,
     trust_owners: Vec<(u64, (u64, u64))>,
+    frontends: Vec<(u64, e_runtime::prompt::Frontend)>,
     declined_trust: Option<u64>,
 }
 
@@ -91,6 +92,21 @@ pub(super) enum Undo {
 impl Scheduler {
     pub fn head(&self) -> Option<&Submission> {
         self.queue.first()
+    }
+
+    pub fn remember_frontend(&mut self, id: u64, frontend: Option<e_runtime::prompt::Frontend>) {
+        self.frontends
+            .retain(|(key, _)| self.queue.iter().any(|s| s.id == *key));
+        if let Some(kind) = frontend {
+            self.frontends.push((id, kind));
+        }
+    }
+
+    pub fn head_frontend(&self) -> Option<e_runtime::prompt::Frontend> {
+        let id = self.head()?.id;
+        self.frontends
+            .iter()
+            .find_map(|(key, kind)| (*key == id).then_some(*kind))
     }
 
     pub fn remember_trust_owner(&mut self, submission: u64, owner: Option<(u64, u64)>) {

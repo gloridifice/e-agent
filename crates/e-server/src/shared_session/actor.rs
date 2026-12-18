@@ -89,6 +89,9 @@ struct Actor {
     dsh: Option<dsh::Options>,
     evidence: Evidence,
     scheduler: Scheduler,
+    prompts: Arc<crate::prompts::Authority>,
+    applied_prompts: crate::prompts::Key,
+    preparing_prompts: crate::prompts::Key,
     operations: Operations,
     title: String,
     text: text::Jobs,
@@ -301,13 +304,13 @@ pub(super) async fn run(
             }
             Event::Command(Some(Command::Join {
                 client,
-                charts,
+                frontend,
                 cursor,
                 out,
                 reply,
             })) => {
                 let joined = actor
-                    .join(client, charts, cursor, out)
+                    .join(client, frontend, cursor, out)
                     .await
                     .map_err(|err| err.to_string());
                 let failed = joined.is_err();
@@ -620,6 +623,12 @@ impl Actor {
         Ok(Self {
             worktree_counts,
             store,
+            prompts: registry
+                .upgrade()
+                .and_then(|r| r.prompts.get().cloned())
+                .unwrap_or_default(),
+            applied_prompts: Default::default(),
+            preparing_prompts: Default::default(),
             registry,
             id,
             instance,
@@ -687,7 +696,7 @@ impl Actor {
     async fn join(
         &mut self,
         client: u64,
-        charts: bool,
+        frontend: Option<crate::prompts::Registration>,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
     ) -> anyhow::Result<Vec<Wire>> {
@@ -797,7 +806,12 @@ impl Actor {
             &self.tasks.decisions,
             &mut initial,
         );
-        self.subscriptions.register(client, charts, out, before);
+        if control.controller {
+            if let Some(registration) = &frontend {
+                self.prompts.publish(registration)?;
+            }
+        }
+        self.subscriptions.register(client, frontend, out, before);
         Ok(initial)
     }
 
@@ -843,6 +857,7 @@ impl Actor {
                             | Action::EditQueuedPrompt { .. }
                             | Action::CancelQueuedPrompt { .. }
                             | Action::DecideWorkspaceTrust { .. }
+                            | Action::SavePrompts { .. }
                     ) {
                         let stopping_trust =
                             matches!(action, Action::StopAll) && self.workspace_trust.is_some();
@@ -857,6 +872,13 @@ impl Actor {
                             if key.request_id.starts_with(history_access::KEY_PREFIX) =>
                         {
                             self.decide_history_access(key, decision).await
+                        }
+                        Action::SavePrompts { edit } => {
+                            let kind = self
+                                .subscriptions
+                                .frontend()
+                                .context("No active frontend registration")?;
+                            self.prompts.clone().save(kind, edit).await
                         }
                         Action::SetAutoApprove { enabled } => crate::permissions::save(enabled),
                         Action::Rename { title } => self.rename(title).await,
@@ -951,7 +973,12 @@ impl Actor {
                     .subscriptions
                     .fence(client, id, generation)
                     .and_then(|()| self.require_no_local_shell())
-                    .and_then(|()| self.update_subscriptions(|peers| peers.take_control(client)));
+                    .and_then(|()| {
+                        if let Some(registration) = self.subscriptions.registration(client) {
+                            self.prompts.publish(registration)?;
+                        }
+                        self.update_subscriptions(|peers| peers.take_control(client))
+                    });
                 self.direct(
                     client,
                     Arc::new(ServerMessage::Reply {
@@ -1123,6 +1150,7 @@ impl Actor {
         );
         let request = match action {
             Action::StopAll
+            | Action::SavePrompts { .. }
             | Action::SetAutoApprove { .. }
             | Action::Rename { .. }
             | Action::Refine { .. }
@@ -1389,6 +1417,11 @@ impl Actor {
                 "Unsettled application tasks or results; inspect history tasks"
             );
         }
+        let prompts = self.prompts.inputs(
+            self.scheduler.head_frontend(),
+            self.previous_workspace.is_some(),
+        );
+        self.preparing_prompts = prompts.key;
         let (plan, worker) = activation::Plan::open(
             route.backend,
             lease,
@@ -1396,13 +1429,16 @@ impl Actor {
             self.executable_for(route.backend),
             route.model.clone(),
             binding,
-            self.previous_workspace.is_some(),
+            prompts,
             self.pi_approval.as_ref().and_then(|(owner, approve)| {
                 (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
             }),
             self.dsh.clone(),
-            fresh || self.bindings.fresh(),
-            self.subscriptions.desktop_controller(),
+            if fresh || self.bindings.fresh() {
+                activation::Launch::Fresh
+            } else {
+                activation::Launch::Continue
+            },
         )
         .await?;
         self.bindings.start(bindings::Preparation::new(
@@ -1535,6 +1571,11 @@ impl Actor {
                     .scheduler
                     .head()
                     .context("Startup submission retired")?;
+                if self.stale_preparation() {
+                    let route = head.route.clone();
+                    self.bindings.cancel_preparation().await?;
+                    return self.activate(route, true).await;
+                }
                 match self
                     .bindings
                     .commit_preparation(self.lease.as_ref().expect("startup lease"), &head.text)

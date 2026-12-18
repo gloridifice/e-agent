@@ -376,6 +376,7 @@ async fn queue_fixture(root: &Path) -> (Endpoint, tokio::process::Child, Connect
     fs::write(cwd.join("queue-fixture"), []).unwrap();
     let endpoint = Endpoint::new(root.join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
+        .env("EAGENT_CONFIG_DIR", root.join("config"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
         .kill_on_drop(true)
@@ -413,10 +414,30 @@ async fn check_interrupt() {
 async fn interrupted_callbacks(resume: Option<Action>) {
     let temp = tempfile::tempdir().unwrap();
     let (endpoint, mut server, mut client, target) = queue_fixture(temp.path()).await;
-    client
-        .send(&ClientMessage::Attach { target })
-        .await
-        .unwrap();
+    let refresh = matches!(resume, Some(Action::ResumeCallbacks));
+    if refresh {
+        client
+            .send(&ClientMessage::AttachWithPrompts {
+                target,
+                frontend: e_runtime::prompt::Frontend::Tui,
+            })
+            .await
+            .unwrap();
+        client
+            .recv::<e_runtime::prompt::Settings>()
+            .await
+            .unwrap()
+            .unwrap();
+        client
+            .send(&Vec::<e_runtime::prompt::Section>::new())
+            .await
+            .unwrap();
+    } else {
+        client
+            .send(&ClientMessage::Attach { target })
+            .await
+            .unwrap();
+    }
     let ServerMessage::Attached {
         conversation,
         control,
@@ -562,7 +583,46 @@ async fn interrupted_callbacks(resume: Option<Action>) {
                 && task.delivery_state == TaskDeliveryState::Unreconciled));
         return;
     };
-    assert_eq!(act(&mut client, generation, 3, binding, resume).await, None);
+    if refresh {
+        let edit = e_runtime::prompt::Edit {
+            before: Default::default(),
+            after: e_runtime::prompt::Settings {
+                common: "refreshed instructions".into(),
+                ..Default::default()
+            },
+            sections: vec![],
+        };
+        assert_eq!(
+            act(
+                &mut client,
+                generation,
+                3,
+                binding,
+                Action::SavePrompts {
+                    edit: Box::new(edit)
+                }
+            )
+            .await,
+            None
+        );
+        assert_eq!(
+            act(
+                &mut client,
+                generation,
+                4,
+                binding,
+                submit("after callbacks", PromptDelivery::Asap)
+            )
+            .await,
+            None
+        );
+        assert!(tasks()
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.delivery_state == TaskDeliveryState::Pending));
+    }
+    assert_eq!(act(&mut client, generation, 5, binding, resume).await, None);
     loop {
         if matches!(next(&mut client).await, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(&record.fact, TimelineFact::AssistantMessage { text, .. } if text == "batch received"))
         {
@@ -576,6 +636,21 @@ async fn interrupted_callbacks(resume: Option<Action>) {
         .all(|t| t.delivery_state == TaskDeliveryState::Consumed)
     {
         tokio::task::yield_now().await;
+    }
+    if refresh {
+        loop {
+            if matches!(next(&mut client).await, ServerMessage::Update { update: Update::SubmissionEcho {record,..}, .. } if matches!(record.fact, TimelineFact::UserMessage { ref text,.. } if text == "after callbacks"))
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(temp.path().join("workspace/native-wire"))
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["start", "background", "start", "after callbacks"]
+        );
     }
     server.kill().await.unwrap();
 }
@@ -1827,7 +1902,16 @@ fn native_fixture(args: &[String]) {
                     if original == "uncertain" {
                         return;
                     }
-                    if original == "must not start" {
+                    if original == "after callbacks" {
+                        let path = &args
+                            .windows(2)
+                            .find(|p| p[0] == "--append-system-prompt")
+                            .unwrap()[1];
+                        assert!(fs::read_to_string(path)
+                            .unwrap()
+                            .ends_with("refreshed instructions"));
+                        assert!(text.contains("<historical-reference>"));
+                    } else if original == "must not start" {
                         assert!(!args.iter().any(|arg| arg == "--session"));
                         assert!(text.contains("<historical-reference>"));
                     } else {

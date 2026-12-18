@@ -38,6 +38,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Service(Arc<Registry>);
 
 struct Registry {
+    prompts: tokio::sync::OnceCell<Arc<crate::prompts::Authority>>,
     store: Store,
     sessions: Mutex<Sessions>,
     lifecycle: Arc<lifecycle::Lifecycle>,
@@ -76,7 +77,7 @@ enum Command {
     },
     Join {
         client: u64,
-        charts: bool,
+        frontend: Option<crate::prompts::Registration>,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
         reply: oneshot::Sender<Result<Vec<Wire>, String>>,
@@ -210,6 +211,7 @@ impl Registry {
 impl Service {
     pub fn new(store: Store) -> Self {
         Self(Arc::new(Registry {
+            prompts: Default::default(),
             store,
             sessions: Mutex::default(),
             lifecycle: lifecycle::Lifecycle::new(),
@@ -331,9 +333,39 @@ impl Service {
     }
 
     pub async fn serve(&self, mut connection: Connection) -> io::Result<()> {
-        let (target, charts) = match timeout(WRITE_TIMEOUT, connection.recv()).await?? {
-            Some(ClientMessage::Attach { target }) => (target, false),
-            Some(ClientMessage::AttachWithCharts { target }) => (target, true),
+        let prompts = self
+            .0
+            .prompts
+            .get_or_try_init(|| async {
+                tokio::task::spawn_blocking(crate::prompts::Authority::load)
+                    .await
+                    .map(Arc::new)
+                    .map_err(io::Error::other)
+            })
+            .await?;
+        let (target, frontend) = match timeout(WRITE_TIMEOUT, connection.recv()).await?? {
+            Some(ClientMessage::Attach { target }) => (target, None),
+            Some(ClientMessage::ReadPrompts { frontend }) => {
+                return timeout(WRITE_TIMEOUT, connection.send(&prompts.settings(frontend)))
+                    .await?;
+            }
+            Some(ClientMessage::AttachWithPrompts { target, frontend }) => {
+                let (revision, settings) = prompts.registration(frontend);
+                timeout(WRITE_TIMEOUT, connection.send(&settings)).await??;
+                let sections = timeout(WRITE_TIMEOUT, connection.recv())
+                    .await??
+                    .ok_or_else(closed_service)?;
+                match crate::prompts::Registration::new(frontend, revision, &settings, sections) {
+                    Ok(registration) => (target, Some(registration)),
+                    Err(e) => {
+                        return connection
+                            .send(&ServerMessage::Error {
+                                message: e.to_string(),
+                            })
+                            .await
+                    }
+                }
+            }
             Some(ClientMessage::ReadAutoApprove) => {
                 let value = tokio::task::spawn_blocking(crate::permissions::preference)
                     .await
@@ -370,7 +402,7 @@ impl Service {
         let (reply, joined) = oneshot::channel();
         tx.send(Command::Join {
             client,
-            charts,
+            frontend,
             cursor,
             out,
             reply,
@@ -397,7 +429,7 @@ impl Service {
                 loop {
                     match reader.recv().await? {
                         None | Some(ClientMessage::Detach) => return Ok(()),
-                        Some(ClientMessage::Attach { .. } | ClientMessage::AttachWithCharts { .. } | ClientMessage::WatchPresence { .. } | ClientMessage::ReadAutoApprove) => return Err(io::Error::new(io::ErrorKind::InvalidData, "connection already subscribed")),
+                        Some(ClientMessage::Attach { .. } | ClientMessage::AttachWithPrompts { .. } | ClientMessage::ReadPrompts { .. } | ClientMessage::WatchPresence { .. } | ClientMessage::ReadAutoApprove) => return Err(io::Error::new(io::ErrorKind::InvalidData, "connection already subscribed")),
                         Some(message) => tx.send(Command::Message {client, message}).await.map_err(closed)?,
                     }
                 }

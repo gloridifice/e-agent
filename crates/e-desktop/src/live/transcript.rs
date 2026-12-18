@@ -598,11 +598,21 @@ impl Transcript {
             if let Some(notice) = &display.notice
                 && old.as_ref().and_then(|d| d.notice.as_ref()) != Some(notice)
             {
-                self.rows.push_back(Row::new(
-                    self.scope.history(notice.sequence),
-                    Id::Fixed,
-                    Item::Notice(notice.text.clone()),
-                ));
+                if notice.text == e_runtime::prompt::REFRESH_NOTICE {
+                    self.fixed(Item::Notice(
+                        tr(
+                            "提示词配置已更新，Agent 已重新启动",
+                            e_runtime::prompt::REFRESH_NOTICE,
+                        )
+                        .into(),
+                    ));
+                } else {
+                    self.rows.push_back(Row::new(
+                        self.scope.history(notice.sequence),
+                        Id::Fixed,
+                        Item::Notice(notice.text.clone()),
+                    ));
+                }
             }
             if let Some(error) = &display.failure
                 && old.as_ref().and_then(|d| d.failure.as_ref()) != Some(error)

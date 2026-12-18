@@ -77,11 +77,30 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
         executable: Some(std::env::current_exe().unwrap()),
     };
     let attach = if live.is_none() {
-        ClientMessage::AttachWithCharts { target }
+        ClientMessage::AttachWithPrompts {
+            target,
+            frontend: e_runtime::prompt::Frontend::Desktop,
+        }
     } else {
         ClientMessage::Attach { target }
     };
     client.send(&attach).await.unwrap();
+    if live.is_none() {
+        client
+            .recv::<e_runtime::prompt::Settings>()
+            .await
+            .unwrap()
+            .unwrap();
+        let sections = [
+            ("desktop.image", "![demo](image.png)"),
+            ("desktop.chart", "echart"),
+        ]
+        .map(|(id, text)| e_runtime::prompt::Section {
+            id: id.into(),
+            text: text.into(),
+        });
+        client.send(&sections).await.unwrap();
+    }
     let ServerMessage::Attached {
         conversation,
         stream,

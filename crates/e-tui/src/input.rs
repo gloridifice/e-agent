@@ -1717,7 +1717,7 @@ impl InputState {
         let raw = self.buf.clone();
         let mut prompt = self.prompt();
         if crate::command_catalog::parse_command_line(&raw)
-            .is_some_and(|(name, _)| name == "prompt-macro")
+            .is_some_and(|(name, _)| matches!(name, "prompt-macro" | "customprompt"))
             && !prompt.has_images()
         {
             prompt = PromptInput::text(raw.clone());
@@ -1744,7 +1744,10 @@ impl InputState {
             .collect::<Vec<_>>();
         self.suggest = None;
         self.command_completion = None;
-        if images.is_empty() {
+        if images.is_empty()
+            && !crate::command_catalog::parse_command_line(&command_line)
+                .is_some_and(|(name, _)| name == "customprompt")
+        {
             self.push_history(command_line.clone());
         }
         self.hist_idx = None;

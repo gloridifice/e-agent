@@ -148,6 +148,7 @@ pub enum UiAction {
     FileOpener(crate::file_links::FileOpenerAction),
     SaveTempPaste(String),
     PasteFile(PasteEffect),
+    SavePrompt(crate::custom_prompt::CustomPrompt),
     StartShell(crate::shell::ShellRequest),
     CancelShell(crate::display::DisplayId),
     ValidateLinks(crate::link_copy::LinkValidationRequest),

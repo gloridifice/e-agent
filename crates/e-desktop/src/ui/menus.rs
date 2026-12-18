@@ -336,6 +336,10 @@ impl Desktop {
             _ => None,
         };
         if m == Menu::Settings {
+            self.prompts.saved = None;
+            self.prompts.error = None;
+            self.prompts.discard = false;
+            self.prompts.preview = false;
             if self.demo {
                 self.auto_approve.get_or_insert(true);
             } else {
@@ -439,12 +443,43 @@ impl Desktop {
             self.menu.map(|(menu, _)| menu)
         }
     }
+    fn select_settings_page(&mut self, page: usize) {
+        self.menu_index = page;
+        self.prompts.discard = false;
+        if page == settings::PROMPTS && self.prompts.saved.is_none() {
+            self.dispatch(Command::ReadPrompts);
+        }
+    }
+    fn text_settings_page(&self, target: &FocusHandle, cx: &App) -> usize {
+        if self
+            .prompts
+            .fields
+            .iter()
+            .any(|f| f.read(cx).focus_handle(cx) == *target)
+        {
+            settings::PROMPTS
+        } else {
+            2
+        }
+    }
     fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.active_menu() == Some(Menu::Settings) {
+            if self.prompts.saving {
+                return;
+            }
+            if self.prompts.dirty(cx) {
+                self.menu_index = settings::PROMPTS;
+                self.prompts.discard = !self.prompts.discard;
+                w.focus(&self.focus, cx);
+                cx.notify();
+                return;
+            }
+        }
         self.shortcut_menu = None;
         self.shortcuts.capture = None;
         if let Some((target, _)) = self.text_menu.take() {
             self.menu_index = if matches!(self.menu, Some((Menu::Settings, _))) {
-                2
+                self.text_settings_page(&target, cx)
             } else {
                 0
             };
@@ -644,7 +679,10 @@ impl Desktop {
         } else if self.active_menu() == Some(Menu::Settings) && self.shortcut_menu.is_some() {
             self.shortcut_menu_key(e);
         } else if self.active_menu() == Some(Menu::Settings) {
-            if self.menu_index == 5 && key != "escape" && !self.focus.is_focused(w) {
+            if matches!(self.menu_index, 5 | settings::PROMPTS)
+                && key != "escape"
+                && !self.focus.is_focused(w)
+            {
                 return;
             }
             if self.menu_index == 4
@@ -681,9 +719,10 @@ impl Desktop {
                     w.focus(&self.focus, cx);
                     self.shortcuts.capture = None;
                     let count = settings::pages().len();
-                    self.menu_index = (self.menu_index
-                        + if key == "up" || m.shift { count - 1 } else { 1 })
-                        % count;
+                    self.select_settings_page(
+                        (self.menu_index + if key == "up" || m.shift { count - 1 } else { 1 })
+                            % count,
+                    );
                 }
                 "enter" if self.menu_index == 2 && !e.is_held && !m.modified() => {
                     self.apply_paste_limit(cx)
@@ -758,6 +797,9 @@ impl Desktop {
                     .any(|field| {
                         let field = field.read(cx);
                         field.focus_handle(cx) == *target && field.is_copyable()
+                    })
+                    || self.prompts.fields.iter().any(|f| {
+                        f.read(cx).focus_handle(cx) == *target && f.read(cx).is_copyable()
                     })
                     || self
                         .chats

@@ -21,6 +21,7 @@ pub struct AntigravityFactory {
     permission_review: bool,
     managed_mcp_stdio: Option<serde_json::Value>,
     authenticate_managed: bool,
+    pub(crate) prompts: Option<crate::prompts::Inputs>,
 }
 
 impl AntigravityFactory {
@@ -172,7 +173,11 @@ impl RuntimeFactory for AntigravityFactory {
         }
         let executable = self.executable.clone();
         let permission_review = self.permission_review;
-        let managed = (self.authenticate_managed, self.managed_mcp_stdio.clone());
+        let managed = (
+            self.authenticate_managed,
+            self.managed_mcp_stdio.clone(),
+            self.prompts.clone(),
+        );
         Ok(spawn_runtime(launch.binding, |endpoint| {
             session::run(executable, launch, permission_review, managed, endpoint)
         }))

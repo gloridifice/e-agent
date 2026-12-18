@@ -30,6 +30,7 @@ pub mod history_page;
 pub mod i18n;
 pub mod viewport;
 i18n::init_i18n!();
+pub mod custom_prompt;
 pub mod input;
 pub mod input_page;
 pub mod interaction;

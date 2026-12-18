@@ -923,7 +923,14 @@ impl Actor {
         if self.tasks.callbacks_paused
             || !self.tasks.stopping.is_empty()
             || !self.tasks.pending_results
-            || self.facts().check(super::Operation::OfferResult).is_err()
+            || self
+                .facts()
+                .check(if self.needs_refresh() {
+                    super::Operation::DrainResult
+                } else {
+                    super::Operation::OfferResult
+                })
+                .is_err()
         {
             return Ok(());
         }

@@ -32,6 +32,7 @@ pub enum CommandAction {
     New,
     Resume,
     Rename,
+    CustomPrompt,
     Model,
     Compact,
     Effort,
@@ -120,6 +121,13 @@ macro_rules! command {
 /// The sole declaration site for built-in behavior and completion metadata.
 pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     command!("help", "command.help.description", None, None, Help),
+    command!(
+        "customprompt",
+        "command.custom_prompt.description",
+        Some("command.custom_prompt.hint"),
+        None,
+        CustomPrompt
+    ),
     command!(
         "prompt-macro",
         "command.prompt_macro.description",

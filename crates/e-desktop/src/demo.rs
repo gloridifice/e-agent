@@ -153,6 +153,7 @@ impl View {
 }
 
 struct Demo {
+    prompts: e_runtime::prompt::Settings,
     views: HashMap<Key, View>,
     rows: Vec<Fixture>,
     samples: gallery::Samples,
@@ -194,6 +195,7 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
         .name("desktop-fixture".into())
         .spawn(move || {
             let mut demo = Demo {
+                prompts: Default::default(),
                 rows,
                 samples: Default::default(),
                 prefs: Preferences::default(),
@@ -329,6 +331,11 @@ impl Demo {
                 batch.push(Event::ProjectDeleted(path, Ok(())));
             }
             Command::ReadPermissions => (),
+            Command::ReadPrompts => batch.push(Event::Prompts(Ok(self.prompts.clone()))),
+            Command::SavePrompts(_, edit) => {
+                self.prompts = edit.after;
+                batch.push(Event::Prompts(Ok(self.prompts.clone())));
+            }
             Command::SetAutoApprove(_, enabled) => batch.push(Event::AutoApprove(Some(enabled))),
             Command::PasteLimit(bytes) => {
                 if let Err(error) = self.prefs.set_paste_limit(bytes) {

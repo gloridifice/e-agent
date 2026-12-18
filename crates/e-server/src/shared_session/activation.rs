@@ -12,14 +12,6 @@ use crate::{
 
 use super::{antigravity, claude, codex, cursor, dsh, pi};
 
-const DESKTOP_GUIDANCE: &str =
-    "When presenting generated or modified images, use Markdown image syntax like `![description](output/image.png)` \
-     with an absolute or workspace-relative local path for inline preview. Wrap paths containing spaces in angle brackets.\n\n\
-     When a chart helps, use a fenced `echart` block with Vega-Lite subset JSON, not Apache ECharts. \
-     Use inline data.values and mark bar/line/area with encoding.x.field (unique categories in row order) \
-     and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \
-     Provide final single-series data without transforms, aggregation, scales or URLs.";
-
 pub(super) struct New {
     pub project_approval: Option<bool>,
     pub backend: BackendId,
@@ -38,6 +30,12 @@ pub(super) enum Plan {
     Dsh(dsh::Plan, Option<Bridge>),
 }
 
+pub(super) enum Launch {
+    Continue,
+    Fresh,
+    Refresh,
+}
+
 impl Plan {
     #[allow(clippy::too_many_arguments)]
     pub async fn open(
@@ -47,13 +45,11 @@ impl Plan {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
         binding: Binding,
-        previous_workspace: bool,
+        prompts: crate::prompts::Inputs,
         pi_approval: Option<bool>,
         dsh: Option<dsh::Options>,
-        fresh: bool,
-        desktop_controller: bool,
+        launch: Launch,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
-        let desktop_guidance = desktop_controller.then_some(DESKTOP_GUIDANCE);
         match backend {
             BackendId::Codex => {
                 let bridge = Bridge::shared_codex().await?;
@@ -63,9 +59,8 @@ impl Plan {
                     executable,
                     route,
                     binding,
-                    previous_workspace,
                     bridge.host_mcp(),
-                    desktop_guidance,
+                    prompts.compose(backend, true).map_err(anyhow::Error::msg)?,
                 )
                 .await?;
                 Ok((Self::Codex(plan, bridge), worker))
@@ -79,12 +74,11 @@ impl Plan {
                     executable,
                     route,
                     binding,
-                    previous_workspace,
                     bridge.pi_launch(),
                     aliases.path(),
                     pi_approval,
-                    fresh,
-                    desktop_guidance,
+                    !matches!(launch, Launch::Continue),
+                    prompts.compose(backend, true).map_err(anyhow::Error::msg)?,
                 )
                 .await?;
                 Ok((Self::Pi(plan, bridge, aliases), worker))
@@ -97,9 +91,8 @@ impl Plan {
                     executable,
                     route,
                     binding,
-                    previous_workspace,
                     bridge.host_mcp(),
-                    desktop_guidance,
+                    prompts,
                 )
                 .await?;
                 Ok((Self::Antigravity(plan, bridge), worker))
@@ -111,8 +104,9 @@ impl Plan {
                     executable,
                     route,
                     binding,
-                    previous_workspace,
-                    desktop_guidance,
+                    prompts
+                        .compose(backend, false)
+                        .map_err(anyhow::Error::msg)?,
                 )
                 .await?;
                 Ok((Self::Cursor(plan), worker))
@@ -124,8 +118,9 @@ impl Plan {
                     executable,
                     route,
                     binding,
-                    previous_workspace,
-                    desktop_guidance,
+                    prompts
+                        .compose(backend, false)
+                        .map_err(anyhow::Error::msg)?,
                 )
                 .await?;
                 Ok((Self::Claude(plan), worker))
@@ -145,7 +140,8 @@ impl Plan {
                     options,
                     binding,
                     bridge.as_ref().map(Bridge::host_mcp),
-                    desktop_guidance,
+                    prompts,
+                    matches!(launch, Launch::Refresh),
                 )
                 .await?;
                 Ok((Self::Dsh(plan, bridge), worker))
@@ -239,7 +235,7 @@ impl Plan {
             }
             Self::Dsh(plan, bridge) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected DSH continuation event");
-                let (log, notice) = plan.commit(lease, attached).await?;
+                let (log, notice) = plan.commit(lease, attached, input).await?;
                 Ok((log, notice, bridge, None))
             }
         }

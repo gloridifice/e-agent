@@ -268,6 +268,16 @@ async fn run(
                 }
                 continue;
             }
+            Command::ReadPrompts => {
+                let value = session_client::prompt_settings(
+                    &endpoint,
+                    e_runtime::prompt::Frontend::Desktop,
+                )
+                .await
+                .map_err(|e| e.to_string());
+                out.send(Event::Prompts(value)).await?;
+                continue;
+            }
             Command::ReadPermissions => {
                 let value = session_client::auto_approve(&endpoint).await;
                 if let Err(error) = &value {
@@ -483,6 +493,7 @@ async fn run(
             | Command::StopAll(key)
             | Command::ResumeCallbacks(key)
             | Command::CancelChild(key, _)
+            | Command::SavePrompts(key, _)
             | Command::SetAutoApprove(key, _)
             | Command::Decide(key, ..)
             | Command::Native(key, ..)
@@ -580,6 +591,7 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
             Event::Rejected(key, text, reason.into())
         }
         Command::Refine(_, id, _) => Event::Refined(key, id, None),
+        Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
         _ => Event::Error(Some(key), reason.into()),
     };
@@ -599,10 +611,16 @@ async fn subscribe(
         .connect_or_launch()
         .await
         .context(tr("连接 e-server 失败", "Failed to connect to e-server"))?;
-    let (mut subscription, attachment) =
-        session_client::attach(connection, target, Advertisement::Charts)
-            .await
-            .context(tr("打开会话失败", "Failed to open session"))?;
+    let (mut subscription, attachment) = session_client::attach(
+        connection,
+        target,
+        Advertisement::Prompts(
+            e_runtime::prompt::Frontend::Desktop,
+            crate::prompts::publish,
+        ),
+    )
+    .await
+    .context(tr("打开会话失败", "Failed to open session"))?;
     let mut client = Client::attach(
         attachment,
         key,
@@ -616,6 +634,18 @@ async fn subscribe(
         let connected = std::time::Instant::now();
         let result = client.listen(&mut subscription, rx).await;
         let mut resume = subscription.resume_point();
+        if client
+            .pending
+            .as_ref()
+            .is_some_and(|r| r.prompt_edit.is_some())
+        {
+            out.send(Event::Prompts(Err(tr(
+                "保存结果未知，请重新打开设置确认",
+                "Save outcome unknown. Reopen settings to check.",
+            )
+            .into())))
+                .await?;
+        }
         if client.decisions.blocked() || client.pending.as_ref().is_some_and(|r| r.deciding) {
             resume.require_snapshot();
         }
@@ -667,7 +697,13 @@ async fn subscribe(
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         let (replacement, attachment) = resume
-            .reconnect(endpoint.connect_or_launch().await?, Advertisement::Charts)
+            .reconnect(
+                endpoint.connect_or_launch().await?,
+                Advertisement::Prompts(
+                    e_runtime::prompt::Frontend::Desktop,
+                    crate::prompts::publish,
+                ),
+            )
             .await
             .context(tr("重新连接失败", "Reconnection failed"))?;
         subscription = replacement;
@@ -700,6 +736,7 @@ struct Request {
     edit: bool,
     deciding: bool,
     permission_edit: Option<bool>,
+    prompt_edit: Option<e_runtime::prompt::Settings>,
 }
 
 const HISTORY_BATCH: usize = 50;
@@ -991,6 +1028,10 @@ impl Client {
             return Ok(());
         }
         let deciding = matches!(command, Command::Decide(..));
+        let prompt_edit = match &command {
+            Command::SavePrompts(_, edit) => Some(edit.after.clone()),
+            _ => None,
+        };
         let permission_edit = match &command {
             Command::SetAutoApprove(_, enabled) => Some(*enabled),
             _ => None,
@@ -1091,6 +1132,7 @@ impl Client {
             Command::Rename(_, title) => Some(Action::Rename { title }),
             Command::Refine(_, request, text) => Some(Action::Refine { request, text }),
             Command::TakeControl(_) => None,
+            Command::SavePrompts(_, edit) => Some(Action::SavePrompts { edit }),
             Command::SetAutoApprove(_, enabled) => Some(Action::SetAutoApprove { enabled }),
             Command::Decide(_, nonce, allow) => {
                 let Some(action) = self.decisions.answer(nonce, allow) else {
@@ -1135,7 +1177,9 @@ impl Client {
                     "请求未发送，请检查会话状态",
                     "Request not sent. Check session state.",
                 );
-                let event = if permission_edit.is_some() {
+                let event = if prompt_edit.is_some() {
+                    Event::Prompts(Err(reason.into()))
+                } else if permission_edit.is_some() {
                     Event::Error(None, reason.into())
                 } else if deciding {
                     self.decisions.changed = true;
@@ -1172,6 +1216,7 @@ impl Client {
             key,
             deciding,
             permission_edit,
+            prompt_edit,
             text,
             recovering: false,
             edit,
@@ -1224,7 +1269,11 @@ impl Client {
                 if request.deciding && error.is_some() {
                     self.decisions.changed = true;
                 }
-                if let Some(enabled) = request.permission_edit {
+                if let Some(settings) = request.prompt_edit {
+                    self.out
+                        .send(Event::Prompts(error.map_or(Ok(settings), Err)))
+                        .await?;
+                } else if let Some(enabled) = request.permission_edit {
                     if let Some(error) = error {
                         self.out.send(Event::Error(None, error)).await?;
                     } else {

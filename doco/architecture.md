@@ -54,6 +54,10 @@ See [runtime and adapter contracts](specs/runtime-and-adapters.md), [interaction
 
 Desktop requests [temporary workspace allocation and deletion](specs/configuration-and-storage.md#desktop-state) through the storage worker. Storage owns the directory identity and exclusive cleanup; the service owns live work and releases settled temporary actors after detach. The desktop groups these saved conversations independently of project folders.
 
+### Parent prompt ownership
+
+`e-runtime` defines the provider and ordered section registry. `e-server` owns [saved settings](specs/configuration-and-storage.md#prompt-injection), common providers and binding lifetime. Desktop and TUI evaluate their own providers and privately advertise bounded sections over session IPC. The service composes the [parent snapshot](specs/runtime-and-adapters.md#parent-prompt-registration) from the submitting frontend's scope and the target adapter's capabilities. A settings save does not interrupt native work.
+
 ## Static desktop demo
 
 The [static homepage](../website/src/main.tsx) presents the [Tide cover](../website/ferra/Tide.tsx), interactive demo and [product details](../website/ferra/Detail.tsx) in a single viewport. It owns display preferences and links to GitHub Releases for installation. Details distinguish recorded native measurements from interactive examples, which can select a sample session without replacing the mounted workspace. The [browser replica](../website/replica/src/DesktopReplica.tsx) is an isolated presentation of the desktop mock, not a service client. At build time it consumes the Chinese desktop fixture, its English recording counterpart, gallery, fonts, agent marks and theme presets. It renders its own controls and simulates replies in component-local memory. No native workspace, conversation storage or agent connection is available to it. See [preview and build](guides/development.md#static-desktop-demo).

@@ -177,11 +177,13 @@ pub(super) enum Operation {
     Dispatch,
     Idle,
     Handoff(Binding),
+    Refresh(Binding),
     Worktree { unsettled: bool },
     AdvanceRecord,
     Control,
     Reload { unsettled: bool },
     OfferResult,
+    DrainResult,
     Shutdown,
 }
 
@@ -333,11 +335,11 @@ impl Facts {
                 self.barriers()?;
                 self.interactive_barriers()
             }
-            Handoff(source) => {
+            Handoff(source) | Refresh(source) => {
                 if self.binding != Some(source) {
                     return Err(Hold::Stale);
                 }
-                if self.backend == BackendId::Dsh {
+                if self.backend == BackendId::Dsh && matches!(operation, Handoff(_)) {
                     return Err(Hold::Unsupported);
                 }
                 self.settled_source()
@@ -380,7 +382,7 @@ impl Facts {
                 }
                 self.native_idle()
             }
-            OfferResult => {
+            OfferResult | DrainResult => {
                 if self.delivery {
                     return Err(Hold::Delivery);
                 }
@@ -388,7 +390,7 @@ impl Facts {
                     return Err(Hold::Route);
                 }
                 self.settled()?;
-                if self.queued {
+                if self.queued && matches!(operation, OfferResult) {
                     return Err(Hold::Queue);
                 }
                 Ok(())

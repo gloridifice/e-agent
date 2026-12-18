@@ -59,6 +59,7 @@ pub(super) struct Plan {
     cwd: PathBuf,
     watermark: Watermark,
     acp: bool,
+    refresh: bool,
 }
 
 impl Plan {
@@ -68,20 +69,15 @@ impl Plan {
         options: Options,
         binding: Binding,
         host_mcp: Option<e_runtime::HostMcpServer>,
-        desktop_guidance: Option<&'static str>,
+        prompts: crate::prompts::Inputs,
+        refresh: bool,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let watermark = lease.watermark().await?;
         let acp = options.is_acp();
         let worker = match options {
             Options::Acp { executable } => {
                 ensure!(cwd.to_str().is_some(), "DSH ACP requires a UTF-8 workspace");
-                acp::open(
-                    binding,
-                    cwd.to_owned(),
-                    executable,
-                    host_mcp,
-                    desktop_guidance,
-                )
+                acp::open(binding, cwd.to_owned(), executable, host_mcp, Some(prompts))
             }
             Options::Bridge { url, mode } => DshFactory::new(url, mode, MAX_WIRE_FRAME_BYTES)
                 .shared()
@@ -101,6 +97,7 @@ impl Plan {
                 cwd: cwd.into(),
                 watermark,
                 acp,
+                refresh,
             },
             worker,
         ))
@@ -135,6 +132,7 @@ impl Plan {
         self,
         lease: &Conversation,
         attached: &AttachedSession,
+        input: crate::history::context::Input<'_>,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
         ensure!(
             !attached.id.is_empty()
@@ -153,6 +151,20 @@ impl Plan {
                 && !lease.has_unsettled_tasks().await?,
             "Source history or delivery changed during startup; nothing was sent"
         );
+        let context = if self.acp && self.refresh {
+            crate::history::context::prepare_for(
+                lease,
+                BackendId::Dsh,
+                Watermark::default(),
+                self.watermark,
+                input,
+                false,
+            )
+            .await?
+            .map(crate::live_transcript::ContextReference::new)
+        } else {
+            None
+        };
         LiveTranscript::attach(
             lease.clone(),
             BackendId::Dsh,
@@ -165,7 +177,7 @@ impl Plan {
             }
             .into(),
             None,
-            None,
+            context,
         )
         .await
     }

@@ -26,16 +26,10 @@ impl Plan {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
         binding: Binding,
-        previous_workspace: bool,
-        desktop_guidance: Option<&str>,
+        guidance: Vec<String>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
-        let mut guidance = vec!["In user-facing replies, prefer inline Markdown links for local files and web URLs. Keep line and column suffixes outside file link destinations.".into()];
-        if previous_workspace {
-            guidance.push("This conversation has switched worktrees. Verify historical file references against the current checkout before acting.".into());
-        }
-        guidance.extend(desktop_guidance.map(str::to_owned));
         let worker = ClaudeFactory { executable }.open(LaunchRequest {
             binding,
             cwd: cwd.clone(),

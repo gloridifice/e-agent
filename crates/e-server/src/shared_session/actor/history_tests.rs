@@ -165,7 +165,19 @@ async fn filtered_history_resumes_per_peer_without_replaying_private_replies() -
     };
     let (mut owner, initial) =
         attach(endpoint.connect().await?, target(), Advertisement::Standard).await?;
-    let (mut peer, _) = attach(endpoint.connect().await?, target(), Advertisement::Charts).await?;
+    let (mut peer, _) = attach(
+        endpoint.connect().await?,
+        target(),
+        Advertisement::Prompts(e_runtime::prompt::Frontend::Desktop, |_| {
+            Ok(["desktop.image", "desktop.chart"]
+                .map(|id| e_runtime::prompt::Section {
+                    id: id.into(),
+                    text: "observer-only".into(),
+                })
+                .into())
+        }),
+    )
+    .await?;
     assert!(initial.control.controller);
     assert_eq!(
         initial

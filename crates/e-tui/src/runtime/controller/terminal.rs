@@ -1122,6 +1122,9 @@ pub(super) fn apply_ordinary_key(
                 };
                 agent_action(request)
             }));
+        if let Some(prompt) = command.custom_prompt {
+            outcome.effects.push(UiAction::SavePrompt(prompt));
+        }
         if let Some(markdown) = command.copy_markdown {
             outcome.effects.push(UiAction::WriteClipboard(markdown));
         }

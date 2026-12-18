@@ -53,8 +53,13 @@ async fn open(
 ) -> anyhow::Result<Connection> {
     let mut peer = listener.accept().await?.negotiate().await?;
     let target = match peer.recv().await? {
-        Some(ClientMessage::AttachWithCharts { target }) if charts => target,
-        Some(ClientMessage::Attach { target }) if !charts => target,
+        Some(ClientMessage::AttachWithPrompts { target, frontend }) => {
+            assert_eq!(frontend == e_runtime::prompt::Frontend::Desktop, charts);
+            peer.send(&e_runtime::prompt::Settings::default()).await?;
+            let sections = peer.recv::<Vec<e_runtime::prompt::Section>>().await?.unwrap();
+            assert_eq!(sections.iter().any(|s|s.id == "desktop.chart"), charts);
+            target
+        }
         _ => panic!("wrong attachment advertisement"),
     };
     let AttachTarget::Existing {

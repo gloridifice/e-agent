@@ -93,6 +93,10 @@ Project rows show the current Git branch in muted text. Compare it with the loca
 
 See the [desktop style guide](../guides/desktop-style.md) for visual hierarchy, alignment, handle states and motion. The remaining sections describe terminal presentation, not the native desktop renderer.
 
+### Prompt injection feedback
+
+Desktop shows read-only built-in templates and separate multiline common and Desktop editors. The chart switch changes guidance only; it does not disable charts or local image previews. A successful configuration-driven worker replacement shows a localized session notice, separate from save feedback. It is not model input or a persistent transcript entry. Keep configured text out of notices, queue previews and history handoffs.
+
 ### Native desktop charts
 
 A closed `echart` Markdown fence can contain a small Vega-Lite JSON subset, not Apache ECharts options. Use inline `data.values` and a string `mark` or an object with `type`. For `bar`, `line` and `area`, map unique ordered categories to `encoding.x.field` and finite numbers to `encoding.y.field`. For `arc`, use `color.field` and `theta.field` respectively. Area and pie values must be nonnegative and pie totals positive. The horizontal axis uses equal spacing, not a time scale.

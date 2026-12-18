@@ -8,7 +8,7 @@ use anyhow::{ensure, Context, Result};
 use e_runtime::{BackendId, LaunchPolicy};
 use toml_edit::{value, DocumentMut, Item, Table};
 
-fn path() -> Result<PathBuf> {
+pub(crate) fn path() -> Result<PathBuf> {
     let root = crate::storage::config_root()
         .filter(|p| p.is_absolute())
         .context("No user configuration directory")?;

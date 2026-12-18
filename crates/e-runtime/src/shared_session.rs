@@ -30,8 +30,12 @@ use crate::{
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientMessage {
-    AttachWithCharts {
+    AttachWithPrompts {
         target: AttachTarget,
+        frontend: crate::prompt::Frontend,
+    },
+    ReadPrompts {
+        frontend: crate::prompt::Frontend,
     },
     Attach {
         target: AttachTarget,
@@ -129,6 +133,9 @@ pub struct Route {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    SavePrompts {
+        edit: Box<crate::prompt::Edit>,
+    },
     SetAutoApprove {
         enabled: bool,
     },

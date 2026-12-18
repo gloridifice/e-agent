@@ -19,7 +19,7 @@ const REPLAY_EVENTS: usize = 2048;
 const REPLAY_BYTES: usize = 8 * 1024 * 1024;
 
 struct Peer {
-    charts: bool,
+    frontend: Option<crate::prompts::Registration>,
     out: mpsc::Sender<Wire>,
     last_id: u64,
     before: Option<Watermark>,
@@ -138,10 +138,15 @@ impl SubscriptionSet {
         self.generation
     }
 
-    pub(super) fn desktop_controller(&self) -> bool {
+    pub(super) fn frontend(&self) -> Option<e_runtime::prompt::Frontend> {
         self.controller
             .and_then(|client| self.peers.get(&client))
-            .is_some_and(|peer| peer.charts && !peer.out.is_closed())
+            .filter(|peer| !peer.out.is_closed())
+            .and_then(|peer| peer.frontend.as_ref().map(|r| r.kind))
+    }
+
+    pub(super) fn registration(&self, client: u64) -> Option<&crate::prompts::Registration> {
+        self.peers.get(&client)?.frontend.as_ref()
     }
 
     fn control(&self, client: u64) -> Control {
@@ -237,14 +242,14 @@ impl SubscriptionSet {
     pub(super) fn register(
         &mut self,
         client: u64,
-        charts: bool,
+        frontend: Option<crate::prompts::Registration>,
         out: mpsc::Sender<Wire>,
         before: Option<Watermark>,
     ) {
         self.peers.insert(
             client,
             Peer {
-                charts,
+                frontend,
                 out,
                 last_id: 0,
                 before,
@@ -381,16 +386,29 @@ fn desktop_guidance_follows_only_the_live_controller() {
     let mut peers = SubscriptionSet::new("test".into(), history, None);
     let (terminal, _terminal_rx) = mpsc::channel(8);
     let (desktop, desktop_rx) = mpsc::channel(8);
-    for (client, charts, out) in [(1, false, terminal), (2, true, desktop)] {
+    use e_runtime::prompt::Frontend::{Desktop, Tui};
+    for (client, frontend, out) in [(1, Tui, terminal), (2, Desktop, desktop)] {
         peers.prepare(client, None).unwrap();
-        peers.register(client, charts, out, None);
-        assert!(!peers.desktop_controller());
+        let sections = if frontend == Desktop {
+            ["desktop.image", "desktop.chart"]
+                .map(|id| e_runtime::prompt::Section {
+                    id: id.into(),
+                    text: id.into(),
+                })
+                .to_vec()
+        } else {
+            vec![]
+        };
+        let registration =
+            crate::prompts::Registration::new(frontend, 0, &Default::default(), sections).unwrap();
+        peers.register(client, Some(registration), out, None);
+        assert_eq!(peers.frontend(), Some(Tui));
     }
     peers.take_control(2).unwrap();
-    assert!(peers.desktop_controller());
+    assert_eq!(peers.frontend(), Some(Desktop));
     peers.take_control(1).unwrap();
-    assert!(!peers.desktop_controller());
+    assert_eq!(peers.frontend(), Some(Tui));
     peers.take_control(2).unwrap();
     drop(desktop_rx);
-    assert!(!peers.desktop_controller());
+    assert_eq!(peers.frontend(), None);
 }

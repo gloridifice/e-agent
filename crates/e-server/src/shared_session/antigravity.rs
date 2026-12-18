@@ -28,9 +28,8 @@ impl Plan {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
         binding: Binding,
-        previous_workspace: bool,
         host_mcp: HostMcpServer,
-        desktop_guidance: Option<&str>,
+        prompts: crate::prompts::Inputs,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
@@ -38,18 +37,14 @@ impl Plan {
         if executable.is_some() {
             launch = launch.with_executable(executable);
         }
-        let mut guidance = Vec::new();
-        guidance.extend(desktop_guidance.map(str::to_owned));
-        if previous_workspace {
-            guidance.push("This conversation has switched worktrees. Its current working directory is authoritative. Verify historical file references against the current checkout before acting.".into());
-        }
+        launch.prompts = Some(prompts);
         let worker = launch.open(
             binding,
             None,
             route.clone(),
             crate::permissions::launch(BackendId::Antigravity),
             Some(host_mcp),
-            guidance,
+            Vec::new(),
         )?;
         Ok((
             Self {

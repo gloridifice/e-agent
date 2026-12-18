@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context};
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, ModelSelection, TimelineFact, TimelineRecord},
-    delegation_guidance::shared_codex_orchestration_sections,
     BackendId, Binding, HostMcpServer, LaunchRequest, NativeContinuation, RuntimeFactory,
     RuntimeHandle,
 };
@@ -55,9 +54,8 @@ impl Plan {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
         binding: Binding,
-        previous_workspace: bool,
         host_mcp: HostMcpServer,
-        desktop_guidance: Option<&str>,
+        system_guidance: Vec<String>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let executable =
@@ -88,12 +86,6 @@ impl Plan {
             .unwrap_or_default()
             .with_approval_review()
             .with_shared_steering();
-        let mut system_guidance = shared_codex_orchestration_sections();
-        system_guidance.push(e_runtime::delegation_guidance::HISTORY_GUIDANCE.into());
-        system_guidance.extend(desktop_guidance.map(str::to_owned));
-        if previous_workspace {
-            system_guidance.push("This conversation has switched worktrees. Its current working directory is authoritative. Verify historical file references against the current checkout before acting.".into());
-        }
         let worker = factory.open(LaunchRequest {
             binding,
             cwd: cwd.clone(),

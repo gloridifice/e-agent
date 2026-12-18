@@ -151,8 +151,10 @@ impl Actor {
         owner: Option<(u64, u64)>,
     ) -> anyhow::Result<()> {
         let id = entry.id;
+        let frontend = owner.and_then(|_| self.subscriptions.frontend());
         let owner = owner.filter(|_| entry.route.backend == BackendId::Cursor);
         self.enqueue_submission(entry)?;
+        self.scheduler.remember_frontend(id, frontend);
         self.scheduler.remember_trust_owner(id, owner);
         Ok(())
     }
@@ -196,13 +198,16 @@ impl Actor {
 
     pub(super) async fn submission_ready(&mut self, notice: Option<String>) -> anyhow::Result<()> {
         let notice = if let Some(text) = notice {
-            let sequence = self
-                .lease
-                .as_ref()
-                .context("Missing live lease")?
-                .watermark()
-                .await?
-                .sequence();
+            let sequence = if text == e_runtime::prompt::REFRESH_NOTICE {
+                0
+            } else {
+                self.lease
+                    .as_ref()
+                    .context("Missing live lease")?
+                    .watermark()
+                    .await?
+                    .sequence()
+            };
             Some(SwitchNotice { sequence, text })
         } else {
             None
@@ -407,11 +412,44 @@ impl Actor {
         Ok(())
     }
 
+    pub(super) fn stale_preparation(&self) -> bool {
+        self.preparing_prompts != self.prompts.key(self.scheduler.head_frontend())
+    }
+
+    pub(super) fn needs_refresh(&self) -> bool {
+        self.binding().is_some()
+            && (self.backend != BackendId::Dsh || self.uses_dsh_acp())
+            && self.scheduler.head().is_some_and(|s| {
+                s.record.is_none()
+                    && !matches!(
+                        s.phase,
+                        SubmissionPhase::Failed
+                            | SubmissionPhase::Uncertain
+                            | SubmissionPhase::Dispatched
+                            | SubmissionPhase::Steering
+                            | SubmissionPhase::CancellingSteer
+                    )
+            })
+            && self.applied_prompts != self.prompts.key(self.scheduler.head_frontend())
+    }
+
     async fn advance_submission(&mut self, idle: bool) -> anyhow::Result<()> {
         let head = self
             .scheduler
             .head()
             .context("Missing scheduled submission")?;
+        let refresh = self.needs_refresh();
+        if refresh
+            && (!idle
+                || self.tasks.has_callback_work()
+                || self.tasks.delivering()
+                || !self.tasks.decisions.is_empty())
+        {
+            if head.phase == SubmissionPhase::Queued {
+                self.phase(SubmissionPhase::Waiting)?;
+            }
+            return Ok(());
+        }
         let decision = self.scheduler.next(Conditions {
             bound: self.binding().map(|_| self.backend),
             idle,
@@ -438,6 +476,7 @@ impl Actor {
             _ => (),
         }
         let head = head.clone();
+        let decision = if refresh { Decision::Switch } else { decision };
         ensure!(
             worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
             "Saved workspace is unavailable or changed"
@@ -448,6 +487,18 @@ impl Actor {
             }
             return Ok(());
         }
+        let decision = if !refresh && self.needs_refresh() {
+            if !self.verified_idle()
+                || self.tasks.has_callback_work()
+                || self.tasks.delivering()
+                || !self.tasks.decisions.is_empty()
+            {
+                return self.phase(SubmissionPhase::Waiting);
+            }
+            Decision::Switch
+        } else {
+            decision
+        };
         match decision {
             Decision::Interrupt => {
                 self.begin_submission(

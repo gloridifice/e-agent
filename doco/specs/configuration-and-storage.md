@@ -28,6 +28,12 @@ Set `fallback_turns` under `[context]` in `config.toml` to a positive integer (d
 - The compaction override is a user-wide route shared by both adapters, persisted separately in `compaction-model.json` beside frontend config. The `e-runtime::CompactionModel` schema owns its version and fields; JSON `null` or a missing file means no override. Writes MUST atomically replace the file without overwriting unrelated settings, and failures MUST NOT report successful configuration.
 - DSH manual/automatic compaction and Pi manual compaction read the latest persisted route; Pi automatic compaction remains native. An active compaction keeps its captured selection. Invalid configuration or an unavailable route MUST NOT silently select a different model.
 
+### Prompt injection
+
+The service reads the user `config.toml` table `[prompt_injection]`, not workspace settings. `enabled`, `delegation`, `background` and `chart` default to true. `common`, `desktop` and `tui` default to empty strings. Each text is limited to 4,000 UTF-8 bytes, without NUL. Whitespace-only texts add no section. These are plaintext instructions sent to eligible native agents, not secret storage.
+
+Editors read only their own scope and the common settings. Saves patch changed fields under the config lock, preserve unrelated keys and reject conflicting edits. Publish the new effective settings only after a successful write. Invalid configuration suppresses optional guidance and yields an editor error rather than overwriting the file. Binding snapshots and revision counters are memory-only. See [editing and application](interaction-and-sessions.md#prompt-injection).
+
 ## Windows environment selection
 
 On Windows the three entry points resolve their environment once from the executable directory. Running directly in a Cargo profile directory (`.cargo-lock` or `.cargo-artifact-lock` present) selects `%LOCALAPPDATA%\e-agent-dev\state` and `%LOCALAPPDATA%\e-agent-dev\config`, including optimized builds. The separate state root gives development a distinct service endpoint and database. On first initialization without a configuration override, development seeds the config directory from the user's `config.toml`, `key_mapping.toml`, `desktop-theme.toml` and `themes/*.toml` if available. There is no ongoing sync or copying of history, attachments, layout or session state.

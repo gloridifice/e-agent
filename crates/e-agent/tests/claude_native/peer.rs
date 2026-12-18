@@ -78,6 +78,34 @@ pub(super) fn run(args: &[String]) {
             msg["request"]["subtype"].as_str(),
         ) {
             ("control_request", Some("initialize")) => {
+                if scenario == "prompt-refresh" {
+                    let text = msg["request"]["appendSystemPrompt"].as_str().unwrap();
+                    if text.contains("REJECT_FIXTURE") {
+                        return;
+                    }
+                    if text.contains("STALE_FIXTURE") {
+                        fs::write("candidate-ready", []).unwrap();
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                        while !cwd.join("release-candidate").exists() {
+                            assert!(std::time::Instant::now() < until);
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    } else if cwd.join("desktop-dispatch").exists() {
+                        assert!(text
+                            .ends_with("image template\n\nRECOVERED_FIXTURE\n\nDESKTOP_FIXTURE"));
+                        assert!(!text.contains("chart template"));
+                    } else {
+                        let common = if !cwd.join("sends").exists() {
+                            "FIRST_FIXTURE"
+                        } else if cwd.join("release-candidate").exists() {
+                            "RECOVERED_FIXTURE"
+                        } else {
+                            "LATEST_FIXTURE"
+                        };
+                        assert!(text.ends_with(&format!("{common}\n\nLOCAL_FIXTURE")));
+                    }
+                    assert_eq!(text.matches("_FIXTURE").count(), 2);
+                }
                 response(&msg["request_id"], json!({"models":[]}))
             }
             ("control_request", Some("get_context_usage")) => {
@@ -142,6 +170,12 @@ pub(super) fn run(args: &[String]) {
                     .write_all(b"+\n")
                     .unwrap();
                 let input = msg["message"]["content"].as_str().unwrap();
+                if scenario == "prompt-refresh" {
+                    assert!(!input.contains("_FIXTURE"));
+                    if input.starts_with("continue after refresh") {
+                        assert!(input.contains("review first"));
+                    }
+                }
                 if input.starts_with("reopened") || input.starts_with("return to Claude") {
                     assert!(input.len() > "reopened".len());
                 }

@@ -95,6 +95,8 @@ pub(crate) fn markdown(config: &crate::Config) -> String {
     let mut output = tr(config.language, "help.body").trim_end().to_owned();
     output.push_str("\n\n");
     output.push_str(&tr(config.language, "help.prompt_macros"));
+    output.push_str("\n\n");
+    output.push_str(&tr(config.language, "help.custom_prompt"));
 
     append_group(
         &mut output,

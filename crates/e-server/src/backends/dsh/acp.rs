@@ -23,7 +23,7 @@ use crate::native_acp::{rpc_error, Frame, ProcessError, Transport};
 const SETUP_LIMIT: Duration = Duration::from_secs(20);
 const CANCEL_LIMIT: Duration = Duration::from_secs(8);
 const MAX_TOOLS: usize = 128;
-const MAX_TEXT: usize = 256 * 1024;
+pub(crate) const MAX_TEXT: usize = 256 * 1024;
 
 pub(crate) fn locate_executable(override_path: Option<PathBuf>) -> Option<PathBuf> {
     if !cfg!(windows) {
@@ -48,7 +48,7 @@ pub(crate) fn open(
     cwd: PathBuf,
     executable: Option<PathBuf>,
     host_mcp: Option<HostMcpServer>,
-    guidance: Option<&'static str>,
+    guidance: Option<crate::prompts::Inputs>,
 ) -> RuntimeHandle {
     spawn_runtime(binding, |endpoint| {
         run(cwd, executable, host_mcp, guidance, endpoint)
@@ -59,7 +59,7 @@ async fn run(
     cwd: PathBuf,
     executable: Option<PathBuf>,
     host_mcp: Option<HostMcpServer>,
-    guidance: Option<&'static str>,
+    guidance: Option<crate::prompts::Inputs>,
     mut endpoint: RuntimeEndpoint,
 ) -> Result<(), RuntimeError> {
     if !cfg!(windows) {
@@ -145,7 +145,7 @@ async fn drive(
     io: &mut Transport,
     cwd: &std::path::Path,
     host_mcp: Option<HostMcpServer>,
-    guidance: Option<&str>,
+    guidance: Option<crate::prompts::Inputs>,
     ep: &mut RuntimeEndpoint,
 ) -> Result<Option<(String, Prompt)>, RuntimeError> {
     let initialized = setup(
@@ -170,12 +170,11 @@ async fn drive(
         None => Vec::new(),
     };
     let created = setup(io, "session/new", json!({"cwd":cwd,"mcpServers":mcp})).await?;
-    let mut instructions = if host_mcp.is_some() {
-        e_runtime::delegation_guidance::parent_orchestration_sections(None)
-    } else {
-        Vec::new()
-    };
-    instructions.extend(guidance.map(str::to_owned));
+    let instructions = guidance
+        .map(|inputs| inputs.compose(e_runtime::BackendId::Dsh, host_mcp.is_some()))
+        .transpose()
+        .map_err(err)?
+        .unwrap_or_default();
     let mut instructed = false;
     let session = identifier(&created["sessionId"])
         .ok_or_else(|| err("DSH ACP did not return a valid session ID"))?
@@ -227,6 +226,7 @@ async fn drive(
                     RuntimeCommand::Agent(AgentRequest::Input { prompt }) if active.is_none() && prompt.plain_text().is_some_and(|text| !text.trim().is_empty() && text.len() <= MAX_TEXT) => {
                         let text = prompt.plain_text().unwrap().to_owned();
                         let (native_text, delivered) = e_runtime::delegation_guidance::acp_prompt_with_instructions(&text, &instructions, instructed);
+                        if native_text.len() > MAX_TEXT { return Err(err("DSH ACP input with guidance exceeds the prompt limit")); }
                         let id = io.request("session/prompt", json!({"sessionId":session,"prompt":[{"type":"text","text":native_text}]})).await?;
                         instructed = delivered;
                         requests.clear();

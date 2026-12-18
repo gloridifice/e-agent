@@ -155,6 +155,22 @@ async fn session_trace_v1() -> Result<()> {
     Ok(())
 }
 
+async fn registration(peer: &mut e_runtime::local_ipc::Connection) -> Result<()> {
+    peer.send(&e_runtime::prompt::Settings {
+        desktop: "desktop-only".into(),
+        chart: false,
+        ..Default::default()
+    })
+    .await?;
+    let sections = peer
+        .recv::<Vec<e_runtime::prompt::Section>>()
+        .await?
+        .unwrap();
+    assert!(sections.iter().any(|s| s.text == "desktop-only"));
+    assert!(!sections.iter().any(|s| s.text.contains("echart")));
+    Ok(())
+}
+
 async fn next(events: &Events) -> Event {
     match timeout(Duration::from_secs(8), events.recv())
         .await
@@ -701,8 +717,12 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(
         ipc.recv().await?,
-        Some(ClientMessage::AttachWithCharts { .. })
+        Some(ClientMessage::AttachWithPrompts {
+            frontend: e_runtime::prompt::Frontend::Desktop,
+            ..
+        })
     ));
+    registration(&mut ipc).await?;
     let binding = Binding {
         instance: 1,
         epoch: 5,
@@ -954,8 +974,9 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         .negotiate()
         .await?;
     assert!(
-        matches!(again.recv().await?, Some(ClientMessage::AttachWithCharts { target: AttachTarget::Existing { cursor: Some(cursor), .. } }) if cursor.sequence == 2)
+        matches!(again.recv().await?, Some(ClientMessage::AttachWithPrompts { target: AttachTarget::Existing { cursor: Some(cursor), .. }, frontend: e_runtime::prompt::Frontend::Desktop }) if cursor.sequence == 2)
     );
+    registration(&mut again).await?;
     again
         .send(&ServerMessage::Attached {
             conversation: "test".into(),
@@ -1025,8 +1046,12 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(
         ipc.recv().await?,
-        Some(ClientMessage::AttachWithCharts { .. })
+        Some(ClientMessage::AttachWithPrompts {
+            frontend: e_runtime::prompt::Frontend::Desktop,
+            ..
+        })
     ));
+    registration(&mut ipc).await?;
     let binding = Binding {
         instance: 3,
         epoch: 5,
@@ -1225,7 +1250,8 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         .await??
         .negotiate()
         .await?;
-    let Some(ClientMessage::AttachWithCharts {
+    let Some(ClientMessage::AttachWithPrompts {
+        frontend: e_runtime::prompt::Frontend::Desktop,
         target:
             AttachTarget::Existing {
                 conversation,
@@ -1235,6 +1261,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
     else {
         panic!("unknown approval delivery requires an authoritative snapshot")
     };
+    registration(&mut resumed).await?;
     assert_eq!(conversation, "test");
     resumed
         .send(&ServerMessage::Attached {

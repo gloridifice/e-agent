@@ -37,6 +37,10 @@ pub async fn execute_ui_actions(
             UiAction::PasteFile(effect) => {
                 execution.completed.extend(ports.start_paste(effect));
             }
+            UiAction::SavePrompt(_) => {
+                execution.fatal = Some("Prompt settings require a shared session".to_owned());
+                break;
+            }
             UiAction::StartShell(request) => {
                 let id = request.id.clone();
                 if let Err(error) = ports.start_shell(request) {

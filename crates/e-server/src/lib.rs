@@ -14,6 +14,7 @@ pub mod model_probes;
 mod native_acp;
 mod native_process;
 mod permissions;
+mod prompts;
 #[doc(hidden)]
 pub mod shared_session;
 pub mod storage;

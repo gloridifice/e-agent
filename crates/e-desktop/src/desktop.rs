@@ -66,6 +66,7 @@ pub struct Desktop {
     pub language: Language,
     pub paste_file_bytes: usize,
     pub auto_approve: Option<bool>,
+    pub prompts: crate::prompts::Editor,
     pub paste_limit: Entity<InputState>,
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub shortcut_menu: Option<crate::ui::ShortcutMenu>,
@@ -329,6 +330,7 @@ impl Desktop {
             settings_path: path,
             paste_file_bytes: 4096,
             auto_approve: None,
+            prompts: crate::prompts::Editor::new(window, cx),
             attachment_style,
             card_images: Default::default(),
             paste_limit,
@@ -1506,6 +1508,7 @@ impl Desktop {
             }
             Refined(k, request, text) => self.refined(k, request, text, w, cx),
             AutoApprove(value) => self.auto_approve = value,
+            Prompts(result) => self.prompts.load(result, w, cx),
             PasteLimit(limit) => {
                 self.paste_file_bytes = limit;
                 self.paste_limit

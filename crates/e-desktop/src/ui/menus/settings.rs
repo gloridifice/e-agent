@@ -8,13 +8,16 @@ use e_desktop::components::{
     },
     input::{embedded_textarea, input},
 };
+mod prompts;
 mod shortcuts;
 mod voice;
 pub(crate) use shortcuts::ShortcutMenu;
 
 pub(super) const AGENTS: usize = 6;
 
-pub(super) fn pages() -> [(Glyph, &'static str); 7] {
+pub(super) const PROMPTS: usize = 7;
+
+pub(super) fn pages() -> [(Glyph, &'static str); 8] {
     [
         (Glyph::Settings, tr("常规", "General")),
         (Glyph::Palette, tr("外观", "Appearance")),
@@ -23,6 +26,7 @@ pub(super) fn pages() -> [(Glyph, &'static str); 7] {
         (Glyph::Mic, tr("语音输入", "Voice Input")),
         (Glyph::Terminal, tr("终端", "Terminal")),
         (Glyph::PanelLeft, tr("Agent 管理", "Agents")),
+        (Glyph::FileText, tr("提示词注入管理", "Prompt Injection")),
     ]
 }
 
@@ -575,8 +579,8 @@ impl Desktop {
     pub(super) fn settings_modal(&self, progress: f32, w: &mut Window, cx: &Cx) -> Div {
         let colors = theme::colors(cx);
         let radius = theme::radius(cx);
-        let page = if self.text_menu.is_some() {
-            2
+        let page = if let Some((target, _)) = &self.text_menu {
+            self.text_settings_page(target, cx)
         } else {
             self.menu_index
         };
@@ -612,7 +616,7 @@ impl Desktop {
                     cx.stop_propagation();
                     w.focus(&s.focus, cx);
                     s.shortcuts.capture = None;
-                    s.menu_index = *i;
+                    s.select_settings_page(*i);
                     cx.notify();
                 }),
             ));
@@ -651,6 +655,7 @@ impl Desktop {
                 4 => self.voice_settings(w, cx),
                 5 => self.terminal_settings(w, cx),
                 AGENTS => self.agent_settings(w, cx),
+                PROMPTS => self.prompt_settings(w, cx),
                 _ => self.input_settings(w, cx),
             };
             body = body.child(

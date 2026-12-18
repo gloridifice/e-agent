@@ -1738,10 +1738,11 @@ fn server() {
                     decision_scope = scope;
                     command_review(105, &cwd, &format!("review {scope}"));
                     if managed_fixture && scope == "parent" {
-                        assert!(p["additionalContext"]["e_agent_orchestration_01"]["value"]
-                            .as_str()
-                            .unwrap()
-                            .contains("e_delegate"));
+                        let guidance = p["additionalContext"].to_string();
+                        assert!(
+                            guidance.contains("e_delegate") && guidance.contains("e_spawn_session")
+                        );
+                        assert!(!guidance.contains("`e_command`"));
                         if managed_fixture {
                             wait_for_gate("start-mcp");
                             shared_children::delegate_from_native(&managed_bridge);

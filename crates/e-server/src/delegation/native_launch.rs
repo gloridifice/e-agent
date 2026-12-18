@@ -10,6 +10,7 @@ pub struct NativeLaunch {
     pub backend: BackendId,
     pub cwd: PathBuf,
     executable: Option<PathBuf>,
+    pub(crate) prompts: Option<crate::prompts::Inputs>,
 }
 
 impl NativeLaunch {
@@ -17,6 +18,7 @@ impl NativeLaunch {
         Self {
             backend,
             cwd,
+            prompts: None,
             executable: match backend {
                 BackendId::Codex => std::env::var_os("EAGENT_CODEX_EXECUTABLE"),
                 BackendId::Antigravity => std::env::var_os("EAGENT_ANTIGRAVITY_EXECUTABLE"),
@@ -124,6 +126,7 @@ impl NativeLaunch {
                     None => AntigravityFactory::new(),
                 }
                 .with_permission_review();
+                factory.prompts = self.prompts;
                 if let Some(mcp) = &host_mcp {
                     factory = factory.with_managed_mcp_stdio(super::mcp_stdio::descriptor(mcp)?);
                 } else {

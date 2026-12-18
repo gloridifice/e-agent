@@ -32,9 +32,27 @@ pub async fn auto_approve(endpoint: &crate::local_ipc::Endpoint) -> io::Result<b
     .await?
 }
 
+pub async fn prompt_settings(
+    endpoint: &crate::local_ipc::Endpoint,
+    frontend: crate::prompt::Frontend,
+) -> io::Result<crate::prompt::Settings> {
+    tokio::time::timeout(WRITE_TIMEOUT, async {
+        let mut connection = endpoint.connect().await?;
+        connection
+            .send(&ClientMessage::ReadPrompts { frontend })
+            .await?;
+        connection
+            .recv::<Result<crate::prompt::Settings, String>>()
+            .await?
+            .ok_or_else(|| invalid("Missing prompt settings"))?
+            .map_err(io::Error::other)
+    })
+    .await?
+}
+
 pub enum Advertisement {
     Standard,
-    Charts,
+    Prompts(crate::prompt::Frontend, crate::prompt::Publish),
 }
 
 pub struct HistoryPage {
@@ -131,10 +149,20 @@ pub async fn attach(
     let (mut reader, mut writer) = connection.split();
     let request = match advertisement {
         Advertisement::Standard => ClientMessage::Attach { target },
-        Advertisement::Charts => ClientMessage::AttachWithCharts { target },
+        Advertisement::Prompts(frontend, _) => {
+            ClientMessage::AttachWithPrompts { target, frontend }
+        }
     };
     let result = async {
         tokio::time::timeout(WRITE_TIMEOUT, writer.send(&request)).await??;
+        if let Advertisement::Prompts(_, publish) = advertisement {
+            let settings =
+                tokio::time::timeout(ATTACH_TIMEOUT, reader.recv::<crate::prompt::Settings>())
+                    .await??
+                    .ok_or_else(|| invalid("Missing registration settings"))?;
+            let sections = publish(&settings).map_err(invalid)?;
+            tokio::time::timeout(WRITE_TIMEOUT, writer.send(&sections)).await??;
+        }
         tokio::time::timeout(ATTACH_TIMEOUT, preamble(&mut reader, &request)).await?
     }
     .await;
@@ -192,7 +220,8 @@ async fn preamble(
                     cursor,
                 },
         }
-        | ClientMessage::AttachWithCharts {
+        | ClientMessage::AttachWithPrompts {
+            frontend: _,
             target:
                 AttachTarget::Existing {
                     conversation: id,

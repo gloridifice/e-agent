@@ -56,6 +56,7 @@ fn main() {
                     assert_eq!(flag, "--real-claude");
                     real::run(Path::new(path)).await;
                 } else {
+                    prompt_refresh().await;
                     owned_turns().await;
                     failure_cases().await;
                     println!("Claude native IPC: owned turns and recovery, rejection and diagnostics passed");
@@ -342,6 +343,281 @@ async fn child_address(cwd: &Path) -> String {
     .unwrap();
     assert!(TcpStream::connect(&address).await.is_ok());
     address
+}
+
+async fn prompt_refresh() {
+    use e_runtime::prompt::{Edit, Frontend, Section, Settings};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let cwd = root.join("prompt-refresh");
+    fs::create_dir(&cwd).unwrap();
+    let endpoint = Endpoint::new(root.join("state")).unwrap();
+    let mut process = server(root, &endpoint).spawn().unwrap();
+    let mut connection = connect(&endpoint, &mut process).await;
+    connection
+        .send(&ClientMessage::AttachWithPrompts {
+            target: target(&cwd, env::current_exe().unwrap(), None),
+            frontend: Frontend::Tui,
+        })
+        .await
+        .unwrap();
+    let mut settings = connection.recv::<Settings>().await.unwrap().unwrap();
+    connection.send(&Vec::<Section>::new()).await.unwrap();
+    let ServerMessage::Attached {
+        conversation,
+        control,
+        ..
+    } = next(&mut connection).await
+    else {
+        panic!("expected session")
+    };
+    let mut client = Client {
+        connection,
+        conversation,
+        generation: control.generation,
+        binding: None,
+        request: 0,
+    };
+    async fn save(client: &mut Client, settings: &mut Settings, text: &str) {
+        let before = settings.clone();
+        settings.common = text.into();
+        settings.tui = "LOCAL_FIXTURE".into();
+        let sections = vec![Section {
+            id: "tui.custom".into(),
+            text: settings.tui.clone(),
+        }];
+        let id = client
+            .action(Action::SavePrompts {
+                edit: Box::new(Edit {
+                    before,
+                    after: settings.clone(),
+                    sections,
+                }),
+            })
+            .await;
+        assert_eq!(client.reply(id).await, None);
+    }
+    save(&mut client, &mut settings, "FIRST_FIXTURE").await;
+    assert!(!cwd.join("starts").exists());
+    client.send("review first").await;
+    client.bind().await;
+    let binding = client.binding;
+    let review = client.review().await;
+    save(&mut client, &mut settings, "INTERMEDIATE_FIXTURE").await;
+    client.send("continue after refresh").await;
+    save(&mut client, &mut settings, "LATEST_FIXTURE").await;
+    assert_eq!(
+        fs::read_to_string(cwd.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    let id = client
+        .action(Action::DecideApproval {
+            key: review.key,
+            decision: ApprovalDecision::Deny,
+        })
+        .await;
+    assert_eq!(client.reply(id).await, None);
+    client.bind().await;
+    assert_ne!(client.binding, binding);
+    find(&mut client.connection, |m| match m {
+        ServerMessage::Update {
+            update: Update::Submissions(entries),
+            ..
+        } if entries.iter().any(|e| {
+            e.display
+                .as_ref()
+                .and_then(|d| d.notice.as_ref())
+                .is_some_and(|n| n.text == e_runtime::prompt::REFRESH_NOTICE)
+        }) =>
+        {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    client.turn(Some("progress 1 and final"), false).await;
+    save(&mut client, &mut settings, "LATEST_FIXTURE").await;
+    client.send("clean turn").await;
+    client.turn(Some("progress 2 and final"), false).await;
+    assert_eq!(
+        fs::read_to_string(cwd.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(
+        fs::read_to_string(cwd.join("sends"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    save(&mut client, &mut settings, "REJECT_FIXTURE").await;
+    client.send("must never be sent").await;
+    let submission = find(&mut client.connection, |m| match m {
+        ServerMessage::Update {
+            update: Update::Submissions(entries),
+            ..
+        } => {
+            assert!(entries
+                .iter()
+                .all(|e| e.display.as_ref().is_none_or(|d| d.notice.is_none())));
+            entries
+                .iter()
+                .find(|e| e.phase == SubmissionPhase::Failed)
+                .map(|e| e.id)
+        }
+        ServerMessage::Update {
+            update: Update::Binding(_),
+            ..
+        } => panic!("rejected candidate replaced a live binding"),
+        _ => None,
+    })
+    .await;
+    let cancel = client
+        .action(Action::CancelQueuedPrompt { submission })
+        .await;
+    assert_eq!(client.reply(cancel).await, None);
+    save(&mut client, &mut settings, "STALE_FIXTURE").await;
+    client.send("explicit retry").await;
+    timeout(WAIT, async {
+        while !cwd.join("candidate-ready").exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    save(&mut client, &mut settings, "RECOVERED_FIXTURE").await;
+    let mut connection = connect(&endpoint, &mut process).await;
+    connection
+        .send(&ClientMessage::AttachWithPrompts {
+            target: AttachTarget::Existing {
+                conversation: client.conversation.clone(),
+                cursor: Some(Cursor {
+                    stream: "retired-actor".into(),
+                    sequence: 0,
+                    before: None,
+                }),
+            },
+            frontend: Frontend::Desktop,
+        })
+        .await
+        .unwrap();
+    let advertised = connection.recv::<Settings>().await.unwrap().unwrap();
+    assert!(advertised.tui.is_empty() && advertised.common.is_empty());
+    let section = |id: &str, text: &str| Section {
+        id: id.into(),
+        text: text.into(),
+    };
+    connection
+        .send(&[
+            section("desktop.image", "image template"),
+            section("desktop.chart", "chart template"),
+        ])
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        control,
+        conversation,
+        binding,
+        ..
+    } = next(&mut connection).await
+    else {
+        panic!("expected desktop observer")
+    };
+    assert!(!control.controller);
+    let mut desktop = Client {
+        connection,
+        conversation,
+        generation: control.generation,
+        binding,
+        request: 0,
+    };
+    let mut settings_read = connect(&endpoint, &mut process).await;
+    settings_read
+        .send(&ClientMessage::ReadPrompts {
+            frontend: Frontend::Desktop,
+        })
+        .await
+        .unwrap();
+    let before = settings_read
+        .recv::<Result<Settings, String>>()
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.common, "RECOVERED_FIXTURE");
+    assert!(before.tui.is_empty());
+    let change = || Action::SavePrompts {
+        edit: Box::new(Edit {
+            before: before.clone(),
+            after: Settings {
+                desktop: "DESKTOP_FIXTURE".into(),
+                chart: false,
+                ..before.clone()
+            },
+            sections: vec![
+                section("desktop.image", "image template"),
+                section("desktop.custom", "DESKTOP_FIXTURE"),
+            ],
+        }),
+    };
+    let denied = desktop.action(change()).await;
+    assert!(desktop.reply(denied).await.unwrap().contains("Observer"));
+    desktop
+        .connection
+        .send(&ClientMessage::TakeControl {
+            generation: desktop.generation,
+            id: 2,
+        })
+        .await
+        .unwrap();
+    desktop.generation = find(&mut desktop.connection, |m| match m {
+        ServerMessage::Update {
+            update: Update::Control(control),
+            ..
+        } if control.controller => Some(control.generation),
+        _ => None,
+    })
+    .await;
+    desktop.request = 2;
+    assert_eq!(desktop.reply(2).await, None);
+    let edit = desktop.action(change()).await;
+    assert_eq!(desktop.reply(edit).await, None);
+    drop(client);
+    let mut client = desktop;
+    fs::write(cwd.join("release-candidate"), []).unwrap();
+    client.bind().await;
+    client.turn(Some("progress 1 and final"), false).await;
+    assert_eq!(
+        fs::read_to_string(cwd.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        5
+    );
+    assert_eq!(
+        fs::read_to_string(cwd.join("sends"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
+    fs::write(cwd.join("desktop-dispatch"), []).unwrap();
+    client.send("first desktop submission").await;
+    client.bind().await;
+    client.turn(Some("progress 1 and final"), false).await;
+    drop(client);
+    assert!(timeout(WAIT, process.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    println!("Prompt refresh: configuration coalesced behind review, history retained and clean turns reused");
 }
 
 async fn owned_turns() {

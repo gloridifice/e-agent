@@ -79,6 +79,7 @@ impl Client {
         let mut cmd = Command::new(&exe);
         cmd.arg("--state-dir")
             .arg(endpoint.state_dir())
+            .env("EAGENT_CONFIG_DIR", root.join("config"))
             .env("EAGENT_EXPERIMENTAL_DSH_ACP", "1")
             .kill_on_drop(true);
         if let Some(config) = native {
@@ -118,13 +119,24 @@ impl Client {
             sleep(Duration::from_millis(15)).await;
         };
         connection
-            .send(&ClientMessage::Attach {
+            .send(&ClientMessage::AttachWithPrompts {
+                frontend: e_runtime::prompt::Frontend::Tui,
                 target: AttachTarget::NewDsh {
                     cwd: Some(cwd.to_owned()),
                     url: "ws://127.0.0.1:9/no-bridge".into(),
                     mode: "standard".into(),
                 },
             })
+            .await
+            .unwrap();
+        let settings = connection
+            .recv::<e_runtime::prompt::Settings>()
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(settings.tui.is_empty());
+        connection
+            .send(&Vec::<e_runtime::prompt::Section>::new())
             .await
             .unwrap();
         let response = connection.recv::<ServerMessage>().await.unwrap().unwrap();
@@ -404,6 +416,25 @@ async fn fixture() {
     assert_eq!(client.reply(after).await, None);
     client.finish("end_turn").await;
     assert_ne!(client.binding, Some(original));
+    let before_refresh = client.binding;
+    let save = client
+        .act(Action::SavePrompts {
+            edit: Box::new(e_runtime::prompt::Edit {
+                before: Default::default(),
+                after: e_runtime::prompt::Settings {
+                    common: "ACP_NEW_GUIDANCE".into(),
+                    ..Default::default()
+                },
+                sections: vec![],
+            }),
+        })
+        .await;
+    assert_eq!(client.reply(save).await, None);
+    let refreshed = client.submit("refreshed").await;
+    assert_eq!(client.reply(refreshed).await, None);
+    client.answer("answer-refreshed").await;
+    client.finish("end_turn").await;
+    assert_ne!(client.binding, before_refresh);
     let lines = fs::read_to_string(trace).unwrap();
     assert_eq!(
         lines.lines().collect::<Vec<_>>(),
@@ -413,7 +444,9 @@ async fn fixture() {
             "approval",
             "cancel",
             "launch",
-            "replacement"
+            "replacement",
+            "launch",
+            "refreshed"
         ]
     );
     server.kill().await.unwrap();
@@ -825,9 +858,23 @@ fn peer() {
                     .split_once("<user_request>\n")
                     .and_then(|(_, text)| text.strip_suffix("\n</user_request>"))
                     .unwrap_or(input);
+                let input = if input.starts_with("refreshed\n") {
+                    assert!(params["prompt"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("ACP_NEW_GUIDANCE"));
+                    assert!(
+                        input.contains("<historical-reference>")
+                            && input.contains("answer-replacement")
+                    );
+                    assert!(!input.contains("ACP_NEW_GUIDANCE"));
+                    "refreshed"
+                } else {
+                    input
+                };
                 writeln!(trace, "{input}").unwrap();
                 match input {
-                    "first" | "replacement" => message(&format!("answer-{input}")),
+                    "first" | "replacement" | "refreshed" => message(&format!("answer-{input}")),
                     "approval" => {
                         update(
                             json!({"sessionUpdate":"tool_call","title":"reviewed-tool","toolCallId":"one-tool","kind":"execute","rawInput":{"command":"exact-request","shell":"pwsh.exe"}}),

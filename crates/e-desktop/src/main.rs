@@ -17,6 +17,7 @@ mod layout;
 mod live;
 mod motion;
 mod port;
+mod prompts;
 mod pty;
 mod settings;
 mod shell;

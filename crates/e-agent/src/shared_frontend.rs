@@ -65,6 +65,7 @@ fn queue_acknowledgment_preserves_a_newer_composer() {
     let pending = Pending {
         request: PendingRequest::Sent(1),
         permission_edit: None,
+        prompt_edit: false,
         draft: interaction
             .input
             .take_submitted(&prompt, &Config::default()),
@@ -511,8 +512,15 @@ async fn attach_timed(
         .context("connect to shared e-server")?;
     phases.mark("IPC connect/launch and handshake");
     let fresh = !matches!(target, AttachTarget::Existing { .. });
-    let (subscription, facts) =
-        session_client::attach(connection, target, Advertisement::Standard).await?;
+    let (subscription, facts) = session_client::attach(
+        connection,
+        target,
+        Advertisement::Prompts(
+            e_runtime::prompt::Frontend::Tui,
+            e_tui::custom_prompt::publish,
+        ),
+    )
+    .await?;
     Ok(Attachment {
         fresh,
         state_root: endpoint.state_dir().to_owned(),
@@ -525,7 +533,13 @@ async fn attach_timed(
 async fn reconnect(endpoint: &Endpoint, resume: ResumePoint) -> anyhow::Result<Attachment> {
     let attempt = || async {
         let (subscription, facts) = resume
-            .reconnect(endpoint.connect_or_launch().await?, Advertisement::Standard)
+            .reconnect(
+                endpoint.connect_or_launch().await?,
+                Advertisement::Prompts(
+                    e_runtime::prompt::Frontend::Tui,
+                    e_tui::custom_prompt::publish,
+                ),
+            )
             .await?;
         Ok(Attachment {
             fresh: false,
@@ -782,6 +796,7 @@ enum PendingRequest {
 struct Pending {
     request: PendingRequest,
     permission_edit: Option<bool>,
+    prompt_edit: bool,
     prompt: Option<PromptInput>,
     draft: Option<Box<InputState>>,
     recovery: Option<RequestKey>,
@@ -1492,6 +1507,12 @@ impl Client {
                     "unmatched frontend reply"
                 );
                 let mut pending = self.pending.take().context("missing frontend request")?;
+                if pending.prompt_edit && error.is_none() {
+                    self.notice(e_tui::i18n::tr(
+                        self.config.language,
+                        "command.custom_prompt.saved",
+                    ));
+                }
                 if let Some(enabled) = pending.permission_edit.filter(|_| error.is_none()) {
                     self.show_permissions(enabled);
                 }
@@ -1685,7 +1706,11 @@ impl Client {
                 )
             });
             let main = if let Some(notice) = &display.notice {
-                Some(notice.text.clone())
+                Some(if notice.text == e_runtime::prompt::REFRESH_NOTICE {
+                    e_tui::i18n::tr(language, "transcript.prompt_refresh")
+                } else {
+                    notice.text.clone()
+                })
             } else if let Some(failure) = &failure {
                 Some(failure.clone())
             } else {
@@ -1955,6 +1980,7 @@ impl Client {
             self.error(message);
             return Ok(());
         }
+        let prompt_edit = matches!(intent, Intent::Act(Action::SavePrompts { .. }));
         let permission_edit = match &intent {
             Intent::Act(Action::SetAutoApprove { enabled }) => Some(*enabled),
             _ => None,
@@ -2000,6 +2026,7 @@ impl Client {
         self.pending = Some(Pending {
             request,
             permission_edit,
+            prompt_edit,
             prompt,
             draft: None,
             recovery: None,
@@ -2067,6 +2094,27 @@ impl Client {
         let mut scheduler = FrameScheduler::new(Instant::now());
         while let Some(action) = actions.pop_front() {
             let action = match action {
+                UiAction::SavePrompt(prompt) => {
+                    let result = session_client::prompt_settings(
+                        &Endpoint::new(&self.state_root)?,
+                        e_runtime::prompt::Frontend::Tui,
+                    )
+                    .await
+                    .and_then(|before| prompt.edit(before).map_err(std::io::Error::other));
+                    match result {
+                        Ok(edit) => {
+                            self.request(
+                                Some(Action::SavePrompts {
+                                    edit: Box::new(edit),
+                                }),
+                                None,
+                            )
+                            .await?
+                        }
+                        Err(e) => self.error(e.to_string()),
+                    }
+                    continue;
+                }
                 UiAction::StartShell(request) => {
                     self.acquire_local_shell(request).await?;
                     continue;

@@ -135,7 +135,7 @@ async fn session_trace_v1() -> anyhow::Result<()> {
         Ok::<_, anyhow::Error>(())
     };
     tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::try_join!(server, client)
+        tokio::try_join!(Box::pin(server), Box::pin(client))
     })
     .await??;
     Ok(())
@@ -185,14 +185,16 @@ async fn open_route<'a>(
     let serve = async {
         let mut peer = listener.accept().await?.negotiate().await?;
         match peer.recv().await? {
-            Some(ClientMessage::Attach {
+            Some(ClientMessage::AttachWithPrompts {
+                frontend: e_runtime::prompt::Frontend::Tui,
                 target:
                     AttachTarget::Existing {
                         conversation: id,
                         cursor: None,
                     },
             }) if !fresh => assert_eq!(id, conversation),
-            Some(ClientMessage::Attach {
+            Some(ClientMessage::AttachWithPrompts {
+                frontend: e_runtime::prompt::Frontend::Tui,
                 target:
                     AttachTarget::NewPi {
                         route: selected, ..
@@ -203,6 +205,12 @@ async fn open_route<'a>(
             }) if fresh => assert_eq!(selected, route),
             _ => panic!("unexpected attachment"),
         }
+        peer.send(&e_runtime::prompt::Settings::default()).await?;
+        assert!(peer
+            .recv::<Vec<e_runtime::prompt::Section>>()
+            .await?
+            .unwrap()
+            .is_empty());
         peer.send(&ServerMessage::Attached {
             conversation,
             backend,
@@ -496,7 +504,8 @@ async fn pane_reconnect_after_gap_preserves_edited_draft_and_sibling_control() -
     assert!(!side.client.control.controller);
     let server = async {
         let mut peer = listener.accept().await?.negotiate().await?;
-        let Some(ClientMessage::Attach {
+        let Some(ClientMessage::AttachWithPrompts {
+            frontend: e_runtime::prompt::Frontend::Tui,
             target:
                 AttachTarget::Existing {
                     conversation,
@@ -506,6 +515,12 @@ async fn pane_reconnect_after_gap_preserves_edited_draft_and_sibling_control() -
         else {
             panic!("expected a terminal resume")
         };
+        peer.send(&e_runtime::prompt::Settings::default()).await?;
+        assert!(peer
+            .recv::<Vec<e_runtime::prompt::Section>>()
+            .await?
+            .unwrap()
+            .is_empty());
         assert_eq!(
             (cursor.stream.as_str(), cursor.sequence, cursor.before),
             ("S", 1, Some(9))

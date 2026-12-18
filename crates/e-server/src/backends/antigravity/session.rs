@@ -10,7 +10,7 @@ use e_runtime::{
         ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent,
         ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolCapability,
     },
-    delegation_guidance::{acp_prompt_with_instructions, parent_orchestration_sections},
+    delegation_guidance::acp_prompt_with_instructions,
     tool_observation::{ToolCall, ToolInvocation, ToolResult},
     AgentEvent, AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey,
     ApprovalReview, ApprovalScope, BackendId, Capabilities, CommandEnvelope, LaunchRequest,
@@ -159,7 +159,7 @@ pub(crate) async fn run(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
     permission_review: bool,
-    managed: (bool, Option<Value>),
+    managed: (bool, Option<Value>, Option<crate::prompts::Inputs>),
     mut endpoint: RuntimeEndpoint,
 ) -> Result<(), RuntimeError> {
     if *endpoint.shutdown.borrow() {
@@ -239,7 +239,11 @@ async fn setup(
     transport: &mut Transport,
     mut launch: LaunchRequest,
     permission_review: bool,
-    (authenticate, managed_mcp_stdio): (bool, Option<Value>),
+    (authenticate, managed_mcp_stdio, prompts): (
+        bool,
+        Option<Value>,
+        Option<crate::prompts::Inputs>,
+    ),
     endpoint: &RuntimeEndpoint,
 ) -> Result<Session, RuntimeError> {
     let initialized = wire::Initialize::parse(
@@ -262,16 +266,13 @@ async fn setup(
     let native = initialized.agent_capabilities.unwrap_or_default();
     let capture_tools = managed_mcp_stdio.is_some();
     let managed_mcp = capture_tools && personal_oauth;
-    if managed_mcp {
-        launch
-            .system_guidance
-            .splice(..0, parent_orchestration_sections(None));
-        launch
-            .system_guidance
-            .push(e_runtime::delegation_guidance::HISTORY_GUIDANCE.into());
-    } else if managed_mcp_stdio.is_some() {
+    if let Some(prompts) = prompts {
+        launch.system_guidance = prompts
+            .compose(e_runtime::BackendId::Antigravity, managed_mcp)
+            .map_err(|reason| error(RuntimeErrorKind::Rejected, reason))?;
+    }
+    if !managed_mcp && capture_tools {
         launch.host_mcp = None;
-        launch.system_guidance.insert(0, "In user-facing replies, prefer inline Markdown links for local files and web URLs. Use the exact filename as the label and the file path alone as its destination, without line or column suffixes. Put line/column descriptions outside the link.".into());
     }
     let mut params = json!({"cwd":launch.cwd,"mcpServers":[]});
     if let Some(stdio) = managed_mcp_stdio.filter(|_| managed_mcp && !native.advertises_http_mcp())

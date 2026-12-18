@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context};
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, ModelSelection, TimelineFact, TimelineRecord},
-    delegation_guidance::shared_pi_orchestration_sections,
     BackendId, Binding, RuntimeHandle,
 };
 use sha2::{Digest, Sha256};
@@ -47,12 +46,11 @@ impl Plan {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
         binding: Binding,
-        previous_workspace: bool,
         bridge: PiAppBridge,
         aliases: &Path,
         project_approval: Option<bool>,
         fresh: bool,
-        desktop_guidance: Option<&str>,
+        guidance: Vec<String>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let directory = lease.pi_session_dir().await?;
@@ -114,23 +112,12 @@ impl Plan {
         launch.shared_extension_ui = true;
         launch.app_bridge = Some(bridge);
         launch.model_aliases_file = Some(aliases.to_owned());
-        launch
-            .system_guidance
-            .extend(shared_pi_orchestration_sections());
-        launch
-            .system_guidance
-            .push(e_runtime::delegation_guidance::HISTORY_GUIDANCE.into());
-        launch
-            .system_guidance
-            .extend(desktop_guidance.map(str::to_owned));
+        launch.system_guidance = guidance;
         launch.session_dir = Some(directory.clone());
         launch.session = reuse
             .as_ref()
             .map(|(_, native, _)| native.resume_ref.clone());
         launch.initial_route = route.clone();
-        if previous_workspace {
-            launch.system_guidance.push("This conversation has switched worktrees. Its current working directory is authoritative. Verify historical file references against the current checkout before acting.".into());
-        }
         let compaction_path = crate::model_aliases::config_dir().join("compaction-model.json");
         let (worker, idle) =
             PiFactory::open_with_idle(binding, launch, Some(compaction_path), false);

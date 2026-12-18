@@ -31,6 +31,7 @@ use crate::{
 
 #[derive(Default)]
 pub struct CommandOutcome {
+    pub custom_prompt: Option<crate::custom_prompt::CustomPrompt>,
     pub outbound: Vec<AgentRequest>,
     /// The outbound command runs through `commands.execute` and remains
     /// interruptible until its direct result/error arrives.
@@ -136,6 +137,7 @@ pub(crate) fn command_mutates_backend(line: &str, application: bool) -> bool {
                 | CommandAction::Econfig
                 | CommandAction::Settings
                 | CommandAction::Theme
+                | CommandAction::CustomPrompt
                 | CommandAction::PromptMacro
                 | CommandAction::Side
                 | CommandAction::Tasks
@@ -357,6 +359,16 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
     }
     {
         let mut app = context.state.lock().unwrap();
+        if name == "customprompt" {
+            if app.application_conversation {
+                outcome.custom_prompt = crate::custom_prompt::CustomPrompt::parse(raw_input);
+            }
+            if outcome.custom_prompt.is_none() {
+                app.push_error_message(tr(context.language, "help.custom_prompt"));
+                outcome.restore_input = true;
+            }
+            return outcome;
+        }
         if name == "rename" {
             if app.application_conversation && app.session.new_conversation.is_none() {
                 forward(line, &mut outcome, false);
@@ -972,7 +984,9 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                 return outcome;
             }
         }
-        CommandAction::Rename => unreachable!("handled locally before backend dispatch"),
+        CommandAction::Rename | CommandAction::CustomPrompt => {
+            unreachable!("handled locally before backend dispatch")
+        }
         CommandAction::Resume => {
             let session_id = raw_input.trim();
             if session_id.is_empty() {

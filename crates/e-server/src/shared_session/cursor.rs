@@ -30,16 +30,10 @@ impl Plan {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
         binding: Binding,
-        previous_workspace: bool,
-        desktop_guidance: Option<&str>,
+        guidance: Vec<String>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
-        let mut guidance = vec!["In user-facing replies, prefer inline Markdown links for local files and web URLs. Use the exact filename as the label and the file path alone as its destination, without line or column suffixes. Put line/column descriptions outside the link.".into()];
-        guidance.extend(desktop_guidance.map(str::to_owned));
-        if previous_workspace {
-            guidance.push("This conversation has switched worktrees. Its current working directory is authoritative. Verify historical file references against the current checkout before acting.".into());
-        }
         let (worker, review) = cursor::open(
             executable,
             LaunchRequest {

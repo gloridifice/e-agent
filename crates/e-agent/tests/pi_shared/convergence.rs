@@ -37,7 +37,14 @@ async fn lost_second_reply() -> anyhow::Result<()> {
             conversation: initial.conversation.clone(),
             cursor: None,
         },
-        Advertisement::Charts,
+        Advertisement::Prompts(e_runtime::prompt::Frontend::Desktop, |_| {
+            Ok(["desktop.image", "desktop.chart"]
+                .map(|id| e_runtime::prompt::Section {
+                    id: id.into(),
+                    text: "observer-only".into(),
+                })
+                .into())
+        }),
     )
     .await?;
     assert!(!watching.control.controller);

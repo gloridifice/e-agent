@@ -22,13 +22,20 @@ impl Actor {
         fresh: bool,
     ) -> anyhow::Result<()> {
         let source = self.binding().context("No committed source binding")?;
-        ensure!(
-            route.backend != self.backend
-                && self.backend != BackendId::Dsh
-                && route.backend != BackendId::Dsh,
-            "Only supported cross-agent handoffs prepare a candidate"
-        );
-        self.facts().check(Operation::Handoff(source))?;
+        let refresh = route.backend == self.backend;
+        if refresh {
+            ensure!(
+                self.needs_refresh() && (self.backend != BackendId::Dsh || self.uses_dsh_acp()),
+                "No eligible prompt refresh"
+            );
+            self.facts().check(Operation::Refresh(source))?;
+        } else {
+            ensure!(
+                self.backend != BackendId::Dsh && route.backend != BackendId::Dsh,
+                "DSH cannot switch agents"
+            );
+            self.facts().check(Operation::Handoff(source))?;
+        }
         ensure!(
             worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
             "Saved workspace is unavailable or changed"
@@ -40,6 +47,11 @@ impl Actor {
             "Unsettled input; inspect history pending and do not replay uncertain work"
         );
         let mut timing = PreparationTiming::new(true);
+        let prompts = self.prompts.inputs(
+            self.scheduler.head_frontend(),
+            self.previous_workspace.is_some(),
+        );
+        self.preparing_prompts = prompts.key;
         let prepared = activation::Plan::open(
             route.backend,
             lease,
@@ -47,11 +59,18 @@ impl Actor {
             self.executable_for(route.backend),
             route.model.clone(),
             binding,
-            self.previous_workspace.is_some(),
-            None,
-            None,
-            fresh || route.backend != BackendId::Pi,
-            self.subscriptions.desktop_controller(),
+            prompts,
+            self.pi_approval.as_ref().and_then(|(owner, approve)| {
+                (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
+            }),
+            self.dsh.clone(),
+            if refresh {
+                activation::Launch::Refresh
+            } else if fresh || route.backend != BackendId::Pi {
+                activation::Launch::Fresh
+            } else {
+                activation::Launch::Continue
+            },
         )
         .await;
         let (plan, worker) = match prepared {
@@ -124,8 +143,26 @@ impl Actor {
             "Source binding or submission changed while preparing the route"
         );
         let (source, _) = self.bindings.reservation().expect("validated reservation");
-        self.facts().check(Operation::Handoff(source))?;
+        let head = self.scheduler.head().expect("owned candidate");
+        let refresh = head.route.backend == self.backend;
+        self.facts().check(if refresh {
+            Operation::Refresh(source)
+        } else {
+            Operation::Handoff(source)
+        })?;
         self.verify_workspace_trust()?;
+        if self.stale_preparation() {
+            let (route, id) = (head.route.clone(), head.id);
+            let retry = async {
+                self.bindings.cancel_preparation().await?;
+                self.begin_switch(route, id, true).await
+            }
+            .await;
+            if let Err(error) = retry {
+                self.fail_submission(&error.to_string(), false);
+            }
+            return Ok(());
+        }
         match self
             .bindings
             .commit_preparation(
@@ -162,6 +199,7 @@ impl Actor {
     ) -> anyhow::Result<()> {
         let binding = ready.worker.binding();
         let switching = self.binding().is_some();
+        let refresh = switching && ready.route.backend == self.backend;
         let retire = switching.then(|| ready.timing.span(Diagnostic::HandoffRetire));
         let retired = self.bindings.install(ready.worker, ready.idle).await;
         if let Some(span) = retire {
@@ -183,13 +221,19 @@ impl Actor {
         }
         self.publish_confirmed_route(ready.route, ready.using_default)?;
         retired?;
+        self.applied_prompts = self.preparing_prompts;
         self.cache_live_models().await;
         self.broadcast(Update::Binding(Some(binding)))?;
         self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Attached(
             ready.attached,
         ))))?;
         self.set_pi_mcp_available(ready.mcp_available)?;
-        self.submission_ready(ready.notice).await?;
+        let notice = if refresh && !self.stale_preparation() {
+            Some(e_runtime::prompt::REFRESH_NOTICE.to_owned())
+        } else {
+            ready.notice
+        };
+        self.submission_ready(notice).await?;
         for catalog in [ready.catalog, ready.commands, ready.skills]
             .into_iter()
             .flatten()
