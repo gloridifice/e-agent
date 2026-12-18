@@ -1,5 +1,5 @@
 <!-- doco:change mode=proposal-only -->
-<!-- doco:lifecycle v=1 created-at=2026-12-18T05:39:34Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-18T05:39:34Z completed-at=2026-12-18T06:35:06Z archived-at=- -->
 # desktop-initial-setup
 
 ## Purpose
@@ -13,4 +13,6 @@ A new Desktop currently starts discovery for every built-in agent and opens a dr
 - Verify configuration behavior with scoped tests and exercise the native modal in hidden fixtures against the approved prototype. Update the desktop interaction, configuration and discovery contracts. No new TUI workflow, CLI installer, login flow or website changes.
 
 ## Result
-Pending — not completed.
+Delivered the native four-step flow, editable from General settings, with first-run detection, deferred discovery, preview and cancel, and shared agent updates. DSH detection follows the selected transport, including an explicit ACP launcher.
+
+Verification: 13 scoped desktop tests and both model probe tests passed. Hidden Windows mock checks covered both languages, re-scan, zero agents, save, reopen, cancel, scrolling and context menu isolation. Independent reinspection confirmed the ACP fix with an isolated PATH. Windows focus loss was reviewed in code only. The desktop build, formatting and Clippy checks passed with existing warnings. The server architecture suite reported the same pre-existing usage/backend cycle on the base branch (11 of 12 passed).
