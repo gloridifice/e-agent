@@ -431,6 +431,11 @@ impl Transcript {
     }
 
     pub fn idle(&mut self) {
+        self.tool_failure = None;
+        self.finish_step();
+    }
+
+    fn finish_step(&mut self) {
         let mut changed = self.awaiting_model;
         if std::mem::take(&mut self.pending_answer)
             && let Some(row) = self.rows.iter_mut().rev().find(|row| {
@@ -642,6 +647,7 @@ impl Transcript {
         else {
             return self.append(record);
         };
+        self.tool_failure = None;
         if let Some(index) = self.locate(&id) {
             if source_kind.as_deref() == Some("skill-invocation")
                 && let Item::Skill { original, .. } = self.rows[index].change()
@@ -944,6 +950,7 @@ impl Transcript {
     fn fact(&mut self, fact: TimelineFact) {
         use TimelineFact::*;
         match &fact {
+            RunStarted | UserMessage { .. } => self.tool_failure = None,
             TurnStart | AwaitingModel | CommandStarted { .. } | SubagentStarted { .. } => {
                 self.awaiting_model = true
             }
@@ -1040,7 +1047,6 @@ impl Transcript {
             TurnStart => {
                 self.turn = true;
                 self.result = crate::port::Status::Idle;
-                self.tool_failure = None;
                 self.pending_answer = false;
             }
             TurnEnd {
@@ -1049,13 +1055,16 @@ impl Transcript {
                 error_code,
             } => {
                 use e_runtime::agent::TurnStop;
-                self.idle();
+                self.finish_step();
+                // Pi ends a tool step before the model can answer in the next step.
+                if matches!(reason.as_deref(), Some("toolUse" | "tool-use"))
+                    && error_message.is_none()
+                    && error_code.is_none()
+                {
+                    return;
+                }
                 let stop = reason.as_deref().and_then(TurnStop::from_reason);
-                // Pi ends a model step after tool execution, before the follow-up reply.
-                let failure = self
-                    .tool_failure
-                    .take()
-                    .filter(|_| !matches!(reason.as_deref(), Some("toolUse" | "tool-use")));
+                let failure = self.tool_failure.take();
                 let canceled = matches!(stop, Some(TurnStop::Cancelled | TurnStop::Interrupted))
                     || (stop.is_none()
                         && error_message.is_none()
@@ -1378,11 +1387,11 @@ mod tests {
     #[test]
     fn unanswered_tool_failure_is_not_a_completed_reply() {
         let mut t = Transcript::default();
-        for (reason, expected) in [
-            ("toolUse", crate::port::Status::Idle),
-            ("tool-use", crate::port::Status::Idle),
-            ("completed", crate::port::Status::Failed),
-            ("completed", crate::port::Status::Unread),
+        for (step, expected) in [
+            (Some("toolUse"), crate::port::Status::Failed),
+            (Some("tool-use"), crate::port::Status::Unread),
+            (None, crate::port::Status::Failed),
+            (None, crate::port::Status::Unread),
         ] {
             t.fact(TimelineFact::TurnStart);
             t.fact(TimelineFact::ToolResult {
@@ -1402,15 +1411,28 @@ mod tests {
                 mutation_diff: None,
                 mutation_hunks: vec![],
             });
+            if let Some(reason) = step {
+                t.fact(TimelineFact::TurnEnd {
+                    reason: Some(reason.into()),
+                    error_message: None,
+                    error_code: None,
+                });
+                assert_eq!(t.result, crate::port::Status::Idle);
+                assert!(matches!(
+                    t.items(&Decisions::default()).last(),
+                    Some(Item::Tool { label, .. }) if label.contains("127")
+                ));
+                t.fact(TimelineFact::TurnStart);
+            }
             if expected == crate::port::Status::Unread {
                 t.assistant(None, None, false, "recovered".into(), true);
             }
             t.fact(TimelineFact::TurnEnd {
-                reason: Some(reason.into()),
+                reason: Some("stop".into()),
                 error_message: None,
                 error_code: None,
             });
-            assert_eq!(t.result, expected, "{reason}");
+            assert_eq!(t.result, expected, "{step:?}");
             match t.items(&Decisions::default()).last() {
                 Some(Item::TurnOutcome(text)) => {
                     assert_eq!(expected, crate::port::Status::Failed);

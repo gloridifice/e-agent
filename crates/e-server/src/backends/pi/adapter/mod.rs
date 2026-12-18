@@ -1311,6 +1311,22 @@ mod tests {
     }
 
     #[test]
+    fn pi_bash_preserves_structured_exit_code() {
+        let mut adapter = PiAdapter::new(".", "sessions");
+        let result = adapter.record(record(serde_json::json!({
+            "type":"tool_execution_end", "toolCallId":"c1", "toolName":"bash",
+            "result":{"structuredContent":{"exit_code":37}}, "isError":true
+        })));
+        assert!(matches!(
+            result.events.as_slice(),
+            [AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+                fact: TimelineFact::ToolResult { execution_metrics: Some(metrics), .. },
+                ..
+            }))] if metrics.exit_code == Some(37)
+        ));
+    }
+
+    #[test]
     fn pi_tool_result_is_projected_once_and_waits_for_turn_start() {
         let mut adapter = PiAdapter::new(".", "sessions");
         let result = adapter.record(record(serde_json::json!({

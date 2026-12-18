@@ -131,7 +131,10 @@ fn result_fact(id: &str, name: Option<&str>, result: &Value, error: Option<bool>
             .map(content_text),
         truncated: !details["truncation"].is_null(),
         diff: pi_edit_mutation_diff(name, result, state != ActivityState::Success),
-        exit_code: details["exitCode"].as_i64(),
+        exit_code: details["exitCode"].as_i64().or_else(|| {
+            name.filter(|name| name.eq_ignore_ascii_case("bash"))
+                .and_then(|_| result["structuredContent"]["exit_code"].as_i64())
+        }),
         duration_ms: details["durationMs"].as_u64(),
         ..Default::default()
     }
