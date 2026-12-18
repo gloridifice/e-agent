@@ -340,7 +340,11 @@ impl Demo {
                 self.pending = self.pending.drain().map(|(i, n)| (indices[i], n)).collect();
                 batch.push(Event::ProjectDeleted(path, Ok(())));
             }
-            Command::ReadPermissions => (),
+            Command::Device(_)
+            | Command::RemoteList(..)
+            | Command::RemoteAttach { .. }
+            | Command::RemoteSend(..)
+            | Command::ReadPermissions => (),
             Command::ReadPrompts => batch.push(Event::Prompts(Ok(self.prompts.clone()))),
             Command::SavePrompts(_, edit) => {
                 self.prompts = edit.after;

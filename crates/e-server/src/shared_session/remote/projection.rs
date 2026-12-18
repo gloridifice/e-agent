@@ -1,0 +1,286 @@
+//! Rebuild the visitor's view without changing the shared replay or history cursors.
+use super::*;
+use e_runtime::{
+    agent::{AgentStatus, AttachedSession, CatalogEvent, ModelSelection},
+    shared_session::{AttachMode, ChildTaskStatus, Route, Submission, SubmissionDisplay},
+    tool_observation::sensitive,
+};
+
+mod decisions;
+#[cfg(test)]
+mod tests;
+mod timeline;
+
+pub(in crate::shared_session) fn project(message: Wire) -> Option<Wire> {
+    use ServerMessage as M;
+    Some(Arc::new(match message.as_ref() {
+        M::Attached {
+            conversation,
+            backend,
+            route,
+            title,
+            stream,
+            mode,
+            sequence,
+            control,
+            binding,
+            before,
+            worktree_count,
+            ..
+        } => M::Attached {
+            conversation: conversation.clone(),
+            backend: *backend,
+            route: selection(route),
+            cwd: Default::default(),
+            title: text(title),
+            seed_draft: None,
+            stream: stream.clone(),
+            mode: match mode {
+                AttachMode::Initial => AttachMode::Initial,
+                AttachMode::Resume => AttachMode::Resume,
+                AttachMode::Snapshot {
+                    durable_through,
+                    state_events,
+                } => AttachMode::Snapshot {
+                    durable_through: *durable_through,
+                    state_events: *state_events,
+                },
+            },
+            sequence: *sequence,
+            control: *control,
+            binding: *binding,
+            before: *before,
+            worktree_discovery_us: None,
+            worktree_count: *worktree_count,
+        },
+        M::Update { sequence, update } => M::Update {
+            sequence: *sequence,
+            update: live(update),
+        },
+        M::SnapshotEvent { event } => M::SnapshotEvent {
+            event: agent(event),
+        },
+        M::SnapshotChildDecisions { decisions } => M::SnapshotChildDecisions {
+            decisions: decisions::children(decisions),
+        },
+        M::SnapshotChildTasks {
+            tasks,
+            callbacks_paused,
+        } => M::SnapshotChildTasks {
+            tasks: tasks.iter().map(child).collect(),
+            callbacks_paused: *callbacks_paused,
+        },
+        M::SnapshotSubmissions { entries } => M::SnapshotSubmissions {
+            entries: queue(entries),
+        },
+        M::History { before, entries } => M::History {
+            before: *before,
+            entries: entries.iter().map(timeline::history).collect(),
+        },
+        M::RecoveryRequired { id } => M::RecoveryRequired { id: *id },
+        M::Reply { id, error } => M::Reply {
+            id: *id,
+            error: failure(error),
+        },
+        M::Error { .. } => M::Error {
+            message: "Remote session unavailable".into(),
+        },
+        M::Refined { .. }
+        | M::Mcp { .. }
+        | M::BranchChoices { .. }
+        | M::Branched { .. }
+        | M::WorkspaceTrustRequired { .. }
+        | M::WorkspaceTrustWithdrawn { .. } => return None,
+    }))
+}
+
+fn failure(error: &Option<String>) -> Option<String> {
+    error.as_ref().map(|_| "Remote operation failed".into())
+}
+
+// A native attachment mapping is part of the submitted text, not a resource grant.
+fn text(value: &str) -> String {
+    if value.starts_with("Attachments:\n[#") {
+        return "[Attachments]".into();
+    }
+    value
+        .split_once("\n\nAttachments:\n[#")
+        .map_or(value, |(body, _)| body)
+        .to_owned()
+}
+
+fn valid_part(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 256
+        && !value.chars().any(char::is_control)
+        && !sensitive(value)
+        && !value.contains('\\')
+        && !value.starts_with('/')
+}
+
+fn selection(model: &Option<ModelSelection>) -> Option<ModelSelection> {
+    let ModelSelection {
+        provider,
+        model,
+        reasoning_effort,
+    } = model.as_ref()?;
+    (valid_part(provider)
+        && valid_part(model)
+        && reasoning_effort.as_deref().is_none_or(valid_part))
+    .then(|| ModelSelection {
+        provider: provider.clone(),
+        model: model.clone(),
+        reasoning_effort: reasoning_effort.clone(),
+    })
+}
+
+fn route(value: &Route) -> Route {
+    Route {
+        backend: value.backend,
+        model: selection(&value.model),
+    }
+}
+
+fn queue(entries: &[Submission]) -> Vec<Submission> {
+    entries
+        .iter()
+        .map(|entry| Submission {
+            id: entry.id,
+            route: route(&entry.route),
+            delivery: entry.delivery,
+            text: if entry.record.is_some() {
+                "[Local command]".into()
+            } else {
+                text(&entry.text)
+            },
+            record: None,
+            phase: entry.phase,
+            agent_transition: entry.agent_transition,
+            display: entry.display.as_ref().map(|display| SubmissionDisplay {
+                progress: display.progress,
+                notice: None,
+                failure: failure(&display.failure),
+            }),
+        })
+        .collect()
+}
+
+fn child(task: &ChildTaskStatus) -> ChildTaskStatus {
+    ChildTaskStatus {
+        task: task.task.clone(),
+        label: "Task".into(),
+        backend: task.backend,
+        model: None,
+        started_unix_ms: task.started_unix_ms,
+        retrying: task.retrying,
+        command_log: None,
+        worktree_branch: None,
+    }
+}
+
+fn live(update: &Update) -> Update {
+    match update {
+        Update::Control(control) => Update::Control(*control),
+        Update::Binding(binding) => Update::Binding(*binding),
+        Update::Route(value) => Update::Route(route(value)),
+        Update::Title(title) => Update::Title(text(title)),
+        Update::Agent(event) => Update::Agent(agent(event)),
+        Update::SubmissionEcho { submission, record } => timeline::record(record).map_or_else(
+            || Update::Agent(heartbeat()),
+            |record| Update::SubmissionEcho {
+                submission: *submission,
+                record,
+            },
+        ),
+        Update::ChildDecisions(items) => Update::ChildDecisions(decisions::children(items)),
+        Update::WorktreeCount(count) => Update::WorktreeCount(*count),
+        Update::ChildTask(task) => Update::ChildTask(child(task)),
+        Update::CallbacksPaused(paused) => Update::CallbacksPaused(*paused),
+        Update::ChildSettled {
+            task, succeeded, ..
+        } => Update::ChildSettled {
+            task: task.clone(),
+            label: "Task".into(),
+            succeeded: *succeeded,
+            first_line: None,
+        },
+        Update::Submissions(entries) => Update::Submissions(queue(entries)),
+        Update::Failure(_) => Update::Failure("Remote operation failed".into()),
+        Update::SessionCreated(_) | Update::Workspace(_) | Update::Notice(_) => {
+            Update::Agent(heartbeat())
+        }
+    }
+}
+
+fn heartbeat() -> AgentEvent {
+    AgentEvent::Interaction(InteractionEvent::Heartbeat)
+}
+
+fn agent(event: &AgentEvent) -> AgentEvent {
+    match event {
+        AgentEvent::Timeline(event) => timeline::event(event),
+        AgentEvent::Interaction(event) => decisions::interaction(event),
+        AgentEvent::Session(event) => session(event),
+        // The authorized directory, not a backend catalog, supplies selectable models.
+        AgentEvent::Catalog(CatalogEvent::Models { current, .. }) => {
+            AgentEvent::Catalog(CatalogEvent::Models {
+                providers: Vec::new(),
+                current: selection(current),
+            })
+        }
+        AgentEvent::Catalog(
+            CatalogEvent::Presets(_) | CatalogEvent::Skills(_) | CatalogEvent::Commands(_),
+        )
+        | AgentEvent::GeneratedText { .. }
+        | AgentEvent::Compacted { .. }
+        | AgentEvent::Mcp(_) => heartbeat(),
+    }
+}
+
+fn status(status: &AgentStatus) -> AgentStatus {
+    match status {
+        AgentStatus::Custom(_) => AgentStatus::Waiting,
+        AgentStatus::Idle | AgentStatus::Running | AgentStatus::Waiting | AgentStatus::Error => {
+            status.clone()
+        }
+    }
+}
+
+// Pi can use the absolute native session file as its question correlation key.
+fn session_id(id: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use sha2::{Digest, Sha256};
+    if id.contains(['/', '\\']) || id.starts_with("remote:") || !valid_part(id) {
+        format!(
+            "remote:{}",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(id.as_bytes()))
+        )
+    } else {
+        id.to_owned()
+    }
+}
+
+fn session(event: &SessionEvent) -> AgentEvent {
+    use SessionEvent as S;
+    AgentEvent::Session(match event {
+        S::Attached(value) => S::Attached(AttachedSession {
+            id: session_id(&value.id),
+            status: status(&value.status),
+            provider: None,
+            model: None,
+            protocol_version: None,
+            max_frame_bytes: None,
+            mode: None,
+            title: None,
+            workspace: None,
+        }),
+        S::Status(value) => S::Status(status(value)),
+        S::ControlPending(value) => S::ControlPending(*value),
+        S::Title(_)
+        | S::Cost { .. }
+        | S::ExtensionStatus { .. }
+        | S::FastMode(_)
+        | S::Delegation { .. }
+        | S::List { .. } => return heartbeat(),
+    })
+}

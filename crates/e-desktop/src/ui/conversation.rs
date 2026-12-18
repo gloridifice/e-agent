@@ -175,7 +175,7 @@ impl Desktop {
                     .child(panels::strip(k, c, &self.panels, width, full, w, cx)),
             );
         }
-        if !full {
+        if !full && c.remote.is_none() {
             let held = matches!(self.drag, Some(Drag::Detail { key, .. }) if key == k);
             let hit = div()
                 .absolute()
@@ -995,10 +995,14 @@ impl ChatFrame {
                 row()
                     .gap(px(8.))
                     .text_color(rgb(colors.text_secondary))
-                    .child(tr(
-                        "只读 · 另一个客户端正在控制会话",
-                        "Read-only · Another client controls this session",
-                    ))
+                    .child(if c.remote.is_some() {
+                        tr("远程 · 只读", "Remote · Read-only")
+                    } else {
+                        tr(
+                            "只读 · 另一个客户端正在控制会话",
+                            "Read-only · Another client controls this session",
+                        )
+                    })
                     .child(
                         button(w, cx, ("control", k))
                             .child(tr("接管", "Take control"))
@@ -1165,7 +1169,9 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                 .child(task.label.clone()),
                         )
                         .child(div().ml(px(8.)).flex_1().min_w_0().truncate().map(|line| {
-                            if let Some(path) = task.command_log.clone() {
+                            if let Some(path) =
+                                task.command_log.clone().filter(|_| c.remote.is_none())
+                            {
                                 line.id(SharedString::from(format!("command-log-{k}-{id}")))
                                     .cursor_pointer()
                                     .child(tr("查看日志", "Open log"))
@@ -1349,53 +1355,58 @@ fn composer(
             )
         })
         .child(div().flex_1())
-        .child(
-            div()
-                .size(px(TOOL_HEIGHT))
-                .flex_shrink_0()
-                .opacity(toolbar_hover)
-                .when(toolbar_hover > 0., |slot| {
-                    let label = workspace_label();
-                    slot.child(
-                        icon_button(w, cx, ("composer-folder", k))
-                            .aria_label(label)
-                            .tooltip(e_desktop::components::tooltip(label))
-                            .child(glyph(Glyph::FolderOpen, 16.))
-                            .on_click(click(cx, move |s, _, cx| {
-                                open_workspace(&s.chats[&k].session.info.cwd, cx)
-                            })),
-                    )
-                }),
-        )
-        .child(
-            icon_button(w, cx, ("dictate", k))
-                .aria_label(mic_label.clone())
-                .tooltip(e_desktop::components::tooltip(mic_label))
+        .when(c.remote.is_none(), |tools| {
+            tools
                 .child(
-                    svg()
-                        .path(mic.path())
-                        .size(px(16.))
-                        .text_color(rgb(if voice.is_some() {
-                            colors.link_hover
-                        } else {
-                            colors.text_secondary
-                        }))
-                        .when(processing && !cx.reduce_motion(), |icon| {
-                            icon.with_timed_transformation(TimedTransformation::rotation(
-                                Duration::from_millis(1200),
-                                Transformation::default(),
-                            ))
+                    div()
+                        .size(px(TOOL_HEIGHT))
+                        .flex_shrink_0()
+                        .opacity(toolbar_hover)
+                        .when(toolbar_hover > 0., |slot| {
+                            let label = workspace_label();
+                            slot.child(
+                                icon_button(w, cx, ("composer-folder", k))
+                                    .aria_label(label)
+                                    .tooltip(e_desktop::components::tooltip(label))
+                                    .child(glyph(Glyph::FolderOpen, 16.))
+                                    .on_click(click(cx, move |s, _, cx| {
+                                        open_workspace(&s.chats[&k].session.info.cwd, cx)
+                                    })),
+                            )
                         }),
                 )
-                .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                    w.prevent_default();
-                    cx.stop_propagation();
-                })
-                .when(processing, |button| button.cursor_default())
-                .when(!processing, |button| {
-                    button.on_click(click(cx, move |s, w, cx| s.toggle_voice(k, false, w, cx)))
-                }),
-        )
+                .child(
+                    icon_button(w, cx, ("dictate", k))
+                        .aria_label(mic_label.clone())
+                        .tooltip(e_desktop::components::tooltip(mic_label))
+                        .child(
+                            svg()
+                                .path(mic.path())
+                                .size(px(16.))
+                                .text_color(rgb(if voice.is_some() {
+                                    colors.link_hover
+                                } else {
+                                    colors.text_secondary
+                                }))
+                                .when(processing && !cx.reduce_motion(), |icon| {
+                                    icon.with_timed_transformation(TimedTransformation::rotation(
+                                        Duration::from_millis(1200),
+                                        Transformation::default(),
+                                    ))
+                                }),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .when(processing, |button| button.cursor_default())
+                        .when(!processing, |button| {
+                            button.on_click(click(cx, move |s, w, cx| {
+                                s.toggle_voice(k, false, w, cx)
+                            }))
+                        }),
+                )
+        })
         .child(
             send.relative()
                 .when(voice_blocks_send, |button| {

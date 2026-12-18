@@ -8,7 +8,20 @@ homepage.workspace = true
 description = "Headless contracts for native agent runtimes"
 autobins = false
 
+[features]
+lan = [
+    "dep:anyhow", "dep:argon2", "dep:aws-lc-rs", "dep:quinn", "dep:rustls",
+    "dep:subtle", "dep:zeroize", "windows-sys/Win32_Security_Cryptography",
+]
+
 [dependencies]
+anyhow = { version = "1", optional = true }
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"], optional = true }
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"], optional = true }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"], optional = true }
+rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std"], optional = true }
+subtle = { version = "2", optional = true }
+zeroize = { version = "1", optional = true }
 pulldown-cmark = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

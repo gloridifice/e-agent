@@ -278,7 +278,9 @@ impl Desktop {
                 if c.route().model.is_some() {
                     h.key(key(ChooseEffort), tr("思考强度", "Effort"));
                 }
-                h.key(key(ToggleVoice), tr("语音输入", "Dictation"));
+                if c.remote.is_none() {
+                    h.key(key(ToggleVoice), tr("语音输入", "Dictation"));
+                }
             }
             return;
         }
@@ -298,7 +300,7 @@ impl Desktop {
             h.key("Ctrl+C", tr("复制", "Copy"));
         }
         self.page_hints(h);
-        if !blocked && !child {
+        if c.remote.is_none() && !blocked && !child {
             h.key(key(TogglePreview), action_name(TogglePreview));
         }
     }

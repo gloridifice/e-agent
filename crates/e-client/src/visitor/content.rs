@@ -1,0 +1,46 @@
+use super::*;
+use e_runtime::{
+    remote_resources::{Occurrence, Resource, ResourceKind, UploadKind},
+    session_client::{Intent, StagedFiles},
+};
+use std::{io, path::PathBuf};
+
+impl RemoteWorkspace {
+    pub fn stage_files(
+        &self,
+        client: &SessionClient,
+        intent: Intent,
+        files: Vec<(u64, UploadKind, PathBuf)>,
+    ) -> impl std::future::Future<Output = io::Result<StagedFiles>> + Send + 'static {
+        let upload = client.stage_files(&self.connection, &self.key().workspace, intent, files);
+        let workspace = self.clone();
+        async move {
+            if !workspace.live() {
+                return Err(io::Error::other("workspace offline"));
+            }
+            let staged = upload.await?;
+            if !workspace.live() {
+                return Err(io::Error::other("workspace retired"));
+            }
+            Ok(staged)
+        }
+    }
+
+    /// Capture the exact subscription without borrowing its interactive reader across I/O.
+    pub fn resource(
+        &self,
+        client: &SessionClient,
+        occurrence: Occurrence,
+        kind: ResourceKind,
+    ) -> impl std::future::Future<Output = Result<(Resource, Vec<u8>)>> + Send + 'static {
+        let session = client.remote_stream(&self.connection, &self.key().workspace);
+        let workspace = self.clone();
+        async move {
+            ensure!(workspace.live(), "workspace offline");
+            let result =
+                streams::download(&workspace.connection, session?, occurrence, kind).await?;
+            ensure!(workspace.live(), "workspace retired");
+            Ok(result)
+        }
+    }
+}

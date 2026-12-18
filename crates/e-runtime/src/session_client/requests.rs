@@ -62,6 +62,14 @@ struct Awaiting {
     binding: Option<Binding>,
 }
 
+#[cfg(feature = "lan")]
+pub struct StagedFiles {
+    key: RequestKey,
+    request: Awaiting,
+    message: ClientMessage,
+    batch: u64,
+}
+
 pub(super) struct Requests {
     incarnation: Arc<()>,
     last_id: u64,
@@ -320,8 +328,120 @@ impl SessionClient {
     pub async fn request(&mut self, intent: Intent) -> Result<RequestKey, SendError> {
         self.ready().map_err(SendError::Unsent)?;
         let (message, request) = self.requests.prepare(intent).map_err(SendError::Unsent)?;
+        let result = self.write(&message).await;
+        self.record_write(request, &message, result)
+    }
+
+    #[cfg(feature = "lan")]
+    pub fn remote_stream(
+        &self,
+        connection: &quinn::Connection,
+        workspace: &str,
+    ) -> io::Result<u64> {
+        self.remote
+            .as_ref()
+            .filter(|(owner, root, _)| {
+                !self.retired && owner.stable_id() == connection.stable_id() && root == workspace
+            })
+            .map(|(_, _, index)| *index)
+            .ok_or_else(|| invalid("wrong remote subscription"))
+    }
+
+    #[cfg(feature = "lan")]
+    pub async fn request_files(
+        &mut self,
+        connection: &quinn::Connection,
+        workspace: &str,
+        intent: Intent,
+        files: Vec<(u64, crate::remote_resources::UploadKind, std::path::PathBuf)>,
+        live: impl Fn() -> bool,
+    ) -> Result<RequestKey, SendError> {
+        let staged = self
+            .stage_files(connection, workspace, intent, files)
+            .await
+            .map_err(SendError::Unsent)?;
+        if !live() {
+            return Err(SendError::Unsent(invalid("workspace retired")));
+        }
+        self.commit_files(staged).await
+    }
+
+    /// This future owns no interactive reader or writer. An intervening action
+    /// invalidates its submission fence rather than waiting for the upload.
+    #[cfg(feature = "lan")]
+    pub fn stage_files(
+        &self,
+        connection: &quinn::Connection,
+        workspace: &str,
+        intent: Intent,
+        files: Vec<(u64, crate::remote_resources::UploadKind, std::path::PathBuf)>,
+    ) -> impl std::future::Future<Output = io::Result<StagedFiles>> + Send + 'static {
+        let start = self.ready().and_then(|_| {
+            let session = self.remote_stream(connection, workspace)?;
+            let (message, request) = self.requests.prepare(intent)?;
+            if !matches!(request.expected, Expected::Submit) {
+                return Err(invalid("attachments require a submission"));
+            }
+            Ok((session, self.requests.key(request.id), message, request))
+        });
+        let connection = connection.clone();
+        async move {
+            let (session, key, message, request) = start?;
+            let batch = crate::lan::streams::upload(
+                &connection,
+                session,
+                request.id,
+                request.generation,
+                request.binding,
+                files,
+            )
+            .await
+            .map_err(|_| io::Error::other("attachment upload failed"))?;
+            Ok(StagedFiles {
+                key,
+                request,
+                message,
+                batch,
+            })
+        }
+    }
+
+    #[cfg(feature = "lan")]
+    pub async fn commit_files(&mut self, staged: StagedFiles) -> Result<RequestKey, SendError> {
+        use super::remote::VisitorFrame;
+        self.ready().map_err(SendError::Unsent)?;
+        let StagedFiles {
+            key,
+            request,
+            message,
+            batch,
+        } = staged;
+        let current = &self.requests;
+        if current.key(request.id) != key
+            || current.last_id.checked_add(1) != Some(request.id)
+            || !current.control.controller
+            || current.control.generation != request.generation
+            || current.binding != request.binding
+            || current.recovery.is_some()
+        {
+            return Err(SendError::Unsent(invalid("upload lost ownership")));
+        }
+        let frame = VisitorFrame::Files {
+            batch,
+            message: &message,
+        };
+        let result = self.write(&frame).await;
+        self.record_write(request, &message, result)
+    }
+
+    fn record_write(
+        &mut self,
+        request: Awaiting,
+        message: &ClientMessage,
+        result: io::Result<()>,
+    ) -> Result<RequestKey, SendError> {
         let key = self.requests.key(request.id);
-        match self.write(&message).await {
+        match result {
             Err(error) if self.retired => return Err(SendError::Unknown(key, error)),
             Err(error) => return Err(SendError::Unsent(error)),
             Ok(()) => (),

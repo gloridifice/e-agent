@@ -2,6 +2,8 @@ use super::*;
 use e_runtime::session_diagnostics::{self as timing, Work};
 
 pub struct Chat {
+    pub remote: Option<e_client::directory::WorkspaceKey>,
+    pub media: Option<crate::port::Media>,
     pub session: SessionState,
     pub composer: Composer,
     pub transcript: Transcript,
@@ -38,6 +40,7 @@ pub struct SessionState {
 pub struct Composer {
     pub selection: Option<Route>,
     pub pending: Option<String>,
+    pub(super) pending_upload: Option<Vec<(u64, std::sync::Arc<attachments::File>)>>,
     pub(super) cleared_send: bool,
     pub(super) draft_loading: bool,
     pub queue_edit: Option<QueueEdit>,
@@ -91,6 +94,8 @@ pub struct Motion {
 impl Chat {
     pub(super) fn new(info: Session, status: Status, prefs: Preview) -> Self {
         Self {
+            remote: None,
+            media: None,
             session: SessionState {
                 info,
                 status,
@@ -252,9 +257,23 @@ impl Composer {
     }
 
     pub(super) fn accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
+        let remote = self.pending_upload.take();
         if let Some(text) = self.pending.take()
             && let Some(edit) = &self.editor
-            && self.attachments.message(&edit.read(cx).value()).as_ref() == Some(&text)
+            && match remote {
+                Some(files) => {
+                    edit.read(cx).value().as_ref() == text
+                        && files.len() == self.attachments.files.len()
+                        && files.iter().all(|(id, file)| {
+                            self.attachments
+                                .files
+                                .get(id)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|f| std::sync::Arc::ptr_eq(f, file))
+                        })
+                }
+                None => self.attachments.message(&edit.read(cx).value()).as_ref() == Some(&text),
+            }
         {
             self.cleared_send = true;
             self.attachments = Default::default();
@@ -489,13 +508,23 @@ impl Chat {
         self.session.status == Status::Working
             && self.session.connected
             && self.session.controller
-            && self.composer.pending.is_none()
+            && (self.composer.pending.is_none()
+                || self
+                    .composer
+                    .pending_upload
+                    .as_ref()
+                    .is_some_and(|files| !files.is_empty()))
     }
     pub(crate) fn pages_preview(&self, focused: bool) -> bool {
         self.panels.active == PanelTab::Preview
             && (self.panels_full() || (focused && !self.panels_collapsed()))
     }
     pub(crate) fn panels_collapsed(&self) -> bool {
+        if self.remote.is_some()
+            && (!self.preview.manual_preview || self.selected_index().is_none())
+        {
+            return true;
+        }
         self.preview.prefs.hidden
             || self.panels.auto_hidden
             || (self.panels.active == PanelTab::Preview

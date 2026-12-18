@@ -87,6 +87,9 @@ impl Desktop {
         let Some(chat) = self.chats.get(&key) else {
             return;
         };
+        if chat.remote.is_some() {
+            return;
+        }
         let info = &chat.session.info;
         let path = info.cwd.clone();
         let mut rows = vec![
@@ -193,11 +196,13 @@ impl Desktop {
                     }));
                 }
             }
-            rows.push(Entry::command(
-                tr("重命名会话…", "Rename conversation…"),
-                Op::Rename(key),
-                self,
-            ));
+            if self.remote_workspace(key).is_none() {
+                rows.push(Entry::command(
+                    tr("重命名会话…", "Rename conversation…"),
+                    Op::Rename(key),
+                    self,
+                ));
+            }
             rows.push(Entry::command(
                 tr("复制会话内容", "Copy conversation"),
                 Op::Copy(key),
@@ -251,6 +256,14 @@ impl Desktop {
         let Some(dock) = self.layout.dock(id) else {
             return;
         };
+        let workspace = self
+            .remote_workspace(if dock.active == 0 {
+                self.current
+            } else {
+                dock.active
+            })
+            .cloned();
+        let local = workspace.is_none();
         let dir = self
             .chats
             .get(&dock.active)
@@ -264,20 +277,28 @@ impl Desktop {
             .unwrap_or_else(|| self.cwd());
         let mut rows = vec![
             Entry::new(tr("新建会话", "New conversation"), move |s, w, cx| {
-                s.create(dir.clone(), Some(id), w, cx)
+                if let Some(ref ws) = workspace {
+                    s.new_remote(ws, Some(id), w, cx);
+                } else {
+                    s.create(dir.clone(), Some(id), w, cx)
+                }
             })
             .icon(Glyph::Plus),
-            Entry::new(
-                tr("新建 Dock 终端", "New dock terminal"),
-                move |s, w, cx| {
-                    if let Some(d) = s.layout.dock(id) {
-                        s.activate(d.active, Some(id), w, cx);
-                        s.new_terminal(PanelPlace::Dock, w, cx);
-                    }
-                },
-            )
-            .icon(Glyph::Terminal),
         ];
+        if local {
+            rows.push(
+                Entry::new(
+                    tr("新建 Dock 终端", "New dock terminal"),
+                    move |s, w, cx| {
+                        if let Some(d) = s.layout.dock(id) {
+                            s.activate(d.active, Some(id), w, cx);
+                            s.new_terminal(PanelPlace::Dock, w, cx);
+                        }
+                    },
+                )
+                .icon(Glyph::Terminal),
+            );
+        }
         if dock.tabs.contains(&0) {
             rows.push(Entry::command(
                 tr("已隐藏项目…", "Hidden projects…"),

@@ -184,7 +184,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        let Some(c) = self.chats.get_mut(&k) else {
+        let Some(c) = self.attachment_owner(k) else {
             return;
         };
         // Separate drafts reuse attachment numbers; only update copies of this import.
@@ -229,7 +229,7 @@ impl Desktop {
     }
 
     fn remove_attachment(&mut self, k: Key, id: u64, w: &mut Window, cx: &mut Cx) {
-        let Some(c) = self.chats.get_mut(&k) else {
+        let Some(c) = self.attachment_owner(k) else {
             return;
         };
         let Some(editor) = c.composer.editor.clone() else {

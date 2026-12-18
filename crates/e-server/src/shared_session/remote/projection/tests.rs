@@ -1,0 +1,326 @@
+use super::*;
+use e_runtime::{
+    agent::{
+        ActivityState, ContentBlock, Question, TimelineEvent, TimelineFact as F, TimelineRecord,
+    },
+    prompt_queue::PromptDelivery,
+    shared_session::{
+        ChildDecision, ChildReview, HistoryEntry, HistoryFact, SubmissionPhase, SubmittedRecord,
+        ToolFacts, ToolKind, ToolStatus,
+    },
+    tool_observation::{Shell, ToolCall},
+    tool_snapshot::ToolSnapshot,
+    ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope, BackendId, Binding,
+};
+
+fn projected(message: ServerMessage) -> ServerMessage {
+    let wire = Arc::new(message);
+    let local = serde_json::to_string(&*wire).unwrap();
+    assert!(local.contains("PRIVATE"));
+    let remote = serde_json::to_string(&*project(wire.clone()).unwrap()).unwrap();
+    assert!(!remote.contains("PRIVATE"), "{remote}");
+    assert_eq!(serde_json::to_string(&*wire).unwrap(), local);
+    serde_json::from_str(&remote).unwrap()
+}
+
+fn snapshot() -> ToolSnapshot {
+    ToolSnapshot {
+        conversation: "PRIVATE-conversation".into(),
+        call: Some("PRIVATE-call".into()),
+        result: Some("PRIVATE-result".into()),
+        raw_call: Some("PRIVATE-raw".into()),
+    }
+}
+
+const INPUT: &str = "read [#1]\n\nAttachments:\n[#1] \"C:\\\\PRIVATE-upload.png\"";
+
+#[test]
+fn history_keeps_page_bounds_and_tool_outcome_without_local_authority() {
+    let ServerMessage::History { before, entries } = projected(ServerMessage::History {
+        before: Some(8),
+        entries: vec![
+            HistoryEntry {
+                sequence: 8,
+                fact: HistoryFact::User(INPUT.into()),
+            },
+            HistoryEntry {
+                sequence: 9,
+                fact: HistoryFact::ToolSnapshot {
+                    tool: "PRIVATE-tool".into(),
+                    summary: "PRIVATE-summary".into(),
+                    facts: ToolFacts {
+                        kind: ToolKind::Command,
+                        operand: Some("PRIVATE-command".into()),
+                        status: ToolStatus::Failed,
+                        ..Default::default()
+                    },
+                    snapshot: snapshot(),
+                },
+            },
+            HistoryEntry {
+                sequence: 11,
+                fact: HistoryFact::Assistant("done".into()),
+            },
+        ],
+    }) else {
+        panic!()
+    };
+    assert_eq!(before, Some(8));
+    assert_eq!(
+        entries.iter().map(|e| e.sequence).collect::<Vec<_>>(),
+        [8, 9, 11]
+    );
+    assert!(matches!(&entries[0].fact, HistoryFact::User(body) if body == "read [#1]"));
+    assert!(
+        matches!(&entries[1].fact, HistoryFact::Tool { facts, .. } if facts.valid() && facts.status == ToolStatus::Failed)
+    );
+    assert!(matches!(&entries[2].fact, HistoryFact::Assistant(body) if body == "done"));
+}
+
+fn row(fact: F) -> TimelineRecord {
+    TimelineRecord {
+        sequence: Some(7),
+        time_ms: None,
+        surface: None,
+        source_sequences: vec![],
+        fact,
+    }
+}
+
+#[test]
+fn snapshot_and_live_timeline_rebuild_nested_payloads_without_losing_stream_slots() {
+    let call = row(ToolCall::command(
+        Shell::explicit(Some("bash")),
+        Some("echo PRIVATE-operand"),
+        Some("/PRIVATE-cwd"),
+    )
+    .invoke("call-1", ActivityState::Running)
+    .fact());
+    let tool = row(F::ToolSnapshot {
+        snapshot: snapshot(),
+        fact: Box::new(F::ToolResult {
+            activity_id: "call-1".into(),
+            output: "PRIVATE-terminal".into(),
+            state: ActivityState::Success,
+            output_truncated: false,
+            execution_metrics: None,
+            starts_thinking: true,
+            mutation_diff: None,
+            mutation_hunks: vec![],
+        }),
+    });
+    let reply = row(F::AssistantMessage {
+        text: "public reply".into(),
+        reasoning: "PRIVATE-reasoning".into(),
+        content: vec![ContentBlock::Text("PRIVATE-duplicate".into())],
+        turn: None,
+        step: None,
+        usage: None,
+    });
+    let ServerMessage::SnapshotEvent {
+        event: AgentEvent::Timeline(TimelineEvent::Snapshot { records, .. }),
+    } = projected(ServerMessage::SnapshotEvent {
+        event: AgentEvent::Timeline(TimelineEvent::Snapshot {
+            records: vec![call, tool.clone(), reply],
+            truncated: false,
+        }),
+    })
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(&records[0].fact, F::ToolCall(activity) if activity.id == "call-1" && activity.state == ActivityState::Running)
+    );
+    assert!(
+        matches!(&records[1].fact, F::ToolResult { activity_id, state: ActivityState::Success, .. } if activity_id == "call-1")
+    );
+    assert!(matches!(&records[2].fact, F::AssistantMessage { text, .. } if text == "public reply"));
+    for (sequence, event) in [
+        (30, AgentEvent::Timeline(TimelineEvent::Append(tool))),
+        (
+            31,
+            AgentEvent::Interaction(InteractionEvent::SetEditorText {
+                text: "PRIVATE-draft".into(),
+            }),
+        ),
+    ] {
+        assert!(
+            matches!(projected(ServerMessage::Update { sequence, update: Update::Agent(event) }), ServerMessage::Update { sequence: slot, .. } if slot == sequence)
+        );
+    }
+}
+
+const BINDING: Binding = Binding {
+    instance: 2,
+    epoch: 4,
+};
+
+#[test]
+fn replacement_snapshot_keeps_binding_count_and_cursor_without_local_seed_or_paths() {
+    use e_runtime::shared_session::Control;
+    let result = projected(ServerMessage::Attached {
+        conversation: "chat-1".into(),
+        backend: BackendId::Pi,
+        route: None,
+        cwd: "C:\\PRIVATE-worktree".into(),
+        title: "shared".into(),
+        seed_draft: Some("PRIVATE-seed".into()),
+        stream: "stream-1".into(),
+        mode: AttachMode::Snapshot {
+            durable_through: 9,
+            state_events: 4,
+        },
+        sequence: 20,
+        control: Control {
+            generation: 3,
+            controller: false,
+        },
+        binding: Some(BINDING),
+        before: Some(7),
+        worktree_discovery_us: None,
+        worktree_count: 1,
+    });
+    assert!(matches!(
+        result,
+        ServerMessage::Attached {
+            mode: AttachMode::Snapshot {
+                durable_through: 9,
+                state_events: 4
+            },
+            sequence: 20,
+            binding: Some(BINDING),
+            before: Some(7),
+            seed_draft: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn one_time_decisions_keep_only_reviewable_routing_and_never_promote_turn_scope() {
+    let decision = |scope| ChildDecision {
+        task: "task-1".into(),
+        review: ChildReview::Approval {
+            label: "PRIVATE-label".into(),
+            reason: "PRIVATE-reason".into(),
+            review: ApprovalReview {
+                key: ApprovalKey {
+                    binding: BINDING,
+                    request_id: "approve-1".into(),
+                },
+                action: ApprovalAction::Command,
+                scope,
+                fields: vec![ApprovalField {
+                    label: "command".into(),
+                    value: "PRIVATE-args".into(),
+                }],
+                reason: Some("PRIVATE-review".into()),
+                child_task: Some("task-1".into()),
+            },
+        },
+    };
+    let ServerMessage::SnapshotChildDecisions { decisions } =
+        projected(ServerMessage::SnapshotChildDecisions {
+            decisions: vec![decision(ApprovalScope::Once), decision(ApprovalScope::Turn)],
+        })
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(decisions.as_slice(), [ChildDecision { review: ChildReview::Approval { label, review, .. }, .. }] if review.is_reviewable(label) && review.key.binding == BINDING && review.key.request_id == "approve-1" && review.scope == ApprovalScope::Once)
+    );
+    let ServerMessage::Update {
+        update:
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::Question {
+                request_id,
+                session_id,
+                questions,
+            })),
+        ..
+    } = projected(ServerMessage::Update {
+        sequence: 55,
+        update: Update::Agent(AgentEvent::Interaction(InteractionEvent::Question {
+            request_id: "question-1".into(),
+            session_id: "C:\\PRIVATE-session.jsonl".into(),
+            questions: vec![Question {
+                id: "value".into(),
+                question: "Which?".into(),
+                header: Some("PRIVATE-extension".into()),
+                options: None,
+                multi_select: false,
+            }],
+        })),
+    })
+    else {
+        panic!()
+    };
+    let attached = projected(ServerMessage::SnapshotEvent {
+        event: AgentEvent::Session(SessionEvent::Attached(AttachedSession {
+            id: "C:\\PRIVATE-session.jsonl".into(),
+            status: AgentStatus::Running,
+            workspace: Some("PRIVATE-workspace".into()),
+            provider: Some("PRIVATE-provider".into()),
+            protocol_version: None,
+            max_frame_bytes: None,
+            model: None,
+            mode: None,
+            title: None,
+        })),
+    });
+    assert!(
+        matches!(attached, ServerMessage::SnapshotEvent { event: AgentEvent::Session(SessionEvent::Attached(session)) } if session.id == session_id && !session.id.is_empty())
+    );
+    assert_eq!(request_id, "question-1");
+    assert_eq!(questions[0].question, "Which?");
+}
+
+#[test]
+fn queue_preserves_ordinary_routes_but_not_private_records_or_failure_details() {
+    let ordinary = Submission {
+        id: 4,
+        route: Route {
+            backend: BackendId::Pi,
+            model: Some(ModelSelection {
+                provider: "p".into(),
+                model: "m".into(),
+                reasoning_effort: Some("low".into()),
+            }),
+        },
+        delivery: PromptDelivery::AfterTurn,
+        text: INPUT.into(),
+        record: None,
+        phase: SubmissionPhase::Queued,
+        agent_transition: false,
+        display: None,
+    };
+    let mut command = ordinary.clone();
+    command.id = 5;
+    command.record = Some(SubmittedRecord {
+        state: Default::default(),
+        restore_route: true,
+        binding: BINDING,
+    });
+    command.text = "PRIVATE-command".into();
+    command.route.model.as_mut().unwrap().provider = "PRIVATE\nprovider".into();
+    let ServerMessage::SnapshotSubmissions { entries } =
+        projected(ServerMessage::SnapshotSubmissions {
+            entries: vec![ordinary.clone(), command],
+        })
+    else {
+        panic!()
+    };
+    assert_eq!(entries[0].route, ordinary.route);
+    assert_eq!(entries[0].text, "read [#1]");
+    assert_eq!(entries[1].id, 5);
+    assert!(entries[1].record.is_none() && entries[1].route.model.is_none());
+    assert!(matches!(
+        projected(ServerMessage::Reply {
+            id: 19,
+            error: Some("PRIVATE-error".into())
+        }),
+        ServerMessage::Reply {
+            id: 19,
+            error: Some(_)
+        }
+    ));
+}

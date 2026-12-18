@@ -36,6 +36,7 @@ pub enum Menu {
     ConfirmChatPanels(Key, ChatClose),
     SessionPanels(Key),
     ReturnPanel(Key),
+    RemoteModels(Key, bool),
     Models(Key),
     Effort(Key),
     Rename(Key),
@@ -43,7 +44,7 @@ pub enum Menu {
 impl Menu {
     fn picker_key(self) -> Option<Key> {
         match self {
-            Self::Models(k) | Self::Effort(k) => Some(k),
+            Self::Models(k) | Self::Effort(k) | Self::RemoteModels(k, _) => Some(k),
             _ => None,
         }
     }
@@ -90,6 +91,7 @@ impl Op {
     fn checked(&self, s: &Desktop) -> bool {
         match self {
             Self::SelectPanel(k, tab) => s.chats.get(k).is_some_and(|c| c.panels.active == *tab),
+            Self::Model(k, route) => same_model(s.chats[k].route(), route),
             Self::Effort(k, value) => {
                 s.chats[k]
                     .route()
@@ -259,6 +261,9 @@ impl Desktop {
                                 s.restore_project(i, w, cx);
                             } else {
                                 s.create(path, None, w, cx);
+                                if s.devices.data.host.listening.is_some() {
+                                    s.register_local_projects();
+                                }
                             }
                         }
                     }
@@ -294,6 +299,13 @@ impl Desktop {
         self.popup_at(m, w.mouse_position(), w, cx);
     }
     pub(crate) fn popup_at(&mut self, m: Menu, anchor: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
+        let m = match m {
+            Menu::Models(k) | Menu::Effort(k) if self.remote_workspace(k).is_some() => {
+                Menu::RemoteModels(k, matches!(m, Menu::Effort(_)))
+            }
+            Menu::Rename(k) if self.remote_workspace(k).is_some() => return,
+            _ => m,
+        };
         self.menu_terminal_focus = self
             .focused_terminal(w, cx)
             .or(self.menu_terminal_focus)
@@ -348,7 +360,7 @@ impl Desktop {
             };
             self.picker = ModelPicker::open(&self.models, chat.route());
         }
-        self.menu_index = if matches!(m, Menu::Effort(_)) {
+        self.menu_index = if matches!(m, Menu::Effort(_) | Menu::RemoteModels(..)) {
             self.options(m, cx)
                 .iter()
                 .position(|(_, op)| op.checked(self))
@@ -505,7 +517,13 @@ impl Desktop {
             }
             Op::Cancel => self.restore_menu_focus(w, cx),
             Op::Add => self.choose(None, w, cx),
-            Op::New => self.create(self.cwd(), None, w, cx),
+            Op::New => {
+                if let Some(workspace) = self.remote_workspace(self.current).cloned() {
+                    self.new_remote(&workspace, None, w, cx);
+                } else {
+                    self.create(self.cwd(), None, w, cx)
+                }
+            }
             Op::Terminal(place) => self.new_terminal(place, w, cx),
             Op::StopTerminal(k) => self.close_panel(k, w, cx),
             Op::StopChatPanels(k, how) => self.confirm_close_chat(k, how, w, cx),
@@ -596,8 +614,9 @@ impl Desktop {
                 if same_model(chat.route(), &r) {
                     return;
                 }
-                if r.backend == BackendId::Dsh
-                    || self.chats[&k].session.info.route.backend == BackendId::Dsh
+                if chat.remote.is_none()
+                    && (r.backend == BackendId::Dsh
+                        || self.chats[&k].session.info.route.backend == BackendId::Dsh)
                 {
                     self.create_with_route(self.chats[&k].session.info.cwd.clone(), None, r, w, cx);
                 } else {
@@ -736,16 +755,18 @@ impl Desktop {
             Menu::Settings | Menu::Models(_) => {}
             Menu::File => {
                 add(tr("新建会话", "New conversation"), Op::New);
-                if let Some(chat) = self.panel_target() {
+                if self.remote_workspace(k).is_none() {
+                    if let Some(chat) = self.panel_target() {
+                        add(
+                            tr("新建会话终端", "New conversation terminal"),
+                            Op::Terminal(PanelPlace::Conversation(chat)),
+                        );
+                    }
                     add(
-                        tr("新建会话终端", "New conversation terminal"),
-                        Op::Terminal(PanelPlace::Conversation(chat)),
+                        tr("新建 Dock 终端", "New dock terminal"),
+                        Op::Terminal(PanelPlace::Dock),
                     );
                 }
-                add(
-                    tr("新建 Dock 终端", "New dock terminal"),
-                    Op::Terminal(PanelPlace::Dock),
-                );
                 add(tr("添加项目文件夹…", "Add project folder…"), Op::Add);
                 add(
                     tr("刷新最近会话", "Refresh recent conversations"),
@@ -759,13 +780,15 @@ impl Desktop {
             Menu::Edit => {
                 add(tr("搜索会话", "Search conversations"), Op::Search);
                 if self.chats.contains_key(&k) {
-                    add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
+                    if self.remote_workspace(k).is_none() {
+                        add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
+                    }
                     add(tr("复制会话内容", "Copy conversation"), Op::Copy(k));
                 }
             }
             Menu::View => {
                 add(tr("项目栏", "Projects"), Op::Side);
-                if self.chats.contains_key(&k) {
+                if self.chats.get(&k).is_some_and(|c| c.remote.is_none()) {
                     add(tr("切换预览", "Toggle preview"), Op::Preview(k));
                 }
                 add(tr("恢复默认布局", "Reset layout"), Op::Reset);
@@ -836,7 +859,7 @@ impl Desktop {
                 if self.panel_place(key) == Some(PanelPlace::Dock) {
                     for (dock_index, dock) in self.layout.docks().into_iter().enumerate() {
                         for (tab_index, &chat) in dock.tabs.iter().enumerate() {
-                            if self.is_open_chat(chat) {
+                            if self.is_open_chat(chat) && self.remote_workspace(chat).is_none() {
                                 add(
                                     &format!(
                                         "{} {}.{} · {} · {}",
@@ -868,7 +891,9 @@ impl Desktop {
                 if let Some(d) = self.layout.dock(id) {
                     let k = d.active;
                     if self.chats.contains_key(&k) {
-                        add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
+                        if self.remote_workspace(k).is_none() {
+                            add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
+                        }
                         add(tr("复制会话内容", "Copy conversation"), Op::Copy(k));
                     }
                     if k != 0 {
@@ -895,6 +920,42 @@ impl Desktop {
                         Op::Max(id),
                     );
                     add(tr("恢复默认布局", "Reset layout"), Op::Reset);
+                }
+            }
+            Menu::RemoteModels(k, effort) => {
+                let Some(models) = self
+                    .remote_workspace(k)
+                    .and_then(|ws| self.remote.get(ws))
+                    .and_then(|page| page.models.as_ref())
+                else {
+                    return rows;
+                };
+                for choice in &models.choices {
+                    let route = &choice.route;
+                    if effort {
+                        if same_model(self.chats[&k].route(), route) {
+                            add(
+                                tr("模型默认", "Model default"),
+                                Op::Effort(
+                                    k,
+                                    route
+                                        .model
+                                        .as_ref()
+                                        .and_then(|m| m.reasoning_effort.clone()),
+                                ),
+                            );
+                            for value in &choice.efforts {
+                                add(value, Op::Effort(k, Some(value.clone())));
+                            }
+                            break;
+                        }
+                    } else {
+                        let mut name = route.backend.display_name().to_owned();
+                        if let Some(m) = &route.model {
+                            name.push_str(&format!(" · {}/{}", m.provider, m.model));
+                        }
+                        add(&name, Op::Model(k, route.clone()));
+                    }
                 }
             }
             Menu::Effort(k) => {

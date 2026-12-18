@@ -465,7 +465,7 @@ impl Desktop {
             ))
             .child(section(tr("工具权限", "Tool permissions"), cx).mt(px(10.)))
             .child(Toggle::new("settings-auto-approve", tr("自动批准主代理与子任务的工具请求", "Auto-approve tools for agents and subtasks"), self.auto_approve.unwrap_or(false))
-                .disabled(self.auto_approve.is_none() || (!self.demo && !self.chats.get(&self.current).is_some_and(|c| c.session.controller && c.session.connected)))
+                .disabled(self.auto_approve.is_none() || (!self.demo && !self.chats.get(&self.current).is_some_and(|c| c.remote.is_none() && c.session.controller && c.session.connected)))
                 .on_toggle(w, cx, click(cx, |s, _, _| {
                     if let Some(value) = s.auto_approve { s.dispatch(Command::SetAutoApprove(s.current, !value)); }
                 })))

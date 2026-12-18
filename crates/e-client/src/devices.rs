@@ -1,0 +1,51 @@
+//! Transient device controls and their desktop projection. Never serialize this state.
+use crate::directory::{ServerId, WorkspaceKey};
+use e_runtime::{
+    host_catalog::Workspace,
+    remote::{HostCommand, HostStatus, Peer},
+};
+use std::net::SocketAddrV4;
+
+pub enum DeviceCommand {
+    Host(HostCommand),
+    Discover,
+    Connect {
+        address: SocketAddrV4,
+        fingerprint: String,
+        password: Option<String>,
+        remember: bool,
+    },
+    Disconnect(ServerId),
+    Forget(ServerId),
+    Retry(ServerId),
+    Attach(WorkspaceKey),
+    Remove(WorkspaceKey),
+}
+
+#[derive(Clone)]
+pub struct VisitorView {
+    pub server: ServerId,
+    pub name: String,
+    pub address: SocketAddrV4,
+    pub connected: bool,
+    pub reconnecting: bool,
+    pub trusted: bool,
+    pub available: Vec<Workspace>,
+}
+
+#[derive(Clone)]
+pub struct ProjectView {
+    pub key: WorkspaceKey,
+    pub label: String,
+    pub host: String,
+    pub path: Option<String>,
+    pub reconnecting: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Devices {
+    pub host: HostStatus,
+    pub discovered: Vec<(Peer, SocketAddrV4)>,
+    pub outgoing: Vec<VisitorView>,
+    pub projects: Vec<ProjectView>,
+}

@@ -1,8 +1,10 @@
 use super::*;
 pub(super) mod deck;
 mod gallery;
+mod remote;
 pub(crate) use gallery::{Gallery, ReplyImages};
 use image::{DynamicImage, ImageDecoder, ImageReader};
+pub(crate) use remote::remote_thumbnail;
 use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
@@ -156,6 +158,7 @@ impl Picture {
 
 #[derive(Clone)]
 pub(crate) struct Viewer {
+    remote: Option<crate::port::Media>,
     name: String,
     picture: Entity<Picture>,
     zoom: Option<f32>,
@@ -301,6 +304,7 @@ impl Desktop {
     ) {
         cx.observe(&picture, |_, _, cx| cx.notify()).detach();
         self.viewer = Some(Viewer {
+            remote: None,
             name,
             picture,
             zoom: None,
@@ -321,6 +325,9 @@ impl Desktop {
         let colors = crate::theme::colors(cx);
         let (viewer, t, active) =
             effects::presence("viewer-motion", self.viewer.clone(), 150., w, cx)?;
+        if viewer.remote.as_ref().is_some_and(|m| m.0.is_closed()) {
+            return None;
+        }
         let picture = viewer.picture.read(cx);
         let mut bar = row()
             .h(px(BAR_HEIGHT))

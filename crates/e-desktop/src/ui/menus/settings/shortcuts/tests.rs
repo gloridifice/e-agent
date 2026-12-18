@@ -13,6 +13,7 @@ use yummy_gpui::kit;
 
 mod completion;
 mod images;
+mod remote;
 
 fn press(handle: AnyWindowHandle, cx: &mut TestAppContext, key: &'static str, repeat: bool) {
     cx.update_window(handle, |_, w, cx| {

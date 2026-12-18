@@ -35,8 +35,8 @@ use crate::{
 };
 
 use super::{
-    activation, codex, cursor, dsh, lifecycle, measure, pi, presence, BranchLaunch, Command,
-    Registry, Wire,
+    activation, codex, cursor, dsh, lifecycle, measure, pi, presence, remote::Scope, BranchLaunch,
+    Command, Registry, Remote, Wire, HISTORY_REVIEW_PREFIX,
 };
 
 mod bindings;
@@ -45,9 +45,12 @@ mod checkpoint;
 mod controls;
 mod eligibility;
 mod history_access;
+#[cfg(feature = "lan")]
+use super::ResourceAccess;
 mod mcp;
 mod operations;
 mod records;
+mod remote;
 mod routes;
 mod scheduler;
 mod snapshot;
@@ -76,6 +79,8 @@ struct Actor {
     epoch: u64,
     operation: u64,
     lease: Option<Conversation>,
+    #[cfg(feature = "lan")]
+    resources: super::ResourceStore,
     backend: BackendId,
     cwd: PathBuf,
     owned_scratch: Option<PathBuf>,
@@ -125,6 +130,7 @@ enum Event {
     Worktrees,
     Deadline,
     SwitchDeadline,
+    ReservationEnd,
     RouteControlDeadline,
     NativeControlDeadline,
     McpDeadline,
@@ -185,14 +191,14 @@ pub(super) async fn run(
                 .then(|| actor.subscriptions.presence()),
         );
         if actor.temporary
-            && actor.subscriptions.is_empty()
+            && actor.subscriptions.can_retire()
             && pending.is_none()
             && actor.shutdown_idle()
         {
             detached_deadline
                 .get_or_insert_with(|| Instant::now() + std::time::Duration::from_millis(250));
         } else if !actor.temporary
-            && actor.subscriptions.is_empty()
+            && actor.subscriptions.can_retire()
             && actor.bindings.worker().is_none()
             && !actor.bindings.cleanup_unconfirmed()
             && actor.scheduler.is_empty()
@@ -209,11 +215,12 @@ pub(super) async fn run(
             fence.borrow_and_update();
             fence
         });
-        let idle = pending.is_none() && actor.shutdown_idle();
+        let idle = !actor.subscriptions.reserved() && pending.is_none() && actor.shutdown_idle();
         activity.report(idle, pi_fence.filter(|_| idle));
         let event = tokio::select! {
             _ = async { let _ = stop.wait_for(|stop| *stop).await; } => break,
             _ = until(detached_deadline) => Event::Deadline,
+            _ = actor.subscriptions.reservation_end() => Event::ReservationEnd,
             event = actor.operations.deadline() => event,
             _ = until(actor.text.deadline()) => Event::TextDeadline,
             _ = until(handoff_deadline) => Event::HandoffDeadline,
@@ -228,7 +235,9 @@ pub(super) async fn run(
         if !activity.begin() {
             break;
         }
+        actor.update_subscriptions(SubscriptionSet::expire);
         match event {
+            Event::ReservationEnd => (),
             Event::Deadline if detached_deadline.is_some() => break,
             Event::Deadline | Event::SwitchDeadline if actor.workspace_trust.is_some() => {
                 actor
@@ -304,26 +313,52 @@ pub(super) async fn run(
             }
             Event::Command(Some(Command::Join {
                 client,
+                remote,
                 frontend,
                 cursor,
                 out,
                 reply,
             })) => {
                 let joined = actor
-                    .join(client, frontend, cursor, out)
+                    .join(client, remote, frontend, cursor, out)
                     .await
                     .map_err(|err| err.to_string());
                 let failed = joined.is_err();
                 if reply.send(joined).is_err() || failed {
-                    actor.leave(client);
+                    actor.update_subscriptions(|peers| peers.leave(client, failed));
                 }
             }
-            Event::Command(Some(Command::Leave { client, attachment })) => {
-                actor.leave(client);
+            #[cfg(any(feature = "lan", test))]
+            Event::Command(Some(Command::ReleaseRemote { link, done })) => {
+                actor.update_subscriptions(|peers| peers.release(&link));
+                let _ = done.send(());
+            }
+            Event::Command(Some(Command::Leave {
+                client,
+                explicit,
+                attachment,
+            })) => {
+                actor.update_subscriptions(|peers| peers.leave(client, explicit));
                 drop(attachment);
             }
             Event::Command(Some(Command::Message { client, message })) => {
-                actor.message(client, message).await
+                actor.message(client, message, None).await
+            }
+            #[cfg(feature = "lan")]
+            Event::Command(Some(Command::Files {
+                client,
+                message,
+                files,
+            })) => actor.message(client, message, Some(files)).await,
+            #[cfg(feature = "lan")]
+            Event::Command(Some(Command::Resources {
+                client,
+                upload,
+                reply,
+            })) => {
+                if let Ok(owner) = actor.remote_resources(client, upload).await {
+                    let _ = reply.send(owner);
+                }
             }
             Event::Command(None) => break,
             Event::Bridge(binding, request) => actor.bridge_request(binding, request).await,
@@ -640,6 +675,8 @@ impl Actor {
             text: text::Jobs::load(lease.as_ref()).await?,
             native_compaction: None,
             history_access: Default::default(),
+            #[cfg(feature = "lan")]
+            resources: Default::default(),
             lease,
             backend,
             cwd,
@@ -696,17 +733,30 @@ impl Actor {
     async fn join(
         &mut self,
         client: u64,
+        remote: Option<Remote>,
         frontend: Option<crate::prompts::Registration>,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
     ) -> anyhow::Result<Vec<Wire>> {
         use subscriptions::{Join, Start};
+        if let Some(visitor) = &remote {
+            ensure!(
+                !self.temporary && visitor.scope.workspace == self.cwd,
+                "Workspace unavailable"
+            );
+            visitor.scope.check(None).await?;
+            if visitor.creating {
+                visitor.scope.created(self.id.as_str())?;
+            }
+        }
         let Join {
             stream,
             sequence,
             control,
             start,
-        } = self.update_subscriptions(|peers| peers.prepare(client, cursor.as_ref()))?;
+        } = self.update_subscriptions(|peers| {
+            peers.prepare(client, cursor.as_ref(), remote.as_ref())
+        })?;
         let reviewing = self.approval.is_some() || self.history_access.reviewing();
         let (before, mode, binding, mut initial) = match start {
             Start::Resume { before } => {
@@ -786,14 +836,22 @@ impl Actor {
             route: self.send_model.clone(),
             cwd: self.cwd.clone(),
             title: self.title.clone(),
-            seed_draft: cursor.is_none().then(|| self.seed_draft.clone()).flatten(),
+            seed_draft: if remote.is_none() && cursor.is_none() {
+                self.seed_draft.clone()
+            } else {
+                None
+            },
             stream,
             mode,
             sequence,
             control,
             binding,
             before: before.map(Watermark::sequence),
-            worktree_discovery_us: self.worktree_discovery_us.take(),
+            worktree_discovery_us: if remote.is_none() {
+                self.worktree_discovery_us.take()
+            } else {
+                None
+            },
             worktree_count: self.worktree_count(),
         };
         measure(&attached)?;
@@ -811,12 +869,9 @@ impl Actor {
                 self.prompts.publish(registration)?;
             }
         }
-        self.subscriptions.register(client, frontend, out, before);
+        self.subscriptions
+            .register(client, remote, frontend, out, before);
         Ok(initial)
-    }
-
-    fn leave(&mut self, client: u64) {
-        self.update_subscriptions(|peers| peers.leave(client));
     }
 
     fn broadcast(&mut self, update: Update) -> anyhow::Result<()> {
@@ -831,13 +886,18 @@ impl Actor {
         self.update_subscriptions(|peers| peers.direct(client, message));
     }
 
-    async fn message(&mut self, client: u64, message: ClientMessage) {
+    async fn message(
+        &mut self,
+        client: u64,
+        message: ClientMessage,
+        files: Option<anyhow::Result<crate::remote_resources::PendingSubmission>>,
+    ) {
         match message {
             ClientMessage::Act {
                 generation,
                 id,
                 binding,
-                action,
+                mut action,
             } => {
                 let mut private_reply = None;
                 let result = async {
@@ -847,6 +907,20 @@ impl Actor {
                         "Observer cannot modify this conversation"
                     );
                     ensure!(binding == self.binding(), "Stale native binding");
+                    if let Some(scope) = self.subscriptions.scope(client) {
+                        ensure!(
+                            self.permits_remote(&action),
+                            "Action unavailable to remote controllers"
+                        );
+                        if let Action::Submit { route, .. } = &mut action {
+                            *route = scope.catalog.route(route).await?;
+                        }
+                        scope.check(None).await?;
+                        ensure!(
+                            self.subscriptions.owns_live(client, generation),
+                            "Remote link closed"
+                        );
+                    }
                     if !matches!(action, Action::ConfirmRecovery { .. }) {
                         self.scheduler.take_recovery();
                     }
@@ -869,7 +943,7 @@ impl Actor {
                     }
                     match action {
                         Action::DecideApproval { key, decision }
-                            if key.request_id.starts_with(history_access::KEY_PREFIX) =>
+                            if key.request_id.starts_with(HISTORY_REVIEW_PREFIX) =>
                         {
                             self.decide_history_access(key, decision).await
                         }
@@ -891,15 +965,20 @@ impl Actor {
                             route,
                             delivery,
                         } => {
-                            private_reply = self
-                                .submit_ordinary(
-                                    id,
-                                    Some((client, generation)),
-                                    text,
-                                    route,
-                                    delivery,
-                                )
-                                .await?;
+                            if let Some(files) = files {
+                                self.submit_files(files?, (client, generation), route, delivery)
+                                    .await?;
+                            } else {
+                                private_reply = self
+                                    .submit_ordinary(
+                                        id,
+                                        Some((client, generation)),
+                                        text,
+                                        route,
+                                        delivery,
+                                    )
+                                    .await?;
+                            }
                             if self.backend == BackendId::Dsh {
                                 self.scheduler.defer_reply(client, id);
                             }
@@ -1082,6 +1161,11 @@ impl Actor {
         self.live_model = None;
         self.status = AgentStatus::Idle;
         self.pi_decision_ids.clear();
+        self.update_subscriptions(SubscriptionSet::workspace_changed);
+        #[cfg(feature = "lan")]
+        {
+            self.resources = Default::default();
+        }
         self.previous_workspace = Some(std::mem::replace(&mut self.cwd, target.clone()));
         self.checkout.as_mut().expect("validated checkout").root = target.clone();
         self.broadcast(Update::Binding(None))?;
@@ -1386,8 +1470,7 @@ impl Actor {
         })
     }
 
-    async fn activate(&mut self, route: Route, fresh: bool) -> anyhow::Result<()> {
-        self.require_no_local_shell()?;
+    async fn reserve_lease(&mut self) -> anyhow::Result<()> {
         if self.lease.is_none() {
             let lease = self
                 .store
@@ -1405,6 +1488,12 @@ impl Actor {
             }
             self.lease = Some(lease);
         }
+        Ok(())
+    }
+
+    async fn activate(&mut self, route: Route, fresh: bool) -> anyhow::Result<()> {
+        self.require_no_local_shell()?;
+        self.reserve_lease().await?;
         let binding = self.allocate_binding()?;
         let lease = self.lease.as_ref().expect("lease reserved");
         ensure!(

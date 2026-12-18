@@ -62,6 +62,14 @@ Project deletion targets e history rooted in the confirmed execution directory, 
 
 Storage reports private checkpoints, cross-workspace delegation, outstanding work and workspace ownership separately from lease contention, a busy worker and unsafe paths. Desktop selects localized guidance by reason, not diagnostic text. Only a held lease triggers a bounded automatic wait during temporary deletion. Dropping a wait does not cancel an already submitted storage job or guarantee rollback.
 
+### Execution host bookmarks
+
+The headless client can save `remote-workspaces-v1.json` under a private frontend root. Its only durable projection is a list of devices (public key fingerprint, name, LAN address hint and remembered-pairing preference) and ordered bookmarks (server and workspace identities, label and collapsed state). An address or preference cannot authorize a connection. Only remembered devices with attached workspaces are automatic connection candidates. Loading never restores a connection, a live workspace list, a conversation or access to content. A fresh authenticated catalog must match the pinned identity and still offer the bookmarked workspace. Dropping a link or removing a workspace invalidates outstanding view handles even if the same identities are attached again.
+
+The Windows device identity is protected with DPAPI under the private state root. Host trust records identify authorized visitor keys. Pairing passwords and link continuation credentials are not bookmarks. Remote transcripts, session lists, media, drafts, decisions and attachment receipts must stay out of the viewing desktop's persistent state.
+
+The execution host stores authorized immutable publications and accepted uploads under `remote-resources` by conversation. Verify size and digest before admission, reject workspace escapes and discard unclaimed uploads. History deletion includes those resources. A remote display path or history operand is never authority to open an arbitrary file.
+
 ### Desktop terminal
 
 Settings → Terminal chooses the shell for new [terminal tabs](interaction-and-sessions.md#desktop-terminals). On Windows, Auto tries PowerShell 7, Windows PowerShell and CMD in that order. Explicit options also include Git Bash, WSL and a custom executable with one argument per line. These preferences belong to the desktop state, not the agent execution environment. Do not save terminal tabs, scrollback or command input in the desktop layout or transcript store. Shell programs may keep their own history.

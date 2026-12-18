@@ -1,4 +1,4 @@
-//! Same-user conversation subscription. Presence watches use a separate connection.
+//! Per-stream conversation subscriptions. Only same-user IPC advertises prompt sections.
 use std::{io, path::PathBuf, time::Duration};
 
 use crate::{
@@ -12,7 +12,10 @@ use crate::{
     AgentEvent, BackendId, Binding,
 };
 
+pub mod remote;
 mod requests;
+#[cfg(feature = "lan")]
+pub use requests::StagedFiles;
 pub use requests::{Intent, RequestKey, SendError};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -163,7 +166,25 @@ pub async fn attach(
             let sections = publish(&settings).map_err(invalid)?;
             tokio::time::timeout(WRITE_TIMEOUT, writer.send(&sections)).await??;
         }
-        tokio::time::timeout(ATTACH_TIMEOUT, preamble(&mut reader, &request)).await?
+        let expected = match &request {
+            ClientMessage::Attach {
+                target:
+                    AttachTarget::Existing {
+                        conversation,
+                        cursor,
+                    },
+            }
+            | ClientMessage::AttachWithPrompts {
+                target:
+                    AttachTarget::Existing {
+                        conversation,
+                        cursor,
+                    },
+                ..
+            } => Some((conversation.as_str(), cursor.as_ref())),
+            _ => None,
+        };
+        tokio::time::timeout(ATTACH_TIMEOUT, preamble(&mut reader, expected)).await?
     }
     .await;
     let (cursor, attachment, mode) = match result {
@@ -174,8 +195,19 @@ pub async fn attach(
         }
     };
     span.finish_as(mode, true);
-    Ok((
+    Ok(subscribed(reader, writer, cursor, attachment))
+}
+
+fn subscribed(
+    reader: Reader,
+    writer: Writer,
+    cursor: Cursor,
+    attachment: Attachment,
+) -> (SessionClient, Attachment) {
+    (
         SessionClient {
+            #[cfg(feature = "lan")]
+            remote: None,
             reader,
             writer,
             cursor,
@@ -186,12 +218,12 @@ pub async fn attach(
             retired: false,
         },
         attachment,
-    ))
+    )
 }
 
 async fn preamble(
     reader: &mut Reader,
-    request: &ClientMessage,
+    expected: Option<(&str, Option<&Cursor>)>,
 ) -> io::Result<(Cursor, Attachment, Phase)> {
     let ServerMessage::Attached {
         conversation,
@@ -212,29 +244,10 @@ async fn preamble(
     else {
         return Err(invalid("expected session attachment"));
     };
-    let requested = match request {
-        ClientMessage::Attach {
-            target:
-                AttachTarget::Existing {
-                    conversation: id,
-                    cursor,
-                },
-        }
-        | ClientMessage::AttachWithPrompts {
-            frontend: _,
-            target:
-                AttachTarget::Existing {
-                    conversation: id,
-                    cursor,
-                },
-        } => {
-            if id != &conversation {
-                return Err(invalid("wrong session identity"));
-            }
-            cursor.as_ref()
-        }
-        _ => None,
-    };
+    if expected.is_some_and(|(id, _)| id != conversation) {
+        return Err(invalid("wrong session identity"));
+    }
+    let requested = expected.and_then(|(_, cursor)| cursor);
     if conversation.is_empty() || stream.is_empty() {
         return Err(invalid("missing session identity"));
     }
@@ -323,6 +336,8 @@ async fn preamble(
 }
 
 pub struct SessionClient {
+    #[cfg(feature = "lan")]
+    remote: Option<(quinn::Connection, String, u64)>,
     reader: Reader,
     writer: Writer,
     cursor: Cursor,
@@ -370,12 +385,20 @@ impl ResumePoint {
             conversation: self.conversation.clone(),
             cursor: self.cursor.clone(),
         };
-        let (mut client, mut attachment) = attach(connection, target, advertisement).await?;
+        let (client, attachment) = attach(connection, target, advertisement).await?;
+        Ok(self.restore_binding(client, attachment))
+    }
+
+    fn restore_binding(
+        &self,
+        mut client: SessionClient,
+        mut attachment: Attachment,
+    ) -> (SessionClient, Attachment) {
         if attachment.page.is_none() {
             attachment.binding = self.binding;
             client.requests = requests::Requests::new(attachment.control, self.binding);
         }
-        Ok((client, attachment))
+        (client, attachment)
     }
 }
 
@@ -418,7 +441,7 @@ impl SessionClient {
         Ok(())
     }
 
-    async fn write(&mut self, message: &ClientMessage) -> io::Result<()> {
+    async fn write(&mut self, message: &impl serde::Serialize) -> io::Result<()> {
         self.retired = true;
         let result = tokio::time::timeout(WRITE_TIMEOUT, self.writer.send(message)).await?;
         self.retired = self.writer.failed();

@@ -272,6 +272,8 @@ pub struct ReadImage {
 pub struct ToolDetail {
     pub raw: String,
     #[serde(skip)]
+    pub remote: Option<e_runtime::remote_resources::Occurrence>,
+    #[serde(skip)]
     pub skill_read: Option<String>,
     #[serde(skip)]
     pub restored: bool,
@@ -423,6 +425,24 @@ pub enum ModelPreference {
 }
 
 pub enum Command {
+    Device(e_client::devices::DeviceCommand),
+    RemoteList(
+        e_client::directory::WorkspaceKey,
+        Option<e_runtime::host_catalog::ConversationCursor>,
+    ),
+    RemoteAttach {
+        key: Key,
+        workspace: e_client::directory::WorkspaceKey,
+        route: Route,
+        existing: Option<String>,
+    },
+    RemoteSend(
+        Key,
+        String,
+        Vec<(u64, Arc<crate::attachments::File>)>,
+        Route,
+        PromptDelivery,
+    ),
     Rename(Key, Option<String>),
     Refine(Key, u64, String),
     List,
@@ -507,7 +527,66 @@ pub enum Discovery {
     Failed(e_runtime::RuntimeErrorKind),
 }
 
+pub enum ResourceRequest {
+    Read {
+        occurrence: e_runtime::remote_resources::Occurrence,
+        kind: e_runtime::remote_resources::ResourceKind,
+        reply: tokio::sync::oneshot::Sender<Vec<u8>>,
+    },
+    Complete {
+        query: String,
+        reply: tokio::sync::oneshot::Sender<Vec<String>>,
+    },
+}
+
+#[derive(Clone)]
+pub struct Media(pub tokio::sync::mpsc::Sender<ResourceRequest>);
+
+impl Media {
+    pub async fn complete(&self, query: String) -> Option<Vec<String>> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.0
+            .send(ResourceRequest::Complete { query, reply })
+            .await
+            .ok()?;
+        let names = result.await.ok()?;
+        (!self.0.is_closed()).then_some(names)
+    }
+
+    pub async fn read(
+        &self,
+        occurrence: e_runtime::remote_resources::Occurrence,
+        kind: e_runtime::remote_resources::ResourceKind,
+    ) -> Option<Vec<u8>> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.0
+            .send(ResourceRequest::Read {
+                occurrence,
+                kind,
+                reply,
+            })
+            .await
+            .ok()?;
+        let bytes = result.await.ok()?;
+        (!self.0.is_closed()).then_some(bytes)
+    }
+}
+
 pub enum Event {
+    RemoteMedia(Key, Media),
+    Devices(Box<e_client::devices::Devices>),
+    RemoteList {
+        workspace: e_client::directory::WorkspaceKey,
+        append: bool,
+        result: Result<
+            (
+                e_runtime::host_catalog::ConversationPage,
+                e_runtime::host_catalog::Models,
+            ),
+            String,
+        >,
+    },
+    PairingCode(String),
     Title(Key, String),
     WorktreeCount(Key, u32),
     Refined(Key, u64, Option<String>),

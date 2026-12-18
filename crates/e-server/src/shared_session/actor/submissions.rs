@@ -145,6 +145,48 @@ impl Actor {
         })
     }
 
+    pub(super) async fn submit_files(
+        &mut self,
+        files: crate::remote_resources::PendingSubmission,
+        owner: (u64, u64),
+        route: Route,
+        delivery: PromptDelivery,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            !self.bindings.awaiting_send(),
+            "resolve recovery before uploading attachments"
+        );
+        let entry = self.prepare_submission(files.message().to_owned(), route, delivery, None)?;
+        let id = entry.id;
+        let cursor = entry.route.backend == BackendId::Cursor;
+        let scope = self
+            .subscriptions
+            .scope(owner.0)
+            .context("not a remote subscription")?;
+        scope.check(Some(self.id.as_str())).await?;
+        ensure!(
+            self.subscriptions.owns_live(owner.0, owner.1),
+            "controller retired"
+        );
+        // The actor cannot process another command between this reservation and publication.
+        let undo = self.scheduler.insert(entry, false)?;
+        let accepted = async {
+            self.subscriptions
+                .check_queue_frame(Update::Submissions(self.submission_projection()))?;
+            files.accept().await
+        }
+        .await;
+        if let Err(error) = accepted {
+            self.scheduler.rollback(undo);
+            return Err(error);
+        }
+        self.publish_change(undo)?;
+        self.bindings.confirm_send();
+        self.scheduler
+            .remember_trust_owner(id, cursor.then_some(owner));
+        Ok(())
+    }
+
     fn enqueue_ordinary(
         &mut self,
         entry: Submission,

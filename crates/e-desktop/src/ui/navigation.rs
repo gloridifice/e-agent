@@ -18,7 +18,7 @@ impl Desktop {
     pub(super) fn session_groups(&self, query: &str) -> HashMap<PathBuf, Vec<Key>> {
         let mut groups = HashMap::<PathBuf, Vec<Key>>::new();
         for (&key, chat) in &self.chats {
-            if self.matches(key, query) {
+            if chat.remote.is_none() && self.matches(key, query) {
                 if let Some(group) = groups.get_mut(chat.session.info.group()) {
                     group.push(key);
                 } else {
@@ -42,6 +42,13 @@ impl Desktop {
                     .filter(|path| !query.is_empty() || !self.collapsed.contains(*path))
                     .filter_map(|path| groups.remove(path))
                     .flatten()
+                    .chain(
+                        self.devices
+                            .data
+                            .projects
+                            .iter()
+                            .flat_map(|p| self.remote_keys(p, &query)),
+                    )
                     .collect()
             }
             Track::Tabs(id) => self

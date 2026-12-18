@@ -26,7 +26,7 @@ impl Actor {
             })
             .context("No owned Cursor submission for workspace trust")?;
         let owner = self.scheduler.trust_owner(entry.id)
-            .filter(|&(client, generation)| self.subscriptions.owns_live(client, generation))
+            .filter(|&(client, generation)| !self.subscriptions.remote(client) && self.subscriptions.owns_live(client, generation))
             .context("Cursor requires workspace trust from the submitting controller; the message was not sent")?;
         let key = WorkspaceTrustKey {
             candidate: event.binding,

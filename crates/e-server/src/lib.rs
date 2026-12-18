@@ -7,6 +7,7 @@ pub mod cli;
 #[doc(hidden)]
 pub mod delegation;
 pub mod history;
+pub mod host_catalog;
 #[doc(hidden)]
 pub mod live_transcript;
 pub(crate) mod model_aliases;
@@ -15,6 +16,7 @@ mod native_acp;
 mod native_process;
 mod permissions;
 mod prompts;
+pub mod remote_resources;
 #[doc(hidden)]
 pub mod shared_session;
 pub mod storage;

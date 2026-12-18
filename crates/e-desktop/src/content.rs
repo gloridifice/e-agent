@@ -528,6 +528,51 @@ pub fn transcript(
             continue;
         }
         let item = &items[i];
+        if chat.remote.is_some() && !matches!(item, Item::User(_)) {
+            // Remote text is never a local Markdown, file or log capability.
+            for (offset, entry) in items[range.clone()].iter().enumerate() {
+                if let Item::Tool { label, detail, .. } = entry
+                    && let (Some(occurrence), Some(media)) = (&detail.remote, &chat.media)
+                {
+                    let at = i + offset;
+                    let token = chat.transcript.index.token(at);
+                    let open = preview.clone();
+                    stack = stack.child(
+                        div()
+                            .id(("remote-tool", token))
+                            .cursor_pointer()
+                            .text_size(type_size(13.))
+                            .text_color(rgb(colors.message_secondary))
+                            .hover(|d| d.text_color(rgb(colors.message)))
+                            .child(format!("{}  ›  {}", label, tr("预览", "Preview")))
+                            .on_click(move |_, w, cx| open(token, true, w, cx)),
+                    );
+                    if label == "Image" && detail.succeeded {
+                        stack = stack.child(crate::ui::remote_thumbnail(
+                            token, media, occurrence, window, cx,
+                        ));
+                    }
+                    continue;
+                }
+                let body = match entry {
+                    Item::Tool { label, .. } => label.as_str(),
+                    _ => text(entry),
+                };
+                let line = base::SelectableText::new(("remote-text", i + offset), body.to_owned())
+                    .document_order((i + offset) as u64);
+                stack = stack.child(
+                    div()
+                        .cursor_text()
+                        .when(!matches!(entry, Item::Answer(_)), |d| {
+                            d.text_color(rgb(colors.message_secondary))
+                                .text_size(type_size(13.))
+                        })
+                        .child(line),
+                );
+            }
+            transcript = transcript.child(stack);
+            continue;
+        }
         match item {
             Item::User(message) | Item::Skill { message, .. } => {
                 let files = if matches!(item, Item::User(_)) {
@@ -828,7 +873,7 @@ pub(crate) fn preview_frame(
     let source = index.map(|i| chat.transcript.index.source(i));
     let item = index.and_then(|i| chat.transcript.items.get(i));
     let path = item
-        .filter(|_| !chat.preview.manual_preview)
+        .filter(|_| chat.remote.is_none() && !chat.preview.manual_preview)
         .and_then(|i| restored_read(i, &chat.session.info.cwd));
     let mut next = PreviewFrame {
         index,
@@ -847,12 +892,13 @@ pub(crate) fn preview_frame(
         }) = item
     {
         let owner = source.expect("selected tool owner");
+        let media = chat.media.as_ref();
         let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
-            SnapshotBody::start(owner, label, detail, snapshot, window, cx)
+            SnapshotBody::start(owner, label, detail, snapshot, media, window, cx)
         });
         if state.read(cx).request.owner != owner {
             state.update(cx, |state, cx| {
-                *state = SnapshotBody::start(owner, label, detail, snapshot, window, cx);
+                *state = SnapshotBody::start(owner, label, detail, snapshot, media, window, cx);
             });
         }
         next.listing = state.read(cx).body.clone();
@@ -861,6 +907,7 @@ pub(crate) fn preview_frame(
     window.with_global_id(("displayed-preview", key).into(), |id, window| {
         window.with_element_state(id, |previous: Option<PreviewFrame>, _| {
             if pending
+                && chat.remote.is_none()
                 && let Some(mut old) = previous
                 && let Some(index) = old
                     .source
@@ -970,6 +1017,7 @@ impl SnapshotBody {
         label: &str,
         detail: &ToolDetail,
         snapshot: &Option<Arc<Snapshot>>,
+        media: Option<&crate::port::Media>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -986,11 +1034,35 @@ impl SnapshotBody {
             },
         });
         let job = request.clone();
+        let remote = media.cloned().zip(detail.remote.clone());
         let task = cx.spawn(async move |this, cx| {
             let wanted = job.clone();
             let body = cx
                 .background_executor()
-                .spawn(async move { job.load() })
+                .spawn(async move {
+                    if let Some((media, occurrence)) = remote {
+                        let raw = media
+                            .read(
+                                occurrence,
+                                e_runtime::remote_resources::ResourceKind::Preview,
+                            )
+                            .await
+                            .and_then(|bytes| {
+                                serde_json::from_slice::<e_runtime::tool_data::ToolPreview>(&bytes)
+                                    .ok()
+                            })
+                            .and_then(|preview| preview.primary.activity_operand())
+                            .and_then(|text| {
+                                e_runtime::tool_data::literal_tool_text(&text, 4096, false)
+                            })
+                            .unwrap_or_else(|| {
+                                tr("主机未提供预览", "Preview unavailable on host").into()
+                            });
+                        code::Listing::new(&job.label, &ToolDetail::from(raw))
+                    } else {
+                        job.load()
+                    }
+                })
                 .await;
             let current = this.update(cx, |state, _| {
                 let current = Arc::ptr_eq(&state.request, &wanted);

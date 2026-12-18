@@ -448,12 +448,49 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub(super) fn host_picker_roots(
+        &self,
+        version: i64,
+        conversation: Option<&ConversationId>,
+    ) -> Result<Vec<PathBuf>> {
+        let ResumeLayout {
+            table,
+            predicate,
+            temporary,
+            ..
+        } = ResumeLayout::new(&self.sql, version)?;
+        let filter = if conversation.is_some() {
+            "AND c.id = ?"
+        } else {
+            ""
+        };
+        let mut query = self.sql.prepare(&format!(
+            "SELECT DISTINCT c.workspace FROM {table} c
+             WHERE {predicate} AND NOT ({temporary}) {filter}"
+        ))?;
+        let rows = query.query_map(rusqlite::params_from_iter(conversation), |row| {
+            Ok(PathBuf::from(row.get::<_, String>(0)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(super) fn picker_page(
         &self,
         version: i64,
         workspace: Option<&str>,
         common_dir: Option<&str>,
         before: Option<(i64, ConversationId)>,
+    ) -> Result<Vec<ResumeSummary>> {
+        self.filtered_picker_page(version, workspace, common_dir, before, None)
+    }
+
+    pub(super) fn filtered_picker_page(
+        &self,
+        version: i64,
+        workspace: Option<&str>,
+        common_dir: Option<&str>,
+        before: Option<(i64, ConversationId)>,
+        exact: Option<&str>,
     ) -> Result<Vec<ResumeSummary>> {
         // Allow for activation and other records ahead of the first prompt without scanning a long transcript.
         const TITLE_HEAD_RECORDS: i64 = 128;
@@ -470,11 +507,12 @@ impl Database {
              WHERE {predicate}
                AND (?2 IS NULL OR {common} = ?1 OR ({common} IS NULL AND c.workspace = ?2))
                AND (?3 IS NULL OR ({activity}, c.id) < (?3, ?4))
+               AND (?6 IS NULL OR (c.workspace = ?6 AND NOT ({temporary})))
              ORDER BY {activity} DESC, c.id DESC LIMIT ?5",
         ))?;
         let (activity, id) = before.unzip();
         let recent = query.query_map(
-            params![common_dir, workspace, activity, id, PAGE_SIZE as i64],
+            params![common_dir, workspace, activity, id, PAGE_SIZE as i64, exact],
             |row| {
                 Ok(ResumeSummary {
                     id: row.get(0)?,
@@ -1112,7 +1150,7 @@ impl Database {
                     checkpoints.push(checkpoint);
                 }
             }
-            for name in ["artifacts", "snapshots", "command-logs"] {
+            for name in ["artifacts", "snapshots", "command-logs", "remote-resources"] {
                 let parent = self.root.join(name);
                 let dir = parent.join(id.as_str());
                 if root::check_if_exists(&parent, true)? && root::check_if_exists(&dir, true)? {
@@ -1176,16 +1214,18 @@ impl Database {
     }
 
     fn remove_files(&self, id: &ConversationId) -> Result<()> {
-        let logs = self.root.join("command-logs");
-        let commands = logs.join(id.as_str());
-        if root::check_if_exists(&logs, true)? && root::check_if_exists(&commands, true)? {
-            for entry in fs::read_dir(&commands)? {
-                let path = entry?.path();
-                root::check(&path, false)?;
-                fs::remove_file(path)?;
+        for name in ["command-logs", "remote-resources"] {
+            let parent = self.root.join(name);
+            let dir = parent.join(id.as_str());
+            if root::check_if_exists(&parent, true)? && root::check_if_exists(&dir, true)? {
+                for entry in fs::read_dir(&dir)? {
+                    let path = entry?.path();
+                    root::check(&path, false)?;
+                    fs::remove_file(path)?;
+                }
+                fs::remove_dir(&dir)?;
+                root::sync_parent(&dir)?;
             }
-            fs::remove_dir(&commands)?;
-            root::sync_parent(&commands)?;
         }
         e_runtime::tool_snapshot::remove_conversation(&self.root, id.as_str())?;
         let dir = self.artifact_dir(id)?;

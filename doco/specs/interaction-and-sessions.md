@@ -56,6 +56,16 @@ Use Up/Down and Enter to choose an action. Escape dismisses the menu before affe
 
 ## Desktop sessions
 
+### Remote workspaces (Windows)
+
+The globe next to Projects opens New connection and Connected. The count is for devices, not projects. Connecting does not add a project. In Connected, add a workspace from an authenticated host, remove it without disconnecting the host, or disconnect without forgetting bookmarks. The host can exclude local projects and disconnect or revoke visitors. Sharing includes ordinary local projects by default, even hidden ones. It never includes temporary projects or other hosts' mounts. Sharing is not a sandbox: a visiting controller can run work through the host's agents.
+
+Open a remote history to observe it. Take control explicitly before sending. A new conversation starts under its creator's control. Closing a tab does not transfer control. A disconnected project cannot supply local search results or open cached history. Reconnect to the pinned device or remove the bookmark. A temporary pairing requires new consent for a fresh link.
+
+Remote sends upload selected local attachments only on submission. The host verifies the files, creates the native attachment mapping and admits it with the prompt. A failed upload leaves the draft available. After an ambiguous send, check the host's queue and history before sending again. The local terminal, local file actions and global agent preferences do not become remote controls.
+
+### Sidebar and temporary sessions
+
 In the unfiltered sidebar, drag a project header to move its entire group, or drag a conversation within its group. Temporary sessions stay at the top but can be reordered inside the group. Child agents move with their parent. A floating label and insertion line preview the drop. Rows make room as the pointer moves, without animation under reduced motion. Hold near the list edges to scroll. Escape or release outside the valid area cancels. Dragging does not open a tab, change selection, fold a group or affect work. Sidebar navigation follows the new order. New conversations append; activity and hiding then restoring a row do not reset its position.
 
 Temporary sessions is a permanent, collapsible group above ordinary projects. It stays visible even when empty and has a hover action for creating a session, but no Git label or project management menu. New conversations from a temporary session, including `/new`, open separately with a new empty directory. They never settle or replace their source. Exiting or closing only the tab preserves a temporary session for later use.

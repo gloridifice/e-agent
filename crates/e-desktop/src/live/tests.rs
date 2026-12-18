@@ -28,6 +28,9 @@ use e_server::{
     storage::{self, BindingId, ConversationId, Record, RecordContent, RecordId, Store},
 };
 
+#[cfg(windows)]
+mod lan;
+
 mod trace {
     include!("../../../e-agent/tests/support/session_v1.rs");
 }
@@ -40,8 +43,9 @@ async fn session_trace_v1() -> Result<()> {
     let (commands, rx) = bounded(8);
     let (out, events) = bounded(16);
     let (models, _updates) = bounded(1);
+    let host = local_host(endpoint);
     let driver = subscribe(
-        &endpoint,
+        &host,
         AttachTarget::Existing {
             conversation: trace::ID.into(),
             cursor: None,
@@ -50,7 +54,6 @@ async fn session_trace_v1() -> Result<()> {
         &rx,
         &out,
         models,
-        tmp.path().into(),
     );
     let client = async {
         let send = |text: &str| {
@@ -705,14 +708,13 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
     let mut listener = endpoint.listen()?;
     let (commands, rx) = bounded(8);
     let (out, events) = bounded(16);
-    let snapshots: Arc<std::path::Path> = tmp.path().into();
     let (models, _updates) = bounded(1);
     let peer = tokio::spawn(async move {
         let target = AttachTarget::Existing {
             conversation: "test".into(),
             cursor: None,
         };
-        subscribe(&endpoint, target, 1, &rx, &out, models, snapshots).await
+        subscribe(&local_host(endpoint), target, 1, &rx, &out, models).await
     });
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(
@@ -1034,14 +1036,13 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
     let mut listener = endpoint.listen()?;
     let (commands, rx) = bounded(8);
     let (out, events) = bounded(16);
-    let snapshots: Arc<std::path::Path> = tmp.path().into();
     let (models, _updates) = bounded(1);
     let peer = tokio::spawn(async move {
         let target = AttachTarget::Existing {
             conversation: "test".into(),
             cursor: None,
         };
-        subscribe(&endpoint, target, 1, &rx, &out, models, snapshots).await
+        subscribe(&local_host(endpoint), target, 1, &rx, &out, models).await
     });
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(
