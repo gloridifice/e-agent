@@ -11,8 +11,8 @@ mod wire;
 use std::path::{Path, PathBuf};
 
 use e_runtime::{
-    agent::ModelProvider, spawn_runtime, BackendId, LaunchPolicy, LaunchRequest, RuntimeError,
-    RuntimeErrorKind, RuntimeFactory, RuntimeHandle,
+    agent::ModelProvider, spawn_runtime, BackendId, LaunchRequest, RuntimeError, RuntimeErrorKind,
+    RuntimeFactory, RuntimeHandle,
 };
 
 use self::catalog::PROVIDER;
@@ -151,7 +151,7 @@ impl RuntimeFactory for AntigravityFactory {
                 ));
             }
         }
-        if matches!(launch.policy, LaunchPolicy::ConstrainedChild { .. }) {
+        if launch.execution.enforcement(self.backend()).is_none() {
             return Err(error(
                 RuntimeErrorKind::Unsupported,
                 "Antigravity cannot enforce a scoped launch policy",

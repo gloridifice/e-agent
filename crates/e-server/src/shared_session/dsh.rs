@@ -92,6 +92,7 @@ impl Plan {
                     cwd: cwd.to_owned(),
                     continuation: None,
                     initial_route: None,
+                    execution: e_runtime::ExecutionBoundary::Native,
                     policy: crate::permissions::registry::launch(
                         BackendId::Dsh,
                         lease.id().as_str(),

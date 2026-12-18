@@ -60,8 +60,10 @@ async fn main() {
         Some("controls") => controls::check().await,
         Some("convergence") => convergence::check().await,
         Some("receipts") => check_receipts().await,
+        Some("read-only") => read_only().await,
         Some("interrupt") => check_interrupt().await,
         None => {
+            read_only().await;
             check_receipts().await;
             check_interrupt().await;
             tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
@@ -75,6 +77,47 @@ async fn main() {
         }
         _ => panic!("unexpected fixture arguments: {args:?}"),
     }
+}
+
+async fn read_only() {
+    use e_runtime::{
+        agent::AgentStatus, AgentRequest, CommandEnvelope, ExecutionBoundary, OperationId,
+        PromptInput, RuntimeCommand, RuntimeErrorKind, RuntimeEventKind,
+    };
+    use e_server::composition::pi::{process::PiLaunchOptions, session_worker::PiFactory};
+    let root = tempfile::tempdir().unwrap();
+    let mut options = PiLaunchOptions::for_cwd(root.path());
+    options.execution = ExecutionBoundary::ReadOnly;
+    options.executable = std::env::current_exe().unwrap().to_str().unwrap().into();
+    let mut worker = PiFactory::open_session(
+        Binding {
+            instance: 1,
+            epoch: 1,
+        },
+        options,
+        None,
+        false,
+    );
+    let send = worker.command_sender();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let mut answered = false;
+        loop {
+            match worker.recv().await.unwrap().kind {
+                RuntimeEventKind::Ready(caps) => {
+                    assert_eq!(caps.execution, ExecutionBoundary::ReadOnly);
+                    send.send(CommandEnvelope { operation: OperationId(1), command: RuntimeCommand::Agent(AgentRequest::Command { line: "/reload".into(), images: vec![] }) }).await.unwrap();
+                }
+                RuntimeEventKind::Error(error) => {
+                    assert_eq!(error.kind, RuntimeErrorKind::Unsupported, "{error}");
+                    send.send(CommandEnvelope { operation: OperationId(2), command: RuntimeCommand::Agent(AgentRequest::Input { prompt: PromptInput::text("inspect") }) }).await.unwrap();
+                }
+                RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if matches!(record.fact, TimelineFact::AssistantMessage { ref text, .. } if text == "inspected") => answered = true,
+                RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle))) if answered => break,
+                _ => {}
+            }
+        }
+    }).await.unwrap();
+    worker.shutdown().await.unwrap();
 }
 
 async fn check_receipts() {
@@ -1829,11 +1872,28 @@ fn codex_fixture() {
 }
 
 fn native_fixture(args: &[String]) {
-    let dir = args
-        .windows(2)
-        .find(|pair| pair[0] == "--session-dir")
-        .unwrap();
-    let session = Path::new(&dir[1]).join("fixture.jsonl");
+    let restricted = args.iter().any(|arg| arg == "--no-session");
+    if restricted {
+        assert!(args
+            .windows(2)
+            .any(|p| p == ["--tools", "read,grep,find,ls"]));
+        for flag in [
+            "--no-extensions",
+            "--no-mcp",
+            "--no-approve",
+            "--no-skills",
+            "--no-prompt-templates",
+        ] {
+            assert!(args.iter().any(|arg| arg == flag));
+        }
+        assert!(!args.iter().any(|arg| arg == "--extension"));
+        assert!(std::env::var_os("EAGENT_APP_BRIDGE_TOKEN").is_none());
+    }
+    let dir = args.windows(2).find(|pair| pair[0] == "--session-dir");
+    assert_eq!(dir.is_none(), restricted);
+    let session = dir
+        .map(|d| Path::new(&d[1]).join("fixture.jsonl"))
+        .unwrap_or_default();
     let cwd = std::env::current_dir().unwrap();
     if cwd.join("checkpoint-fixture").is_file() {
         checkpoints::native_pi(&session, args.iter().any(|arg| arg == "--session"));
@@ -1845,7 +1905,7 @@ fn native_fixture(args: &[String]) {
     }
     assert_eq!(
         args.iter().any(|arg| arg == "--no-approve"),
-        cwd.join("queue-fixture").exists()
+        restricted || cwd.join("queue-fixture").exists()
     );
     assert!(!args.iter().any(|arg| arg == "--approve"));
     let mut wire = fs::OpenOptions::new()
@@ -1856,7 +1916,10 @@ fn native_fixture(args: &[String]) {
     writeln!(wire, "start").unwrap();
     let model =
         json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":65536});
-    let bridge = TaskBridge::from_env(&session);
+    let bridge = std::cell::LazyCell::new(|| TaskBridge::from_env(&session));
+    if !restricted {
+        std::cell::LazyCell::force(&bridge);
+    }
     let steering = cwd.join("steering-fixture").is_file();
     if steering {
         assert!(
@@ -1882,7 +1945,7 @@ fn native_fixture(args: &[String]) {
         };
         match command {
             "get_state" => reply(
-                json!({"sessionId":"fixture-id","sessionFile":session,"isStreaming":false,"model":model,"thinkingLevel":"off"}),
+                json!({"sessionId":"fixture-id","sessionFile":(!restricted).then_some(&session),"isStreaming":false,"model":model,"thinkingLevel":"off"}),
             ),
             "get_commands" if steering => {
                 reply(json!({"commands":[{"name":"__pie_shared_steer_v2","source":"extension"}]}))
@@ -1891,6 +1954,14 @@ fn native_fixture(args: &[String]) {
             "get_messages" => reply(json!({"messages":[]})),
             "get_available_models" => reply(json!({"models":[model]})),
             "get_session_stats" => reply(json!({"sessionId":"fixture-id","cost":0})),
+            "prompt" if restricted => {
+                assert_eq!(request["message"], "inspect");
+                reply(json!({"disposition":"started"}));
+                emit(json!({"type":"agent_start"}));
+                emit(json!({"type":"message_end","message":{"role":"user","content":"inspect"}}));
+                emit(json!({"type":"turn_start"}));
+                finish_pi_turn("inspected");
+            }
             "prompt" => {
                 if steering {
                     let text = request["message"].as_str().unwrap();

@@ -144,6 +144,7 @@ impl NativeLaunch {
             continuation,
             initial_route,
             policy,
+            execution: e_runtime::ExecutionBoundary::Native,
             host_tools: Vec::new(),
             host_mcp,
             system_guidance,

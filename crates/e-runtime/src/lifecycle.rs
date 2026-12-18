@@ -78,6 +78,7 @@ pub struct LaunchRequest {
     pub initial_route: Option<ModelSelection>,
     /// Native settings remain authoritative; never lower the approval boundary.
     pub policy: LaunchPolicy,
+    pub execution: ExecutionBoundary,
     pub host_tools: Vec<HostTool>,
     pub host_mcp: Option<HostMcpServer>,
     pub system_guidance: Vec<String>,
@@ -145,37 +146,38 @@ pub enum LaunchPolicy {
     NativeDefault,
     FullAccess,
     Managed(LivePermissions),
-    ConstrainedChild {
-        requested: LaunchBoundary,
-        parent: LaunchBoundary,
-    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LaunchBoundary {
-    pub workspace: PathBuf,
-    pub readable_roots: ReadableRoots,
-    pub sandbox: SandboxMode,
-    pub approval_ceiling: ApprovalCeiling,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadableRoots {
-    /// The backend's native sandbox can read outside the workspace.
-    NativeAmbient,
-    Only(Vec<PathBuf>),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SandboxMode {
+/// A binding-wide cap on execution, independent of approval decisions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExecutionBoundary {
+    #[default]
+    Native,
     ReadOnly,
     WorkspaceWrite,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ApprovalCeiling {
-    Never,
-    AskOnce,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enforcement {
+    Native,
+    NativeSandbox,
+    RestrictedTools,
+}
+
+impl ExecutionBoundary {
+    /// Supported mechanism, not confirmation of a particular launch.
+    pub fn enforcement(self, backend: BackendId) -> Option<Enforcement> {
+        match (self, backend) {
+            (Self::Native, _) => Some(Enforcement::Native),
+            (Self::ReadOnly | Self::WorkspaceWrite, BackendId::Codex) => {
+                Some(Enforcement::NativeSandbox)
+            }
+            (Self::ReadOnly, BackendId::Pi | BackendId::Claude) => {
+                Some(Enforcement::RestrictedTools)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,6 +216,8 @@ pub enum Support {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities {
+    /// Effective application cap; a native sandbox may narrow the request.
+    pub execution: ExecutionBoundary,
     /// Confirmed by the native worker, never inferred from the backend ID.
     pub full_access: bool,
     pub resume: Support,

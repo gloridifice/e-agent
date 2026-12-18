@@ -8,7 +8,6 @@ pub mod adapter;
 mod checkpoint;
 mod compaction_store;
 mod companion;
-mod constrained_child;
 mod discovery;
 pub mod framing;
 pub mod process;

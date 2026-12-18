@@ -29,6 +29,10 @@ pub mod composition {
         pub use crate::backends::antigravity::AntigravityFactory;
     }
 
+    pub mod claude {
+        pub use crate::backends::claude::ClaudeFactory;
+    }
+
     pub mod codex {
         pub use crate::backends::codex::CodexFactory;
     }

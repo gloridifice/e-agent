@@ -23,6 +23,11 @@ pub(super) fn run(args: &[String]) {
     let session = args.windows(2).find(|p| p[0] == "--session-id").unwrap()[1].clone();
     let cwd = env::current_dir().unwrap();
     let scenario = cwd.file_name().unwrap().to_str().unwrap();
+    if matches!(scenario, "read-only" | "wider-tools") {
+        assert!(args.windows(2).any(|a| a == ["--tools", "Read,Glob,Grep"]));
+        assert!(args.iter().any(|a| a == "--safe-mode"));
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+    }
     fs::OpenOptions::new()
         .append(true)
         .create(true)
@@ -181,7 +186,7 @@ pub(super) fn run(args: &[String]) {
                 }
                 emit(
                     json!({"type":"system", "subtype":"init", "claude_code_version":"2.1.185", "model":model,
-                    "cwd":cwd,"tools":["Read","Glob","Grep","Edit","Write"],"mcp_servers":[]}),
+                    "cwd":cwd,"tools":if scenario == "read-only" { json!(["Read","Glob","Grep"]) } else { json!(["Read","Glob","Grep","Edit","Write"]) },"mcp_servers":[]}),
                 );
                 if scenario == "bad-frame" {
                     println!("{{\"type\":");
