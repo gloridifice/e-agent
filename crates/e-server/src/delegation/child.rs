@@ -17,8 +17,8 @@ use e_runtime::{
         TimelineEvent, TimelineFact,
     },
     delegation_guidance::format_child_task_prompt,
-    AgentEvent, AgentRequest, BackendId, Binding, CommandEnvelope, OperationId, PromptInput,
-    RuntimeCommand, RuntimeErrorKind, RuntimeEventKind, RuntimeHandle,
+    AgentEvent, AgentRequest, BackendId, Binding, CommandEnvelope, ExecutionBoundary, OperationId,
+    PromptInput, RuntimeCommand, RuntimeErrorKind, RuntimeEventKind, RuntimeHandle,
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -65,7 +65,7 @@ impl Launch {
         }
     }
 
-    fn open(self, binding: Binding) -> anyhow::Result<RuntimeHandle> {
+    fn open(self, binding: Binding, conversation: &str) -> anyhow::Result<RuntimeHandle> {
         match self {
             Self::Pi {
                 mut options,
@@ -90,7 +90,7 @@ impl Launch {
                 ))
             }
             Self::Native(launch, route) => {
-                let policy = crate::permissions::launch(launch.backend);
+                let policy = crate::permissions::registry::launch(launch.backend, conversation);
                 launch.open(binding, None, route, policy, None, Vec::new())
             }
         }
@@ -110,6 +110,7 @@ struct Input {
     route: Option<ModelSelection>,
     backend: BackendId,
     workspace: std::path::PathBuf,
+    execution: ExecutionBoundary,
     shared_pi: bool,
 }
 
@@ -148,13 +149,17 @@ pub(super) async fn run(
         route: launch.route().cloned(),
         backend: launch.backend(),
         workspace: launch.cwd().to_owned(),
+        execution: match &launch {
+            Launch::Pi { options, .. } => options.execution,
+            Launch::Native(native, _) => native.execution,
+        },
         shared_pi: matches!(&launch, Launch::Pi { options, .. } if options.delegated_child),
     };
     let mut phase = State::Queued;
     let outcome = if *ports.cancel.borrow() {
         Outcome(State::Cancelled, None, None)
     } else {
-        match launch.open(binding) {
+        match launch.open(binding, lease.id().as_str()) {
             Ok(mut child) => {
                 let activity = ports.activity.clone();
                 let outcome = execute(
@@ -347,6 +352,7 @@ async fn execute(
         route,
         backend,
         workspace,
+        execution,
         shared_pi,
     }: Input,
     Ports {
@@ -394,7 +400,17 @@ async fn execute(
                             )
                         });
                 }
-                RuntimeEventKind::Ready(_) => {
+                RuntimeEventKind::Ready(capabilities) => {
+                    let narrowed = execution == ExecutionBoundary::WorkspaceWrite
+                        && capabilities.execution == ExecutionBoundary::ReadOnly;
+                    if execution != ExecutionBoundary::Native
+                        && execution != capabilities.execution
+                        && !narrowed
+                    {
+                        return Err(
+                            "Child did not confirm the execution limit; no task was sent".into(),
+                        );
+                    }
                     if shared_pi && !(idle_attachment && fresh_snapshot) {
                         return Err("Pi did not confirm a fresh idle child in the selected workspace; no task was sent".into());
                     }
@@ -415,7 +431,7 @@ async fn execute(
                             activity.changed.notify_one();
                         }
                     }
-                    return Ok(());
+                    return Ok(narrowed);
                 }
                 RuntimeEventKind::Error(error) => return Err(error.message),
                 _ => {}
@@ -423,15 +439,27 @@ async fn execute(
         }
         Err("Worker closed before child readiness".into())
     });
-    tokio::select! {
+    let narrowed = tokio::select! {
         biased;
         _ = cancel.wait_for(|value| *value) => return Ok(Outcome(State::Cancelled, None, None)),
         ready = startup => match ready {
-            Ok(Ok(())) => {},
+            Ok(Ok(narrowed)) => narrowed,
             Ok(Err(reason)) => return Ok(Outcome::failed(reason)),
             Err(_) => return Ok(Outcome::failed("Child startup timed out")),
         }
-    }
+    };
+    let finish = |reason: Option<&str>, answer: String, phase| {
+        let answer = if narrowed {
+            let notice = "Execution narrowed from workspace_write to read_only.\n";
+            format!(
+                "{notice}{}",
+                truncate(&answer, MAX_SUMMARY_BYTES - notice.len())
+            )
+        } else {
+            answer
+        };
+        settled(reason, answer, phase)
+    };
     lease
         .transition_task_child(task.clone(), State::Queued, State::Running, None, None)
         .await?;
@@ -479,8 +507,18 @@ async fn execute(
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptRejected { .. })) if pi => return Ok(Outcome::failed("Pi rejected the delegated prompt")),
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error { code, message }))
                         if pi && code == "input-failed" => return Ok(Outcome::failed(message)),
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { review: None, .. })) if shared_pi => {
-                        return Ok(Outcome::uncertain("Pi requested an unsupported child confirmation; no answer was sent"));
+                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                        id, label, reason, capability, review: None,
+                    })) if shared_pi => {
+                        if pi_decision_ids.len() >= 4096 || !pi_decision_ids.insert(id.clone()) {
+                            return Ok(Outcome::uncertain("Repeated Pi child confirmation"));
+                        }
+                        let key = e_runtime::ApprovalKey { binding: event.binding, request_id: id.clone() };
+                        let Some(review) = crate::backends::pi::permission::Handler::child_review(key, &label, &reason) else {
+                            return Ok(Outcome::uncertain("Invalid Pi child confirmation"));
+                        };
+                        let interaction = InteractionEvent::Approval { id, label, reason, capability, review: Some(review) };
+                        events.send(Box::new(ChildEvent { binding: event.binding, interaction })).await.context("Cannot relay Pi confirmation")?;
                     }
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error { code, .. }))
                         if shared_pi && code == crate::backends::pi::adapter::UNSUPPORTED_SHARED_DECISION => {
@@ -536,19 +574,25 @@ async fn execute(
                     },
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement { confirmed, .. })) if event.operation == Some(PROMPT) => {
                         return Ok(if confirmed {
-                            settled(outcome.as_deref(), answer, *phase)
+                            finish(outcome.as_deref(), answer, *phase)
                         } else {
                             Outcome::uncertain("The native runtime did not confirm child settlement")
                         });
                     }
                     RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle))) if pi && pi_run_finished => {
-                        return Ok(settled(outcome.as_deref(), answer, *phase));
+                        return Ok(finish(outcome.as_deref(), answer, *phase));
                     }
                     _ => {}
                 }
                 continue;
             }
             Some(reply) = replies.recv() => {
+                let reply = match reply {
+                    AgentRequest::DecideApproval { key, decision } if shared_pi => {
+                        crate::permissions::registry::registered(e_runtime::BackendId::Pi).answer(key, decision)
+                    }
+                    other => other,
+                };
                 reply_op += 1;
                 if send.try_send(CommandEnvelope { operation: OperationId(reply_op), command: RuntimeCommand::Agent(reply) }).is_err() {
                     return Ok(Outcome::uncertain("Could not answer the child interaction"));

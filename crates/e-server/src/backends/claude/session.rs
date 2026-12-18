@@ -17,10 +17,10 @@ use serde_json::{json, Value};
 use tokio::time::{timeout, Instant};
 
 use super::{
-    error, invalid, request_id, route_error,
+    allowed_tools, error, invalid, request_id, route_error,
     tools::{self, text},
     transport::{self, Transport},
-    valid_id, valid_route, CONTROL_LIMIT, PROVIDER, TOOLS, VERSION,
+    valid_id, valid_route, CONTROL_LIMIT, PROVIDER, VERSION,
 };
 
 const ADMISSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
@@ -51,7 +51,7 @@ pub(crate) async fn discover_models(cwd: &std::path::Path) -> Result<Vec<ModelPr
     Ok(providers(&model))
 }
 
-pub(crate) async fn usage(cwd: &std::path::Path) -> Option<Vec<crate::usage::Window>> {
+pub(crate) async fn usage(cwd: &std::path::Path) -> Option<Vec<crate::usage::window::Window>> {
     let exe = transport::locate(super::executable(None).ok()?).ok()?;
     let (_stop, mut shutdown) = tokio::sync::watch::channel(false);
     transport::check_probe_version(&exe, &mut shutdown, true)
@@ -73,7 +73,7 @@ pub(crate) async fn usage(cwd: &std::path::Path) -> Option<Vec<crate::usage::Win
     windows(&result.ok()?)
 }
 
-fn windows(data: &Value) -> Option<Vec<crate::usage::Window>> {
+fn windows(data: &Value) -> Option<Vec<crate::usage::window::Window>> {
     let mut windows = Vec::new();
     if !data["rate_limits_available"].as_bool()? {
         return Some(windows);
@@ -88,7 +88,7 @@ fn windows(data: &Value) -> Option<Vec<crate::usage::Window>> {
             _ => continue,
         };
         if let Some(used) = w["utilization"].as_f64() {
-            windows.extend(crate::usage::Window::new(
+            windows.extend(crate::usage::window::Window::new(
                 group,
                 minutes,
                 100. - used,
@@ -147,7 +147,7 @@ pub(super) async fn run(
         &launch.cwd,
         &session,
         launch.initial_route.as_ref().map(|m| m.model.as_str()),
-        TOOLS,
+        allowed_tools(launch.execution),
     )?;
     let mut shutdown = endpoint.shutdown.clone();
     let outcome = tokio::select! {
@@ -188,16 +188,13 @@ async fn serve(
     }
     let mut state = Session {
         events: endpoint.events.clone(),
+        allowed: allowed_tools(launch.execution),
         cwd: launch.cwd,
         session,
         model,
         turn: 0,
         active: None,
         approvals: HashSet::new(),
-        automatic: matches!(
-            launch.policy,
-            e_runtime::LaunchPolicy::Managed { auto_approve: true }
-        ),
     };
     state
         .emit(
@@ -224,8 +221,13 @@ async fn serve(
         .send(
             None,
             RuntimeEventKind::Ready(Capabilities {
+                execution: launch.execution,
                 handoff: available(),
-                approvals: available(),
+                approvals: if launch.execution == e_runtime::ExecutionBoundary::Native {
+                    available()
+                } else {
+                    Support::Unsupported
+                },
                 prompt_admission: available(),
                 prompt_settlement: available(),
                 ..Capabilities::default()
@@ -321,6 +323,7 @@ async fn current_model(pipe: &mut Transport, session: &str) -> Result<String> {
 }
 
 struct Session {
+    allowed: &'static str,
     events: RuntimeEventSender,
     cwd: PathBuf,
     session: String,
@@ -329,7 +332,6 @@ struct Session {
     active: Option<Active>,
     // Native approval IDs cannot be reused anywhere in this binding.
     approvals: HashSet<String>,
-    automatic: bool,
 }
 
 struct Active {
@@ -604,7 +606,7 @@ impl Session {
             }
             "user" => self.tool_results(&frame).await,
             "stream_event" => stream(&self.events, active, &frame["event"]).await,
-            "assistant" => assistant(&self.events, active, &frame).await,
+            "assistant" => assistant(&self.events, active, &frame, self.allowed).await,
             "result" => {
                 let end = match (
                     text(&frame, "subtype"),
@@ -650,13 +652,15 @@ impl Session {
                 if text(frame, "model") != Some(&self.model)
                     || text(frame, "claude_code_version") != Some(VERSION)
                     || !std::fs::canonicalize(cwd).is_ok_and(|reported| reported == self.cwd)
-                    || !tools.iter().all(|tool| {
-                        tool.as_str()
-                            .is_some_and(|name| TOOLS.split(',').any(|allowed| name == allowed))
-                    })
-                    || !frame["mcp_servers"].as_array().is_some_and(Vec::is_empty)
                 {
                     return Err(invalid());
+                }
+                if !tools.iter().all(|tool| {
+                    tool.as_str()
+                        .is_some_and(|name| self.allowed.split(',').any(|allowed| name == allowed))
+                }) || !frame["mcp_servers"].as_array().is_some_and(Vec::is_empty)
+                {
+                    return Err(error(RuntimeErrorKind::Transport, "Claude Code exposed tools outside the requested profile; native work was not retried"));
                 }
                 active.initialized = true;
             }
@@ -751,9 +755,6 @@ impl Session {
                 )
                 .await;
         };
-        if self.automatic && crate::permissions::enabled() {
-            return decision_reply(pipe, id, Some(request["input"].clone())).await;
-        }
         let capability = if tool == "Edit" {
             e_runtime::agent::ToolCapability::Edit
         } else {
@@ -945,7 +946,12 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
     Ok(())
 }
 
-async fn assistant(events: &RuntimeEventSender, active: &mut Active, frame: &Value) -> Result<()> {
+async fn assistant(
+    events: &RuntimeEventSender,
+    active: &mut Active,
+    frame: &Value,
+    allowed: &str,
+) -> Result<()> {
     if let Some(err) = text(frame, "error") {
         active.auth_error |= err == "authentication_failed";
         active.native_error = true;
@@ -986,7 +992,9 @@ async fn assistant(events: &RuntimeEventSender, active: &mut Active, frame: &Val
                 let id = text(block, "id")
                     .filter(|id| valid_id(id))
                     .ok_or_else(invalid)?;
-                let name = text(block, "name").ok_or_else(invalid)?;
+                let name = text(block, "name")
+                    .filter(|name| allowed.split(',').any(|tool| tool == *name))
+                    .ok_or_else(invalid)?;
                 let input = block
                     .get("input")
                     .filter(|v| v.is_object())

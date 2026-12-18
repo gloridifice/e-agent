@@ -16,11 +16,7 @@ pub(super) fn report_rpc_error(err: RpcError, method: &str) -> RuntimeError {
 }
 
 pub(crate) fn permission_response(id: &Value, option: Option<&str>) -> Value {
-    let outcome = match option {
-        Some(option) => json!({"outcome":"selected","optionId":option}),
-        None => json!({"outcome":"cancelled"}),
-    };
-    json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})
+    crate::permissions::handlers::Acp::response(id, option)
 }
 
 pub(crate) fn initialize() -> Value {

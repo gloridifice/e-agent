@@ -108,10 +108,10 @@ impl RuntimeFactory for DshFactory {
                 ))
             }
         };
-        if matches!(launch.policy, LaunchPolicy::ConstrainedChild { .. }) {
+        if launch.execution.enforcement(self.backend()).is_none() {
             return Err(RuntimeError::new(
                 RuntimeErrorKind::Unsupported,
-                "DSH cannot enforce a constrained child policy",
+                "DSH cannot enforce an execution boundary",
             ));
         }
         if launch.initial_route.is_some() || !launch.host_tools.is_empty() {

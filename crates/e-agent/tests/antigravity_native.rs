@@ -58,6 +58,7 @@ fn launch() -> LaunchRequest {
         cwd: std::env::current_dir().unwrap(),
         continuation: None,
         initial_route: None,
+        execution: e_runtime::ExecutionBoundary::Native,
         policy: LaunchPolicy::NativeDefault,
         host_tools: vec![],
         host_mcp: None,
@@ -263,7 +264,7 @@ async fn lifecycle() {
                 _ => {}
             }
         }
-        assert!(notices[0].contains("absolute command working directory"));
+        assert!(notices[0].contains("conflicting evidence"));
         assert_eq!(
             notices
                 .iter()
@@ -529,7 +530,9 @@ fn server() {
                     return;
                 }
                 if matches!(input, "fixture-answered" | "fixture-no-answer") {
-                    permission(input, ".", "private-marker");
+                    emit(
+                        json!({"jsonrpc":"2.0","id":input,"method":"session/request_permission","params":{"sessionId":"fixture-session","toolCall":{"toolCallId":input,"title":"Run command","kind":"execute","rawInput":{"CommandLine":"private-marker","command":"different"}},"options":[{"optionId":"one","kind":"allow_once","name":"Run once"}]}}),
+                    );
                     continue;
                 }
                 if input == "fixture-background" {

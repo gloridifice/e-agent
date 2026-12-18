@@ -1,5 +1,7 @@
 //! Native adapter for the official Codex app-server stdio transport.
 
+pub(crate) mod permission;
+
 mod catalog;
 pub(crate) use catalog::usage;
 mod command;

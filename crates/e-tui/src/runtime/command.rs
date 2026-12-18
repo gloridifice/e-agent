@@ -136,6 +136,7 @@ pub(crate) fn command_mutates_backend(line: &str, application: bool) -> bool {
                 | CommandAction::Btw
                 | CommandAction::Econfig
                 | CommandAction::Settings
+                | CommandAction::Permissions
                 | CommandAction::Theme
                 | CommandAction::CustomPrompt
                 | CommandAction::PromptMacro
@@ -427,6 +428,7 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                     | "delegate"
                     | "worktree"
                     | "settings"
+                    | "permissions"
                     | "theme"
                     | "econfig"
                     | "copy"
@@ -608,12 +610,19 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                 }
             }
         }
-        CommandAction::Settings => {
+        CommandAction::Settings | CommandAction::Permissions => {
             if reject_arguments(&context, name, raw_input) {
                 return outcome;
             }
             let app = context.state.lock().unwrap();
-            *context.input_page = Some(app.open_settings(context.new_modes, context.themes));
+            let mut page = app.open_settings(context.new_modes, context.themes);
+            if let (CommandAction::Permissions, crate::input_page::InputPage::Settings(settings)) =
+                (command.action, &mut page.page)
+            {
+                settings.edit_session_permission(context.config);
+                page.rebuild_focus();
+            }
+            *context.input_page = Some(page);
         }
         CommandAction::Theme => {
             if reject_arguments(&context, name, raw_input) {

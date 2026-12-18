@@ -1,5 +1,7 @@
 //! Native DSH protocol, service lifecycle, and setup.
 
+pub(crate) mod permission;
+
 pub(crate) mod acp;
 pub mod bridge;
 pub mod bridge_io;

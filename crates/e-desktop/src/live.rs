@@ -338,11 +338,11 @@ async fn run(
                 continue;
             }
             Command::ReadPermissions => {
-                let value = session_client::auto_approve(&endpoint).await;
+                let value = session_client::permission_level(&endpoint).await;
                 if let Err(error) = &value {
                     out.send(Event::Error(None, error.to_string())).await?;
                 }
-                out.send(Event::AutoApprove(value.ok())).await?;
+                out.send(Event::PermissionLevel(value.ok())).await?;
                 continue;
             }
             Command::PasteLimit(bytes) => {
@@ -557,7 +557,8 @@ async fn run(
             | Command::ResumeCallbacks(key)
             | Command::CancelChild(key, _)
             | Command::SavePrompts(key, _)
-            | Command::SetAutoApprove(key, _)
+            | Command::SetPermissionLevel(key, _)
+            | Command::SetSessionPermission(key, _)
             | Command::Decide(key, ..)
             | Command::Native(key, ..)
             | Command::Send(key, ..) => key,
@@ -715,7 +716,7 @@ async fn subscribe(
         if client
             .pending
             .as_ref()
-            .is_some_and(|r| r.deciding || r.permission_edit.is_some())
+            .is_some_and(|r| r.deciding || r.permission_edit)
         {
             out.send(Event::Error(
                 Some(key),
@@ -798,7 +799,7 @@ struct Request {
     recovering: bool,
     edit: bool,
     deciding: bool,
-    permission_edit: Option<bool>,
+    permission_edit: bool,
     prompt_edit: Option<e_runtime::prompt::Settings>,
 }
 
@@ -858,6 +859,10 @@ impl Client {
         let Some(session_client::HistoryPage { before, entries }) = page else {
             let mut client = previous.context(tr("未请求续传", "Resume not requested"))?;
             client.control = control;
+            client
+                .out
+                .send(Event::SessionPermissions(key, attachment.permissions))
+                .await?;
             client.transcript.replay_possible = true;
             if client.session.worktree_count != worktree_count {
                 client.session.worktree_count = worktree_count;
@@ -942,6 +947,10 @@ impl Client {
         client
             .out
             .send(Event::Control(key, control.controller))
+            .await?;
+        client
+            .out
+            .send(Event::SessionPermissions(key, attachment.permissions))
             .await?;
         client.publish_directory().await?;
         client.publish_queue().await?;
@@ -1095,10 +1104,10 @@ impl Client {
             Command::SavePrompts(_, edit) => Some(edit.after.clone()),
             _ => None,
         };
-        let permission_edit = match &command {
-            Command::SetAutoApprove(_, enabled) => Some(*enabled),
-            _ => None,
-        };
+        let permission_edit = matches!(
+            command,
+            Command::SetPermissionLevel(..) | Command::SetSessionPermission(..)
+        );
         let blocked = if matches!(&command, Command::Send(_, text, ..) | Command::Native(_, text, ..) | Command::Edit(_, _, text) if text.len() > MAX_TEXT_BYTES)
         {
             Some(tr(
@@ -1200,7 +1209,8 @@ impl Client {
             Command::Refine(_, request, text) => Some(Action::Refine { request, text }),
             Command::TakeControl(_) => None,
             Command::SavePrompts(_, edit) => Some(Action::SavePrompts { edit }),
-            Command::SetAutoApprove(_, enabled) => Some(Action::SetAutoApprove { enabled }),
+            Command::SetPermissionLevel(_, level) => Some(Action::SetPermissionLevel { level }),
+            Command::SetSessionPermission(_, level) => Some(Action::SetSessionPermission { level }),
             Command::Decide(_, nonce, allow) => {
                 let Some(action) = self.decisions.answer(nonce, allow) else {
                     reject(
@@ -1246,7 +1256,7 @@ impl Client {
                 );
                 let event = if prompt_edit.is_some() {
                     Event::Prompts(Err(reason.into()))
-                } else if permission_edit.is_some() {
+                } else if permission_edit {
                     Event::Error(None, reason.into())
                 } else if deciding {
                     self.decisions.changed = true;
@@ -1340,11 +1350,9 @@ impl Client {
                     self.out
                         .send(Event::Prompts(error.map_or(Ok(settings), Err)))
                         .await?;
-                } else if let Some(enabled) = request.permission_edit {
+                } else if request.permission_edit {
                     if let Some(error) = error {
                         self.out.send(Event::Error(None, error)).await?;
-                    } else {
-                        self.out.send(Event::AutoApprove(Some(enabled))).await?;
                     }
                 } else if request.edit {
                     let result = match error {
@@ -1438,6 +1446,9 @@ impl Client {
             Update::Title(title) => {
                 self.session.title.clone_from(&title);
                 self.out.send(Event::Title(key, title)).await?;
+            }
+            Update::Permissions(value) => {
+                self.out.send(Event::SessionPermissions(key, value)).await?
             }
             Update::Workspace(cwd) => {
                 self.session.cwd = cwd;

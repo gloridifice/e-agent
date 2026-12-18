@@ -1078,6 +1078,12 @@ fn server_production_modules_are_acyclic_and_isolated() {
                 "common backend helpers must not depend on other modules: {edges:?}"
             );
         }
+        if matches!(module.as_str(), "permissions::handlers" | "usage::window") {
+            assert!(
+                edges.is_empty(),
+                "provider contracts must remain leaves: {module} -> {edges:?}"
+            );
+        }
         if belongs_to(module, "native_process") {
             assert!(edges.iter().all(|target| belongs_to(target, "native_process")),
                 "native process ownership must not depend on provider or application modules: {module} -> {edges:?}");
@@ -1097,7 +1103,11 @@ fn server_production_modules_are_acyclic_and_isolated() {
                     || target == "backends"
                     || (matches!(provider, "antigravity" | "cursor" | "dsh")
                         && belongs_to(target, "native_acp"))
-                    || (provider == "claude" && belongs_to(target, "native_process")),
+                    || target == "permissions::handlers"
+                    || (matches!(provider, "antigravity" | "codex" | "claude")
+                        && target == "usage::window")
+                    || ((provider == "claude" || module == "backends::cursor::discovery")
+                        && belongs_to(target, "native_process")),
                 "backend module {module} must not depend on {target}"
             );
         }

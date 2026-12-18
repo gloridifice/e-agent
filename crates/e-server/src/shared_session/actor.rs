@@ -122,6 +122,7 @@ enum DshCancellation {
 }
 
 enum Event {
+    Permissions,
     Worktrees,
     Deadline,
     SwitchDeadline,
@@ -177,6 +178,7 @@ pub(super) async fn run(
     let mut observed = crate::storage::tracking::Commands::default();
     let mut observed_binding = None;
     let mut count = actor.worktree_count();
+    let mut permission_changes = crate::permissions::subscribe();
     loop {
         presence.publish(
             actor
@@ -221,6 +223,7 @@ pub(super) async fn run(
             event = actor.bindings.next(pending.is_none()) => event,
             command = commands.recv() => Event::Command(command),
             Ok(()) = actor.worktree_counts.changed() => Event::Worktrees,
+            Ok(()) = permission_changes.changed() => Event::Permissions,
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(delivery_deadline) => Event::Task(progress),
             event = tool_preview::receive(&mut pending), if pending.is_some() => Event::Published(event),
@@ -229,7 +232,22 @@ pub(super) async fn run(
             break;
         }
         match event {
-            Event::Deadline if detached_deadline.is_some() => break,
+            Event::Permissions => {
+                if let Err(error) = actor.refresh_permissions().await {
+                    let _ = actor.broadcast(Update::Failure(error.to_string()));
+                }
+            }
+            Event::Deadline if detached_deadline.is_some() => {
+                if actor
+                    .registry
+                    .upgrade()
+                    .is_none_or(|registry| registry.retire_if_detached(&actor.id))
+                {
+                    break;
+                }
+                detached_deadline = None;
+                continue;
+            }
             Event::Deadline | Event::SwitchDeadline if actor.workspace_trust.is_some() => {
                 actor
                     .fail_workspace_trust("Cursor startup timed out; the message was not sent")
@@ -795,6 +813,7 @@ impl Actor {
             before: before.map(Watermark::sequence),
             worktree_discovery_us: self.worktree_discovery_us.take(),
             worktree_count: self.worktree_count(),
+            permissions: crate::permissions::current(self.id.as_str()),
         };
         measure(&attached)?;
         initial.insert(0, Arc::new(attached));
@@ -859,6 +878,8 @@ impl Actor {
                             | Action::CancelQueuedPrompt { .. }
                             | Action::DecideWorkspaceTrust { .. }
                             | Action::SavePrompts { .. }
+                            | Action::SetPermissionLevel { .. }
+                            | Action::SetSessionPermission { .. }
                     ) {
                         let stopping_trust =
                             matches!(action, Action::StopAll) && self.workspace_trust.is_some();
@@ -881,7 +902,12 @@ impl Actor {
                                 .context("No active frontend registration")?;
                             self.prompts.clone().save(kind, edit).await
                         }
-                        Action::SetAutoApprove { enabled } => crate::permissions::save(enabled),
+                        Action::SetPermissionLevel { level } => {
+                            crate::permissions::save(None, Some(level))
+                        }
+                        Action::SetSessionPermission { level } => {
+                            crate::permissions::save(Some(self.id.as_str()), level)
+                        }
                         Action::Rename { title } => self.rename(title).await,
                         Action::Refine { request, text } => {
                             self.refine(client, request, text);
@@ -1159,7 +1185,8 @@ impl Actor {
         let request = match action {
             Action::StopAll
             | Action::SavePrompts { .. }
-            | Action::SetAutoApprove { .. }
+            | Action::SetPermissionLevel { .. }
+            | Action::SetSessionPermission { .. }
             | Action::Rename { .. }
             | Action::Refine { .. }
             | Action::AcquireLocalShell
@@ -1267,9 +1294,14 @@ impl Actor {
                         && self.binding() == Some(key.binding),
                     "Approval is no longer pending on this binding"
                 );
-                self.dispatch(AgentRequest::DecideApproval { key, decision })
-                    .await?;
-                self.approval = None;
+                let request =
+                    crate::permissions::registry::registered(self.backend).answer(key, decision);
+                self.dispatch(request).await?;
+                if self.backend == BackendId::Pi {
+                    self.withdraw_approval()?;
+                } else {
+                    self.approval = None;
+                }
                 return Ok(None);
             }
             Action::AnswerConfirmation {
@@ -1330,6 +1362,54 @@ impl Actor {
             }
         };
         self.dispatch(request).await.map(Some)
+    }
+
+    fn automatic(&self, event: &AgentEvent) -> Option<e_runtime::ApprovalDecision> {
+        let AgentEvent::Interaction(InteractionEvent::Approval {
+            review: Some(review),
+            ..
+        }) = event
+        else {
+            return None;
+        };
+        if self.operations.cancellation().is_some() {
+            return None;
+        }
+        crate::permissions::Broker::for_session(self.id.as_str()).decide(review.automation.as_ref())
+    }
+
+    async fn answer_operation(
+        &mut self,
+        key: ApprovalKey,
+        decision: e_runtime::ApprovalDecision,
+    ) -> anyhow::Result<()> {
+        let request = crate::permissions::registry::registered(self.backend).answer(key, decision);
+        self.dispatch(request).await?;
+        Ok(())
+    }
+
+    async fn refresh_permissions(&mut self) -> anyhow::Result<()> {
+        self.broadcast(Update::Permissions(crate::permissions::current(
+            self.id.as_str(),
+        )))?;
+        self.sync_child_decisions()?;
+        if let Some(key) = self
+            .approval
+            .clone()
+            .filter(|key| Some(key.binding) == self.binding())
+        {
+            if let Some(decision) = self.live.pending_approval().filter(|event| {
+                matches!(event, AgentEvent::Interaction(InteractionEvent::Approval { id, .. }) if *id == key.request_id)
+            }).and_then(|event| self.automatic(event)) {
+                self.answer_operation(key, decision).await?;
+                if self.backend == BackendId::Pi {
+                    self.withdraw_approval()?;
+                } else {
+                    self.approval = None;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn matches_session(&self, session_id: &str) -> bool {
@@ -1756,10 +1836,11 @@ impl Actor {
                         ..
                     }) if is_pi => {
                         self.register_pi_decision(id)?;
-                        self.approval = Some(ApprovalKey {
+                        let key = ApprovalKey {
                             binding: self.binding().context("Missing Pi decision binding")?,
                             request_id: id.clone(),
-                        });
+                        };
+                        self.approval = Some(key);
                     }
                     AgentEvent::Session(SessionEvent::Attached(_) | SessionEvent::List { .. })
                     | AgentEvent::Timeline(
@@ -1781,14 +1862,22 @@ impl Actor {
                     AgentEvent::Interaction(InteractionEvent::Approval {
                         review: Some(review),
                         label,
+                        id,
                         ..
                     }) => {
                         ensure!(
-                            Some(review.key.binding) == self.binding()
+                            review.key.request_id == *id
+                                && Some(review.key.binding) == self.binding()
                                 && self.evidence.review.is_ok()
                                 && review.is_reviewable(label),
                             "Native approval review did not match the active binding"
                         );
+                        if is_pi {
+                            self.register_pi_decision(id)?;
+                        }
+                        if let Some(decision) = self.automatic(&event) {
+                            return self.answer_operation(review.key.clone(), decision).await;
+                        }
                         self.approval = Some(review.key.clone());
                     }
                     AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })

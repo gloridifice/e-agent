@@ -15,7 +15,10 @@ for (const targets of [['codex', 'pi', 'antigravity'], ['codex', 'pi', 'antigrav
         registerCommand() {},
         on() {},
       }));
-      assert.deepEqual(tools.get('e_delegate').parameters.properties.agent.enum, targets);
+      const schema = tools.get('e_delegate').parameters;
+      assert.deepEqual(schema.properties.agent.enum, targets);
+      assert.deepEqual(schema.properties.execution.enum, ['read_only', 'workspace_write']);
+      assert.ok(!schema.required.includes('execution'));
       assert.equal(process.env.EAGENT_APP_BRIDGE_TARGETS, undefined);
     }
   });

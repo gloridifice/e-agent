@@ -1,6 +1,167 @@
 //! ACP fields only. Adapters choose what evidence is eligible for capture.
 use e_runtime::tool_observation::{Shell, Targets, ToolCall};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+// Keep exact approval evidence separate from the lossy, redacted timeline projection.
+#[derive(Default)]
+pub(crate) struct Evidence {
+    kind: Option<[u8; 32]>,
+    command: Option<[u8; 32]>,
+    cwd: Option<[u8; 32]>,
+    path: Option<[u8; 32]>,
+    body: Option<[u8; 32]>,
+    destination: Option<[u8; 32]>,
+    name: Option<[u8; 32]>,
+    arguments: std::collections::BTreeMap<[u8; 32], [u8; 32]>,
+    locations: Vec<([u8; 32], Option<u64>)>,
+    diffs: Option<[u8; 32]>,
+    conflict: bool,
+    pub(crate) consent: bool,
+}
+
+impl Evidence {
+    pub(crate) fn observe(&mut self, tool: &Value) -> bool {
+        self.observe_with_operands(tool, None, None)
+    }
+
+    pub(crate) fn observe_with_operands(
+        &mut self,
+        tool: &Value,
+        command: Option<&str>,
+        path: Option<&str>,
+    ) -> bool {
+        let input = &tool["rawInput"];
+        self.consent |= input.as_object().is_some_and(|fields| {
+            fields.keys().any(|name| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "consent"
+                        | "authenticate"
+                        | "authentication"
+                        | "trustworkspace"
+                        | "workspace_trust"
+                        | "workspacetrust"
+                        | "trust"
+                        | "login"
+                        | "questions"
+                        | "question"
+                )
+            })
+        });
+        if self.consent || self.conflict {
+            return false;
+        }
+        let mut bind = |slot: &mut Option<[u8; 32]>, value: &str| {
+            let digest = Sha256::digest(value.as_bytes()).into();
+            self.conflict |= *slot.get_or_insert(digest) != digest;
+        };
+        if let Some(command) = command {
+            bind(&mut self.command, command);
+        }
+        if let Some(path) = path {
+            bind(&mut self.path, path);
+        }
+        if let Some(content) = tool["content"].as_array() {
+            let diffs: Vec<_> = content
+                .iter()
+                .filter(|item| item["type"] == "diff")
+                .collect();
+            if !diffs.is_empty() {
+                bind(&mut self.diffs, &serde_json::to_string(&diffs).unwrap());
+            }
+        }
+        if let Some(locations) = tool["locations"]
+            .as_array()
+            .filter(|items| !items.is_empty())
+        {
+            if locations.len() > 128
+                || (!self.locations.is_empty() && self.locations.len() != locations.len())
+            {
+                self.conflict = true;
+                return false;
+            }
+            for (index, location) in locations.iter().enumerate() {
+                let path = Sha256::digest(location["path"].to_string()).into();
+                let line = location["line"].as_u64();
+                if let Some((prior_path, prior_line)) = self.locations.get_mut(index) {
+                    self.conflict |= *prior_path != path;
+                    if let Some(line) = line {
+                        self.conflict |= *prior_line.get_or_insert(line) != line;
+                    }
+                } else {
+                    self.locations.push((path, line));
+                }
+            }
+        }
+        let mut bind = |slot: &mut Option<[u8; 32]>, field: &Value| {
+            if let Some(value) = field.as_str() {
+                let digest = Sha256::digest(value.as_bytes()).into();
+                self.conflict |= *slot.get_or_insert(digest) != digest;
+            } else if !field.is_null() {
+                self.conflict = true;
+            }
+        };
+        if tool["kind"] != "other" {
+            bind(&mut self.kind, &tool["kind"]);
+        }
+        for key in [
+            "CommandLine",
+            "commandLine",
+            "command_line",
+            "command",
+            "cmd",
+            "script",
+        ] {
+            bind(&mut self.command, &input[key]);
+        }
+        for key in [
+            "Cwd",
+            "cwd",
+            "WorkingDirectory",
+            "workingDirectory",
+            "working_directory",
+        ] {
+            bind(&mut self.cwd, &input[key]);
+        }
+        bind(&mut self.name, &tool["name"]);
+        for key in ["Path", "path", "AbsolutePath", "file_path", "TargetFile"] {
+            bind(&mut self.path, &input[key]);
+        }
+        for key in ["Content", "content", "newText", "FileContent"] {
+            bind(&mut self.body, &input[key]);
+        }
+        for key in ["Destination", "destination", "NewPath", "newPath"] {
+            bind(&mut self.destination, &input[key]);
+        }
+        if let Some([location]) = tool["locations"].as_array().map(Vec::as_slice) {
+            if tool["kind"] == "read" || tool["kind"] == "edit" {
+                bind(&mut self.path, &location["path"]);
+            }
+        }
+        if let Some([diff]) = tool["content"].as_array().map(Vec::as_slice) {
+            if diff["type"] == "diff" {
+                bind(&mut self.path, &diff["path"]);
+                bind(&mut self.body, &diff["newText"]);
+            }
+        }
+        // ACP updates may add arguments incrementally. Compare only supplied keys.
+        if let Some(args) = input.as_object() {
+            for (key, value) in args {
+                let key = Sha256::digest(key.as_bytes()).into();
+                if self.arguments.len() >= 128 && !self.arguments.contains_key(&key) {
+                    self.conflict = true;
+                    break;
+                }
+                let value = Sha256::digest(value.to_string()).into();
+                self.conflict |= *self.arguments.entry(key).or_insert(value) != value;
+            }
+        } else if !input.is_null() {
+            self.conflict = true;
+        }
+        !self.conflict
+    }
+}
 
 pub(crate) fn exit_code(update: &Value, previous: Option<i64>) -> Option<i64> {
     let raw = &update["rawOutput"];

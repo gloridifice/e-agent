@@ -141,6 +141,10 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
         properties["agent"]["enum"],
         json!(["codex", "pi", "antigravity"])
     );
+    assert_eq!(
+        properties["execution"]["enum"],
+        json!(["read_only", "workspace_write"])
+    );
     assert!(properties.get("cwd").is_some() && properties.get("worktree").is_some());
     let (ok, caps) = tool(endpoint, 2, "e_capabilities", json!({}));
     assert!(ok && caps["targets"][0]["available"] == true);
@@ -157,6 +161,14 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     assert_eq!(caps["unavailable_agents"][0]["agent"], "dsh");
     let args = json!({"agent":"codex","prompt":"fixture-scoped-second","label":"Managed","model":"test/fixture-model","reasoning_effort":"high"});
     let mut invalid = args.clone();
+    invalid["execution"] = Value::Null;
+    let (ok, error) = tool(endpoint, 32, "e_delegate", invalid);
+    assert!(
+        !ok && error.as_str().unwrap().contains("execution"),
+        "{error}"
+    );
+    let mut invalid = args.clone();
+    invalid["execution"] = json!("read_only");
     invalid["worktree"] = json!("another");
     let (ok, error) = tool(endpoint, 3, "e_delegate", invalid);
     assert!(
@@ -170,6 +182,18 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     let (ok, error) = tool(endpoint, 4, "e_delegate", invalid);
     assert!(!ok && error.as_str().unwrap().contains("DSH does not expose"));
     assert_eq!(error, caps["unavailable_agents"][0]["reason"]);
+    let (ok, reason) = tool(
+        endpoint,
+        30,
+        "e_delegate",
+        json!({
+            "agent":"antigravity", "execution":"read_only", "prompt":"Must not launch unbounded"
+        }),
+    );
+    assert!(
+        !ok && reason.as_str().unwrap().contains("read_only"),
+        "{reason}"
+    );
     let (ok, result) = tool(endpoint, 5, "e_delegate", args.clone());
     assert!(ok && result["next"].is_string(), "{result}");
     let (ok, repeated) = tool(endpoint, 5, "e_delegate", args);
@@ -276,7 +300,7 @@ pub(super) async fn unattended() {
             ServerMessage::Update {
                 update: Update::Notice(message),
                 ..
-            } if message.contains("Child ") && message.contains("working directory") => {
+            } if message.contains("Child ") && message.contains("unsupported Codex action") => {
                 assert!(!message.contains("PRIVATE_NO_CWD"));
                 break;
             }
@@ -300,7 +324,7 @@ pub(super) async fn background() {
     fs::create_dir_all(endpoint.state_dir().join("config")).unwrap();
     fs::write(
         endpoint.state_dir().join("config/config.toml"),
-        "permissions.auto_approve = true",
+        "permissions.level = 'full'",
     )
     .unwrap();
     let (mut server, mut a) = start_shared_server(&endpoint, &temp.path().join("server.log")).await;
@@ -378,38 +402,50 @@ pub(super) async fn background() {
         observed,
         binding,
         1,
-        Action::SetAutoApprove { enabled: false },
+        Action::SetPermissionLevel {
+            level: e_runtime::PermissionLevel::Manual,
+        },
         Some("Observer"),
     )
     .await;
-    assert!(fs::read_to_string(&config).unwrap().contains("true"));
+    assert!(fs::read_to_string(&config).unwrap().contains("full"));
     request(
         &mut a,
         control,
         binding,
         2,
-        Action::SetAutoApprove { enabled: false },
+        Action::SetPermissionLevel {
+            level: e_runtime::PermissionLevel::Manual,
+        },
         None,
     )
     .await;
-    assert!(fs::read_to_string(&config).unwrap().contains("false"));
-    assert!(!e_runtime::session_client::auto_approve(&endpoint)
-        .await
-        .unwrap());
+    assert!(fs::read_to_string(&config).unwrap().contains("manual"));
+    assert_eq!(
+        e_runtime::session_client::permission_level(&endpoint)
+            .await
+            .unwrap(),
+        e_runtime::PermissionLevel::Manual
+    );
     assert!(!tool(&bridge, 20, "e_command", json!({"command":"echo disabled"})).0);
     request(
         &mut a,
         control,
         binding,
         3,
-        Action::SetAutoApprove { enabled: true },
+        Action::SetPermissionLevel {
+            level: e_runtime::PermissionLevel::Full,
+        },
         None,
     )
     .await;
     drop(observer);
-    assert!(e_runtime::session_client::auto_approve(&endpoint)
-        .await
-        .unwrap());
+    assert_eq!(
+        e_runtime::session_client::permission_level(&endpoint)
+            .await
+            .unwrap(),
+        e_runtime::PermissionLevel::Full
+    );
     let (ok, caps) = tool(&bridge, 21, "e_capabilities", json!({}));
     assert!(ok && caps.get("commands").is_none(), "{caps}");
     let (_, list) = mcp(&bridge, 23, "tools/list", json!({})).unwrap();
@@ -813,7 +849,9 @@ pub(super) async fn scoped_handoff() {
         successor,
         binding,
         8,
-        approval(second, &second_key),
+        Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Full),
+        },
         None,
     )
     .await;
@@ -905,6 +943,15 @@ pub(super) async fn scoped_handoff() {
             key: parent,
             decision: ApprovalDecision::Approve,
         },
+        Some("Approval is no longer pending"),
+    )
+    .await;
+    request(
+        &mut b,
+        successor,
+        binding,
+        13,
+        Action::SetSessionPermission { level: None },
         None,
     )
     .await;

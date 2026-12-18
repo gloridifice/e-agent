@@ -67,6 +67,10 @@ fn command(exe: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .env_remove("EAGENT_APP_BRIDGE_URL")
+        .env_remove("EAGENT_APP_BRIDGE_TOKEN")
+        .env_remove("PIE_APP_BRIDGE_URL")
+        .env_remove("PIE_APP_BRIDGE_TOKEN")
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     super::super::detach_pane_context(&mut command);

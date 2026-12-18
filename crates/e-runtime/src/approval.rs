@@ -1,5 +1,67 @@
 use crate::Binding;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionLevel {
+    #[default]
+    Full,
+    Automatic,
+    Manual,
+}
+
+impl PermissionLevel {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "full" => Some(Self::Full),
+            "automatic" => Some(Self::Automatic),
+            "manual" => Some(Self::Manual),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Automatic => "automatic",
+            Self::Manual => "manual",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Full => Self::Automatic,
+            Self::Automatic => Self::Manual,
+            Self::Manual => Self::Full,
+        }
+    }
+    pub fn label(self, chinese: bool) -> &'static str {
+        match (self, chinese) {
+            (Self::Full, true) => "完全访问",
+            (Self::Automatic, true) => "自动审批",
+            (Self::Manual, true) => "手动审批",
+            (Self::Full, false) => "Full access",
+            (Self::Automatic, false) => "Auto approval",
+            (Self::Manual, false) => "Manual approval",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Permissions {
+    pub global: PermissionLevel,
+    pub session: Option<PermissionLevel>,
+}
+impl Permissions {
+    pub fn effective(self) -> PermissionLevel {
+        self.session.unwrap_or(self.global)
+    }
+    pub fn cycle(self) -> Option<PermissionLevel> {
+        match self.session {
+            None => Some(PermissionLevel::Full),
+            Some(PermissionLevel::Manual) => None,
+            Some(level) => Some(level.next()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApprovalKey {
     pub binding: Binding,
@@ -31,8 +93,25 @@ pub struct ApprovalField {
     pub value: String,
 }
 
+/// Service-only evidence. Never accept policy inputs back from IPC clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolOperation {
+    Command {
+        line: String,
+        exact: bool,
+    },
+    Read,
+    Change,
+    Grant,
+    Native,
+    /// A live ACP tool callback, but not a consistent review for a narrower policy.
+    CurrentRequestOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApprovalReview {
+    #[serde(skip)]
+    pub automation: Option<ToolOperation>,
     pub key: ApprovalKey,
     pub action: ApprovalAction,
     pub scope: ApprovalScope,

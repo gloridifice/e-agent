@@ -211,6 +211,8 @@ impl Transport {
     }
 
     pub(crate) async fn close(mut self) -> io::Result<()> {
+        // Keep ACP stdin open until the Windows job guard has captured its members.
+        #[cfg(not(windows))]
         drop(self.stdin.take());
         self.reader.abort();
         self.stderr.abort();

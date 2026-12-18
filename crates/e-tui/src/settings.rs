@@ -54,6 +54,12 @@ pub struct ItemDef {
 }
 
 const ERROR_AUTO_RETRY: &str = "error_auto_retry";
+const SESSION_PERMISSION: &str = "session_permission";
+const PERMISSION_OPTIONS: &[ChoiceOption] = &[
+    ("full", "settings.choice.permission.full"),
+    ("automatic", "settings.choice.permission.automatic"),
+    ("manual", "settings.choice.permission.manual"),
+];
 const BOOL_OPTIONS: &[ChoiceOption] = &[("on", "common.on"), ("off", "common.off")];
 const ALIGN_OPTIONS: &[ChoiceOption] = &[
     ("center", "settings.choice.align.center"),
@@ -224,14 +230,39 @@ pub static ITEMS: &[ItemDef] = &[
     },
     ItemDef {
         category: 1,
-        key: "auto_approve",
-        label: "settings.item.auto_approve.label",
-        desc: "settings.item.auto_approve.desc",
+        key: "permission_level",
+        label: "settings.item.permission_level.label",
+        desc: "settings.item.permission_level.desc",
         kind: ItemKind::Choice {
-            options: BOOL_OPTIONS,
+            options: PERMISSION_OPTIONS,
         },
-        get: |c| bool_value(c.auto_approve),
-        apply: |c, v| c.auto_approve = v == "on",
+        get: |c| c.permissions.global.name().into(),
+        apply: |c, v| {
+            if let Some(level) = e_runtime::PermissionLevel::parse(&v) {
+                c.permissions.global = level;
+            }
+        },
+    },
+    ItemDef {
+        category: 1,
+        key: SESSION_PERMISSION,
+        label: "settings.item.session_permission.label",
+        desc: "settings.item.session_permission.desc",
+        kind: ItemKind::Choice {
+            options: &[
+                ("inherit", "settings.choice.permission.inherit"),
+                PERMISSION_OPTIONS[0],
+                PERMISSION_OPTIONS[1],
+                PERMISSION_OPTIONS[2],
+            ],
+        },
+        get: |c| {
+            c.permissions
+                .session
+                .map_or("inherit", e_runtime::PermissionLevel::name)
+                .into()
+        },
+        apply: |c, v| c.permissions.session = e_runtime::PermissionLevel::parse(&v),
     },
     ItemDef {
         category: 1,
@@ -517,6 +548,21 @@ pub enum SettingsAction {
 }
 
 impl SettingsState {
+    pub(crate) fn edit_session_permission(&mut self, config: &mut Config) {
+        self.category = 1;
+        if let Some(pos) = self
+            .visible_items()
+            .iter()
+            .position(|item| item.key == SESSION_PERMISSION)
+        {
+            self.pos[self.category] = pos;
+            self.handle_input(
+                crate::key_mapping::MappedKey::Command(crate::key_mapping::Action::Confirm),
+                config,
+            );
+        }
+    }
+
     pub(crate) fn visible_items(&self) -> Vec<&'static ItemDef> {
         let mut items = items_in(self.category);
         if !self.error_recovery_available {

@@ -1321,6 +1321,30 @@ fn composer(
                 .child(glyph(Glyph::ChevronDown, 11.)),
         );
     }
+    if c.session.controller
+        && c.session.connected
+        && let Some(permissions) = c.session.permissions
+    {
+        let label = menus::permission_label(permissions.effective());
+        let label_width = if route.model.is_some() { 580. } else { 420. };
+        let show_label = width >= label_width * (f32::from(w.rem_size()) / 16.).max(1.);
+        let title = if permissions.session.is_none() {
+            tr("会话权限（跟随默认）", "Session permissions (default)")
+        } else {
+            tr("会话权限", "Session permissions")
+        };
+        let hint = format!("{title}: {label}");
+        tools = tools.child(
+            menus::picker_button(w, cx, ("permissions", k), Menu::Permissions(k))
+                .aria_label(hint.clone())
+                .tooltip(e_desktop::components::tooltip(hint))
+                .flex_shrink_0()
+                .child(glyph(Glyph::Settings2, 15.))
+                .when(show_label, |b| {
+                    b.child(label).child(glyph(Glyph::ChevronDown, 11.))
+                }),
+        );
+    }
     let (mic, mic_label) = match voice {
         None => (Glyph::Mic, tr("语音输入", "Voice input").into()),
         Some(v) if v.recording() => (Glyph::Square, tr("结束录音", "Finish recording").into()),

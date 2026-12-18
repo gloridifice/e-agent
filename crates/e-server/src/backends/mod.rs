@@ -8,6 +8,10 @@ pub mod pi;
 #[cfg(test)]
 mod tool_contract;
 
+// ACP learns whether host tools are available only after the native handshake.
+pub(crate) type Guidance =
+    std::sync::Arc<dyn Fn(bool) -> Result<Vec<String>, &'static str> + Send + Sync>;
+
 pub(crate) const REVIEW_DECLINED: &str = "native-review-declined";
 
 fn review_declined(reason: &'static str) -> e_runtime::agent::InteractionEvent {

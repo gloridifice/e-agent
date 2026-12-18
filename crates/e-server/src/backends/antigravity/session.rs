@@ -87,12 +87,13 @@ impl Replay {
 }
 
 struct Session {
+    permissions_source: Option<e_runtime::LivePermissions>,
+    native_auto: bool,
     id: String,
     cwd: PathBuf,
     native: NativeCapabilities,
     catalog: Catalog,
     permission_review: bool,
-    automatic: bool,
     managed_mcp: bool,
     capture_tools: bool,
     system_guidance: Vec<String>,
@@ -102,6 +103,7 @@ struct Session {
     prompt: Option<Prompt>,
     next_turn: u32,
     tools: HashMap<String, (ToolInvocation, ToolResult)>,
+    evidence: HashMap<String, crate::native_acp::tool::Evidence>,
     settled: HashSet<String>,
     permissions: VecDeque<PendingPermission>,
     permission_ids: std::collections::HashSet<Value>,
@@ -159,7 +161,7 @@ pub(crate) async fn run(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
     permission_review: bool,
-    managed: (bool, Option<Value>, Option<crate::prompts::Inputs>),
+    managed: (bool, Option<Value>, Option<crate::backends::Guidance>),
     mut endpoint: RuntimeEndpoint,
 ) -> Result<(), RuntimeError> {
     if *endpoint.shutdown.borrow() {
@@ -242,7 +244,7 @@ async fn setup(
     (authenticate, managed_mcp_stdio, prompts): (
         bool,
         Option<Value>,
-        Option<crate::prompts::Inputs>,
+        Option<crate::backends::Guidance>,
     ),
     endpoint: &RuntimeEndpoint,
 ) -> Result<Session, RuntimeError> {
@@ -267,9 +269,8 @@ async fn setup(
     let capture_tools = managed_mcp_stdio.is_some();
     let managed_mcp = capture_tools && personal_oauth;
     if let Some(prompts) = prompts {
-        launch.system_guidance = prompts
-            .compose(e_runtime::BackendId::Antigravity, managed_mcp)
-            .map_err(|reason| error(RuntimeErrorKind::Rejected, reason))?;
+        launch.system_guidance =
+            prompts(managed_mcp).map_err(|reason| error(RuntimeErrorKind::Rejected, reason))?;
     }
     if !managed_mcp && capture_tools {
         launch.host_mcp = None;
@@ -374,15 +375,16 @@ async fn setup(
             .into()
     };
     let mut session = Session {
+        permissions_source: match &launch.policy {
+            e_runtime::LaunchPolicy::Managed(source) => Some(source.clone()),
+            _ => None,
+        },
+        native_auto: false,
         id,
         cwd: launch.cwd,
         native,
         catalog: Catalog::from_setup(&setup),
         permission_review,
-        automatic: matches!(
-            launch.policy,
-            e_runtime::LaunchPolicy::Managed { auto_approve: true }
-        ),
         managed_mcp,
         capture_tools,
         system_guidance: launch.system_guidance,
@@ -391,6 +393,7 @@ async fn setup(
         prompt: None,
         next_turn: 0,
         tools: HashMap::new(),
+        evidence: HashMap::new(),
         settled: HashSet::new(),
         permissions: VecDeque::new(),
         permission_ids: Default::default(),
@@ -974,6 +977,33 @@ impl Session {
             ));
         }
         let (mut blocks, display) = build_prompt(prompt, self.native.images())?;
+        if let Some(source) = self.permissions_source.clone() {
+            let mode = self.catalog.mode.as_ref();
+            let auto = source.level() == e_runtime::PermissionLevel::Automatic
+                && mode.is_some_and(|m| {
+                    m.offers("auto")
+                        && m.offers("default")
+                        && matches!(m.current.as_str(), "default" | "auto")
+                });
+            if auto
+                || self.native_auto
+                || mode.is_some_and(|m| matches!(m.current.as_str(), "auto" | "auto_edit" | "yolo"))
+            {
+                self.mutate(
+                    transport,
+                    Field::Mode,
+                    if auto { "auto" } else { "default" },
+                    Some(endpoint),
+                )
+                .await?;
+                self.native_auto = auto;
+                if auto && source.level() != e_runtime::PermissionLevel::Automatic {
+                    self.mutate(transport, Field::Mode, "default", Some(endpoint))
+                        .await?;
+                    self.native_auto = false;
+                }
+            }
+        }
         let mut carries_guidance = false;
         if !display.trim_start().starts_with('/') && !self.guidance_delivered {
             let leading = blocks.first_mut().filter(|block| block["type"] == "text");
@@ -1015,6 +1045,7 @@ impl Session {
                 }
             })?;
         self.settled.clear();
+        self.evidence.clear();
         self.permission_ids.clear();
         self.prompt = Some(Prompt {
             id,
@@ -1507,7 +1538,11 @@ impl Session {
             Some("cancelled") => Some(ActivityState::Cancelled),
             _ => None,
         };
+        let conflict = !self.evidence.entry(id.into()).or_default().observe(update);
         if terminal.is_some() {
+            self.evidence.remove(id);
+        }
+        if terminal.is_some() || conflict {
             self.withdraw_matching(transport, endpoint, |pending| pending.tool_id == id)
                 .await?;
         }
@@ -1658,6 +1693,18 @@ impl Session {
                 "Antigravity repeated or exceeded the prompt permission identity limit",
             ));
         }
+        let tool = &params["toolCall"];
+        let conflict = tool["toolCallId"]
+            .as_str()
+            .filter(|id| wire::valid_id(id))
+            .is_some_and(|tool_id| {
+                !self
+                    .evidence
+                    .entry(tool_id.to_owned())
+                    .or_default()
+                    .observe(tool)
+            });
+        let mcp = crate::permissions::handlers::Acp::mcp(tool);
         let native_tool = params["_meta"].is_null()
             && params["toolCall"]["_meta"].is_null()
             && params["toolCall"]["name"].is_null()
@@ -1690,7 +1737,50 @@ impl Session {
                 "Antigravity permission ID limit",
             )
         })?;
-        let (review, allowed_once) = match self.review(&request, &key) {
+        if conflict {
+            self.withdraw_matching(transport, endpoint, |pending| {
+                pending.tool_id == request.tool_call.tool_call_id
+            })
+            .await?;
+        }
+        let review = self
+            .review(&request, &key)
+            .and_then(|(mut review, allowed)| {
+                if self.uncertain || self.permissions_source.is_none() {
+                    return if conflict {
+                        Err("the Antigravity permission contains conflicting evidence")
+                    } else {
+                        Ok((review, allowed))
+                    };
+                }
+                use crate::permissions::handlers::{AcpCall, Handler};
+                let tool = &request.tool_call;
+                let input = tool.raw_input.as_ref();
+                let exact = !self.native_auto
+                    && native_tool
+                    && !self
+                        .tools
+                        .get(&tool.tool_call_id)
+                        .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
+                    && input.is_some_and(|v| {
+                        working_directory(v).flatten().is_some()
+                            && v.as_object().is_some_and(|args| {
+                                args.keys().all(|k| {
+                                    matches!(k.as_str(), "CommandLine" | "command" | "Cwd" | "cwd")
+                                })
+                            })
+                    });
+                let operation = super::permission::Handler.operation(AcpCall {
+                    kind: tool.kind.as_deref(),
+                    command: input.and_then(command_line).flatten(),
+                    mcp,
+                    exact,
+                });
+                review.automation =
+                    crate::permissions::handlers::Acp::correlate(operation, conflict)?;
+                Ok((review, allowed))
+            });
+        let (review, allowed_once) = match review {
             Ok(review) => review,
             Err(reason) => {
                 transport
@@ -1709,27 +1799,6 @@ impl Session {
             }
         };
         self.admit(endpoint).await?;
-        if self.automatic
-            && native_tool
-            && !self.uncertain
-            && !self
-                .tools
-                .get(&request.tool_call.tool_call_id)
-                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
-            && matches!(
-                request.tool_call.kind.as_deref(),
-                Some("execute" | "edit" | "move" | "delete" | "read")
-            )
-            && crate::permissions::enabled()
-        {
-            transport
-                .send(&wire::permission_response(
-                    &id,
-                    Some(&allowed_once.option_id),
-                ))
-                .await?;
-            return Ok(());
-        }
         let pending = PendingPermission {
             event: InteractionEvent::Approval {
                 id: key.request_id.clone(),
@@ -1770,21 +1839,18 @@ impl Session {
         {
             return Err("the Antigravity tool is no longer pending");
         }
-        if request.is_question() || self.permissions.len() == MAX_PERMISSIONS {
+        if request.is_question()
+            || self
+                .evidence
+                .get(&tool.tool_call_id)
+                .is_some_and(|seen| seen.consent)
+            || self.permissions.len() == MAX_PERMISSIONS
+        {
             return Err("unsupported Antigravity interaction or permission queue full");
         }
         let allowed = single_option(request, "allow_once")
             .filter(|_| request.valid_options())
             .ok_or("Antigravity did not offer an unambiguous one-time permission")?;
-        if tool.kind.as_deref() == Some("execute")
-            && tool
-                .raw_input
-                .as_ref()
-                .and_then(working_directory)
-                .is_none()
-        {
-            return Err("Antigravity did not provide an absolute command working directory");
-        }
         let review = approval_review(request, key.clone())
             .ok_or("Antigravity review is incomplete or contains conflicting evidence")?;
         if !review.is_reviewable(tool.title.as_deref().unwrap_or_default()) {
@@ -1821,8 +1887,11 @@ impl Session {
                     "This Antigravity request is no longer pending",
                 )
             })?;
+        let declined = crate::permissions::handlers::Acp::declined(&pending.event, decision);
         let option = if decision == ApprovalDecision::Approve {
             Some(pending.allowed_once.as_str())
+        } else if declined {
+            None
         } else {
             pending.reject_once.as_deref()
         };
@@ -1831,6 +1900,18 @@ impl Session {
             .await?;
         let pending = self.permissions.pop_front().expect("matched permission");
         self.clear_permission(endpoint, pending).await?;
+        if declined {
+            self.prompt
+                .as_mut()
+                .expect("owned permission")
+                .unanswered_decline = true;
+            interaction(
+                endpoint,
+                self.update_operation(),
+                crate::backends::review_declined("conflicting Antigravity tool evidence"),
+            )
+            .await?;
+        }
         self.publish_status(endpoint, self.update_operation())
             .await?;
         self.publish_permission(endpoint).await
@@ -1897,9 +1978,28 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
     if !reviewable(label, 1024) {
         return None;
     }
-    let input = tool.raw_input.as_ref()?;
+    if !matches!(
+        tool.kind.as_deref(),
+        Some("execute" | "edit" | "move" | "delete" | "read")
+    ) {
+        let mut review = crate::permissions::handlers::Acp::fallback(
+            key,
+            label,
+            tool.kind.as_deref(),
+            tool.raw_input.as_ref(),
+            &tool.locations,
+            &tool.content,
+        )?;
+        review.reason = single_option(request, "allow_once").map(|opt| opt.name.clone());
+        return Some(review);
+    }
+    let empty = json!({});
+    let input = tool.raw_input.as_ref().unwrap_or(&empty);
     let args = input.as_object()?;
-    if args.is_empty() || args.len() > 128 || tool.locations.len() > 128 || tool.content.len() > 128
+    if (args.is_empty() && tool.locations.is_empty() && tool.content.is_empty())
+        || args.len() > 128
+        || tool.locations.len() > 128
+        || tool.content.len() > 128
     {
         return None;
     }
@@ -1913,8 +2013,8 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
     let mut repeated_body = false;
     let action = match tool.kind.as_deref()? {
         "execute" => {
-            let command = command_line(input)?;
-            let cwd = working_directory(input)?;
+            let command = command_line(input)?.unwrap_or("Command not provided");
+            let cwd = working_directory(input)?.unwrap_or("Not provided (absolute cwd missing)");
             if command.trim().is_empty() {
                 return None;
             }
@@ -1989,8 +2089,7 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
             }
             ApprovalAction::Permission
         }
-        "search" | "fetch" | "other" => ApprovalAction::Permission,
-        _ => return None,
+        _ => ApprovalAction::Permission,
     };
     for (key, value) in args {
         push(
@@ -2025,6 +2124,7 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
         }
     }
     let review = ApprovalReview {
+        automation: None,
         key,
         action,
         scope: ApprovalScope::Once,
@@ -2056,21 +2156,23 @@ fn consistent_text<'a>(input: &'a Value, keys: &[&str]) -> Option<Option<&'a str
     Some(value)
 }
 
-fn working_directory(input: &Value) -> Option<&str> {
-    consistent_text(
-        input,
-        &[
-            "cwd",
-            "Cwd",
-            "WorkingDirectory",
-            "workingDirectory",
-            "working_directory",
-        ],
-    )?
-    .filter(|cwd| std::path::Path::new(cwd).is_absolute())
+fn working_directory(input: &Value) -> Option<Option<&str>> {
+    Some(
+        consistent_text(
+            input,
+            &[
+                "cwd",
+                "Cwd",
+                "WorkingDirectory",
+                "workingDirectory",
+                "working_directory",
+            ],
+        )?
+        .filter(|cwd| std::path::Path::new(cwd).is_absolute()),
+    )
 }
 
-fn command_line(input: &Value) -> Option<&str> {
+fn command_line(input: &Value) -> Option<Option<&str>> {
     consistent_text(
         input,
         &[
@@ -2080,7 +2182,7 @@ fn command_line(input: &Value) -> Option<&str> {
             "command",
             "cmd",
         ],
-    )?
+    )
 }
 
 fn capability(kind: Option<&str>) -> ToolCapability {

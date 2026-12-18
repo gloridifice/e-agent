@@ -362,6 +362,32 @@ impl Desktop {
                 "Local e-server, model settings shared with the terminal",
             )
         };
+        let can_edit = self.permission_level.is_some()
+            && (self.demo
+                || self
+                    .chats
+                    .get(&self.current)
+                    .is_some_and(|chat| chat.session.controller && chat.session.connected));
+        let mut permissions = choice_buttons();
+        for level in PERMISSION_LEVELS {
+            permissions = permissions.child(
+                choice_button(
+                    level.name(),
+                    permission_label(level),
+                    self.permission_level == Some(level),
+                    w,
+                    cx,
+                )
+                .when(can_edit, |b| {
+                    b.on_click(click(cx, move |s, _, _| {
+                        if s.permission_level != Some(level) {
+                            s.dispatch(Command::SetPermissionLevel(s.current, level));
+                        }
+                    }))
+                })
+                .when(!can_edit, |b| b.opacity(0.5).cursor_default()),
+            );
+        }
         let mut languages = choice_buttons();
         for (lang, label) in [
             (Language::Chinese, "简体中文"),
@@ -470,12 +496,8 @@ impl Desktop {
                 cx,
             ))
             .child(section(tr("工具权限", "Tool permissions"), cx).mt(px(10.)))
-            .child(Toggle::new("settings-auto-approve", tr("自动批准主代理与子任务的工具请求", "Auto-approve tools for agents and subtasks"), self.auto_approve.unwrap_or(false))
-                .disabled(self.auto_approve.is_none() || (!self.demo && !self.chats.get(&self.current).is_some_and(|c| c.session.controller && c.session.connected)))
-                .on_toggle(w, cx, click(cx, |s, _, _| {
-                    if let Some(value) = s.auto_approve { s.dispatch(Command::SetAutoApprove(s.current, !value)); }
-                })))
-            .child(description(tr("与终端共用。可无人执行命令、修改文件。关闭即停止新自动审批；已授权限和当前任务继续，启动策略须新建会话。不会批准永久信任。需控制会话才能修改。", "Shared with the terminal. Allows unattended commands and file edits. Off stops new automatic grants; existing access and work continue. Start a new session for launch changes. Never grants permanent trust. Requires session control."), cx))
+            .child(setting_row(tr("默认权限", "Default access")).child(permissions))
+            .child(description(tr("与终端共用，可在输入框旁单独设置当前会话。完全访问允许无人值守执行工具；自动审批优先使用 Agent 原生审查；手动审批由你回答授权请求。已授予的权限不会撤销。", "Shared with the terminal. Override per conversation in the composer. Full access allows unattended tool use. Automatic prefers native review. Manual leaves approval requests to you. Existing grants remain in effect."), cx))
             .when_some(self.error.clone(), |r, error| r.child(description(error, cx)))
             .child(section(tr("服务", "Service"), cx).mt(px(10.)))
             .child(service)

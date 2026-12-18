@@ -50,10 +50,6 @@ pub struct Parent {
 }
 
 impl Parent {
-    fn same_binding(&self, other: &Self) -> bool {
-        self.binding == other.binding && self.epoch == other.epoch
-    }
-
     pub fn owns(&self, task: &AppTask) -> bool {
         task.parent_binding == self.binding && task.parent_epoch == self.epoch as i64
     }
@@ -564,31 +560,20 @@ impl Delegation {
         self.interactions.iter().map(|(_, interaction)| interaction)
     }
 
-    pub fn scoped_interactions<'a>(
-        &'a self,
-        parent: &'a Parent,
-    ) -> impl Iterator<Item = (&'a TaskId, &'a PendingInteraction)> {
+    // The coordinator belongs to the conversation. A live child's binding survives parent handoff.
+    pub fn live_interactions(&self) -> impl Iterator<Item = (&TaskId, &PendingInteraction)> {
         self.interactions.iter().filter(|(task, _)| {
             self.children
                 .get(task)
-                .is_some_and(|child| child.parent.same_binding(parent) && !*child.cancel.borrow())
+                .is_some_and(|child| !*child.cancel.borrow())
         })
     }
 
-    pub fn answer_child(
-        &mut self,
-        parent: &Parent,
-        task: &TaskId,
-        request: &AgentRequest,
-    ) -> anyhow::Result<()> {
+    pub fn answer_child(&mut self, task: &TaskId, request: &AgentRequest) -> anyhow::Result<()> {
         let child = self
             .children
             .get(task)
             .context("No active child for this task")?;
-        ensure!(
-            child.parent.same_binding(parent),
-            "Stale task parent binding"
-        );
         ensure!(
             !*child.cancel.borrow(),
             "Application child is being cancelled"
@@ -600,6 +585,7 @@ impl Delegation {
         let (_, response) = self
             .interactions
             .take_answer(Some(task), request, child.backend == BackendId::Pi)
+            .filter(|(binding, _)| *binding == child.binding)
             .context("Decision is no longer pending for this child")?;
         permit.send(response);
         Ok(())
@@ -727,6 +713,24 @@ impl Targets {
             })
     }
 
+    pub(crate) fn resolve_child(
+        self,
+        agent: &str,
+        execution: e_runtime::ExecutionBoundary,
+    ) -> anyhow::Result<BackendId> {
+        let backend = self.resolve(agent)?;
+        if execution.enforcement(backend).is_none() {
+            let (name, _) = bridge::LIMITS
+                .into_iter()
+                .find(|(_, limit)| *limit == execution)
+                .context("Unknown execution limit")?;
+            anyhow::bail!(
+                "{agent} cannot enforce {name}; choose a compatible target from e_capabilities"
+            );
+        }
+        Ok(backend)
+    }
+
     pub(crate) fn capabilities(
         self,
         parent: BackendId,
@@ -741,8 +745,12 @@ impl Targets {
                     Ok(false) => Some(missing_executable(backend).to_owned()),
                     Err(error) => Some(error.to_string()),
                 };
+                let execution: Vec<_> = bridge::LIMITS
+                    .into_iter()
+                    .filter_map(|(key, limit)| limit.enforcement(backend).map(|_| key))
+                    .collect();
                 let mut target = json!({"agent":backend.name(), "available":reason.is_none(),
-                "mode":"native", "max_prompt_bytes":MAX_SUMMARY_BYTES});
+                "mode":"native", "execution":execution, "max_prompt_bytes":MAX_SUMMARY_BYTES});
                 if let Some(reason) = reason {
                     target["reason"] = json!(reason);
                 }

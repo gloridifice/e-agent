@@ -1,15 +1,12 @@
+use crate::permissions::handlers::Acp;
 use e_runtime::{
     agent::{ActivityState, TimelineFact, ToolCapability},
     ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub(super) fn permission(id: Value, selected: Option<&str>) -> Value {
-    let outcome = selected.map_or_else(
-        || json!({"outcome":"cancelled"}),
-        |option| json!({"outcome":"selected", "optionId":option}),
-    );
-    json!({"jsonrpc":"2.0", "id":id, "result":{"outcome":outcome}})
+    Acp::response(&id, selected)
 }
 
 pub(super) struct Review {
@@ -27,10 +24,24 @@ pub(super) fn call_id(value: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty() && id.len() <= 4096)
 }
 
+pub(super) fn observe(evidence: &mut crate::native_acp::tool::Evidence, tool: &Value) -> bool {
+    let title = tool["title"].as_str().unwrap_or_default();
+    let command = unquote(title);
+    let path = title
+        .strip_prefix("Read ")
+        .or_else(|| title.strip_prefix("Delete "))
+        .and_then(unquote);
+    evidence.observe_with_operands(tool, command, path)
+}
+
 pub(super) fn review(key: ApprovalKey, params: &Value) -> Result<Review, &'static str> {
     let tool = &params["toolCall"];
     let tool_id = call_id(&tool["toolCallId"]).ok_or("Cursor did not identify the tool")?;
-    if !tool["status"].is_null() && tool["status"] != "pending" {
+    if tool_id.trim().is_empty()
+        || tool_id.chars().any(char::is_control)
+        || tool_id.starts_with("interaction_")
+        || (!tool["status"].is_null() && tool["status"] != "pending")
+    {
         return Err("the Cursor tool is not pending");
     }
     let (label, capability, fields) =
@@ -38,7 +49,10 @@ pub(super) fn review(key: ApprovalKey, params: &Value) -> Result<Review, &'stati
     if !fields.is_reviewable(label) {
         return Err("Cursor review exceeds the display limit or contains unsafe text");
     }
-    let (allow, deny) = choices(&params["options"])
+    let (allow, deny) = Acp::choices(&params["options"])
+        .filter(|(allow, deny)| {
+            super::identity(allow) && deny.as_deref().is_none_or(super::identity)
+        })
         .ok_or("Cursor did not offer an unambiguous one-time permission")?;
     Ok(Review {
         tool_id: tool_id.to_owned(),
@@ -76,6 +90,14 @@ fn details(
         _ => None,
     };
     let raw = tool.get("rawInput").filter(|v| !v.is_null());
+    if !matches!(tool["kind"].as_str(), Some("read" | "edit" | "execute")) {
+        let locations = match tool.get("locations") {
+            None | Some(Value::Null) => &[][..],
+            Some(list) => list.as_array()?.as_slice(),
+        };
+        let review = Acp::fallback(key, title, tool["kind"].as_str(), raw, locations, body)?;
+        return Some(("Cursor native tool", ToolCapability::Generic, review));
+    }
     if tool["kind"] != "execute"
         && raw.is_some_and(|input| !input.as_object().is_some_and(|o| o.is_empty()))
     {
@@ -95,6 +117,12 @@ fn details(
                         _ => return None,
                     }
                 }
+            }
+            if fields.len() == 1 {
+                fields.push(field(
+                    "Working directory",
+                    "Not provided (absolute cwd missing)",
+                ));
             }
             (
                 "Run command",
@@ -161,6 +189,7 @@ fn details(
         }
     }
     let fields = ApprovalReview {
+        automation: None,
         key,
         action,
         scope: ApprovalScope::Once,
@@ -171,30 +200,7 @@ fn details(
     Some((label, capability, fields))
 }
 
-fn choices(value: &Value) -> Option<(String, Option<String>)> {
-    let mut ids = std::collections::HashSet::new();
-    let mut allow = None;
-    let mut deny = None;
-    let options = value.as_array()?;
-    if options.len() > 8 {
-        return None;
-    }
-    for option in options {
-        let id = option["optionId"].as_str().filter(|s| super::identity(s))?;
-        if !ids.insert(id) {
-            return None;
-        }
-        match option["kind"].as_str()? {
-            "allow_once" if allow.is_none() => allow = Some(id.to_owned()),
-            "reject_once" if deny.is_none() => deny = Some(id.to_owned()),
-            "allow_always" | "reject_always" => (),
-            _ => return None,
-        }
-    }
-    Some((allow?, deny))
-}
-
-fn unquote(text: &str) -> Option<&str> {
+pub(super) fn unquote(text: &str) -> Option<&str> {
     let inner = text.strip_prefix('`')?.strip_suffix('`')?;
     // Cursor embeds commands in a Markdown title. Do not consent to an ambiguous escape.
     (!inner.trim().is_empty() && !inner.contains('`')).then_some(inner)

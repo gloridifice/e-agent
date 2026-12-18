@@ -484,6 +484,12 @@ async fn complete_conversation() -> anyhow::Result<()> {
         !cwd.join("native-pid").exists(),
         "read/open started a worker"
     );
+    let req = peer
+        .act(Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Automatic),
+        })
+        .await;
+    peer.ack(req, true).await;
     let req = peer.submit("remember synthetic orange", None).await;
     peer.ack(req, true).await;
     let first = peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(record.fact, TimelineFact::AssistantChunk { .. }))).await;
@@ -655,6 +661,10 @@ async fn complete_conversation() -> anyhow::Result<()> {
     assert_ne!(reopened.binding, Some(original));
     assert!(cwd.join("history-reference").exists());
 
+    let reset = reopened
+        .act(Action::SetSessionPermission { level: None })
+        .await;
+    reopened.ack(reset, true).await;
     let before_switch = reopened.binding;
     let request = reopened
         .act(Action::Submit {
@@ -1290,11 +1300,17 @@ fn fixture(trust: bool) {
                             "Before "
                         });
                         tool("tool_call", "pending");
+                        update(
+                            json!({"sessionUpdate":"tool_call","toolCallId":"changed-read","kind":"read","title":"Read `first.txt`","status":"pending"}),
+                        );
+                        event(
+                            json!({"id":"changed-read","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"changed-read","kind":"read","title":"Read `second.txt`"},"options":[{"optionId":"once","kind":"allow_once"}]}}),
+                        );
                         event(
                             json!({"id":"conflict-path","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"file","title":"Delete `a.txt`","kind":"edit","locations":[{"path":"b.txt"}]},"options":[{"optionId":"once","kind":"allow_once"}]}}),
                         );
                         event(
-                            json!({"id":"conflict","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":TOOL,"title":"`echo synthetic`","kind":"execute","rawInput":{"command":"secret"}},"options":[{"optionId":"once","kind":"allow_once"}]}}),
+                            json!({"id":"conflict","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"inconsistent","title":"`echo synthetic`","kind":"execute","rawInput":{"command":"secret"}},"options":[{"optionId":"once","kind":"allow_once"}]}}),
                         );
                         event(
                             json!({"id":"question-fallback","method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":"other","title":"Choose an answer","kind":"other","status":"pending"},"options":[{"optionId":"only-option","kind":"allow_once","name":"Option"}]}}),
@@ -1304,7 +1320,7 @@ fn fixture(trust: bool) {
                         );
                         event(
                             json!({"id":"explicit", "method":"session/request_permission", "params":{
-                                "sessionId":SESSION,"toolCall":{"toolCallId":"qualified","title":"`echo qualified`","kind":"execute","rawInput":{"command":"echo qualified","cwd":cwd}},
+                                "sessionId":SESSION,"toolCall":{"toolCallId":"qualified","title":"`pwd`","kind":"execute","rawInput":{"command":"pwd","cwd":cwd}},
                                 "options":[{"optionId":"one","kind":"allow_once"},{"optionId":"always","kind":"allow_always"}]
                             }}),
                         );
@@ -1417,6 +1433,12 @@ fn fixture(trust: bool) {
                 chunk("\n\n");
                 chunk("Error: 示例");
                 end(&prompt.take().unwrap(), "end_turn");
+            }
+            None if id == "changed-read" => {
+                assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"changed-read","status":"cancelled"}),
+                );
             }
             None if id == "question-fallback" || id == "conflict" || id == "conflict-path" => {
                 assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled")

@@ -61,8 +61,15 @@ struct BranchLaunch {
 
 struct Session {
     tx: mpsc::Sender<Command>,
+    retiring: bool,
     task: JoinHandle<()>,
     presence: presence::Current,
+}
+
+impl Session {
+    fn finished(&self) -> bool {
+        self.task.is_finished() || (self.retiring && self.tx.is_closed())
+    }
 }
 
 type Wire = Arc<ServerMessage>;
@@ -93,6 +100,19 @@ enum Command {
 }
 
 impl Registry {
+    fn retire_if_detached(&self, id: &ConversationId) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(session) = sessions.entries.get_mut(id) else {
+            return true;
+        };
+        // Each attaching or attached client holds a sender from this same lock.
+        if session.tx.strong_count() != 1 {
+            return false;
+        }
+        session.retiring = true;
+        true
+    }
+
     fn start_actor(
         self: &Arc<Self>,
         sessions: &mut Sessions,
@@ -126,6 +146,7 @@ impl Registry {
             id,
             Session {
                 tx: tx.clone(),
+                retiring: false,
                 task,
                 presence,
             },
@@ -149,9 +170,7 @@ impl Registry {
         let origin = {
             let mut sessions = self.sessions.lock().unwrap();
             anyhow::ensure!(!self.lifecycle.stopping(), "Session service is stopping");
-            sessions
-                .entries
-                .retain(|_, session| !session.task.is_finished());
+            sessions.entries.retain(|_, session| !session.finished());
             anyhow::ensure!(!sessions.entries.contains_key(&id), "Session ID collision");
             let origin = sessions
                 .entries
@@ -196,9 +215,7 @@ impl Registry {
     ) -> anyhow::Result<()> {
         let mut sessions = self.sessions.lock().unwrap();
         anyhow::ensure!(!self.lifecycle.stopping(), "Session service is stopping");
-        sessions
-            .entries
-            .retain(|_, session| !session.task.is_finished());
+        sessions.entries.retain(|_, session| !session.finished());
         anyhow::ensure!(
             !sessions.entries.contains_key(&id),
             "Branch conversation already opened"
@@ -219,7 +236,7 @@ impl Service {
         }))
     }
 
-    fn session(&self, target: AttachTarget) -> anyhow::Result<(u64, mpsc::Sender<Command>)> {
+    async fn session(&self, target: AttachTarget) -> anyhow::Result<(u64, mpsc::Sender<Command>)> {
         let (id, new) = match target {
             AttachTarget::Existing { conversation, .. } => {
                 (ConversationId::parse(&conversation)?, None)
@@ -312,24 +329,37 @@ impl Service {
                 }),
             ),
         };
-        let mut sessions = self.0.sessions.lock().unwrap();
-        anyhow::ensure!(!self.0.lifecycle.stopping(), "Session service is stopping");
-        sessions
-            .entries
-            .retain(|_, session| !session.task.is_finished());
-        sessions.next_client = sessions
-            .next_client
-            .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("Client IDs exhausted"))?;
-        let client = sessions.next_client;
-        if let Some(session) = sessions.entries.get(&id) {
-            anyhow::ensure!(new.is_none(), "Conversation ID collision");
-            return Ok((client, session.tx.clone()));
+        loop {
+            let retiring = {
+                let mut sessions = self.0.sessions.lock().unwrap();
+                anyhow::ensure!(!self.0.lifecycle.stopping(), "Session service is stopping");
+                sessions.entries.retain(|_, session| !session.finished());
+                let session = sessions.entries.get(&id);
+                anyhow::ensure!(
+                    new.is_none() || session.is_none(),
+                    "Conversation ID collision"
+                );
+                if let Some(session) = session.filter(|session| session.retiring) {
+                    session.tx.clone()
+                } else {
+                    let client = sessions
+                        .next_client
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow::anyhow!("Client IDs exhausted"))?;
+                    let tx = match session {
+                        Some(session) => session.tx.clone(),
+                        None => {
+                            self.0
+                                .start_actor(&mut sessions, id, new, BranchLaunch::default())?
+                        }
+                    };
+                    sessions.next_client = client;
+                    return Ok((client, tx));
+                }
+            };
+            // The actor keeps its receiver through worker cleanup and lease release.
+            retiring.closed().await;
         }
-        let tx = self
-            .0
-            .start_actor(&mut sessions, id, new, BranchLaunch::default())?;
-        Ok((client, tx))
     }
 
     pub async fn serve(&self, mut connection: Connection) -> io::Result<()> {
@@ -366,7 +396,7 @@ impl Service {
                     }
                 }
             }
-            Some(ClientMessage::ReadAutoApprove) => {
+            Some(ClientMessage::ReadPermissionLevel) => {
                 let value = tokio::task::spawn_blocking(crate::permissions::preference)
                     .await
                     .map_err(io::Error::other)?
@@ -388,7 +418,7 @@ impl Service {
             | AttachTarget::NewCursor { .. }
             | AttachTarget::NewDsh { .. } => None,
         };
-        let (client, tx) = match self.session(target) {
+        let (client, tx) = match self.session(target).await {
             Ok(session) => session,
             Err(error) => {
                 return connection
@@ -429,7 +459,7 @@ impl Service {
                 loop {
                     match reader.recv().await? {
                         None | Some(ClientMessage::Detach) => return Ok(()),
-                        Some(ClientMessage::Attach { .. } | ClientMessage::AttachWithPrompts { .. } | ClientMessage::ReadPrompts { .. } | ClientMessage::WatchPresence { .. } | ClientMessage::ReadAutoApprove) => return Err(io::Error::new(io::ErrorKind::InvalidData, "connection already subscribed")),
+                        Some(ClientMessage::Attach { .. } | ClientMessage::AttachWithPrompts { .. } | ClientMessage::ReadPrompts { .. } | ClientMessage::WatchPresence { .. } | ClientMessage::ReadPermissionLevel) => return Err(io::Error::new(io::ErrorKind::InvalidData, "connection already subscribed")),
                         Some(message) => tx.send(Command::Message {client, message}).await.map_err(closed)?,
                     }
                 }

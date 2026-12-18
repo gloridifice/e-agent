@@ -200,6 +200,24 @@ fn pi_settings_only_offer_fallback_retry_outside_shared_sessions() {
 }
 
 #[test]
+fn permissions_command_edits_only_the_session_and_can_restore_inheritance() {
+    use e_runtime::PermissionLevel;
+    let mut h = Harness::new("");
+    h.state.lock().unwrap().application_conversation = true;
+    h.config.permissions.global = PermissionLevel::Automatic;
+    h.interaction.input.restore_text("/permissions".into());
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    h.press(KeyCode::Left, KeyModifiers::NONE);
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(h.config.permissions.session, Some(PermissionLevel::Manual));
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    h.press(KeyCode::Right, KeyModifiers::NONE);
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(h.config.permissions.session, None);
+    assert_eq!(h.config.permissions.effective(), PermissionLevel::Automatic);
+}
+
+#[test]
 fn shared_native_commands_wait_for_server_ownership() {
     use crate::agent::SessionEvent;
     let mut h = Harness::new("");

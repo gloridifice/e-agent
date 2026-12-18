@@ -15,12 +15,26 @@ use e_desktop::components::{
     popup::{MenuMark, PopupOption, menu_option, options_popup},
     shortcut::menu_label,
 };
-use e_runtime::{BackendId, shared_session::Route};
+use e_runtime::{BackendId, PermissionLevel, shared_session::Route};
 pub(crate) use fonts::FontPicker;
 pub(crate) use models::ModelPicker;
 pub(crate) use settings::ShortcutMenu;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 use yummy_gpui::kit::{base::ElementExt, component::native_menu::NativeMenu};
+
+const PERMISSION_LEVELS: [PermissionLevel; 3] = [
+    PermissionLevel::Full,
+    PermissionLevel::Automatic,
+    PermissionLevel::Manual,
+];
+
+pub(super) fn permission_label(level: PermissionLevel) -> &'static str {
+    match level {
+        PermissionLevel::Full => tr("完全访问", "Full access"),
+        PermissionLevel::Automatic => tr("自动审批", "Automatic"),
+        PermissionLevel::Manual => tr("手动审批", "Manual"),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
@@ -40,12 +54,13 @@ pub enum Menu {
     ReturnPanel(Key),
     Models(Key),
     Effort(Key),
+    Permissions(Key),
     Rename(Key),
 }
 impl Menu {
     fn picker_key(self) -> Option<Key> {
         match self {
-            Self::Models(k) | Self::Effort(k) => Some(k),
+            Self::Models(k) | Self::Effort(k) | Self::Permissions(k) => Some(k),
             _ => None,
         }
     }
@@ -79,6 +94,7 @@ enum Op {
     Split(Id, Zone),
     Model(Key, Route),
     Effort(Key, Option<String>),
+    Permission(Key, Option<PermissionLevel>),
     Apply,
     Hide,
     HiddenProjects,
@@ -92,6 +108,11 @@ impl Op {
     fn checked(&self, s: &Desktop) -> bool {
         match self {
             Self::SelectPanel(k, tab) => s.chats.get(k).is_some_and(|c| c.panels.active == *tab),
+            Self::Permission(k, value) => s.chats.get(k).is_some_and(|chat| {
+                chat.session
+                    .permissions
+                    .is_some_and(|p| p.session == *value)
+            }),
             Self::Effort(k, value) => {
                 s.chats[k]
                     .route()
@@ -322,12 +343,7 @@ impl Desktop {
             self.prompts.error = None;
             self.prompts.discard = false;
             self.prompts.preview = false;
-            if self.demo {
-                self.auto_approve.get_or_insert(true);
-            } else {
-                self.auto_approve = None;
-                self.dispatch(Command::ReadPermissions);
-            }
+            self.dispatch(Command::ReadPermissions);
             self.shortcut_menu = None;
             self.shortcuts.capture = None;
             self.paste_limit.update(cx, |field, cx| {
@@ -350,7 +366,7 @@ impl Desktop {
             };
             self.picker = ModelPicker::open(&self.models, chat.route());
         }
-        self.menu_index = if matches!(m, Menu::Effort(_)) {
+        self.menu_index = if matches!(m, Menu::Effort(_) | Menu::Permissions(_)) {
             self.options(m, cx)
                 .iter()
                 .position(|(_, op)| op.checked(self))
@@ -474,7 +490,7 @@ impl Desktop {
     }
 
     fn execute(&mut self, op: Op, w: &mut Window, cx: &mut Cx) {
-        if matches!(op, Op::Model(..) | Op::Effort(..)) {
+        if matches!(op, Op::Model(..) | Op::Effort(..) | Op::Permission(..)) {
             self.dismiss_menu(w, cx);
         }
         if matches!(op, Op::Apply) {
@@ -604,6 +620,15 @@ impl Desktop {
                     self.create_with_route(self.chats[&k].session.info.cwd.clone(), None, r, w, cx);
                 } else {
                     self.chats.get_mut(&k).unwrap().composer.selection = Some(r);
+                }
+            }
+            Op::Permission(k, level) => {
+                if self.chats.get(&k).is_some_and(|chat| {
+                    chat.session.connected
+                        && chat.session.controller
+                        && chat.session.permissions.is_some_and(|p| p.session != level)
+                }) {
+                    self.dispatch(Command::SetSessionPermission(k, level));
                 }
             }
             Op::Effort(k, effort) => {
@@ -744,6 +769,25 @@ impl Desktop {
         let mut add = |text: &str, op| rows.push((text.to_owned(), op));
         match menu {
             Menu::Settings | Menu::Setup | Menu::Models(_) => {}
+            Menu::Permissions(k) => {
+                let label = tr("跟随默认", "Use default");
+                if let Some(global) = self
+                    .chats
+                    .get(&k)
+                    .and_then(|c| c.session.permissions)
+                    .map(|p| p.global)
+                {
+                    add(
+                        &format!("{label} · {}", permission_label(global)),
+                        Op::Permission(k, None),
+                    );
+                } else {
+                    add(label, Op::Permission(k, None));
+                }
+                for level in PERMISSION_LEVELS {
+                    add(permission_label(level), Op::Permission(k, Some(level)));
+                }
+            }
             Menu::File => {
                 add(tr("新建会话", "New conversation"), Op::New);
                 if let Some(chat) = self.panel_target() {
@@ -967,6 +1011,7 @@ impl Desktop {
         list = match m {
             Menu::ConfirmDelete(_) | Menu::ConfirmTerminal(_) | Menu::ConfirmChatPanels(..) => list,
             Menu::SessionPanels(_) => list.above(p, px(18.)),
+            Menu::Permissions(_) => list.above(p, px(6.)),
             _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),
         };
         if m == Menu::Help {

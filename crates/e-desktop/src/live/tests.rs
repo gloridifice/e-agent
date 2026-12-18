@@ -250,10 +250,15 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
     assert!(matches!(next(&events).await, Event::Preferences(None, _)));
     assert!(matches!(next(&events).await, Event::Sessions(_)));
     assert!(matches!(next(&events).await, Event::PasteLimit(4096)));
-    commands.send(Command::SetAutoApprove(1, false)).await?;
+    commands
+        .send(Command::SetPermissionLevel(
+            1,
+            e_runtime::PermissionLevel::Manual,
+        ))
+        .await?;
     assert!(matches!(
         next(&events).await,
-        Event::AutoApprove(Some(false))
+        Event::PermissionLevel(Some(e_runtime::PermissionLevel::Manual))
     ));
     commands.send(Command::PasteLimit(0)).await?;
     assert!(matches!(next(&events).await, Event::PasteLimit(0)));
@@ -751,6 +756,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             generation: 7,
             controller: true,
         },
+        permissions: Default::default(),
         worktree_count: 0,
         binding: Some(binding),
         before: None,
@@ -1000,6 +1006,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
                 generation: 9,
                 controller: true,
             },
+            permissions: Default::default(),
             binding: Some(Binding {
                 epoch: 6,
                 ..binding
@@ -1080,6 +1087,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             generation: 8,
             controller: true,
         },
+        permissions: Default::default(),
         worktree_count: 0,
         binding: Some(binding),
         before: None,
@@ -1120,6 +1128,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             request_id: sequence.to_string(),
         };
         let review = ApprovalReview {
+            automation: None,
             key,
             action: ApprovalAction::Command,
             scope: ApprovalScope::Once,
@@ -1292,6 +1301,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
                 generation: 10,
                 controller: true,
             },
+            permissions: Default::default(),
             binding: Some(binding),
             before: None,
             worktree_discovery_us: None,

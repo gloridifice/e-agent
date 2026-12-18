@@ -152,12 +152,23 @@ pub(super) async fn sharing() {
         matches!(next(&mut a).await, ServerMessage::History { entries, .. } if entries.is_empty())
     );
     assert!(!cwd.join("wire").exists());
-    act(&mut a, control.generation, 1, None, submission(INPUT)).await;
+    act(
+        &mut a,
+        control.generation,
+        1,
+        None,
+        Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Automatic),
+        },
+    )
+    .await;
+    act(&mut a, control.generation, 2, None, submission(INPUT)).await;
     let mut admitted = None;
     let mut attached = None;
     let mut binding = None;
     let mut replied = false;
     let mut echoes = 0;
+    let mut reviewed_read = false;
     loop {
         match next(&mut a).await {
             ServerMessage::Update {
@@ -181,7 +192,30 @@ pub(super) async fn sharing() {
                 assert!(!cwd.join("joined").exists());
                 admitted = Some(request_id);
             }
-            ServerMessage::Reply { id: 1, error } => {
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                        review: Some(review),
+                        ..
+                    })),
+                ..
+            } => {
+                assert!(review.fields.iter().any(|f| f.value == "sample.txt"));
+                reviewed_read = true;
+                act(
+                    &mut a,
+                    control.generation,
+                    3,
+                    binding,
+                    Action::DecideApproval {
+                        key: review.key,
+                        decision: e_runtime::ApprovalDecision::Approve,
+                    },
+                )
+                .await;
+            }
+            ServerMessage::Reply { id: 1 | 3, error } => assert_eq!(error, None),
+            ServerMessage::Reply { id: 2, error } => {
                 assert!(
                     error.is_none() && admitted.is_none(),
                     "Queue acceptance must be separate from native admission: {error:?}"
@@ -214,9 +248,43 @@ pub(super) async fn sharing() {
         }
     }
     assert_eq!(echoes, 1);
+    assert!(reviewed_read);
     assert!(replied);
     assert_eq!(attached.as_deref(), Some(NATIVE));
     let binding = binding.unwrap();
+    loop {
+        if let ServerMessage::Update {
+            update:
+                Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                    review: Some(review),
+                    ..
+                })),
+            ..
+        } = next(&mut a).await
+        {
+            assert_eq!(review.fields[0].value, "Get-ChildItem -Path .");
+            assert!(review.fields[1].value.contains("absolute cwd missing"));
+            break;
+        }
+    }
+    act(
+        &mut a,
+        control.generation,
+        4,
+        Some(binding),
+        Action::SetSessionPermission { level: None },
+    )
+    .await;
+    loop {
+        if let ServerMessage::Update {
+            update:
+                Update::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { .. })),
+            ..
+        } = next(&mut a).await
+        {
+            break;
+        }
+    }
     let mut b = join(&endpoint, &conversation, snapshot_cursor()).await;
     let ServerMessage::Attached {
         conversation: same,
@@ -247,21 +315,23 @@ pub(super) async fn sharing() {
     act(
         &mut a,
         control.generation,
-        2,
+        5,
         Some(binding),
         Action::Branch {
             point: e_runtime::shared_session::BranchPoint::BeforeLatestUser,
         },
     )
     .await;
-    let ServerMessage::Branched {
-        id: 2,
-        conversation: branch,
-        editor: Some(text),
-        continuation: e_runtime::shared_session::BranchContinuation::HistoryHandoff,
-    } = next(&mut a).await
-    else {
-        panic!("missing private branch result");
+    let (branch, text) = loop {
+        if let ServerMessage::Branched {
+            id: 5,
+            conversation: branch,
+            editor: Some(text),
+            continuation: e_runtime::shared_session::BranchContinuation::HistoryHandoff,
+        } = next(&mut a).await
+        {
+            break (branch, text);
+        }
     };
     assert_eq!(text, INPUT);
     assert_ne!(branch, conversation);
@@ -482,7 +552,7 @@ pub(super) async fn sharing() {
     }
     assert_eq!(
         fs::read_to_string(cwd.join("wire")).unwrap(),
-        "initialize\nsession/new\nsession/prompt\n"
+        "initialize\nsession/new\nsession/set_mode\nsession/prompt\n"
     );
     c.send(&ClientMessage::Detach).await.unwrap();
     d.send(&ClientMessage::Detach).await.unwrap();
@@ -550,7 +620,14 @@ pub(super) fn fixture(cwd: &str) {
                     .unwrap();
                 assert!(guidance.contains("Markdown") && !guidance.contains("e_delegate"));
                 assert!(!guidance.contains("![") && !guidance.contains("echart"));
-                super::reply(id, json!({"sessionId":NATIVE,"cwd":cwd}));
+                super::reply(
+                    id,
+                    json!({"sessionId":NATIVE,"cwd":cwd,"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"auto","name":"Auto"}]}}),
+                );
+            }
+            "session/set_mode" => {
+                assert_eq!(params, &json!({"sessionId":NATIVE,"modeId":"auto"}));
+                super::reply(id, json!({}));
             }
             "session/prompt" => {
                 assert_eq!(params["sessionId"], NATIVE);
@@ -560,8 +637,67 @@ pub(super) fn fixture(cwd: &str) {
                     "session/update",
                     json!({"sessionId":"foreign","update":chunk("foreign text")}),
                 );
+                let changed_operands = |lines: &mut dyn Iterator<Item = io::Result<String>>,
+                                        phase: &str,
+                                        expected: &str| {
+                    for (kind, before, after) in [
+                        (
+                            "execute",
+                            json!({"rawInput":{"CommandLine":"pwd"}}),
+                            json!({"rawInput":{"CommandLine":"whoami","cwd":cwd}}),
+                        ),
+                        (
+                            "read",
+                            json!({"locations":[{"path":"sample.txt","line":5},{"path":"b"}]}),
+                            json!({"locations":[{"path":"sample.txt"},{"path":"c"}]}),
+                        ),
+                        (
+                            "search",
+                            json!({"rawInput":{"Query":"first"}}),
+                            json!({"rawInput":{"Query":"second"}}),
+                        ),
+                    ] {
+                        let id = format!("{phase}-{kind}");
+                        let mut tool = json!({"toolCallId":id,"kind":kind,"title":"Native operation","status":"pending"});
+                        let mut announced = tool.clone();
+                        announced["sessionUpdate"] = json!("tool_call");
+                        announced
+                            .as_object_mut()
+                            .unwrap()
+                            .extend(before.as_object().unwrap().clone());
+                        super::update(announced);
+                        if phase == "automatic" && kind == "read" {
+                            tool["locations"] = json!([{"path":"sample.txt"},{"path":"b"}]);
+                            super::emit(
+                                json!({"jsonrpc":"2.0","id":"sparse","method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":tool,"options":[{"optionId":"one","kind":"allow_once","name":"Allow once"}]}}),
+                            );
+                            let answer: Value =
+                                serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                            assert_eq!(answer["result"]["outcome"]["optionId"], "one", "{answer}");
+                        }
+                        tool.as_object_mut()
+                            .unwrap()
+                            .extend(after.as_object().unwrap().clone());
+                        super::emit(
+                            json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":tool,"options":[{"optionId":"persist","kind":"allow_always","name":"Always"},{"optionId":"one","kind":"allow_once","name":"Allow once"}]}}),
+                        );
+                        let answer: Value =
+                            serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                        assert_eq!(answer["id"], id);
+                        assert_eq!(answer["result"]["outcome"]["outcome"], expected);
+                        if expected == "selected" {
+                            assert_eq!(answer["result"]["outcome"]["optionId"], "one");
+                        }
+                        super::update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"cancelled"}),
+                        );
+                    }
+                };
+                changed_operands(&mut lines, "automatic", "cancelled");
                 super::update(chunk(START));
-                super::permission("ordinary", cwd, "echo synthetic");
+                super::emit(
+                    json!({"jsonrpc":"2.0","id":"ordinary","method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":{"toolCallId":"ordinary","title":"Run command","kind":"execute","rawInput":{"CommandLine":"Get-ChildItem -Path ."}},"options":[{"optionId":"persist","kind":"allow_always","name":"Always"},{"optionId":"one","kind":"allow_once","name":"Run once"}]}}),
+                );
                 let decision: Value =
                     serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
                 assert_eq!(decision["id"], "ordinary");
@@ -569,6 +705,29 @@ pub(super) fn fixture(cwd: &str) {
                 wait_for("joined");
                 super::update(chunk(PROGRESS));
                 wait_for("release");
+                changed_operands(&mut lines, "full", "selected");
+                for (tool, expected) in [
+                    (
+                        json!({"toolCallId":"trust","kind":"execute","title":"Trust workspace?","rawInput":{"consent":"trust workspace"}}),
+                        "cancelled",
+                    ),
+                    (
+                        json!({"toolCallId":"read","kind":"read","title":"Read file","locations":[{"path":"a.txt"}]}),
+                        "selected",
+                    ),
+                    (
+                        json!({"toolCallId":"edit","kind":"edit","title":"Edit file","content":[{"type":"diff","path":"a.txt","oldText":"a","newText":"b"}]}),
+                        "selected",
+                    ),
+                ] {
+                    super::emit(
+                        json!({"jsonrpc":"2.0","id":tool["toolCallId"],"method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":tool,"options":[{"optionId":"one","kind":"allow_once","name":"Allow once"}]}}),
+                    );
+                    let answer: Value =
+                        serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                    assert_eq!(answer["id"], tool["toolCallId"]);
+                    assert_eq!(answer["result"]["outcome"]["outcome"], expected);
+                }
                 super::update(
                     json!({"sessionUpdate":"tool_call","toolCallId":"open","title":"Fixture background work","kind":"other","status":"in_progress"}),
                 );

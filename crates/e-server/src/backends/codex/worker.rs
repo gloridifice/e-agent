@@ -18,7 +18,7 @@ use tokio::time::{sleep_until, timeout, Duration, Instant};
 use super::{
     catalog, history,
     interaction::{self, Kind, Pending},
-    policy::ChildPolicy,
+    policy::Sandbox,
     process,
     protocol::{
         self, Delta, Page, ScopedItem, ScopedTurn, Thread, ThreadReply, ThreadStatus, Turn,
@@ -95,11 +95,12 @@ struct Actor {
     pending: Option<Pending>,
     waiting: VecDeque<(Pending, InteractionEvent)>,
     managed_full: bool,
+    native_auto: bool,
     local_environment: bool,
-    child_policy: Option<ChildPolicy>,
+    sandbox: Option<Sandbox>,
     system_guidance: Vec<String>,
     requests: std::collections::HashSet<Id>,
-    downgraded: bool,
+    managed: Option<(e_runtime::LivePermissions, bool)>,
     next_interaction: u64,
     command_approvals: bool,
     retired_turns: VecDeque<String>,
@@ -208,11 +209,12 @@ impl Actor {
             pending: None,
             waiting: VecDeque::new(),
             managed_full: false,
+            native_auto: false,
             local_environment: false,
-            child_policy: None,
+            sandbox: None,
             system_guidance: Vec::new(),
             requests: Default::default(),
-            downgraded: false,
+            managed: None,
             next_interaction: 0,
             command_approvals,
             retired_turns: VecDeque::new(),
@@ -265,32 +267,42 @@ impl Actor {
         use e_runtime::LaunchPolicy;
 
         let full_access = launch.policy == LaunchPolicy::FullAccess;
-        let additional_context = !matches!(launch.policy, LaunchPolicy::ConstrainedChild { .. })
-            && !launch.system_guidance.is_empty();
+        let additional_context = !launch.system_guidance.is_empty();
         wire.initialize(additional_context).await?;
         let cwd = launch.cwd.to_str().ok_or_else(|| {
             RuntimeError::new(Rejected, "Codex requires a Unicode workspace path")
         })?;
         let mut params = json!({});
-        let managed = if let LaunchPolicy::Managed { auto_approve } = launch.policy {
+        let managed = if launch.execution != e_runtime::ExecutionBoundary::Native {
+            let config = wire
+                .exchange("config/read", json!({"cwd":cwd,"includeLayers":false}))
+                .await?;
+            self.sandbox = Some(Sandbox::configure_thread(
+                launch.execution,
+                cwd,
+                &config,
+                &mut params,
+            )?);
+            None
+        } else if let LaunchPolicy::Managed(source) = &launch.policy {
             let config = wire
                 .exchange("config/read", json!({"cwd":cwd,"includeLayers":false}))
                 .await?;
             let requirements = wire
                 .exchange("configRequirements/read", Value::Null)
                 .await?;
+            let eligible =
+                super::policy::ManagedPolicy::from_config(&config, &requirements, true)?.full;
+            self.managed = Some((source.clone(), eligible));
             Some(super::policy::ManagedPolicy::from_config(
                 &config,
                 &requirements,
-                auto_approve && crate::permissions::enabled(),
+                source.level() == e_runtime::PermissionLevel::Full,
             )?)
         } else {
             None
         };
-        self.child_policy = ChildPolicy::from_launch(launch, cwd);
-        if let Some(policy) = &self.child_policy {
-            policy.configure_thread(&mut params);
-        } else {
+        if self.sandbox.is_none() {
             if let Some(policy) = &managed {
                 policy.configure(&mut params);
             } else if full_access {
@@ -350,8 +362,8 @@ impl Actor {
                 error
             }
         })?;
-        if let Some(policy) = &self.child_policy {
-            policy.confirm_thread(&reply)?;
+        if let Some(policy) = &mut self.sandbox {
+            policy.confirm_thread(&reply).await?;
         } else if let Some(policy) = managed {
             policy.confirm(&reply)?;
             self.managed_full = policy.full;
@@ -374,6 +386,12 @@ impl Actor {
             _ => false,
         };
         if !self.local_environment && !environments.is_null() {
+            if self.sandbox.is_some() {
+                return Err(RuntimeError::new(
+                    Rejected,
+                    "Bounded Codex execution requires a single local workspace",
+                ));
+            }
             self.command_approvals = false;
         }
         let reply: ThreadReply = decode_value(reply)?;
@@ -392,6 +410,22 @@ impl Actor {
                 Rejected,
                 "Codex attached a thread in a different workspace",
             ));
+        }
+        if self.sandbox.is_some() {
+            let servers = wire
+                .exchange(
+                    "mcpServerStatus/list",
+                    json!({"threadId":reply.thread.id,"limit":1,"detail":"toolsAndAuthOnly"}),
+                )
+                .await?;
+            if !servers["data"].as_array().is_some_and(Vec::is_empty)
+                || !servers["nextCursor"].is_null()
+            {
+                return Err(RuntimeError::new(
+                    Rejected,
+                    "Bounded Codex execution requires a thread without MCP servers",
+                ));
+            }
         }
         let current = reply.current();
         if !protocol::valid_id(&current.provider) || !protocol::valid_id(&current.model) {
@@ -470,8 +504,7 @@ impl Actor {
         )
         .await?;
         self.catalog(None).await?;
-        let persistent = self.child_policy.is_none();
-        if persistent {
+        if self.sandbox.is_none() {
             self.output
                 .send(
                     None,
@@ -489,8 +522,13 @@ impl Actor {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let persistent = self.child_policy.is_none();
+        let persistent = self.sandbox.is_none();
         Capabilities {
+            execution: self
+                .sandbox
+                .as_ref()
+                .map(|s| s.execution)
+                .unwrap_or_default(),
             full_access: self.managed_full,
             resume: if persistent {
                 available("Exact thread and verified workspace; persisted native thread required")
@@ -561,7 +599,7 @@ impl Actor {
                     .await
             }
             AgentRequest::ModelGet => self.catalog(Some(operation)).await,
-            AgentRequest::Mcp(request) if self.child_policy.is_none() => {
+            AgentRequest::Mcp(request) if self.sandbox.is_none() => {
                 if self.active.is_some()
                     || self.pending.is_some()
                     || self.interrupt.is_some()
@@ -996,18 +1034,21 @@ impl Actor {
         if self.shared_steering {
             params["clientUserMessageId"] = json!(self.client_input_id(operation));
         }
-        if let Some(policy) = &self.child_policy {
-            policy.configure_turn(&mut params);
-        } else if !self.system_guidance.is_empty() {
+        if !self.system_guidance.is_empty() {
             let context = codex_additional_context(&self.system_guidance)
                 .into_iter()
                 .map(|(key, value)| (key, json!({"kind":"application", "value":value})))
                 .collect::<serde_json::Map<_, _>>();
             params["additionalContext"] = Value::Object(context);
         }
-        if self.managed_full && !crate::permissions::enabled() {
-            self.managed_full = false;
-            self.downgraded = true;
+        let level = self
+            .managed
+            .as_ref()
+            .filter(|(_, eligible)| *eligible)
+            .map(|(source, _)| source.level());
+        let full = level == Some(e_runtime::PermissionLevel::Full);
+        if self.managed_full != full {
+            self.managed_full = full;
             self.output
                 .send(
                     None,
@@ -1015,10 +1056,19 @@ impl Actor {
                 )
                 .await?;
         }
-        if self.downgraded {
+        self.native_auto = level == Some(e_runtime::PermissionLevel::Automatic);
+        if let Some(policy) = &self.sandbox {
+            policy.configure_turn(&mut params);
+        } else if level.is_some() && !full {
             params["approvalPolicy"] = json!("on-request");
+            params["approvalsReviewer"] = json!(if self.native_auto {
+                "auto_review"
+            } else {
+                "user"
+            });
             params["sandboxPolicy"] = json!({"type":"readOnly","networkAccess":false});
         } else if self.managed_full {
+            params["approvalsReviewer"] = json!("user");
             params["approvalPolicy"] = json!("never");
             params["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
         }
@@ -1586,7 +1636,7 @@ impl Actor {
                 })
                 && self.waiting.len() < 32
                 && self.interrupt.is_none()
-                && self.child_policy.is_none()
+                && self.sandbox.is_none()
                 && (method == "item/tool/requestUserInput" || self.command_approvals)
         }) {
             self.next_interaction = self
@@ -1600,7 +1650,7 @@ impl Actor {
                 .and_then(|a| a.file_reviews.get(item_id))
                 .map(Vec::as_slice);
             let key = self.approval_key(local_id.clone());
-            if let Some((kind, event)) = interaction::present(
+            if let Some((kind, mut event)) = interaction::present(
                 method,
                 &params,
                 &local_id,
@@ -1609,17 +1659,17 @@ impl Actor {
                 file_fields,
                 self.local_environment,
             ) {
-                if let Kind::Approval(grant) = &kind {
-                    if self.managed_full && crate::permissions::enabled() {
-                        wire.reply(
-                            id,
-                            interaction::approval_response(
-                                grant,
-                                e_runtime::ApprovalDecision::Approve,
-                            ),
-                        )
-                        .await?;
-                        return Ok(());
+                if self.native_auto {
+                    if let InteractionEvent::Approval {
+                        review: Some(review),
+                        ..
+                    } = &mut event
+                    {
+                        if let Some(e_runtime::ToolOperation::Command { exact, .. }) =
+                            &mut review.automation
+                        {
+                            *exact = false;
+                        }
                     }
                 }
                 let pending = Pending {
@@ -1644,7 +1694,7 @@ impl Actor {
         let Some(active) = self.active.as_ref().filter(|_| in_scope) else {
             return Ok(());
         };
-        let reason = if self.child_policy.is_some() || !self.command_approvals {
+        let reason = if self.sandbox.is_some() || !self.command_approvals {
             "this Codex binding does not permit escalation"
         } else if self.interrupt.is_some() {
             "the Codex turn is being interrupted"
@@ -1714,9 +1764,9 @@ impl Actor {
         operation: OperationId,
         request: HistoryExportRequest,
     ) -> Result<(), RuntimeError> {
-        if self.child_policy.is_some() {
+        if self.sandbox.is_some() {
             return Err(unsupported(
-                "Ephemeral Codex children have no history export",
+                "Ephemeral Codex threads have no history export",
             ));
         }
         if self.active.is_some() || self.interrupt.is_some() {

@@ -1,5 +1,7 @@
 //! Cursor Agent ACP; native credentials, trust and tool policy remain external.
 
+pub(crate) mod permission;
+
 mod catalog;
 mod discovery;
 mod session;
@@ -39,10 +41,11 @@ pub(crate) fn open(
     if launch.continuation.is_some()
         || !launch.host_tools.is_empty()
         || launch.host_mcp.is_some()
-        || !matches!(
-            launch.policy,
-            LaunchPolicy::NativeDefault | LaunchPolicy::Managed { .. }
-        )
+        || launch
+            .execution
+            .enforcement(e_runtime::BackendId::Cursor)
+            .is_none()
+        || !matches!(launch.policy, LaunchPolicy::NativeDefault)
     {
         return Err(error(
             RuntimeErrorKind::Unsupported,

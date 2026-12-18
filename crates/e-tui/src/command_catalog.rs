@@ -29,6 +29,7 @@ pub enum CompletionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandAction {
     Settings,
+    Permissions,
     New,
     Resume,
     Rename,
@@ -141,6 +142,13 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         None,
         None,
         Settings
+    ),
+    command!(
+        "permissions",
+        "command.permissions.description",
+        None,
+        None,
+        Permissions
     ),
     command!(
         "new",

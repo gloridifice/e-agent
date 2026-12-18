@@ -25,6 +25,24 @@ const BODY_LIMIT: usize = 100 * 1024;
 const IO_LIMIT: Duration = Duration::from_secs(5);
 const CONNECTIONS: usize = 8 + 2 * crate::storage::COMMAND_LIMIT as usize;
 
+pub(super) const LIMITS: [(&str, e_runtime::ExecutionBoundary); 2] = [
+    ("read_only", e_runtime::ExecutionBoundary::ReadOnly),
+    (
+        "workspace_write",
+        e_runtime::ExecutionBoundary::WorkspaceWrite,
+    ),
+];
+
+fn limit<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<e_runtime::ExecutionBoundary, D::Error> {
+    let name = String::deserialize(de)?;
+    LIMITS
+        .into_iter()
+        .find_map(|(key, value)| (name == key).then_some(value))
+        .ok_or_else(|| serde::de::Error::custom("execution must be read_only or workspace_write"))
+}
+
 #[derive(Deserialize)]
 pub(super) struct Call {
     pub session_id: String,
@@ -75,6 +93,8 @@ pub enum Action {
     },
     Delegate {
         agent: String,
+        #[serde(default, deserialize_with = "limit")]
+        execution: e_runtime::ExecutionBoundary,
         prompt: String,
         label: Option<String>,
         cwd: Option<String>,

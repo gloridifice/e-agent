@@ -5,6 +5,8 @@ use e_runtime::{
     RuntimeErrorKind, RuntimeFactory, RuntimeHandle,
 };
 
+pub(crate) mod permission;
+
 mod session;
 mod tools;
 mod transport;
@@ -14,10 +16,17 @@ pub(crate) use transport::MAX_FRAME as MAX_CONTEXT_FRAME;
 
 const VERSION: &str = "2.1.185";
 const PROVIDER: &str = "claude";
-const TOOLS: &str = "Read,Glob,Grep,Edit,Write";
 const CONTROL_LIMIT: Duration = Duration::from_secs(8);
 
-pub(crate) struct ClaudeFactory {
+fn allowed_tools(execution: e_runtime::ExecutionBoundary) -> &'static str {
+    if execution == e_runtime::ExecutionBoundary::Native {
+        "Read,Glob,Grep,Edit,Write"
+    } else {
+        "Read,Glob,Grep"
+    }
+}
+
+pub struct ClaudeFactory {
     pub executable: Option<PathBuf>,
 }
 
@@ -26,17 +35,17 @@ impl RuntimeFactory for ClaudeFactory {
         BackendId::Claude
     }
 
-    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
-        if !matches!(
-            launch.policy,
-            LaunchPolicy::NativeDefault | LaunchPolicy::Managed { .. }
-        ) || launch.continuation.is_some()
+    fn open(&self, mut launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+        if launch.execution.enforcement(self.backend()).is_none()
+            || (launch.execution == e_runtime::ExecutionBoundary::Native
+                && !matches!(launch.policy, LaunchPolicy::NativeDefault))
+            || launch.continuation.is_some()
             || launch.host_mcp.is_some()
             || !launch.host_tools.is_empty()
         {
             return Err(error(
                 RuntimeErrorKind::Unsupported,
-                "Claude Code only supports fresh, native-policy shared sessions",
+                "Claude Code requires a fresh native or read-only launch without host tools",
             ));
         }
         if launch
@@ -46,6 +55,12 @@ impl RuntimeFactory for ClaudeFactory {
         {
             return Err(route_error());
         }
+        launch.cwd = launch.cwd.canonicalize().map_err(|_| {
+            error(
+                RuntimeErrorKind::Rejected,
+                "Cannot verify the Claude Code workspace",
+            )
+        })?;
         let explicit = executable(self.executable.clone())?;
         Ok(spawn_runtime(launch.binding, |endpoint| {
             session::run(endpoint, launch, explicit)

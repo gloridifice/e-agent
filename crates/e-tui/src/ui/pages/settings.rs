@@ -100,7 +100,14 @@ fn render_settings_grid(
         }
         rows.push(GridRow::Content(
             name,
-            settings_value_line(item, config, theme, settings, focused),
+            settings_value_line(
+                item,
+                config,
+                theme,
+                settings,
+                focused,
+                columns[2].width.into(),
+            ),
         ));
 
         let description = wrap_text(
@@ -132,7 +139,7 @@ fn render_settings_grid(
             settings.scroll = *first;
         }
         if first + height > settings.scroll + visible {
-            settings.scroll = (first + height).saturating_sub(visible);
+            settings.scroll = (first + height).saturating_sub(visible).min(*first);
         }
     }
     settings.scroll = settings.scroll.min(rows.len().saturating_sub(1));
@@ -181,6 +188,7 @@ fn settings_value_line(
     theme: &Theme,
     settings: &SettingsState,
     focused_row: bool,
+    width: usize,
 ) -> Line<'static> {
     let editing_input =
         focused_row && matches!(settings.editing, Some(crate::settings::Edit::Input { .. }));
@@ -193,6 +201,7 @@ fn settings_value_line(
             let current = (item.get)(config);
             let selected = options.iter().position(|(value, _)| *value == current);
             let mut spans = Vec::new();
+            let mut active = None;
             for (index, (_, label_key)) in options.iter().enumerate() {
                 if index > 0 {
                     spans.push(Span::raw("  "));
@@ -200,16 +209,22 @@ fn settings_value_line(
                 let is_selected = Some(index) == selected;
                 let focused = Some(index) == editing_choice;
                 let style = input_page_item_style(theme, focused, is_selected);
+                let label = crate::i18n::tr(config.language, label_key);
+                if editing_choice.or(selected) == Some(index) {
+                    active = Some(Span::styled(format!("‹ {label} ›"), style));
+                }
                 spans.push(Span::styled(
-                    format!(
-                        "{} {}",
-                        if is_selected { "●" } else { "○" },
-                        crate::i18n::tr(config.language, label_key)
-                    ),
+                    format!("{} {label}", if is_selected { "●" } else { "○" }),
                     style,
                 ));
             }
-            Line::from(spans)
+            let line = Line::from(spans);
+            if line.width() > width {
+                if let Some(value) = active {
+                    return Line::from(value);
+                }
+            }
+            line
         }
         crate::settings::ItemKind::ModeChoice | crate::settings::ItemKind::ThemeChoice => {
             let options =

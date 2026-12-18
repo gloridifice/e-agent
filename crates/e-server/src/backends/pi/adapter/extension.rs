@@ -24,7 +24,7 @@ pub(super) fn answer_question(
     let Some(method) = adapter.extension_ui.remove(&request_id) else {
         return AdapterOutput::default();
     };
-    if method == PendingExtensionUi::Confirm {
+    if matches!(method, PendingExtensionUi::Confirm) {
         return adapter.unsupported("invalid Pi confirmation response route");
     }
     let value = answers.into_iter().next().and_then(|answer| {
@@ -61,6 +61,10 @@ pub(super) fn request(adapter: &mut PiAdapter, record: RpcRecord) -> AdapterOutp
         }
         Err(error) => return adapter.protocol_error(error.to_string()),
     };
+    let hook = adapter
+        .permission_hook
+        .as_ref()
+        .filter(|(_, tag)| request.method == "confirm" && request.title.as_ref() == Some(tag));
     if adapter.shared_extension_ui {
         let displayable = |text: &str| {
             text.len() <= 4096
@@ -76,15 +80,12 @@ pub(super) fn request(adapter: &mut PiAdapter, record: RpcRecord) -> AdapterOutp
                     && !request.id.trim().is_empty()
                     && !request.id.chars().any(char::is_control)
                     && request.title.as_deref().is_none_or(displayable)
-                    && request.message.as_deref().is_none_or(displayable)
+                    && (hook.is_some() || request.message.as_deref().is_none_or(displayable))
                     && if request.method == "confirm" {
                         request
                             .title
                             .as_deref()
                             .is_some_and(|title| !title.contains('\n'))
-                            && request.message.as_deref().is_none_or(|message| {
-                                message.chars().count() <= 100 && !message.contains('\n')
-                            })
                     } else {
                         !request.options.is_empty()
                             && request.options.len() <= 32
@@ -92,13 +93,59 @@ pub(super) fn request(adapter: &mut PiAdapter, record: RpcRecord) -> AdapterOutp
                                 .options
                                 .iter()
                                 .all(|option| displayable(option) && !option.contains('\n'))
-                    } => {}
+                    } =>
+            {
+                adapter.extension_expiry = match record.field("timeout") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => {
+                        let Some(ms) = value.as_f64() else {
+                            return unsupported_shared_decision();
+                        };
+                        if ms == 0.0 {
+                            None
+                        } else if !(1.0..=2147483647.0).contains(&ms) {
+                            return AdapterOutput::default();
+                        } else {
+                            Some((
+                                request.id.clone(),
+                                std::time::Instant::now()
+                                    + std::time::Duration::from_millis(ms as u64),
+                            ))
+                        }
+                    }
+                };
+            }
             "notify" | "setTitle" | "setStatus" | "setWidget" | "set_editor_text" => {}
             _ => {
                 adapter.extension_ui.clear();
                 return unsupported_shared_decision();
             }
         }
+    }
+    if let Some((binding, _)) = hook {
+        let key = e_runtime::ApprovalKey {
+            binding: *binding,
+            request_id: request.id.clone(),
+        };
+        let Some((label, review)) = super::super::permission::Handler::hook_review(
+            key,
+            request.message.as_deref().unwrap_or_default(),
+        ) else {
+            return AdapterOutput::command(RpcCommand::ExtensionUiResponse {
+                id: request.id,
+                response: ExtensionUiResponse::Confirmed { confirmed: false },
+            });
+        };
+        adapter
+            .extension_ui
+            .insert(request.id.clone(), PendingExtensionUi::Confirm);
+        return AdapterOutput::event(AgentEvent::Interaction(InteractionEvent::Approval {
+            id: request.id,
+            capability: ToolCapability::Generic,
+            label,
+            reason: String::new(),
+            review: Some(review),
+        }));
     }
     match request.method.as_str() {
         "select" => question(adapter, request, PendingExtensionUi::Select, true),

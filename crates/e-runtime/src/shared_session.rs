@@ -43,7 +43,7 @@ pub enum ClientMessage {
     WatchPresence {
         conversations: Vec<String>,
     },
-    ReadAutoApprove,
+    ReadPermissionLevel,
     Act {
         generation: u64,
         id: u64,
@@ -136,8 +136,11 @@ pub enum Action {
     SavePrompts {
         edit: Box<crate::prompt::Edit>,
     },
-    SetAutoApprove {
-        enabled: bool,
+    SetPermissionLevel {
+        level: crate::PermissionLevel,
+    },
+    SetSessionPermission {
+        level: Option<crate::PermissionLevel>,
     },
     Rename {
         title: Option<String>,
@@ -424,6 +427,7 @@ pub enum ServerMessage {
         worktree_discovery_us: Option<u64>,
         #[serde(default)]
         worktree_count: u32,
+        permissions: crate::Permissions,
     },
     Update {
         sequence: u64,
@@ -531,6 +535,7 @@ pub struct ChildTaskStatus {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Update {
+    Permissions(crate::Permissions),
     SessionCreated(String),
     Title(String),
     Workspace(PathBuf),

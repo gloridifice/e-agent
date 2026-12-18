@@ -68,7 +68,7 @@ pub struct Desktop {
     pub language: Language,
     pub(crate) setup: Option<Setup>,
     pub paste_file_bytes: usize,
-    pub auto_approve: Option<bool>,
+    pub permission_level: Option<e_runtime::PermissionLevel>,
     pub prompts: crate::prompts::Editor,
     pub paste_limit: Entity<InputState>,
     pub shortcuts: crate::shortcuts::Shortcuts,
@@ -338,7 +338,7 @@ impl Desktop {
             ),
             settings_path: path,
             paste_file_bytes: 4096,
-            auto_approve: None,
+            permission_level: None,
             prompts: crate::prompts::Editor::new(window, cx),
             attachment_style,
             card_images: Default::default(),
@@ -1588,7 +1588,22 @@ impl Desktop {
                 }
             }
             Refined(k, request, text) => self.refined(k, request, text, w, cx),
-            AutoApprove(value) => self.auto_approve = value,
+            PermissionLevel(value) => {
+                self.permission_level = value;
+                if let Some(global) = value {
+                    for chat in self.chats.values_mut() {
+                        if let Some(permissions) = &mut chat.session.permissions {
+                            permissions.global = global;
+                        }
+                    }
+                }
+            }
+            SessionPermissions(k, value) => {
+                if let Some(chat) = self.chats.get_mut(&k) {
+                    chat.session.permissions = Some(value);
+                    self.permission_level = Some(value.global);
+                }
+            }
             Prompts(result) => self.prompts.load(result, w, cx),
             PasteLimit(limit) => {
                 self.paste_file_bytes = limit;

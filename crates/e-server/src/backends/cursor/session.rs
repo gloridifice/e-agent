@@ -147,10 +147,6 @@ async fn connected(
         turn: None,
         decisions: Default::default(),
         requests: Default::default(),
-        automatic: matches!(
-            launch.policy,
-            e_runtime::LaunchPolicy::Managed { auto_approve: true }
-        ),
         decision_seq: 0,
         guidance: !launch.system_guidance.is_empty(),
     };
@@ -232,7 +228,6 @@ struct Session {
     turn: Option<Prompt>,
     decisions: std::collections::VecDeque<Decision>,
     requests: std::collections::HashSet<Value>,
-    automatic: bool,
     decision_seq: u64,
     guidance: bool,
 }
@@ -253,6 +248,7 @@ struct Prompt {
     received: usize,
     segment: u64,
     tools: HashMap<String, (ToolInvocation, Option<i64>)>,
+    evidence: HashMap<String, crate::native_acp::tool::Evidence>,
 }
 
 impl Session {
@@ -380,6 +376,7 @@ impl Session {
             received: 0,
             segment: 0,
             tools: HashMap::new(),
+            evidence: HashMap::new(),
         });
         interaction(
             out,
@@ -550,6 +547,20 @@ impl Session {
             return transport.send(&refuse(id, method, params)).await;
         }
         self.admit(out).await?;
+        let tool = &params["toolCall"];
+        let conflict = if let Some(tool_id) = tools::call_id(&tool["toolCallId"]) {
+            let p = self.turn.as_mut().expect("owned permission");
+            if !p.evidence.contains_key(tool_id) && p.evidence.len() >= TOOL_LIMIT {
+                return transport.send(&tools::permission(id, None)).await;
+            }
+            !tools::observe(p.evidence.entry(tool_id.into()).or_default(), tool)
+        } else {
+            false
+        };
+        if conflict {
+            self.withdraw_matching(transport, out, |d| tool["toolCallId"] == d.review.tool_id)
+                .await?;
+        }
         let p = self.turn.as_ref().expect("owned permission");
         self.decision_seq = self
             .decision_seq
@@ -564,10 +575,17 @@ impl Session {
         } else {
             match tools::review(key, &params) {
                 Ok(review) if p.closed(&review.tool_id) => Err("the Cursor tool already ended"),
+                Ok(review)
+                    if p.evidence
+                        .get(&review.tool_id)
+                        .is_some_and(|seen| seen.consent) =>
+                {
+                    Err("unsupported Cursor interaction")
+                }
                 result => result,
             }
         };
-        let review = match review {
+        let mut review = match review {
             Ok(review) => review,
             Err(reason) => {
                 transport.send(&tools::permission(id, None)).await?;
@@ -575,11 +593,9 @@ impl Session {
                     .await;
             }
         };
-        let tool = &params["toolCall"];
-        let explicit = tool["kind"] != "execute"
-            || (tool["rawInput"]["cwd"].is_string() && tool["rawInput"]["command"].is_string());
-        if self.automatic
-            && explicit
+        use crate::permissions::handlers::{AcpCall, Handler};
+        let exact = tool["rawInput"]["cwd"].is_string()
+            && tool["rawInput"]["command"].is_string()
             && tool["_meta"].is_null()
             && tool["name"].is_null()
             && params["_meta"].is_null()
@@ -587,13 +603,24 @@ impl Session {
             && !p
                 .tools
                 .get(&review.tool_id)
-                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
-            && crate::permissions::enabled()
+                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
+        let operation = super::permission::Handler.operation(AcpCall {
+            kind: tool["kind"].as_str(),
+            command: tool["rawInput"]["command"]
+                .as_str()
+                .or_else(|| tool["title"].as_str().and_then(tools::unquote)),
+            mcp: crate::permissions::handlers::Acp::mcp(tool),
+            exact,
+        });
+        review.fields.automation = match super::permission::Handler::correlate(operation, conflict)
         {
-            return transport
-                .send(&tools::permission(id, Some(&review.allow)))
-                .await;
-        }
+            Ok(operation) => operation,
+            Err(reason) => {
+                transport.send(&tools::permission(id, None)).await?;
+                return interaction(out, p.operation, crate::backends::review_declined(reason))
+                    .await;
+            }
+        };
         let event = InteractionEvent::Approval {
             id: review.fields.key.request_id.clone(),
             capability: review.capability.clone(),
@@ -687,14 +714,24 @@ impl Session {
             ));
         }
         let d = self.decisions.pop_front().expect("matched decision");
+        let declined = super::permission::Handler::declined(&d.event, decision);
         let choice = match decision {
             ApprovalDecision::Approve => Some(d.review.allow.as_str()),
+            ApprovalDecision::Deny if declined => None,
             ApprovalDecision::Deny => d.review.deny.as_deref(),
         };
         transport
             .send(&tools::permission(d.request, choice))
             .await?;
         self.withdrawn(out, d.review.fields.key).await?;
+        if declined {
+            interaction(
+                out,
+                self.turn.as_ref().unwrap().operation,
+                crate::backends::review_declined("conflicting Cursor tool evidence"),
+            )
+            .await?;
+        }
         self.publish_front(out).await
     }
 
@@ -756,10 +793,16 @@ impl Session {
                             .await?;
                     }
                 } else {
-                    if matches!(
-                        update["status"].as_str(),
-                        Some("completed" | "failed" | "cancelled")
-                    ) {
+                    let turn = self.turn.as_mut().expect("owned update");
+                    let conflict = tools::call_id(&update["toolCallId"]).is_some_and(|id| {
+                        !tools::observe(turn.evidence.entry(id.into()).or_default(), update)
+                    });
+                    if conflict
+                        || matches!(
+                            update["status"].as_str(),
+                            Some("completed" | "failed" | "cancelled")
+                        )
+                    {
                         self.withdraw_matching(transport, out, |d| {
                             update["toolCallId"] == d.review.tool_id
                         })

@@ -64,7 +64,6 @@ fn queue_acknowledgment_preserves_a_newer_composer() {
     let prompt = PromptInput::text(text);
     let pending = Pending {
         request: PendingRequest::Sent(1),
-        permission_edit: None,
         prompt_edit: false,
         draft: interaction
             .input
@@ -686,6 +685,7 @@ async fn new_client(
                     .map(str::to_owned)
             });
     }
+    client.show_permissions(facts.permissions);
     client.binding = binding;
     client.attached = true;
     client.control = control;
@@ -795,7 +795,6 @@ enum PendingRequest {
 
 struct Pending {
     request: PendingRequest,
-    permission_edit: Option<bool>,
     prompt_edit: bool,
     prompt: Option<PromptInput>,
     draft: Option<Box<InputState>>,
@@ -1072,6 +1071,7 @@ impl Client {
             submissions,
             ..
         } = attached.facts;
+        self.show_permissions(attached.facts.permissions);
         self.cwd = cwd;
         if let Some(page) = page {
             self.binding = binding;
@@ -1218,7 +1218,7 @@ impl Client {
             }
         }
         let approval = interaction.approval.clone();
-        let old_policy = self.config.auto_approve;
+        let old_policy = self.config.permissions;
         let was_settings = matches!(
             interaction.input_page.as_ref().map(|p| &p.page),
             Some(e_tui::input_page::InputPage::Settings(_))
@@ -1263,13 +1263,20 @@ impl Client {
                 state.worktree_command.take(),
             )
         };
-        if old_policy != self.config.auto_approve {
-            let enabled = self.config.auto_approve;
+        if old_policy != self.config.permissions {
+            let policy = self.config.permissions;
             actions.retain(|a| !matches!(a, UiAction::PersistConfig(_)));
-            self.config.auto_approve = old_policy;
-            self.state.lock().unwrap().tui.config.auto_approve = old_policy;
-            self.request(Some(Action::SetAutoApprove { enabled }), None)
-                .await?;
+            self.show_permissions(old_policy);
+            let action = if policy.session != old_policy.session {
+                Action::SetSessionPermission {
+                    level: policy.session,
+                }
+            } else {
+                Action::SetPermissionLevel {
+                    level: policy.global,
+                }
+            };
+            self.request(Some(action), None).await?;
         } else if !was_settings
             && matches!(
                 self.state
@@ -1282,12 +1289,15 @@ impl Client {
                 Some(e_tui::input_page::InputPage::Settings(_))
             )
         {
-            let value =
-                e_runtime::session_client::auto_approve(&Endpoint::new(&self.state_root)?).await;
-            if let Err(error) = &value {
-                self.error(error.to_string());
+            match e_runtime::session_client::permission_level(&Endpoint::new(&self.state_root)?)
+                .await
+            {
+                Ok(global) => self.show_permissions(e_runtime::Permissions {
+                    global,
+                    ..self.config.permissions
+                }),
+                Err(error) => self.error(error.to_string()),
             }
-            self.show_permissions(value.unwrap_or(false));
         }
         if answered_question {
             let needs_restore = self.state.lock().unwrap().interaction.input_page.is_none();
@@ -1404,7 +1414,7 @@ impl Client {
                 .await
             }
             AppTaskAction::Resume => {
-                return self.request(Some(Action::ResumeCallbacks), None).await
+                return self.request(Some(Action::ResumeCallbacks), None).await;
             }
             AppTaskAction::Dismiss(task) => {
                 return self.request(Some(Action::DismissTask { task }), None).await;
@@ -1513,9 +1523,6 @@ impl Client {
                         "command.custom_prompt.saved",
                     ));
                 }
-                if let Some(enabled) = pending.permission_edit.filter(|_| error.is_none()) {
-                    self.show_permissions(enabled);
-                }
                 if std::mem::take(&mut self.choosing_branch) {
                     self.branch_choices = Some(Err(anyhow::anyhow!(
                         error.unwrap_or_else(|| "Missing branch choices".into())
@@ -1570,6 +1577,7 @@ impl Client {
                     ));
                     return Ok(Some(AfterCommit::Actions(actions)));
                 }
+                Update::Permissions(permissions) => self.show_permissions(permissions),
                 Update::Workspace(cwd) => {
                     self.startup_effort = None;
                     self.cancel_unsent("Workspace changed; nothing was sent");
@@ -1981,10 +1989,6 @@ impl Client {
             return Ok(());
         }
         let prompt_edit = matches!(intent, Intent::Act(Action::SavePrompts { .. }));
-        let permission_edit = match &intent {
-            Intent::Act(Action::SetAutoApprove { enabled }) => Some(*enabled),
-            _ => None,
-        };
         let dismissed_task = match &intent {
             Intent::Act(Action::DismissTask { task }) => Some(task.clone()),
             _ => None,
@@ -2025,7 +2029,6 @@ impl Client {
         };
         self.pending = Some(Pending {
             request,
-            permission_edit,
             prompt_edit,
             prompt,
             draft: None,
@@ -2136,9 +2139,10 @@ impl Client {
             for result in execution.completed {
                 match result {
                     EffectResult::ConfigReloaded { config, themes } => {
-                        let config = config
+                        let mut config = config
                             .for_backend(self.backend.name())
                             .with_startup_image_display(self.config.images_enabled());
+                        config.permissions = self.config.permissions;
                         let state = Arc::clone(&self.state);
                         let mut interaction =
                             std::mem::take(&mut state.lock().unwrap().interaction);
@@ -2169,9 +2173,9 @@ impl Client {
         Ok(false)
     }
 
-    fn show_permissions(&mut self, enabled: bool) {
-        self.config.auto_approve = enabled;
-        self.state.lock().unwrap().tui.config.auto_approve = self.config.auto_approve;
+    fn show_permissions(&mut self, permissions: e_runtime::Permissions) {
+        self.config.permissions = permissions;
+        self.state.lock().unwrap().tui.config.permissions = permissions;
     }
 
     async fn agent_request(&mut self, request: AgentRequest) -> anyhow::Result<()> {

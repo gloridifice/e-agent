@@ -75,18 +75,6 @@ struct EmptyArgs {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DelegateArgs {
-    agent: String,
-    prompt: String,
-    label: Option<String>,
-    cwd: Option<String>,
-    worktree: Option<String>,
-    model: Option<String>,
-    reasoning_effort: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct TaskArgs {
     task_id: String,
 }
@@ -115,43 +103,17 @@ fn tool_call(params: &Value, id: &Value, scope: Scope) -> Result<Action, &'stati
             _ => {}
         }
     }
-    if scope == Scope::SharedCodex && name == "e_spawn_session" {
-        let mut args = args;
-        if args.get("action").is_some() || args.get("call_id").is_some() {
-            return Err("Invalid tool arguments");
-        }
-        if id.is_null() || id.to_string().len() > 512 {
-            return Err("Invalid tool identity");
-        }
-        args["action"] = json!("spawn_session");
-        args["call_id"] = json!(id.to_string());
-        return serde_json::from_value(args).map_err(|_| "Invalid session arguments");
-    }
     match name {
         "e_capabilities" => {
             serde_json::from_value::<EmptyArgs>(args)
                 .map_err(|_| "e_capabilities takes no arguments")?;
             Ok(Action::Capabilities)
         }
-        "e_delegate" => {
-            let DelegateArgs { agent, prompt, label, cwd, worktree, model, reasoning_effort } = serde_json::from_value(args)
-                .map_err(|_| "e_delegate requires agent and prompt strings; label, worktree, cwd, model and reasoning_effort are optional strings")?;
-            // The coordinator owns target qualification and its actionable rejection reasons.
-            let call_id = id.to_string();
-            if call_id.len() > 512 {
-                return Err("Invalid application tool call identity");
-            }
-            Ok(Action::Delegate {
-                agent,
-                prompt,
-                label,
-                cwd,
-                worktree,
-                model,
-                reasoning_effort,
-                call_id,
-            })
+        "e_spawn_session" if scope == Scope::SharedCodex => {
+            launch_action(args, id, "spawn_session", "Invalid session arguments")
         }
+        "e_delegate" => launch_action(args, id, "delegate",
+            "e_delegate requires agent and prompt strings; optional execution must be read_only or workspace_write"),
         "e_task_status" | "e_task_cancel" => {
             let TaskArgs { task_id } =
                 serde_json::from_value(args).map_err(|_| "Provide a task_id string")?;
@@ -164,6 +126,24 @@ fn tool_call(params: &Value, id: &Value, scope: Scope) -> Result<Action, &'stati
         }
         _ => Err("Unknown application tool"),
     }
+}
+
+fn launch_action(
+    mut args: Value,
+    id: &Value,
+    action: &str,
+    invalid: &'static str,
+) -> Result<Action, &'static str> {
+    if args.get("action").is_some() || args.get("call_id").is_some() {
+        return Err("Invalid tool arguments");
+    }
+    let call_id = id.to_string();
+    if id.is_null() || call_id.len() > 512 {
+        return Err("Invalid tool identity");
+    }
+    args["action"] = json!(action);
+    args["call_id"] = json!(call_id);
+    serde_json::from_value(args).map_err(|_| invalid)
 }
 
 fn offers_history(scope: Scope) -> bool {
@@ -195,6 +175,7 @@ fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
     let task = json!({"task_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}});
     let delegate_properties = json!({
             "agent": {"type": "string", "enum": targets.names()},
+            "execution": {"type":"string", "enum":super::LIMITS.map(|(key, _)| key), "description":"Optional execution limit for this task. See e_capabilities for each target's supported values. Omit for native behavior."},
             "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_BYTES},
             "label": {"type": "string", "minLength": 1, "maxLength": 20, "description": "Choose a short task name for the status strip (letters or digits only)."},
             "worktree": {"type": "string", "description": "Existing worktree of the parent's Git project, by exact directory name or absolute path. Omit to inherit the parent's execution directory. Does not create a worktree."},
