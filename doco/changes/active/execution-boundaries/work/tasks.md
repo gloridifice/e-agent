@@ -5,11 +5,11 @@
 - [x] 1.2 Integrate the opt-in managed-task selection and capability checks across both bridges and task admission.
   - Dependencies: 1.1
   - Acceptance: [Scenarios 1 and 4](specs/execution.md#acceptance-scenarios), including refusal followed by a normal request without loss of the parent.
-- [ ] 2.1 Have S independently verify [scenarios 1–5](specs/execution.md#acceptance-scenarios) on the same isolated commit as doco:permission-levels 2.1.
+- [x] 2.1 Have S independently verify [scenarios 1–5](specs/execution.md#acceptance-scenarios) on the same isolated commit as doco:permission-levels 2.1.
   - Codex: verify read access, a blocked mutation with no artifact and a usable later turn. Inspect thread and turn policies, reject wider replies before prompt dispatch, and confirm that a narrower read-only grant is enforced and reported. Distinguish a real workspace-write grant from the Windows read-only fallback and peer simulation.
   - Pi and Claude: check actual tool exposure, successful reads, unavailable mutation and shell tools, and refusal of an overbroad Claude initialization. Use the qualified Claude version if available; otherwise record the version gap and peer-only coverage. Do not describe tool restrictions as OS sandboxing.
   - Exercise Pi and MCP delegation with omitted, valid, malformed and unsupported limits. Compare advertised capabilities with admission. Verify worktree selection, duplicate call identity, model and effort checks, and successful parent work after refusal. Confirm Full cannot widen a restricted binding through approval, commands, MCP, independent sessions or nested delegation.
-  - Acceptance: The joint S report gives execution boundaries a Go verdict, lists evidence and identifies any unverified platforms. Rerun affected scenarios after fixes. The user approved local `dev/main` integration before joint QA. Both changes must pass on the resolved tree before merging into `master`; keep them active.
+  - Acceptance: The joint S report gives execution boundaries a Go verdict, lists evidence and identifies any unverified platforms. Rerun affected scenarios after fixes. The user approved local dev/main integration before joint QA. Both changes must pass on the resolved tree before merging into `master`; keep them active.
 
 ## Verification
 - 1.1 Verification: `cargo test --locked --offline` passed for e-agent `--test codex_native -- permissions`, `--test pi_shared -- read-only`, `--test pi_shared -- receipts`, `--test claude_native`, and e-server `--test architecture`, `--lib backends::codex::policy`, `--lib backends::pi::process`. The Antigravity fixture compiled (`--no-run`). `cargo fmt --all --check` and scoped `cargo clippy --locked --offline -p e-runtime -p e-server --all-targets` passed with existing lint warnings.
@@ -22,4 +22,8 @@ Follow-up outside S acceptance: the separate `claude_native --real-claude` bindi
 
 Scenario 5: the user approved the replacement IPC matrix in doco:permission-levels. S's five 72/72 runs on `8ab363e` satisfy the ACP matrix requirement. Actual workspace-write enforcement was not demonstrated on this Windows host; Linux and macOS were not tested.
 
-Blocked: Independent joint approval remains pending, including live cross-client verification in doco:permission-levels.
+2.1 (Windows, `7049948`): S issued **Go for non-desktop IPC**. Actual Pi, Codex and Claude Code 2.1.185 restricted reads, refused writes and follow-up work passed with loopback models. Pi and Codex MCP delegation, admission failures, duplicate identity, worktree selection, parent continuity and the 72-case matrix passed. Codex narrowed WorkspaceWrite to ReadOnly; a writable grant and rejection of wider echoes were peer-tested. Evidence: REPORT.md in the external permission-dev-qa/IPC directory.
+
+Joint S verdict: **Go** for Windows on the same `ee23560` merge as doco:permission-levels. The live clients, ACP matrix, native and restricted CLI workflows, parent/child decisions and managed delegation passed. The qualified Claude Code 2.1.185 fixture also passed with PowerShell available. See REPORT.md in the external permission-dev-qa/S directory. The v45 compatibility recheck above covers the only subsequent product change. No claim of a real writable sandbox, non-Windows coverage or hosted-provider validation.
+
+Blocked: none

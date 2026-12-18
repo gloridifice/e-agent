@@ -6,7 +6,7 @@
   - Dependencies: 1.1
   - Acceptance: Both clients can change defaults and overrides. Run scoped tests and workspace checks; document native limits.
 
-- [ ] 1.3 Have S independently verify live policy changes and request ownership on the combined candidate.
+- [x] 1.3 Have S independently verify live policy changes and request ownership on the combined candidate.
   - Acceptance: Live policy changes preserve request ownership. No automatic replies to questions, extension confirmations, authentication, trust or persistent grants.
   - Exercise Codex and Antigravity native review, then switch back to Manual before the next turn. Verify the native reviewer is restored and no dispatched operation is replayed.
   - With isolated Pi and a loopback model, check Full tool execution, Manual refusal, extension confirmations and expiry. Reject stale replies and complete another operation on the same binding.
@@ -14,15 +14,15 @@
 
 - [x] 1.4 Repair initial terminal ownership and optional ACP evidence without interrupting useful work.
   - Acceptance: [ACP recovery scenarios 1–3](specs/acp-fallback.md#acceptance-scenarios). Keep Full one-time operation semantics and the stricter levels intact.
-- [ ] 2.1 Obtain an independent S verdict for the combined candidate.
+- [x] 2.1 Obtain an independent S verdict for the combined candidate.
   - Dependencies: 1.3, 1.4
   - Acceptance: S reports Go for both the approval workflows below and the boundary checks in doco:execution-boundaries 2.1.
   - Use a clean, separate worktree at the exact candidate commit, disposable homes and workspaces, and local peers or loopback models. Record the commit, versions, commands, evidence paths, failures and Go/No-go verdict outside the worktree. The implementation team's 72/72 replay is not sign-off.
   - Require 72/72 on [S's reconstructed IPC matrix](specs/acp-fallback.md#72-case-ipc-matrix), including the five former failures: initial DSH completion, missing initial input, later cwd, and omitted Antigravity line numbers in Automatic and Manual. Check missing cwd, conflicting operands, terminal ID reuse, cancellation and persistent-only options against the [ACP scenarios](specs/acp-fallback.md#acceptance-scenarios).
   - Repeat Cursor workspace trust and history reopen both serially and alongside the matrix. Confirm launcher and descendant exit before trust review, then reconnect without losing history. Investigate any recurrence; a serial pass alone does not resolve a concurrent failure.
   - Run ordinary tool work in Desktop and TUI. Verify default Full needs no extra prompt, both clients see the same settings, overrides survive default changes, and inheritance, approval and denial work after reconnect.
-- [ ] 2.2 Verify the integration result before merging into `master`.
-  - Approved sequencing: merge locally into `dev/main` first and run 2.1 and the integration regression on the same resolved commit. Both changes still require independent approval before `master`.
+- [x] 2.2 Verify the integration result before merging into `master`.
+  - Approved sequencing: merge locally into dev/main first and run 2.1 and the integration regression on the same resolved commit. Both changes still require independent approval before `master`.
   - Acceptance: The resolved tree passes joint regression without losing either branch's behavior or uncommitted main-checkout changes. Resolve the Desktop menu conflict on an integration branch and verify permissions alongside setup, context menus, completion and shortcut handling.
   - Repeat affected client and service workflows, architecture checks, formatting and Clippy on the resolved tree. Return any behavioral changes to S for requalification. Do not merge with unresolved failures or complete or archive either change as part of this handoff.
 
@@ -46,4 +46,12 @@ Independent S verification (Windows, `8ab363e`): **No-go** for 1.3 / 2.1 as a jo
 
 Approved adjustment: the user accepted S's reconstructed 72-case matrix in place of the unavailable `697458f` script for both changes. No one-to-one equivalence claim is needed. The matrix gate passed on `8ab363e`: five independent QA runs of `python matrix.py`, each with 72 distinct cases (45 cancellations, 15 unattended grants and 12 controller reviews), verified in concurrent-8ab-matrix.log. This does not change the joint verdict.
 
-Blocked: Hidden Desktop uses a fixture, not the live service. Verify Desktop and TUI against the same service, including tool work and decisions after reconnect. Keep the `master` merge pending until both changes have independent approval.
+1.3 / 2.1 (Windows, `7049948`): S issued **Go for non-desktop IPC**. Codex and Antigravity reviewer restoration, real Pi refusal, expiry, follow-up and ordinary child work, stale replies, handoff and detached reevaluation passed. `verify_ipc.py` confirmed that both incompatible v44 variants are rejected in both directions before any session action, while v45 supports permissions and queue removal. The unchanged matrix passed 72/72 with the v45 handshake. Cursor passed 12 serial and 40 concurrent cases (172 reopens). Evidence: REPORT.md in the external permission-dev-qa/IPC directory.
+
+2.2: `ee23560` preserved setup and context menus alongside the permission picker. `7049948` separated the merged protocol from both parents. Subsequent changes through `3f90ebb` only updated tests. `cargo fmt --all --check`, workspace all-target Clippy (warnings), architecture (12), Windows DSH ACP, Desktop live/setup/menu tests (54) and the [terminal runner](../../../../../tools/accept.mjs) with `--only antigravity-tui,dsh-tui,settings` passed. The v45 scoped server (19), runtime (12) and TUI (18) checks passed on `2cc01c6`. Logs: external permission-dev-qa/checks directory.
+
+2.1 / 2.2: S issued **Go** for both changes and integrated behavior on `ee23560` (Windows). Visible Desktop and ConPTY TUI used one service and conversation. Both performed Full reads without prompting, observed default and override changes in both directions, restored inheritance and approved and denied real Pi reads after reconnect. Setup, context menus, permissions, completion and shortcuts passed. The observer saw decision hints but could not answer until takeover. The matrix passed nine runs of 72/72; Cursor passed 76 cases with 268 reopens. See REPORT.md in the external permission-dev-qa/S directory.
+
+After the protocol-only product change, S requalified IPC as above. A separate live v45 run with the `2cc01c6` binaries confirmed shared history, Full reads from each client, control transfer, Desktop Manual override visible in TUI, and denial followed by successful approval after TUI restart. See smoke.log and captures in permission-dev-qa/live45. This run supplements the independent verdict, not a new S sign-off on a later SHA.
+
+Blocked: none
