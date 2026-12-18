@@ -168,6 +168,7 @@ pub(super) async fn sharing() {
     let mut binding = None;
     let mut replied = false;
     let mut echoes = 0;
+    let mut reviewed_read = false;
     loop {
         match next(&mut a).await {
             ServerMessage::Update {
@@ -191,7 +192,29 @@ pub(super) async fn sharing() {
                 assert!(!cwd.join("joined").exists());
                 admitted = Some(request_id);
             }
-            ServerMessage::Reply { id: 1, error } => assert_eq!(error, None),
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                        review: Some(review),
+                        ..
+                    })),
+                ..
+            } => {
+                assert!(review.fields.iter().any(|f| f.value == "sample.txt"));
+                reviewed_read = true;
+                act(
+                    &mut a,
+                    control.generation,
+                    3,
+                    binding,
+                    Action::DecideApproval {
+                        key: review.key,
+                        decision: e_runtime::ApprovalDecision::Approve,
+                    },
+                )
+                .await;
+            }
+            ServerMessage::Reply { id: 1 | 3, error } => assert_eq!(error, None),
             ServerMessage::Reply { id: 2, error } => {
                 assert!(
                     error.is_none() && admitted.is_none(),
@@ -225,6 +248,7 @@ pub(super) async fn sharing() {
         }
     }
     assert_eq!(echoes, 1);
+    assert!(reviewed_read);
     assert!(replied);
     assert_eq!(attached.as_deref(), Some(NATIVE));
     let binding = binding.unwrap();
@@ -246,7 +270,7 @@ pub(super) async fn sharing() {
     act(
         &mut a,
         control.generation,
-        3,
+        4,
         Some(binding),
         Action::SetSessionPermission { level: None },
     )
@@ -291,7 +315,7 @@ pub(super) async fn sharing() {
     act(
         &mut a,
         control.generation,
-        4,
+        5,
         Some(binding),
         Action::Branch {
             point: e_runtime::shared_session::BranchPoint::BeforeLatestUser,
@@ -300,7 +324,7 @@ pub(super) async fn sharing() {
     .await;
     let (branch, text) = loop {
         if let ServerMessage::Branched {
-            id: 4,
+            id: 5,
             conversation: branch,
             editor: Some(text),
             continuation: e_runtime::shared_session::BranchContinuation::HistoryHandoff,
@@ -624,8 +648,8 @@ pub(super) fn fixture(cwd: &str) {
                         ),
                         (
                             "read",
-                            json!({"locations":[{"path":"a"},{"path":"b"}]}),
-                            json!({"locations":[{"path":"a"},{"path":"c"}]}),
+                            json!({"locations":[{"path":"sample.txt","line":5},{"path":"b"}]}),
+                            json!({"locations":[{"path":"sample.txt"},{"path":"c"}]}),
                         ),
                         (
                             "search",
@@ -642,6 +666,15 @@ pub(super) fn fixture(cwd: &str) {
                             .unwrap()
                             .extend(before.as_object().unwrap().clone());
                         super::update(announced);
+                        if phase == "automatic" && kind == "read" {
+                            tool["locations"] = json!([{"path":"sample.txt"},{"path":"b"}]);
+                            super::emit(
+                                json!({"jsonrpc":"2.0","id":"sparse","method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":tool,"options":[{"optionId":"one","kind":"allow_once","name":"Allow once"}]}}),
+                            );
+                            let answer: Value =
+                                serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                            assert_eq!(answer["result"]["outcome"]["optionId"], "one", "{answer}");
+                        }
                         tool.as_object_mut()
                             .unwrap()
                             .extend(after.as_object().unwrap().clone());
