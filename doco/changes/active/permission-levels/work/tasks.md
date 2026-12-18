@@ -9,6 +9,12 @@
 - [ ] 1.3 Verify reversible native review, Pi tool-call interception and expiry, conflicting ACP evidence and parent handoff.
   - Acceptance: No automatic extension UI replies. Full accepts valid live ACP callbacks despite operand changes; Automatic and Manual reject conflicting evidence. Never grant expired, foreign, non-tool or persistent-only requests. Child decisions remain reachable after handoff. Rerun independent acceptance before integration.
 
+- [ ] 1.4 Repair initial terminal ownership and optional ACP evidence without interrupting useful work.
+  - Acceptance: [ACP recovery scenarios 1–3](specs/acp-fallback.md#acceptance-scenarios). Keep Full one-time operation semantics and the stricter levels intact.
+- [ ] 2.1 Requalify the combined candidate with S before mainline integration.
+  - Dependencies: 1.3, 1.4
+  - Acceptance: [ACP recovery scenario 4](specs/acp-fallback.md#acceptance-scenarios) and end-to-end ordinary tool work across both clients. Keep active.
+
 ## Verification
 
 1.1: `cargo test -p e-server --lib permission` (3 passed), `cargo test -p e-runtime --lib session_client` (7 passed). The e-agent fixture binaries passed: `pi_shared receipts`, `codex_native permissions`, `codex_native shared-children`, `codex_native background`, `antigravity_native`, `cursor_native`, `claude_native`, `dsh_shared`. The shared ACP fixture checks the missing cwd and a pending approval released by restoring inheritance. Codex covers concurrent parent and child reevaluation and stale answers. `cargo fmt --all -- --check` passed. `cargo clippy -p e-server -p e-runtime --all-targets` passed with warnings; an additional `-D warnings` check stopped on runtime lints. No hosted credentials or live native agents were used.
@@ -17,4 +23,4 @@
 
 1.3: `cargo test --locked -p e-server --test architecture --test dsh_acp` passed, including all 12 architecture checks. Reran the scoped tests above, `cargo fmt --all -- --check` and `cargo clippy --locked --all-targets` (warnings). Offline ACP peers confirmed location/diff-only reviews, advertised Auto selection and missing cwd behavior. An isolated Codex peer recorded native reviewer selection and an ordinary child approval after parent handoff. Real Pi 1.10.0 with a loopback model and isolated extension confirmed an actual Full read, Manual denial, no automatic answer to misleading extension text and a usable second confirmation after native expiry. No hosted inference, deployed bridge or real Codex sandbox enforcement was tested.
 
-Revised ACP acceptance: the Antigravity IPC fixture checks the same command, multi-file and query substitutions under Automatic (cancel) and inherited Full (allow once). Cursor checks a changed native read title under Automatic. Broker tests cover Manual denial. All six backend fixtures listed above passed, as did architecture (12), Windows DSH ACP, permission (4), session client (7), TUI (17 + 1), Desktop live (8), workspace formatting and Clippy (warnings). Independent reacceptance is pending.
+Revised ACP acceptance: the Antigravity IPC fixture checks the same command, multi-file and query substitutions under Automatic (cancel) and inherited Full (allow once). Cursor checks a changed native read title under Automatic. Broker tests cover Manual denial. All six backend fixtures listed above passed, as did architecture (12), Windows DSH ACP, permission (4), session client (7), TUI (17 + 1), Desktop live (8), workspace formatting and Clippy (warnings). Independent QA on 697458f found 67/72 passing; initial terminal DSH requests and sparse ACP evidence remain open under 1.4.
