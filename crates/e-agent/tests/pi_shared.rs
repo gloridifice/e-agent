@@ -78,8 +78,8 @@ async fn main() {
 }
 
 async fn check_receipts() {
-    for early_receipt in [true, false] {
-        tokio::time::timeout(Duration::from_secs(30), sharing(early_receipt))
+    for (early_receipt, read_only) in [(true, false), (false, true)] {
+        tokio::time::timeout(Duration::from_secs(30), sharing(early_receipt, read_only))
             .await
             .expect("shared Pi timeout");
     }
@@ -984,10 +984,13 @@ async fn queue_after_turn() {
     server.kill().await.unwrap();
 }
 
-async fn sharing(early_receipt: bool) {
+async fn sharing(early_receipt: bool, read_only: bool) {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
+    if read_only {
+        fs::write(cwd.join("read-only-child"), []).unwrap();
+    }
     if early_receipt {
         fs::write(cwd.join("early-receipt"), []).unwrap();
     }
@@ -1648,8 +1651,16 @@ impl TaskBridge {
             .unwrap();
         assert_eq!(target["mode"], "native");
         assert_eq!(target["available"], true);
-        let request = json!({"action":"delegate", "call_id":"fixture-call", "agent":"codex",
+        let mut request = json!({"action":"delegate", "call_id":"fixture-call", "agent":"codex",
             "prompt":CHILD_BRIEF, "label":"Managed"});
+        if Path::new("read-only-child").exists() {
+            assert!(target["execution"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|limit| limit == "read_only"));
+            request["execution"] = json!("read_only");
+        }
         let mut wrong_session = request.clone();
         // Pi's native file is the attachment key, not the ID inside its header.
         wrong_session["session_id"] = json!("fixture-id");
@@ -1769,13 +1780,26 @@ fn codex_fixture() {
                     requested.canonicalize().unwrap(),
                     cwd.canonicalize().unwrap()
                 );
+                let sandbox = if cwd.join("read-only-child").exists() {
+                    assert_eq!(params["sandbox"], "read-only");
+                    assert_eq!(params["approvalPolicy"], "never");
+                    json!({"type":"readOnly","networkAccess":false})
+                } else {
+                    assert_eq!(params["sandbox"], "danger-full-access");
+                    json!({"type":"dangerFullAccess"})
+                };
                 reply(
                     json!({"cwd":cwd,"model":"fixture-model","modelProvider":"test",
-                    "approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"},
+                    "approvalPolicy":"never","approvalsReviewer":"user","sandbox":sandbox,
                     "thread":{"id":"child","cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}}),
                 );
             }
             "turn/start" => {
+                if cwd.join("read-only-child").exists() {
+                    assert_eq!(params["sandboxPolicy"]["type"], "readOnly");
+                    assert_eq!(params["sandboxPolicy"]["networkAccess"], false);
+                    assert_eq!(params["approvalPolicy"], "never");
+                }
                 let prompt = params["input"][0]["text"].as_str().unwrap();
                 assert!(
                     prompt.ends_with(&format!(

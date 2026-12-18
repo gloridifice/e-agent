@@ -170,6 +170,18 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     let (ok, error) = tool(endpoint, 4, "e_delegate", invalid);
     assert!(!ok && error.as_str().unwrap().contains("DSH does not expose"));
     assert_eq!(error, caps["unavailable_agents"][0]["reason"]);
+    let (ok, reason) = tool(
+        endpoint,
+        30,
+        "e_delegate",
+        json!({
+            "agent":"antigravity", "execution":"read_only", "prompt":"Must not launch unbounded"
+        }),
+    );
+    assert!(
+        !ok && reason.as_str().unwrap().contains("read_only"),
+        "{reason}"
+    );
     let (ok, result) = tool(endpoint, 5, "e_delegate", args.clone());
     assert!(ok && result["next"].is_string(), "{result}");
     let (ok, repeated) = tool(endpoint, 5, "e_delegate", args);
