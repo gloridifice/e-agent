@@ -1,5 +1,7 @@
 //! Native adapter for the user-installed Antigravity CLI (`agy acp`).
 
+pub(super) use crate::permissions::Acp as PermissionHandler;
+
 mod catalog;
 mod session;
 pub(crate) use session::MAX_TEXT as MAX_PROMPT_TEXT;

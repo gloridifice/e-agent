@@ -1,5 +1,7 @@
 //! Cursor Agent ACP; native credentials, trust and tool policy remain external.
 
+pub(super) use crate::permissions::Acp as PermissionHandler;
+
 mod catalog;
 mod discovery;
 mod session;

@@ -5,6 +5,21 @@ pub(crate) mod cursor;
 pub mod dsh;
 pub mod pi;
 
+// Each adapter selects its typed handler. Erase the request type only for service-wide dispatch.
+pub(crate) fn permission_handler(
+    backend: e_runtime::BackendId,
+) -> &'static dyn crate::permissions::Handler {
+    use e_runtime::BackendId;
+    match backend {
+        BackendId::Pi => &pi::PermissionHandler,
+        BackendId::Codex => &codex::PermissionHandler,
+        BackendId::Claude => &claude::PermissionHandler,
+        BackendId::Antigravity => &antigravity::PermissionHandler,
+        BackendId::Cursor => &cursor::PermissionHandler,
+        BackendId::Dsh => &dsh::PermissionHandler,
+    }
+}
+
 #[cfg(test)]
 mod tool_contract;
 

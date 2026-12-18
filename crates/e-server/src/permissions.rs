@@ -93,16 +93,7 @@ pub(crate) fn current(id: &str) -> Permissions {
             session: None,
         })
 }
-pub(crate) fn registered(backend: BackendId) -> &'static dyn Handler {
-    match backend {
-        BackendId::Pi => &Pi,
-        BackendId::Codex => &Codex,
-        BackendId::Claude => &Claude,
-        BackendId::Antigravity => &ANTIGRAVITY,
-        BackendId::Cursor => &CURSOR,
-        BackendId::Dsh => &Dsh,
-    }
-}
+pub(crate) use crate::backends::permission_handler as registered;
 pub(crate) fn launch(backend: BackendId, id: &str) -> LaunchPolicy {
     registered(backend).launch(id)
 }
@@ -182,7 +173,7 @@ mod tests {
             ("whoami > file", true, false),
             ("Get-ChildItem -Path .", false, false),
         ] {
-            let op = ANTIGRAVITY.operation(AcpCall {
+            let op = Acp.operation(AcpCall {
                 kind: Some("execute"),
                 command: Some(line),
                 exact,
@@ -202,9 +193,11 @@ mod tests {
             ("Allow command?", "Always allow this tool?"),
             ("Tool permission", "Write: "),
         ] {
-            assert!(
-                !Broker(Level::Full).allows(Pi.operation(Confirmation { title, message }).as_ref())
-            );
+            assert!(!Broker(Level::Full).allows(
+                registered(BackendId::Pi)
+                    .confirmation(Confirmation { title, message })
+                    .as_ref()
+            ));
         }
         for options in [
             serde_json::json!([{"kind":"allow_always","optionId":"yes"}]),

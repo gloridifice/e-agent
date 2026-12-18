@@ -101,7 +101,7 @@ pub(super) fn request(adapter: &mut PiAdapter, record: RpcRecord) -> AdapterOutp
         }
     }
     if adapter.shared_extension_ui && request.method == "select" {
-        if let Some((title, message, allow, deny)) = crate::permissions::Pi::choice(
+        if let Some((title, message, allow, deny)) = super::super::PermissionHandler::choice(
             request.title.as_deref(),
             request.message.as_deref(),
             &request.options,

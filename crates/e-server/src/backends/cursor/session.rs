@@ -571,7 +571,7 @@ impl Session {
             }
         };
         let tool = &params["toolCall"];
-        use crate::permissions::{AcpCall, Handler, CURSOR};
+        use crate::permissions::{AcpCall, Handler};
         let exact = tool["rawInput"]["cwd"].is_string()
             && tool["rawInput"]["command"].is_string()
             && tool["_meta"].is_null()
@@ -582,7 +582,7 @@ impl Session {
                 .tools
                 .get(&review.tool_id)
                 .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
-        review.fields.automation = CURSOR.operation(AcpCall {
+        review.fields.automation = super::PermissionHandler.operation(AcpCall {
             kind: tool["kind"].as_str(),
             command: tool["rawInput"]["command"].as_str(),
             mcp: crate::permissions::Acp::mcp(tool),

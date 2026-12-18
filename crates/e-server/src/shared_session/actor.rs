@@ -1353,18 +1353,18 @@ impl Actor {
         if self.operations.cancellation().is_some() {
             return false;
         }
-        use crate::permissions::{Broker, Confirmation, Handler, Pi};
+        use crate::permissions::{registered, Broker, Confirmation};
         let broker = Broker::for_session(self.id.as_str());
         match review {
             Some(review) => broker.allows(review.automation.as_ref()),
-            None if self.backend == BackendId::Pi => broker.allows(
-                Pi.operation(Confirmation {
-                    title: label,
-                    message: reason,
-                })
-                .as_ref(),
+            None => broker.allows(
+                registered(self.backend)
+                    .confirmation(Confirmation {
+                        title: label,
+                        message: reason,
+                    })
+                    .as_ref(),
             ),
-            _ => false,
         }
     }
 

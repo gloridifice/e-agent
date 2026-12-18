@@ -1706,7 +1706,7 @@ impl Session {
         };
         self.admit(endpoint).await?;
         if !self.uncertain {
-            use crate::permissions::{AcpCall, Handler, ANTIGRAVITY};
+            use crate::permissions::{AcpCall, Handler};
             let tool = &request.tool_call;
             let input = tool.raw_input.as_ref();
             let exact = native_tool
@@ -1722,7 +1722,7 @@ impl Session {
                             })
                         })
                 });
-            review.automation = ANTIGRAVITY.operation(AcpCall {
+            review.automation = super::PermissionHandler.operation(AcpCall {
                 kind: tool.kind.as_deref(),
                 command: input.and_then(command_line).flatten(),
                 mcp,

@@ -159,7 +159,7 @@ impl Reviews {
             })
             .map(|tool| ApprovalReview {
                 automation: crate::permissions::Handler::operation(
-                    &crate::permissions::Dsh,
+                    &super::super::PermissionHandler,
                     crate::permissions::DshCall::Bridge(&tool.arguments),
                 ),
                 key: ApprovalKey {

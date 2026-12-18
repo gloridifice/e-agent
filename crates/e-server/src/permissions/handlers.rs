@@ -15,6 +15,9 @@ pub(crate) trait Handler {
     where
         Self: Sized;
 
+    fn confirmation(&self, _request: Confirmation<'_>) -> Option<Op> {
+        None
+    }
     fn launch(&self, _id: &str) -> LaunchPolicy {
         LaunchPolicy::NativeDefault
     }
@@ -80,6 +83,9 @@ impl Pi {
 }
 impl Handler for Pi {
     type Request<'a> = Confirmation<'a>;
+    fn confirmation(&self, request: Confirmation<'_>) -> Option<Op> {
+        self.operation(request)
+    }
     fn operation(&self, Confirmation { title, message }: Confirmation<'_>) -> Option<Op> {
         let normalized = message.to_ascii_lowercase();
         if message.trim().is_empty()
@@ -202,8 +208,6 @@ pub(crate) struct AcpCall<'a> {
     pub mcp: bool,
 }
 pub(crate) struct Acp;
-pub(crate) const ANTIGRAVITY: Acp = Acp;
-pub(crate) const CURSOR: Acp = Acp;
 impl Handler for Acp {
     type Request<'a> = AcpCall<'a>;
     fn operation(&self, call: AcpCall<'_>) -> Option<Op> {

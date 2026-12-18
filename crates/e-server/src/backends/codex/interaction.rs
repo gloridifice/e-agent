@@ -89,7 +89,7 @@ pub(crate) fn present(
                 return None;
             }
             let mut grant = None;
-            use crate::permissions::{Codex, CodexRequest, Handler};
+            use crate::permissions::{CodexRequest, Handler};
             let (request, action, capability, scope, label, fields) = match method {
                 "item/commandExecution/requestApproval" => {
                     let command = params.get("command")?.as_str()?;
@@ -167,7 +167,7 @@ pub(crate) fn present(
                 }
             };
             let review = ApprovalReview {
-                automation: Codex.operation(request),
+                automation: super::PermissionHandler.operation(request),
                 key,
                 action,
                 scope,

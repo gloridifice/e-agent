@@ -486,7 +486,7 @@ async fn execute(
                             return Ok(Outcome::uncertain("Repeated Pi child confirmation"));
                         }
                         let key = e_runtime::ApprovalKey { binding: event.binding, request_id: id.clone() };
-                        let Some(review) = crate::permissions::Pi::child_review(key, &label, &reason) else {
+                        let Some(review) = crate::backends::pi::PermissionHandler::child_review(key, &label, &reason) else {
                             return Ok(Outcome::uncertain("Invalid Pi child confirmation"));
                         };
                         let interaction = InteractionEvent::Approval { id, label, reason, capability, review: Some(review) };

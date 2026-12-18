@@ -538,7 +538,7 @@ async fn review(
     let Some(input) = tool.input.as_ref().and_then(Value::as_object) else {
         return Ok(false);
     };
-    use crate::permissions::{Acp, AcpCall, Dsh, DshCall, Handler};
+    use crate::permissions::{Acp, AcpCall, DshCall, Handler};
     let Some((allow, deny)) = Acp::choices(&params["options"]) else {
         return Ok(false);
     };
@@ -598,7 +598,7 @@ async fn review(
         && input
             .keys()
             .all(|k| matches!(k.as_str(), "command" | "cwd" | "shell" | "justification"));
-    review.automation = Dsh.operation(DshCall::Acp(AcpCall {
+    review.automation = super::PermissionHandler.operation(DshCall::Acp(AcpCall {
         kind: tool.kind.as_deref(),
         mcp: Acp::mcp(call),
         command: input.get("command").and_then(Value::as_str),
