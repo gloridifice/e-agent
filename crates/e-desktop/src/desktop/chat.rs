@@ -397,6 +397,29 @@ impl Chat {
         ))
     }
 
+    fn newly_folded_in_view(&self, rows: &[crate::content::Row], first: usize) -> Option<usize> {
+        let list = self.viewport.list.as_ref()?;
+        let top = list.logical_scroll_top().item_ix;
+        let start = self.transcript.rows.get(top)?.items.start;
+        for (i, (old, row)) in self.transcript.rows.iter().zip(rows).enumerate() {
+            if row.items.start >= first {
+                break;
+            }
+            if matches!(row.fold, Some(crate::content::Fold::Middle(_)))
+                && old.fold.is_none()
+                && old.items.start == row.items.start
+                && row.items.end > start
+                && (i <= top
+                    || list
+                        .bounds_for_item(i)
+                        .is_some_and(|bounds| bounds.top() < list.viewport_bounds().bottom()))
+            {
+                return Some(self.transcript.index.token(row.items.start));
+            }
+        }
+        None
+    }
+
     pub(super) fn update_rows(
         &mut self,
         first: usize,
@@ -406,7 +429,16 @@ impl Chat {
         compact: bool,
     ) {
         let items = &self.transcript.items;
-        let rows = self.transcript.grouped_rows(compact);
+        let mut rows = self.transcript.grouped_rows(compact);
+        // Closing live work must not fold the rows under a reader back to the tail.
+        if !history
+            && !compact
+            && anchor.is_some()
+            && let Some(token) = self.newly_folded_in_view(&rows, first)
+        {
+            self.transcript.expanded.insert(token, false);
+            rows = self.transcript.grouped_rows(compact);
+        }
         self.transcript.expanded = rows
             .iter()
             .filter(|row| row.items.is_empty())

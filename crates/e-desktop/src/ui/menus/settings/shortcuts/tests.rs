@@ -1207,6 +1207,69 @@ fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn scrollback_keeps_the_visible_tool_when_live_work_closes(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let mut driver = Driver::default();
+    let tool = |i| Item::Tool {
+        label: format!("Bash echo {i}"),
+        detail: Default::default(),
+        snapshot: None,
+        timing: Default::default(),
+    };
+    let mut items = vec![Item::User("start".into()); 40];
+    items.extend((0..80).map(tool));
+    let mut publish = |items: &[Item], cx: &mut TestAppContext| {
+        app.tx
+            .try_send(driver.send(app.k, 1, items, false, TranscriptOrigin::Live))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    app.tx
+        .try_send(Event::State(app.k, Status::Working))
+        .unwrap();
+    publish(&items, cx);
+    let list = cx.update(|cx| {
+        app.view.read(cx).chats[&app.k]
+            .viewport
+            .list
+            .clone()
+            .unwrap()
+    });
+    cx.update_window(app.handle, |_, w, cx| {
+        w.dispatch_event(
+            PlatformInput::Scroll(gpui::ScrollEvent {
+                position: list.viewport_bounds().center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(96.))),
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let reading = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let top = list.logical_scroll_top();
+            let chat = &app.view.read(cx).chats[&app.k];
+            (
+                chat.transcript
+                    .rows
+                    .get(top.item_ix)
+                    .map(|r| r.items.clone()),
+                top.offset_in_item,
+            )
+        })
+    };
+    let before = reading(cx);
+    assert!((43..117).contains(&before.0.as_ref().unwrap().start));
+    for next in [tool(80), Item::Answer("Done".into())] {
+        items.push(next);
+        publish(&items, cx);
+        assert_eq!(reading(cx), before, "after {} items", items.len());
+    }
+}
+
+#[gpui::test]
 fn compact_keeps_visible_progress_anchored_inside_a_fold(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let mut items = vec![Item::Thinking("first".into()); 4];
