@@ -243,6 +243,19 @@ impl Database {
     }
 
     pub(super) fn open_existing(path: Option<PathBuf>) -> Result<Option<(Self, i64)>> {
+        Self::open_existing_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+
+    pub(super) fn recover_rollback(path: Option<PathBuf>) -> Result<()> {
+        // Reading the schema lets SQLite recover a hot journal under its own locks.
+        Self::open_existing_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Ok(())
+    }
+
+    fn open_existing_with_flags(
+        path: Option<PathBuf>,
+        flags: OpenFlags,
+    ) -> Result<Option<(Self, i64)>> {
         let root = match super::environment::state_root(path, false) {
             Ok(root) => root,
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -251,10 +264,7 @@ impl Database {
         if !root::check_if_exists(&root.join("history.sqlite3"), false)? {
             return Ok(None);
         }
-        let sql = Connection::open_with_flags(
-            root.join("history.sqlite3"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
+        let sql = Connection::open_with_flags(root.join("history.sqlite3"), flags)?;
         sql.busy_timeout(Duration::from_millis(750))?;
         sql.pragma_update(None, "trusted_schema", false)?;
         let version = schema_version(&sql)?;

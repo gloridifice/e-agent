@@ -24,15 +24,12 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
-    pub(super) async fn new(inspection: &Inspection, prefs: Preferences) -> Result<Self> {
+    pub(super) async fn new(refresh: &CatalogRefresh, prefs: Preferences) -> Result<Self> {
+        let (last_used, directories) = refresh.load().await?;
         Ok(Self {
             prefs,
-            last_used: inspection.last_used_model().await?,
-            directories: inspection
-                .detached_model_catalogs()
-                .await?
-                .into_iter()
-                .collect(),
+            last_used,
+            directories: directories.into_iter().collect(),
         })
     }
 

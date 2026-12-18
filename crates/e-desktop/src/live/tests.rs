@@ -471,9 +471,8 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         model_marks = [{ letter = "d", provider = "provider", model = "desktop" }, { letter = "s", provider = "provider", model = "stale" }]
     "#,
     )?;
-    let mut discovery =
-        Catalog::new(&Inspection::new(Some(root.clone())), Preferences::default()).await?;
     let refresh = CatalogRefresh::new(Some(root.clone()));
+    let mut discovery = Catalog::new(&refresh, Preferences::default()).await?;
     discovery
         .replace(
             &refresh,
@@ -517,8 +516,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
             false,
         )
         .await?;
-    let cursor_catalog =
-        Catalog::new(&Inspection::new(Some(root.clone())), Preferences::default()).await?;
+    let cursor_catalog = Catalog::new(&refresh, Preferences::default()).await?;
     let service = Service::new(store);
     let mut listener = Endpoint::new(&root)?.listen()?;
     let server = service.clone();

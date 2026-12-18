@@ -748,6 +748,40 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
 }
 
 #[tokio::test]
+async fn catalog_startup_recovers_interrupted_write_without_migrating_history() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("source");
+    let db = Database::open(Some(source.clone()))?;
+    db.sql.execute_batch(
+        "PRAGMA user_version = 21;
+         INSERT INTO last_used_model VALUES (1, 'pi', 'provider', 'committed');
+         BEGIN IMMEDIATE;
+         UPDATE last_used_model SET model = 'interrupted';",
+    )?;
+    db.sql.cache_flush()?;
+    // Freeze the on-disk state before closing the writer rolls back its transaction.
+    let state = resolve_state_root(Some(tmp.path().join("state")))?;
+    for name in ["history.sqlite3", "history.sqlite3-journal"] {
+        fs::copy(source.join(name), state.join(name))?;
+    }
+    drop(db);
+
+    let inspection = Inspection::new(Some(state.clone()));
+    assert!(matches!(
+        inspection.recent().await,
+        Err(Error::Sqlite(e)) if e.sqlite_extended_error_code() == Some(rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+    ));
+    let (model, _) = CatalogRefresh::new(Some(state.clone())).load().await?;
+    assert_eq!(model.unwrap().model, "committed");
+    assert_eq!(
+        inspection.last_used_model().await?.unwrap().model,
+        "committed"
+    );
+    assert_eq!(Database::open_read_only(Some(state))?.1, 21);
+    Ok(())
+}
+
+#[tokio::test]
 async fn empty_catalog_replaces_only_its_own_backend_after_reopen() -> Result<()> {
     use e_runtime::agent::{ModelDescriptor, ModelReasoning, ReasoningEffort};
 

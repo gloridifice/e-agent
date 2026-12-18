@@ -274,13 +274,35 @@ impl WriteAccess {
     }
 }
 
-/// Saves successful discovery results. This handle cannot operate a conversation.
+/// Loads the startup catalog and saves successful discovery results. Cannot operate a conversation.
 #[derive(Clone)]
 pub struct CatalogRefresh(WriteAccess);
 
 impl CatalogRefresh {
     pub fn new(root: Option<PathBuf>) -> Self {
         Self(WriteAccess::new(root))
+    }
+
+    /// Retry read-only startup once if SQLite needs to roll back an interrupted write.
+    pub async fn load(&self) -> Result<(Option<UsedModel>, Vec<(BackendId, Vec<ModelProvider>)>)> {
+        let inspection = Inspection::new(self.0.root.clone());
+        let read = async || {
+            Ok((
+                inspection.last_used_model().await?,
+                inspection.detached_model_catalogs().await?,
+            ))
+        };
+        match read().await {
+            Err(Error::Sqlite(e))
+                if e.sqlite_extended_error_code()
+                    == Some(rusqlite::ffi::SQLITE_READONLY_ROLLBACK) =>
+            {
+                let root = self.0.root.clone();
+                blocking(move || Database::recover_rollback(root)).await?;
+                read().await
+            }
+            result => result,
+        }
     }
 
     pub async fn save(&self, backend: BackendId, providers: &[ModelProvider]) -> Result<()> {

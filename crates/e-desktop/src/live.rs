@@ -149,7 +149,7 @@ async fn run(
     let maintenance = WorkspaceMaintenance::new(Some(root));
     let mut paste_limit = prefs.paste_limit();
     let default_mode = prefs.default_mode.clone();
-    let mut catalog = Catalog::new(&inspection, prefs).await?;
+    let mut catalog = Catalog::new(&refresh, prefs).await?;
     let mut usage = UsageProbes {
         cwd: probe_cwd.clone(),
         ..Default::default()
