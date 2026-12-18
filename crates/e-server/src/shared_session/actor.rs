@@ -237,7 +237,17 @@ pub(super) async fn run(
                     let _ = actor.broadcast(Update::Failure(error.to_string()));
                 }
             }
-            Event::Deadline if detached_deadline.is_some() => break,
+            Event::Deadline if detached_deadline.is_some() => {
+                if actor
+                    .registry
+                    .upgrade()
+                    .is_none_or(|registry| registry.retire_if_detached(&actor.id))
+                {
+                    break;
+                }
+                detached_deadline = None;
+                continue;
+            }
             Event::Deadline | Event::SwitchDeadline if actor.workspace_trust.is_some() => {
                 actor
                     .fail_workspace_trust("Cursor startup timed out; the message was not sent")
