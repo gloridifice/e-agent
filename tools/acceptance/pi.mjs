@@ -16,7 +16,7 @@ export async function settings(ctx) {
   await ctx.expect('Appearance');
   ctx.key('\x1b[C');
   await ctx.expect('Language used by frontend');
-  ctx.key('jjjjjj');
+  ctx.key('j'.repeat(10));
   await ctx.expect('Input history limit');
   assert(!/Retry model errors|additional retries/.test(ctx.screen()), 'Unsupported retry is still visible');
   ctx.step('Navigate to the final Behavior options without unsupported retry');

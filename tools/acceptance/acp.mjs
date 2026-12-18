@@ -1,17 +1,30 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 // Reuse the native integration peers, including their protocol assertions and synchronization gates.
 export async function antigravity(ctx) {
+  appendFileSync(path.join(ctx.env.EAGENT_CONFIG_DIR, 'config.toml'), 'permissions.level = "automatic"\n');
   ctx.env.EAGENT_ANTIGRAVITY_EXECUTABLE = ctx.fixture.executable;
   await ctx.start('antigravity');
   await ctx.submit('Ordinary shared ACP input');
+  for (const target of ['sample.txt', 'Get-ChildItem -Path .']) {
+    await ctx.until(text => text.includes(target) && text.includes('Deny'), `review ${target}`);
+    ctx.step(`Approve ${target} once`);
+    ctx.key('y');
+  }
   await ctx.expect('ACP fixture');
   ctx.step('First ACP chunk visible before the prompt response');
   writeFileSync(path.join(ctx.cwd, 'joined'), '');
   await ctx.expect('ACP fixture live progress');
   assert(!ctx.screen().includes('foreign text'), 'Another session appeared in the transcript');
+  await ctx.submit('/permissions');
+  await ctx.expect('Use default');
+  ctx.key('\x1b[C\r');
+  await ctx.until(text => /Session permissions[^\n]*Full access/.test(text), 'Full session override');
+  ctx.key('\x1b');
+  await ctx.until(text => !text.includes('Session permissions'), 'dismiss permissions');
+  ctx.step('Switch to Full access for the remaining requests on this turn');
   writeFileSync(path.join(ctx.cwd, 'release'), '');
   await ctx.expect('Fixture background work');
   ctx.step('Background tool visible after the assistant text');
@@ -19,6 +32,7 @@ export async function antigravity(ctx) {
 }
 
 export async function dsh(ctx) {
+  appendFileSync(path.join(ctx.env.EAGENT_CONFIG_DIR, 'config.toml'), 'permissions.level = "manual"\n');
   ctx.env.EAGENT_DSH_ACP_EXECUTABLE = ctx.fixture.executable;
   ctx.env.EAGENT_EXPERIMENTAL_DSH_ACP = '1';
   await ctx.start('dsh');
