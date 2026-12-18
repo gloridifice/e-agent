@@ -1,7 +1,7 @@
 # ACP one-time permissions and recovery
 
 ## Scope and current contracts
-Clarify [interactive launch permissions](../../../../specs/runtime-and-adapters.md#interactive-launch-permissions). The service must keep normal conversations moving rather than treating optional presentation details as authorization requirements.
+Clarify [interactive launch permissions](../../../../../specs/runtime-and-adapters.md#interactive-launch-permissions). The service must keep normal conversations moving rather than treating optional presentation details as authorization requirements.
 
 ## Requirements
 - An identified, live, owned native tool request with an unambiguous one-time option is the authority in Full. Prefer its supplied values over earlier operands. Never require matching past arguments, a fabricated working directory or optional line information. Normal Full requests must not require controller input.

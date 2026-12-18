@@ -1,7 +1,7 @@
 # Implementation design
 
 ## 1. Baseline and goals
-The starting permission candidate is 697458f. The active permission worktree was clean. Concurrent main-checkout menu, shortcut and other local changes are not inputs to overwrite. `e-runtime/src/lifecycle.rs` exports a child-specific enum variant only constructed by Codex fixtures. `e-server/src/backends/codex/policy.rs` validates sandbox settings; Pi has a separate `constrained_child.rs` RPC loop. Normal managed tasks in `delegation/child.rs` instead open shared Pi workers or `NativeLaunch`. See [target contract](specs/execution.md).
+The starting permission candidate is 697458f. The active permission worktree was clean. Concurrent main-checkout menu, shortcut and other local changes are not inputs to overwrite. `crates/e-runtime/src/lifecycle.rs` exports a child-specific enum variant only constructed by Codex fixtures. `crates/e-server/src/backends/codex/policy.rs` validates sandbox settings; Pi has a separate `constrained_child.rs` RPC loop. Normal managed tasks in `crates/e-server/src/delegation/child.rs` instead open shared Pi workers or `NativeLaunch`. See [target contract](specs/execution.md).
 
 ## 2. Overall approach
 Separate launch-time execution limits from decision-time `LivePermissions`. Use one shared runtime contract and a backend capability mapping. Adapters own enforcement and verification, not the UI or ACP prompts. Retain the registered approval handlers and Broker. Ordinary calls default to Native. Lifecycle, routing, model confirmation, cleanup and settlement continue through normal workers. Do not introduce a second constrained worker or a special child transcript.

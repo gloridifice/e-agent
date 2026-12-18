@@ -1,7 +1,7 @@
 # Execution boundaries for feature-owned work
 
 ## Scope and current contracts
-This changes the child-specific launch contract in [runtime and adapters](../../../../specs/runtime-and-adapters.md#codex-and-antigravity-native-bindings) and adds an optional limit to [managed delegation](../../../../specs/runtime-and-adapters.md#background-delegation). The execution limit is orthogonal to approval settings in doco:permission-levels. This is a feature API, not another approval level or a user-facing read-only observer state.
+This changes the child-specific launch contract in [runtime and adapters](../../../../../specs/runtime-and-adapters.md#codex-and-antigravity-native-bindings) and adds an optional limit to [managed delegation](../../../../../specs/runtime-and-adapters.md#background-delegation). The execution limit is orthogonal to approval settings in doco:permission-levels. This is a feature API, not another approval level or a user-facing read-only observer state.
 
 ## Requirements
 - With no limit requested, the execution boundary is Native: preserve native restrictions and the existing service policy, default Full. Normal parent and ordinary child prompts, worktrees, model selection, questions, history and live approval changes continue to work. No new setup, trust bypass, confirmation or persistent configuration.
