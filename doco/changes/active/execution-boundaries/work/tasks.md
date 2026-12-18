@@ -5,9 +5,11 @@
 - [x] 1.2 Integrate the opt-in managed-task selection and capability checks across both bridges and task admission.
   - Dependencies: 1.1
   - Acceptance: [Scenarios 1 and 4](specs/execution.md#acceptance-scenarios), including refusal followed by a normal request without loss of the parent.
-- [ ] 2.1 Synchronize delivered contracts, verify the assembled candidate and obtain independent S acceptance.
-  - Dependencies: 1.1, 1.2
-  - Acceptance: [Scenario 5](specs/execution.md#acceptance-scenarios), plus doco:permission-levels acceptance, before integration. Keep both packages active.
+- [ ] 2.1 Have S independently verify [scenarios 1–5](specs/execution.md#acceptance-scenarios) on the same isolated commit as doco:permission-levels 2.1.
+  - Codex: verify read access, a blocked mutation with no artifact and a usable later turn. Inspect thread and turn policies, reject wider replies before prompt dispatch, and confirm that a narrower read-only grant is enforced and reported. Distinguish a real workspace-write grant from the Windows read-only fallback and peer simulation.
+  - Pi and Claude: check actual tool exposure, successful reads, unavailable mutation and shell tools, and refusal of an overbroad Claude initialization. Use the qualified Claude version if available; otherwise record the version gap and peer-only coverage. Do not describe tool restrictions as OS sandboxing.
+  - Exercise Pi and MCP delegation with omitted, valid, malformed and unsupported limits. Compare advertised capabilities with admission. Verify worktree selection, duplicate call identity, model and effort checks, and successful parent work after refusal. Confirm Full cannot widen a restricted binding through approval, commands, MCP, independent sessions or nested delegation.
+  - Acceptance: The joint S report gives execution boundaries a Go verdict, lists evidence and identifies any unverified platforms. Rerun affected scenarios after fixes. Both changes must pass before integration; keep them active.
 
 ## Verification
 - 1.1 Verification: `cargo test --locked --offline` passed for e-agent `--test codex_native -- permissions`, `--test pi_shared -- read-only`, `--test pi_shared -- receipts`, `--test claude_native`, and e-server `--test architecture`, `--lib backends::codex::policy`, `--lib backends::pi::process`. The Antigravity fixture compiled (`--no-run`). `cargo fmt --all --check` and scoped `cargo clippy --locked --offline -p e-runtime -p e-server --all-targets` passed with existing lint warnings.

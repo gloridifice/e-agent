@@ -6,14 +6,25 @@
   - Dependencies: 1.1
   - Acceptance: Both clients can change defaults and overrides. Run scoped tests and workspace checks; document native limits.
 
-- [ ] 1.3 Verify reversible native review, Pi tool-call interception and expiry, conflicting ACP evidence and parent handoff.
-  - Acceptance: No automatic extension UI replies. Full accepts valid live ACP callbacks despite operand changes; Automatic and Manual reject conflicting evidence. Never grant expired, foreign, non-tool or persistent-only requests. Child decisions remain reachable after handoff. Rerun independent acceptance before integration.
+- [ ] 1.3 Have S independently verify live policy changes and request ownership on the combined candidate.
+  - Acceptance: Live policy changes preserve request ownership. No automatic replies to questions, extension confirmations, authentication, trust or persistent grants.
+  - Exercise Codex and Antigravity native review, then switch back to Manual before the next turn. Verify the native reviewer is restored and no dispatched operation is replayed.
+  - With isolated Pi and a loopback model, check Full tool execution, Manual refusal, extension confirmations and expiry. Reject stale replies and complete another operation on the same binding.
+  - Change the default, override and restore inheritance with parent and ordinary child requests pending. Verify reevaluation while detached and that only the current controller can answer after handoff.
 
 - [x] 1.4 Repair initial terminal ownership and optional ACP evidence without interrupting useful work.
   - Acceptance: [ACP recovery scenarios 1–3](specs/acp-fallback.md#acceptance-scenarios). Keep Full one-time operation semantics and the stricter levels intact.
-- [ ] 2.1 Requalify the combined candidate with S before mainline integration.
+- [ ] 2.1 Obtain an independent S verdict for the combined candidate.
   - Dependencies: 1.3, 1.4
-  - Acceptance: [ACP recovery scenario 4](specs/acp-fallback.md#acceptance-scenarios) and end-to-end ordinary tool work across both clients. Keep active.
+  - Acceptance: S reports Go for both the approval workflows below and the boundary checks in doco:execution-boundaries 2.1.
+  - Use a clean, separate worktree at the exact candidate commit, disposable homes and workspaces, and local peers or loopback models. Record the commit, versions, commands, evidence paths, failures and Go/No-go verdict outside the worktree. The implementation team's 72/72 replay is not sign-off.
+  - Rerun all 72 IPC cases from the 697458f assessment. Require 72/72, including the five former failures: initial DSH completion, missing initial input, later cwd, and omitted Antigravity line numbers in Automatic and Manual. Check missing cwd, conflicting operands, terminal ID reuse, cancellation and persistent-only options against the [ACP scenarios](specs/acp-fallback.md#acceptance-scenarios).
+  - Repeat Cursor workspace trust and history reopen both serially and alongside the matrix. Confirm launcher and descendant exit before trust review, then reconnect without losing history. Investigate any recurrence; a serial pass alone does not resolve a concurrent failure.
+  - Run ordinary tool work in Desktop and TUI. Verify default Full needs no extra prompt, both clients see the same settings, overrides survive default changes, and inheritance, approval and denial work after reconnect.
+- [ ] 2.2 Verify the integration result before merging into `master`.
+  - Dependencies: 2.1
+  - Acceptance: The resolved tree passes joint regression without losing either branch's behavior or uncommitted main-checkout changes. Resolve the Desktop menu conflict on an integration branch and verify permissions alongside setup, context menus, completion and shortcut handling.
+  - Repeat affected client and service workflows, architecture checks, formatting and Clippy on the resolved tree. Return any behavioral changes to S for requalification. Do not merge with unresolved failures or complete or archive either change as part of this handoff.
 
 ## Verification
 
