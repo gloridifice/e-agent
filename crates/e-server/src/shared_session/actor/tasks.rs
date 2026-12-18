@@ -743,11 +743,40 @@ impl Actor {
         self.sync_child_decisions()
     }
 
-    fn sync_child_decisions(&mut self) -> anyhow::Result<()> {
+    pub(super) fn sync_child_decisions(&mut self) -> anyhow::Result<()> {
         let parent = self
             .binding()
             .filter(|_| self.operations.cancellation().is_none())
             .and_then(|_| self.task_parent().ok());
+        if let Some(parent) = &parent {
+            let grants: Vec<_> = self
+                .tasks
+                .coordinator
+                .scoped_interactions(parent)
+                .filter_map(|(task, pending)| {
+                    let PendingInteraction::Approval {
+                        review: Some(review),
+                        ..
+                    } = pending
+                    else {
+                        return None;
+                    };
+                    crate::permissions::Broker::for_session(self.id.as_str())
+                        .allows(review.automation.as_ref())
+                        .then(|| (task.clone(), review.key.clone()))
+                })
+                .collect();
+            for (task, key) in grants {
+                self.tasks.coordinator.answer_child(
+                    parent,
+                    &task,
+                    &AgentRequest::DecideApproval {
+                        key,
+                        decision: e_runtime::ApprovalDecision::Approve,
+                    },
+                )?;
+            }
+        }
         let decisions: Vec<_> = parent
             .iter()
             .flat_map(|parent| self.tasks.coordinator.scoped_interactions(parent))

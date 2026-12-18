@@ -122,7 +122,7 @@ pub enum LaunchPolicy {
     NativeDefault,
     FullAccess,
     Managed {
-        auto_approve: bool,
+        conversation: String,
     },
     ConstrainedChild {
         requested: LaunchBoundary,

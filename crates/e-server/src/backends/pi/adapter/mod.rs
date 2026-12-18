@@ -47,6 +47,7 @@ impl AdapterOutput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingExtensionUi {
     Select,
+    ToolPermission { allow: String, deny: String },
     Confirm,
     Input,
     Editor,

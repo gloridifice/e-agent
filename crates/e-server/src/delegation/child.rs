@@ -65,7 +65,7 @@ impl Launch {
         }
     }
 
-    fn open(self, binding: Binding) -> anyhow::Result<RuntimeHandle> {
+    fn open(self, binding: Binding, conversation: &str) -> anyhow::Result<RuntimeHandle> {
         match self {
             Self::Pi {
                 mut options,
@@ -90,7 +90,7 @@ impl Launch {
                 ))
             }
             Self::Native(launch, route) => {
-                let policy = crate::permissions::launch(launch.backend);
+                let policy = crate::permissions::launch(launch.backend, conversation);
                 launch.open(binding, None, route, policy, None, Vec::new())
             }
         }
@@ -154,7 +154,7 @@ pub(super) async fn run(
     let outcome = if *ports.cancel.borrow() {
         Outcome(State::Cancelled, None, None)
     } else {
-        match launch.open(binding) {
+        match launch.open(binding, lease.id().as_str()) {
             Ok(mut child) => {
                 let activity = ports.activity.clone();
                 let outcome = execute(
@@ -479,8 +479,18 @@ async fn execute(
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptRejected { .. })) if pi => return Ok(Outcome::failed("Pi rejected the delegated prompt")),
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error { code, message }))
                         if pi && code == "input-failed" => return Ok(Outcome::failed(message)),
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { review: None, .. })) if shared_pi => {
-                        return Ok(Outcome::uncertain("Pi requested an unsupported child confirmation; no answer was sent"));
+                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                        id, label, reason, capability, review: None,
+                    })) if shared_pi => {
+                        if pi_decision_ids.len() >= 4096 || !pi_decision_ids.insert(id.clone()) {
+                            return Ok(Outcome::uncertain("Repeated Pi child confirmation"));
+                        }
+                        let key = e_runtime::ApprovalKey { binding: event.binding, request_id: id.clone() };
+                        let Some(review) = crate::permissions::Pi::child_review(key, &label, &reason) else {
+                            return Ok(Outcome::uncertain("Invalid Pi child confirmation"));
+                        };
+                        let interaction = InteractionEvent::Approval { id, label, reason, capability, review: Some(review) };
+                        events.send(Box::new(ChildEvent { binding: event.binding, interaction })).await.context("Cannot relay Pi confirmation")?;
                     }
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error { code, .. }))
                         if shared_pi && code == crate::backends::pi::adapter::UNSUPPORTED_SHARED_DECISION => {
@@ -549,6 +559,12 @@ async fn execute(
                 continue;
             }
             Some(reply) = replies.recv() => {
+                let reply = match reply {
+                    AgentRequest::DecideApproval { key, decision } if shared_pi => {
+                        crate::permissions::registered(e_runtime::BackendId::Pi).answer(key, decision)
+                    }
+                    other => other,
+                };
                 reply_op += 1;
                 if send.try_send(CommandEnvelope { operation: OperationId(reply_op), command: RuntimeCommand::Agent(reply) }).is_err() {
                     return Ok(Outcome::uncertain("Could not answer the child interaction"));

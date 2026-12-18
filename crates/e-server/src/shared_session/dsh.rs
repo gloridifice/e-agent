@@ -86,7 +86,7 @@ impl Plan {
                     cwd: cwd.to_owned(),
                     continuation: None,
                     initial_route: None,
-                    policy: crate::permissions::launch(BackendId::Dsh),
+                    policy: crate::permissions::launch(BackendId::Dsh, lease.id().as_str()),
                     host_tools: Vec::new(),
                     host_mcp: None,
                     system_guidance: Vec::new(),

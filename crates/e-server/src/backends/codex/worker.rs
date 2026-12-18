@@ -99,6 +99,7 @@ struct Actor {
     child_policy: Option<ChildPolicy>,
     system_guidance: Vec<String>,
     requests: std::collections::HashSet<Id>,
+    managed: Option<(String, bool)>,
     downgraded: bool,
     next_interaction: u64,
     command_approvals: bool,
@@ -212,6 +213,7 @@ impl Actor {
             child_policy: None,
             system_guidance: Vec::new(),
             requests: Default::default(),
+            managed: None,
             downgraded: false,
             next_interaction: 0,
             command_approvals,
@@ -272,17 +274,20 @@ impl Actor {
             RuntimeError::new(Rejected, "Codex requires a Unicode workspace path")
         })?;
         let mut params = json!({});
-        let managed = if let LaunchPolicy::Managed { auto_approve } = launch.policy {
+        let managed = if let LaunchPolicy::Managed { conversation } = &launch.policy {
             let config = wire
                 .exchange("config/read", json!({"cwd":cwd,"includeLayers":false}))
                 .await?;
             let requirements = wire
                 .exchange("configRequirements/read", Value::Null)
                 .await?;
+            let eligible =
+                super::policy::ManagedPolicy::from_config(&config, &requirements, true)?.full;
+            self.managed = Some((conversation.clone(), eligible));
             Some(super::policy::ManagedPolicy::from_config(
                 &config,
                 &requirements,
-                auto_approve && crate::permissions::enabled(),
+                crate::permissions::Broker::for_session(conversation).full(),
             )?)
         } else {
             None
@@ -1005,9 +1010,12 @@ impl Actor {
                 .collect::<serde_json::Map<_, _>>();
             params["additionalContext"] = Value::Object(context);
         }
-        if self.managed_full && !crate::permissions::enabled() {
-            self.managed_full = false;
-            self.downgraded = true;
+        let full = self.managed.as_ref().is_some_and(|(id, eligible)| {
+            *eligible && crate::permissions::Broker::for_session(id).full()
+        });
+        if self.managed_full != full {
+            self.managed_full = full;
+            self.downgraded = !full;
             self.output
                 .send(
                     None,
@@ -1609,19 +1617,6 @@ impl Actor {
                 file_fields,
                 self.local_environment,
             ) {
-                if let Kind::Approval(grant) = &kind {
-                    if self.managed_full && crate::permissions::enabled() {
-                        wire.reply(
-                            id,
-                            interaction::approval_response(
-                                grant,
-                                e_runtime::ApprovalDecision::Approve,
-                            ),
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                }
                 let pending = Pending {
                     wire_id: id,
                     local_id,

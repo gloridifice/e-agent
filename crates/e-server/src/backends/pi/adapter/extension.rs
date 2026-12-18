@@ -24,7 +24,10 @@ pub(super) fn answer_question(
     let Some(method) = adapter.extension_ui.remove(&request_id) else {
         return AdapterOutput::default();
     };
-    if method == PendingExtensionUi::Confirm {
+    if matches!(
+        method,
+        PendingExtensionUi::Confirm | PendingExtensionUi::ToolPermission { .. }
+    ) {
         return adapter.unsupported("invalid Pi confirmation response route");
     }
     let value = answers.into_iter().next().and_then(|answer| {
@@ -82,9 +85,6 @@ pub(super) fn request(adapter: &mut PiAdapter, record: RpcRecord) -> AdapterOutp
                             .title
                             .as_deref()
                             .is_some_and(|title| !title.contains('\n'))
-                            && request.message.as_deref().is_none_or(|message| {
-                                message.chars().count() <= 100 && !message.contains('\n')
-                            })
                     } else {
                         !request.options.is_empty()
                             && request.options.len() <= 32
@@ -98,6 +98,25 @@ pub(super) fn request(adapter: &mut PiAdapter, record: RpcRecord) -> AdapterOutp
                 adapter.extension_ui.clear();
                 return unsupported_shared_decision();
             }
+        }
+    }
+    if adapter.shared_extension_ui && request.method == "select" {
+        if let Some((title, message, allow, deny)) = crate::permissions::Pi::choice(
+            request.title.as_deref(),
+            request.message.as_deref(),
+            &request.options,
+        ) {
+            adapter.extension_ui.insert(
+                request.id.clone(),
+                PendingExtensionUi::ToolPermission { allow, deny },
+            );
+            return AdapterOutput::event(AgentEvent::Interaction(InteractionEvent::Approval {
+                id: request.id,
+                capability: ToolCapability::Generic,
+                label: title.into(),
+                reason: message.into(),
+                review: None,
+            }));
         }
     }
     match request.method.as_str() {

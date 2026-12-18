@@ -27,10 +27,8 @@ impl RuntimeFactory for ClaudeFactory {
     }
 
     fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
-        if !matches!(
-            launch.policy,
-            LaunchPolicy::NativeDefault | LaunchPolicy::Managed { .. }
-        ) || launch.continuation.is_some()
+        if !matches!(launch.policy, LaunchPolicy::NativeDefault)
+            || launch.continuation.is_some()
             || launch.host_mcp.is_some()
             || !launch.host_tools.is_empty()
         {

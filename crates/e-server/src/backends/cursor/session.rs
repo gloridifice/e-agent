@@ -147,10 +147,6 @@ async fn connected(
         turn: None,
         decisions: Default::default(),
         requests: Default::default(),
-        automatic: matches!(
-            launch.policy,
-            e_runtime::LaunchPolicy::Managed { auto_approve: true }
-        ),
         decision_seq: 0,
         guidance: !launch.system_guidance.is_empty(),
     };
@@ -232,7 +228,6 @@ struct Session {
     turn: Option<Prompt>,
     decisions: std::collections::VecDeque<Decision>,
     requests: std::collections::HashSet<Value>,
-    automatic: bool,
     decision_seq: u64,
     guidance: bool,
 }
@@ -567,7 +562,7 @@ impl Session {
                 result => result,
             }
         };
-        let review = match review {
+        let mut review = match review {
             Ok(review) => review,
             Err(reason) => {
                 transport.send(&tools::permission(id, None)).await?;
@@ -576,10 +571,9 @@ impl Session {
             }
         };
         let tool = &params["toolCall"];
-        let explicit = tool["kind"] != "execute"
-            || (tool["rawInput"]["cwd"].is_string() && tool["rawInput"]["command"].is_string());
-        if self.automatic
-            && explicit
+        use crate::permissions::{AcpCall, Handler, CURSOR};
+        let exact = tool["rawInput"]["cwd"].is_string()
+            && tool["rawInput"]["command"].is_string()
             && tool["_meta"].is_null()
             && tool["name"].is_null()
             && params["_meta"].is_null()
@@ -587,13 +581,13 @@ impl Session {
             && !p
                 .tools
                 .get(&review.tool_id)
-                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
-            && crate::permissions::enabled()
-        {
-            return transport
-                .send(&tools::permission(id, Some(&review.allow)))
-                .await;
-        }
+                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
+        review.fields.automation = CURSOR.operation(AcpCall {
+            kind: tool["kind"].as_str(),
+            command: tool["rawInput"]["command"].as_str(),
+            mcp: crate::permissions::Acp::mcp(tool),
+            exact,
+        });
         let event = InteractionEvent::Approval {
             id: review.fields.key.request_id.clone(),
             capability: review.capability.clone(),

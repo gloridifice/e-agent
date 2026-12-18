@@ -116,6 +116,7 @@ struct Tool {
     exit_code: Option<i64>,
     label: String,
     input: Option<Value>,
+    kind: Option<String>,
     native_command: bool,
 }
 
@@ -138,7 +139,7 @@ struct Pending {
     id: Value,
     key: ApprovalKey,
     allow: String,
-    deny: String,
+    deny: Option<String>,
 }
 
 async fn drive(
@@ -209,8 +210,6 @@ async fn drive(
             }),
         )
         .await?;
-    let automatic =
-        std::env::var_os("DSH_PERMISSION_MODE").is_none() && crate::permissions::enabled();
     let mut active: Option<Prompt> = None;
     let mut requests = std::collections::HashSet::new();
     loop {
@@ -243,8 +242,8 @@ async fn drive(
                     RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) if active.as_ref().and_then(|p| p.approvals.front()).is_some_and(|p| p.key == key) => {
                         let p = active.as_mut().unwrap();
                         let pending = p.approvals.pop_front().unwrap();
-                        let selected = match decision { ApprovalDecision::Approve => &pending.allow, ApprovalDecision::Deny => &pending.deny };
-                        io.send(&permission(pending.id.clone(), Some(selected))).await?;
+                        let selected = match decision { ApprovalDecision::Approve => Some(pending.allow.as_str()), ApprovalDecision::Deny => pending.deny.as_deref() };
+                        io.send(&permission(pending.id.clone(), selected)).await?;
                         withdraw(ep, p.operation, &pending).await?;
                         p.publish(ep).await?;
                     }
@@ -284,7 +283,7 @@ async fn drive(
                         io.send(&permission(id, None)).await?;
                         continue;
                     };
-                    if p.approvals.len() >= 32 || !review(ep, &session, p, id.clone(), &params, io, automatic).await? {
+                    if p.approvals.len() >= 32 || !review(ep, &session, p, id.clone(), &params).await? {
                         io.send(&permission(id, None)).await?;
                         interaction(ep, p.operation, crate::backends::review_declined("incomplete, repeated or excessive DSH tool request")).await?;
                     }
@@ -438,6 +437,7 @@ async fn update(
                     invocation: invocation.clone(),
                     exit_code: crate::native_acp::tool::exit_code(update, None),
                     label: label.into(),
+                    kind: update["kind"].as_str().map(str::to_owned),
                     native_command: update["kind"] == "execute"
                         && update["_meta"].is_null()
                         && update["name"].is_null(),
@@ -464,6 +464,7 @@ async fn update(
             if update
                 .get("rawInput")
                 .is_some_and(|raw| Some(raw) != tool.input.as_ref())
+                || (!update["kind"].is_null() && update["kind"].as_str() != tool.kind.as_deref())
                 || !update["_meta"].is_null()
                 || !update["name"].is_null()
             {
@@ -527,8 +528,6 @@ async fn review(
     p: &mut Prompt,
     id: Value,
     params: &Value,
-    io: &mut Transport,
-    automatic: bool,
 ) -> Result<bool, RuntimeError> {
     let Some(tool) = params["toolCall"]["toolCallId"]
         .as_str()
@@ -539,23 +538,8 @@ async fn review(
     let Some(input) = tool.input.as_ref().and_then(Value::as_object) else {
         return Ok(false);
     };
-    let Some(options) = params["options"]
-        .as_array()
-        .filter(|options| options.len() == 2)
-    else {
-        return Ok(false);
-    };
-    let option = |kind| {
-        options
-            .iter()
-            .find(|option| option["kind"] == kind)
-            .and_then(|option| identifier(&option["optionId"]))
-            .map(str::to_owned)
-    };
-    let Some((allow, deny)) = option("allow_once")
-        .zip(option("reject_once"))
-        .filter(|(allow, deny)| allow != deny)
-    else {
+    use crate::permissions::{Acp, AcpCall, Dsh, DshCall, Handler};
+    let Some((allow, deny)) = Acp::choices(&params["options"]) else {
         return Ok(false);
     };
     p.decisions += 1;
@@ -564,7 +548,8 @@ async fn review(
         request_id: format!("dsh-{}-{}", p.operation.0, p.decisions),
     };
     let label = tool.label.clone();
-    let review = ApprovalReview {
+    let mut review = ApprovalReview {
+        automation: None,
         key: key.clone(),
         action: ApprovalAction::Permission,
         scope: ApprovalScope::Once,
@@ -588,7 +573,13 @@ async fn review(
         return Ok(false);
     }
     let call = &params["toolCall"];
-    if (!call["rawInput"].is_null() && Some(&call["rawInput"]) != tool.input.as_ref())
+    if call["toolCallId"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("interaction_"))
+        || (!call["status"].is_null()
+            && !matches!(call["status"].as_str(), Some("pending" | "in_progress")))
+        || (!call["kind"].is_null() && call["kind"].as_str() != tool.kind.as_deref())
+        || (!call["rawInput"].is_null() && Some(&call["rawInput"]) != tool.input.as_ref())
         || (!call["title"].is_null() && call["title"] != label)
     {
         return Ok(false);
@@ -607,11 +598,13 @@ async fn review(
         && input
             .keys()
             .all(|k| matches!(k.as_str(), "command" | "cwd" | "shell" | "justification"));
+    review.automation = Dsh.operation(DshCall::Acp(AcpCall {
+        kind: tool.kind.as_deref(),
+        mcp: Acp::mcp(call),
+        command: input.get("command").and_then(Value::as_str),
+        exact: command && !input.contains_key("shell"),
+    }));
     admitted(ep, session, p).await?;
-    if automatic && command && crate::permissions::enabled() {
-        io.send(&permission(id, Some(&allow))).await?;
-        return Ok(true);
-    }
     p.approvals.push_back(Pending {
         id,
         tool: call["toolCallId"].as_str().unwrap().into(),
@@ -639,11 +632,7 @@ fn identifier(value: &Value) -> Option<&str> {
 }
 
 fn permission(id: Value, selected: Option<&str>) -> Value {
-    let outcome = match selected {
-        Some(option) => json!({"outcome":"selected","optionId":option}),
-        None => json!({"outcome":"cancelled"}),
-    };
-    json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})
+    crate::permissions::Acp::response(&id, selected)
 }
 
 async fn withdraw(

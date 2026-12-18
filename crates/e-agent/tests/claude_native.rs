@@ -1001,7 +1001,9 @@ async fn owned_turns() {
         delivery: PromptDelivery::AfterTurn,
     };
     let id = client
-        .action(Action::SetAutoApprove { enabled: true })
+        .action(Action::SetPermissionLevel {
+            level: e_runtime::PermissionLevel::Full,
+        })
         .await;
     assert_eq!(client.reply(id).await, None);
     let id = client.action(with_model("return to Claude")).await;

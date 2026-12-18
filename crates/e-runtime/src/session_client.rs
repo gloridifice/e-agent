@@ -19,12 +19,14 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Read the policy of the service owning this state root, not the client's config.
-pub async fn auto_approve(endpoint: &crate::local_ipc::Endpoint) -> io::Result<bool> {
+pub async fn permission_level(
+    endpoint: &crate::local_ipc::Endpoint,
+) -> io::Result<crate::PermissionLevel> {
     tokio::time::timeout(WRITE_TIMEOUT, async {
         let mut connection = endpoint.connect().await?;
-        connection.send(&ClientMessage::ReadAutoApprove).await?;
+        connection.send(&ClientMessage::ReadPermissionLevel).await?;
         connection
-            .recv::<Result<bool, String>>()
+            .recv::<Result<crate::PermissionLevel, String>>()
             .await?
             .ok_or_else(|| invalid("Missing permission setting"))?
             .map_err(io::Error::other)
@@ -70,6 +72,7 @@ pub struct Attachment {
     pub seed_draft: Option<String>,
     pub worktree_discovery_us: Option<u64>,
     pub worktree_count: u32,
+    pub permissions: crate::Permissions,
     pub control: Control,
     pub binding: Option<Binding>,
     /// None means resume. Keep the existing projection, including its binding.
@@ -208,6 +211,7 @@ async fn preamble(
         before,
         worktree_discovery_us,
         worktree_count,
+        permissions,
     } = receive(reader).await?
     else {
         return Err(invalid("expected session attachment"));
@@ -250,6 +254,7 @@ async fn preamble(
         binding,
         worktree_discovery_us,
         worktree_count,
+        permissions,
         page: None,
         events: Vec::new(),
         children: Vec::new(),

@@ -1349,7 +1349,8 @@ fn mark(label: &str) {
             .append(true)
             .open(path)
             .unwrap();
-        writeln!(log, "{label}").unwrap();
+        // Concurrent parent and child decisions must append each marker as one write.
+        log.write_all(format!("{label}\n").as_bytes()).unwrap();
     }
 }
 
@@ -1819,7 +1820,7 @@ fn server() {
             ),
             None if id == 204 => assert_eq!(msg["result"], json!({"decision":"decline"})),
             None if id == 203 => {
-                assert_eq!(msg["result"], json!({"decision":"decline"}));
+                assert_eq!(msg["result"], json!({"decision":"accept"}));
                 if decision_scope == "parent" {
                     shared_children::unattended_child(&managed_bridge);
                 }
@@ -1837,7 +1838,14 @@ fn server() {
                     wait_for_gate("finish-parent");
                     notify("turn/completed", scoped(&thread, "completed"));
                 } else {
-                    assert_eq!(msg["result"]["decision"], "decline");
+                    assert_eq!(
+                        msg["result"]["decision"],
+                        if decision_scope == "second" {
+                            "accept"
+                        } else {
+                            "decline"
+                        }
+                    );
                     mark(&format!("reviewed-{decision_scope}"));
                     emit(
                         json!({"id":106,"method":"item/tool/requestUserInput","params":{"threadId":thread,"turnId":"turn","itemId":"question","questions":[{"id":"q","header":"Child question","question":"Which child?","isOther":true,"isSecret":false}]}}),

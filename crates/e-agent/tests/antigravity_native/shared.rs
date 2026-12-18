@@ -152,7 +152,17 @@ pub(super) async fn sharing() {
         matches!(next(&mut a).await, ServerMessage::History { entries, .. } if entries.is_empty())
     );
     assert!(!cwd.join("wire").exists());
-    act(&mut a, control.generation, 1, None, submission(INPUT)).await;
+    act(
+        &mut a,
+        control.generation,
+        1,
+        None,
+        Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Automatic),
+        },
+    )
+    .await;
+    act(&mut a, control.generation, 2, None, submission(INPUT)).await;
     let mut admitted = None;
     let mut attached = None;
     let mut binding = None;
@@ -181,7 +191,8 @@ pub(super) async fn sharing() {
                 assert!(!cwd.join("joined").exists());
                 admitted = Some(request_id);
             }
-            ServerMessage::Reply { id: 1, error } => {
+            ServerMessage::Reply { id: 1, error } => assert_eq!(error, None),
+            ServerMessage::Reply { id: 2, error } => {
                 assert!(
                     error.is_none() && admitted.is_none(),
                     "Queue acceptance must be separate from native admission: {error:?}"
@@ -217,6 +228,39 @@ pub(super) async fn sharing() {
     assert!(replied);
     assert_eq!(attached.as_deref(), Some(NATIVE));
     let binding = binding.unwrap();
+    loop {
+        if let ServerMessage::Update {
+            update:
+                Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                    review: Some(review),
+                    ..
+                })),
+            ..
+        } = next(&mut a).await
+        {
+            assert_eq!(review.fields[0].value, "Get-ChildItem -Path .");
+            assert!(review.fields[1].value.contains("absolute cwd missing"));
+            break;
+        }
+    }
+    act(
+        &mut a,
+        control.generation,
+        3,
+        Some(binding),
+        Action::SetSessionPermission { level: None },
+    )
+    .await;
+    loop {
+        if let ServerMessage::Update {
+            update:
+                Update::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { .. })),
+            ..
+        } = next(&mut a).await
+        {
+            break;
+        }
+    }
     let mut b = join(&endpoint, &conversation, snapshot_cursor()).await;
     let ServerMessage::Attached {
         conversation: same,
@@ -247,21 +291,23 @@ pub(super) async fn sharing() {
     act(
         &mut a,
         control.generation,
-        2,
+        4,
         Some(binding),
         Action::Branch {
             point: e_runtime::shared_session::BranchPoint::BeforeLatestUser,
         },
     )
     .await;
-    let ServerMessage::Branched {
-        id: 2,
-        conversation: branch,
-        editor: Some(text),
-        continuation: e_runtime::shared_session::BranchContinuation::HistoryHandoff,
-    } = next(&mut a).await
-    else {
-        panic!("missing private branch result");
+    let (branch, text) = loop {
+        if let ServerMessage::Branched {
+            id: 4,
+            conversation: branch,
+            editor: Some(text),
+            continuation: e_runtime::shared_session::BranchContinuation::HistoryHandoff,
+        } = next(&mut a).await
+        {
+            break (branch, text);
+        }
     };
     assert_eq!(text, INPUT);
     assert_ne!(branch, conversation);
@@ -561,7 +607,9 @@ pub(super) fn fixture(cwd: &str) {
                     json!({"sessionId":"foreign","update":chunk("foreign text")}),
                 );
                 super::update(chunk(START));
-                super::permission("ordinary", cwd, "echo synthetic");
+                super::emit(
+                    json!({"jsonrpc":"2.0","id":"ordinary","method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":{"toolCallId":"ordinary","title":"Run command","kind":"execute","rawInput":{"CommandLine":"Get-ChildItem -Path ."}},"options":[{"optionId":"persist","kind":"allow_always","name":"Always"},{"optionId":"one","kind":"allow_once","name":"Run once"}]}}),
+                );
                 let decision: Value =
                     serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
                 assert_eq!(decision["id"], "ordinary");

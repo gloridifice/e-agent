@@ -158,6 +158,10 @@ impl Reviews {
                         .is_ok_and(|v| v.is_object())
             })
             .map(|tool| ApprovalReview {
+                automation: crate::permissions::Handler::operation(
+                    &crate::permissions::Dsh,
+                    crate::permissions::DshCall::Bridge(&tool.arguments),
+                ),
                 key: ApprovalKey {
                     binding: out.binding(),
                     request_id: id.clone(),
@@ -191,7 +195,6 @@ impl Reviews {
                 )
                 .await;
         };
-        // The WebSocket request has no typed grant or execution directory. It is manual only.
         self.pending.push_back(Pending { call, review });
         if self.pending.len() == 1 {
             self.publish(out).await?;

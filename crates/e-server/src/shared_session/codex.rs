@@ -91,7 +91,7 @@ impl Plan {
             cwd: cwd.clone(),
             continuation: None,
             initial_route: route.clone(),
-            policy: crate::permissions::launch(BackendId::Codex),
+            policy: crate::permissions::launch(BackendId::Codex, lease.id().as_str()),
             host_tools: Vec::new(),
             host_mcp: Some(host_mcp),
             system_guidance,

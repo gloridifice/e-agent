@@ -194,10 +194,6 @@ async fn serve(
         turn: 0,
         active: None,
         approvals: HashSet::new(),
-        automatic: matches!(
-            launch.policy,
-            e_runtime::LaunchPolicy::Managed { auto_approve: true }
-        ),
     };
     state
         .emit(
@@ -329,7 +325,6 @@ struct Session {
     active: Option<Active>,
     // Native approval IDs cannot be reused anywhere in this binding.
     approvals: HashSet<String>,
-    automatic: bool,
 }
 
 struct Active {
@@ -751,9 +746,6 @@ impl Session {
                 )
                 .await;
         };
-        if self.automatic && crate::permissions::enabled() {
-            return decision_reply(pipe, id, Some(request["input"].clone())).await;
-        }
         let capability = if tool == "Edit" {
             e_runtime::agent::ToolCapability::Edit
         } else {

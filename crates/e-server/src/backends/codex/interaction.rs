@@ -89,10 +89,11 @@ pub(crate) fn present(
                 return None;
             }
             let mut grant = None;
-            let (action, capability, scope, label, fields) = match method {
+            use crate::permissions::{Codex, CodexRequest, Handler};
+            let (request, action, capability, scope, label, fields) = match method {
                 "item/commandExecution/requestApproval" => {
                     let command = params.get("command")?.as_str()?;
-                    let cwd = params.get("cwd")?.as_str()?;
+                    let cwd = optional_text(params, "cwd")?;
                     if optional_text(params, "kind")?.unwrap_or("command") != "command"
                         || optional_text(params, "approvalId")?
                             .is_some_and(|id| !super::protocol::valid_id(id))
@@ -114,18 +115,22 @@ pub(crate) fn present(
                                 .count()
                                 != 1)
                         || command.trim().is_empty()
-                        || !std::path::Path::new(cwd).is_absolute()
+                        || cwd.is_some_and(|dir| !std::path::Path::new(dir).is_absolute())
                     {
                         return None;
                     }
                     (
+                        CodexRequest::Command { line: command, cwd },
                         ApprovalAction::Command,
                         ToolCapability::Command,
                         ApprovalScope::Once,
                         "Codex command execution",
                         vec![
                             field("Command line", command),
-                            field("Working directory", cwd),
+                            field(
+                                "Working directory",
+                                cwd.unwrap_or("Not provided (absolute cwd missing)"),
+                            ),
                         ],
                     )
                 }
@@ -134,6 +139,7 @@ pub(crate) fn present(
                         return None;
                     }
                     (
+                        CodexRequest::Patch,
                         ApprovalAction::FileChange,
                         ToolCapability::Edit,
                         ApprovalScope::Once,
@@ -151,6 +157,7 @@ pub(crate) fn present(
                     permission_fields(permissions, &mut fields)?;
                     grant = Some(permissions.clone());
                     (
+                        CodexRequest::TurnGrant,
                         ApprovalAction::Permission,
                         ToolCapability::Generic,
                         ApprovalScope::Turn,
@@ -160,6 +167,7 @@ pub(crate) fn present(
                 }
             };
             let review = ApprovalReview {
+                automation: Codex.operation(request),
                 key,
                 action,
                 scope,

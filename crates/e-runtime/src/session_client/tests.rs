@@ -23,6 +23,7 @@ fn header(mode: AttachMode) -> ServerMessage {
         before: Some(9),
         worktree_discovery_us: None,
         worktree_count: 0,
+        permissions: Default::default(),
     }
 }
 

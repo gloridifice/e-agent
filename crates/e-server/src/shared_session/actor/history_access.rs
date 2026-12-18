@@ -234,6 +234,7 @@ impl Actor {
             expires: Instant::now() + ACCESS_TIME,
         };
         let review = ApprovalReview {
+            automation: None,
             key: ApprovalKey {
                 binding,
                 request_id: format!("{KEY_PREFIX}{}", RecordId::random()?.as_str()),

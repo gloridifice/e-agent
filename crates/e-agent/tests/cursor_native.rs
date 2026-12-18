@@ -425,6 +425,12 @@ async fn complete_conversation() -> anyhow::Result<()> {
         !cwd.join("native-pid").exists(),
         "read/open started a worker"
     );
+    let req = peer
+        .act(Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Automatic),
+        })
+        .await;
+    peer.ack(req, true).await;
     let req = peer.submit("remember synthetic orange", None).await;
     peer.ack(req, true).await;
     let first = peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(record.fact, TimelineFact::AssistantChunk { .. }))).await;
@@ -596,6 +602,10 @@ async fn complete_conversation() -> anyhow::Result<()> {
     assert_ne!(reopened.binding, Some(original));
     assert!(cwd.join("history-reference").exists());
 
+    let reset = reopened
+        .act(Action::SetSessionPermission { level: None })
+        .await;
+    reopened.ack(reset, true).await;
     let before_switch = reopened.binding;
     let request = reopened
         .act(Action::Submit {
@@ -1245,7 +1255,7 @@ fn fixture(trust: bool) {
                         );
                         event(
                             json!({"id":"explicit", "method":"session/request_permission", "params":{
-                                "sessionId":SESSION,"toolCall":{"toolCallId":"qualified","title":"`echo qualified`","kind":"execute","rawInput":{"command":"echo qualified","cwd":cwd}},
+                                "sessionId":SESSION,"toolCall":{"toolCallId":"qualified","title":"`pwd`","kind":"execute","rawInput":{"command":"pwd","cwd":cwd}},
                                 "options":[{"optionId":"one","kind":"allow_once"},{"optionId":"always","kind":"allow_always"}]
                             }}),
                         );

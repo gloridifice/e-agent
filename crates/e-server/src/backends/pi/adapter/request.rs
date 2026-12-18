@@ -271,14 +271,21 @@ fn route_request(
             adapter.unsupported("Pi does not use binding-owned approvals")
         }
         AgentRequest::ApprovalAnswer { id, allow } => {
-            if adapter.extension_ui.remove(&id) == Some(PendingExtensionUi::Confirm) {
-                AdapterOutput::command(RpcCommand::ExtensionUiResponse {
-                    id,
-                    response: ExtensionUiResponse::Confirmed { confirmed: allow },
-                })
-            } else {
-                adapter.unsupported("Pi RPC does not expose a separate approval response")
-            }
+            let response = match adapter.extension_ui.remove(&id) {
+                Some(PendingExtensionUi::Confirm) => {
+                    ExtensionUiResponse::Confirmed { confirmed: allow }
+                }
+                Some(PendingExtensionUi::ToolPermission { allow: once, deny }) => {
+                    ExtensionUiResponse::Value {
+                        value: if allow { once } else { deny },
+                    }
+                }
+                _ => {
+                    return adapter
+                        .unsupported("Pi RPC does not expose a separate approval response")
+                }
+            };
+            AdapterOutput::command(RpcCommand::ExtensionUiResponse { id, response })
         }
         AgentRequest::AnswerQuestions {
             request_id,

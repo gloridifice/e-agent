@@ -42,7 +42,7 @@ impl Plan {
             binding,
             None,
             route.clone(),
-            crate::permissions::launch(BackendId::Antigravity),
+            crate::permissions::launch(BackendId::Antigravity, lease.id().as_str()),
             Some(host_mcp),
             Vec::new(),
         )?;

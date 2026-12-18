@@ -1980,7 +1980,7 @@ fn native_fixture(args: &[String]) {
                 wait_for_file("ask");
                 managed = Some(bridge.delegate());
                 emit(
-                    json!({"type":"extension_ui_request","id":"confirm-1","method":"confirm","title":"Continue fixture?","message":"Exact native reason"}),
+                    json!({"type":"extension_ui_request","id":"tool-confirm","method":"confirm","title":"Tool permission","message":"Bash: echo synthetic"}),
                 );
             }
             "abort" if late_command.is_some() => {
@@ -1988,6 +1988,18 @@ fn native_fixture(args: &[String]) {
                 emit(json!({"type":"agent_settled","aborted":true}));
                 reply(json!({}));
                 bridge.ok(late_command.take().unwrap());
+            }
+            "extension_ui_response" if request["id"] == "tool-confirm" => {
+                assert_eq!(request["confirmed"], true);
+                emit(
+                    json!({"type":"extension_ui_request","id":"tool-choice","method":"select","title":"Tool approval\nWrite: file.txt","options":["Always allow","Deny","Allow once"]}),
+                );
+            }
+            "extension_ui_response" if request["id"] == "tool-choice" => {
+                assert_eq!(request["value"], "Allow once");
+                emit(
+                    json!({"type":"extension_ui_request","id":"confirm-1","method":"confirm","title":"Continue fixture?","message":"Exact native reason"}),
+                );
             }
             "extension_ui_response" if request["id"] == "confirm-1" => {
                 assert_eq!(request["confirmed"], true);
