@@ -296,6 +296,14 @@ impl Transcript {
         }
     }
 
+    pub(super) fn row_for_item(rows: &[crate::content::Row], index: usize) -> Option<usize> {
+        // A progress row can remain visible inside a summary's source span.
+        let end = rows.partition_point(|row| row.items.start <= index);
+        rows[..end]
+            .iter()
+            .rposition(|row| row.items.contains(&index))
+    }
+
     fn grouped_rows(&self, compact: bool) -> Vec<crate::content::Row> {
         let expanded = self
             .expanded
@@ -344,7 +352,7 @@ impl Chat {
         if self.transcript.expanded.remove(&token).is_none() {
             self.transcript.expanded.insert(token, fold.live());
         }
-        let compact = matches!(fold, crate::content::Fold::Tools { .. });
+        let compact = matches!(fold, crate::content::Fold::Entries { .. });
         let rows = self.transcript.grouped_rows(compact);
         if let Some(list) = &self.viewport.list {
             let old = self.transcript.rows.len();
@@ -361,9 +369,7 @@ impl Chat {
                     + 1
                     + rows[index + 1..]
                         .iter()
-                        .take_while(|r| {
-                            crate::content::auto_preview(&self.transcript.items[r.items.start])
-                        })
+                        .take_while(|r| r.is_activity())
                         .count()
             } else {
                 index + 1
@@ -427,21 +433,12 @@ impl Chat {
                 .zip(&self.transcript.rows)
                 .take_while(|(a, b)| a == b && a.items.end <= first)
                 .count();
-            // The next item determines spacing and whether an answer has a copy row.
-            let invalidated = unchanged.saturating_sub(1)..count + 1;
+            let invalidated = unchanged..count + 1;
             timing::count(Work::InvalidatedRow, invalidated.len());
             list.remeasure_items(invalidated);
             if let Some((anchor, offset_in_item)) = anchor
                 && let Some(index) = anchor.restore(&self.transcript.index)
-                && let Some(item_ix) = rows
-                    .iter()
-                    .position(|row| row.items.contains(&index))
-                    .or_else(|| {
-                        rows.iter().rposition(|r| {
-                            r.items.start <= index
-                                && matches!(r.fold, Some(crate::content::Fold::Tools { .. }))
-                        })
-                    })
+                && let Some(item_ix) = Transcript::row_for_item(&rows, index)
             {
                 list.scroll_to(ListOffset {
                     item_ix,

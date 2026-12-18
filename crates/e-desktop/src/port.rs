@@ -206,6 +206,7 @@ pub enum Item {
         timing: ToolTiming,
     },
     Notice(String),
+    Progress(String),
     Status(status::Status),
     TurnOutcome(String),
     ChildResult {

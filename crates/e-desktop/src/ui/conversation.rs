@@ -125,7 +125,8 @@ impl Desktop {
                 style: self.attachment_style,
                 images: self.card_images.clone(),
             };
-            let transcript = chat(k, c, chat_width, deck, self.voice.preview(k), w, cx);
+            let frame = transcript_frame(k, c, self.message_clock.clone(), w, cx);
+            let transcript = chat(frame, c, chat_width, deck, self.voice.preview(k), w, cx);
             let ty = typography::current(cx);
             let pane = div()
                 .relative()
@@ -280,16 +281,13 @@ fn return_button(
     )
 }
 
-fn chat(
+fn transcript_frame(
     k: Key,
     c: &mut Chat,
-    width: f32,
-    deck: Deck,
-    voice: Option<VoicePreview>,
+    clock: content::AnimationClock,
     w: &mut Window,
     cx: &mut Cx,
-) -> impl IntoElement + use<> {
-    let button = return_button(k, c, w, cx);
+) -> content::TranscriptFrame {
     let animate = !std::mem::take(&mut c.viewport.manual_scroll)
         && !c.motion.history_pending
         && !cx.reduce_motion();
@@ -311,24 +309,39 @@ fn chat(
         c.composer.pending.is_some(),
         w,
     );
+    // GPUI holds the list's mutable borrow while rendering rows.
+    content::TranscriptFrame {
+        clock,
+        reveal,
+        flight,
+        animate,
+        responding: c.show_responding(),
+    }
+}
+
+fn chat(
+    transcript: content::TranscriptFrame,
+    c: &mut Chat,
+    width: f32,
+    deck: Deck,
+    voice: Option<VoicePreview>,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> impl IntoElement + use<> {
+    let k = transcript.reveal.key;
+    let button = return_button(k, c, w, cx);
     let frame = ChatFrame {
         voice,
         k,
         width,
         deck,
-        animate,
+        transcript,
         visible_heights: Default::default(),
         top: c
             .viewport
             .list
             .as_ref()
             .map(|list| list.viewport_bounds().top()),
-        // GPUI holds the list's mutable borrow while rendering rows.
-        transcript: content::TranscriptFrame {
-            reveal,
-            flight,
-            responding: c.show_responding(),
-        },
     };
     let container = column()
         .id(("chat", k))
@@ -644,7 +657,6 @@ struct ChatFrame {
     k: Key,
     width: f32,
     deck: Deck,
-    animate: bool,
     visible_heights: std::cell::RefCell<Vec<(usize, f32)>>,
     top: Option<Pixels>,
 }
@@ -716,7 +728,6 @@ impl ChatFrame {
             k,
             width,
             ref deck,
-            animate,
             ref transcript,
             top: list_top,
             ..
@@ -734,8 +745,11 @@ impl ChatFrame {
             .when(footer, |s| {
                 s.pb(px(if compact_trust(c, w) { 8. } else { 16. }))
             })
-            .when(footer && !first, |s| s.pt(px(14.)))
+            .when(footer && !first && !transcript.responding, |s| {
+                s.pt(px(14.))
+            })
             .gap(px(14.));
+        let mut messages = column().flex_shrink_0();
         if c.transcript.items.is_empty() {
             stack = stack.child(
                 column()
@@ -776,20 +790,17 @@ impl ChatFrame {
                     ),
             );
         } else if !footer || first {
-            let transcript = content::transcript(transcript, c, row_index, deck, w, cx);
-            stack = stack.child(column().flex_shrink_0().child(transcript));
+            messages = messages.child(content::transcript(transcript, c, row_index, deck, w, cx));
         }
         if !footer {
-            return stack;
+            return stack.child(messages);
         }
         if transcript.responding {
-            let joins_activity = matches!(
-                c.transcript.items.last(),
-                Some(crate::port::Item::Tool { .. } | crate::port::Item::Thinking(_))
-            );
             let scroll = c.viewport.scroll.clone();
-            let mut indicator = content::responding(cx).into_any_element();
-            stack = stack.child(
+            let animate = transcript.animate;
+            let (gap, indicator) = content::responding(&c.transcript.rows, &transcript.clock, cx);
+            let mut indicator = indicator.into_any_element();
+            messages = messages.child(
                 canvas(
                     move |bounds, w, cx| {
                         // Ease only the visible displacement after automatic scrolling.
@@ -813,11 +824,15 @@ impl ChatFrame {
                     },
                     |_, mut indicator, w, cx| indicator.paint(w, cx),
                 )
-                .when(joins_activity, |row| row.mt(px(-14.)))
+                .mt(gap)
                 .h(mono(cx, content::ACTIVITY_HEIGHT))
                 .flex_shrink_0(),
             );
-        } else if c.session.status == Status::Blocked {
+        }
+        if transcript.responding || (first && !c.transcript.rows.is_empty()) {
+            stack = stack.child(messages);
+        }
+        if !transcript.responding && c.session.status == Status::Blocked {
             stack = stack.child(
                 row()
                     .gap(px(8.))

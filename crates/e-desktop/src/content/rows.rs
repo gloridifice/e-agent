@@ -1,4 +1,4 @@
-use super::{Item, auto_preview, foldable_file};
+use super::{Item, foldable_file};
 use std::{collections::HashMap, ops::Range};
 
 const EDGE: usize = 3;
@@ -10,12 +10,57 @@ fn groups_with_files(item: &Item) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fold {
     Middle(usize),
-    Tools { count: usize, live: bool },
+    Entries { count: usize, live: bool },
 }
 
 impl Fold {
     pub fn live(self) -> bool {
-        matches!(self, Self::Tools { live: true, .. })
+        matches!(self, Self::Entries { live: true, .. })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Activity {
+    Work,
+    Progress,
+    Responding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MessageKind {
+    Activity(Activity),
+    Emphasis,
+    Markdown,
+    User,
+}
+
+impl MessageKind {
+    fn classify(item: &Item) -> Option<Self> {
+        Some(match item {
+            Item::Thinking(text) if text.trim().is_empty() => return None,
+            Item::Tool { .. } | Item::Thinking(_) => Self::Activity(Activity::Work),
+            Item::Progress(_) => Self::Activity(Activity::Progress),
+            Item::Status(_) | Item::Notice(_) | Item::ChildResult { .. } | Item::TurnOutcome(_) => {
+                Self::Emphasis
+            }
+            Item::Answer(_) => Self::Markdown,
+            Item::Skill { .. } | Item::User(_) => Self::User,
+        })
+    }
+
+    fn margin(self) -> u8 {
+        match self {
+            Self::Activity(_) | Self::Emphasis => 16,
+            Self::Markdown | Self::User => 22,
+        }
+    }
+
+    pub(super) fn gap_after(self, previous: Option<&Row>) -> f32 {
+        match previous {
+            None => 0.,
+            Some(row) if row.is_activity() && matches!(self, Self::Activity(_)) => 0.,
+            Some(row) => self.margin().max(row.kind.margin()).into(),
+        }
     }
 }
 
@@ -23,19 +68,112 @@ impl Fold {
 pub struct Row {
     pub items: Range<usize>,
     pub fold: Option<Fold>,
+    pub(super) kind: MessageKind,
+}
+
+impl Row {
+    pub fn is_activity(&self) -> bool {
+        matches!(self.kind, MessageKind::Activity(_))
+    }
+}
+
+// A logical block occupies a suffix of the flat virtual-row plan. No message bodies are copied.
+#[derive(Default)]
+struct ActivityGroup {
+    start: usize,
+    count: usize,
+}
+
+impl ActivityGroup {
+    fn finish(
+        &self,
+        rows: &mut Vec<Row>,
+        expanded: &HashMap<usize, bool>,
+        compact: bool,
+        live: bool,
+    ) {
+        if self.count == 0 {
+            return;
+        }
+        let work = |row: &Row| row.kind == MessageKind::Activity(Activity::Work);
+        let group = &rows[self.start..];
+        let first = group.iter().position(work).unwrap();
+        let last = group.iter().rposition(work).unwrap();
+        let range = group[first].items.start..group[last].items.end;
+        let (at, end, fold) = if compact {
+            if live && self.count == 1 {
+                return;
+            }
+            (
+                first,
+                last + 1,
+                Fold::Entries {
+                    count: self.count,
+                    live,
+                },
+            )
+        } else {
+            if live {
+                return;
+            }
+            let n = group.iter().filter(|row| work(row)).count();
+            if n <= EDGE * 2 {
+                return;
+            }
+            let mut indices = group
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| work(row))
+                .map(|(i, _)| i);
+            (
+                indices.nth(EDGE).unwrap(),
+                indices.rev().nth(EDGE - 1).unwrap(),
+                Fold::Middle(n - EDGE * 2),
+            )
+        };
+        let key = group[at].items.start;
+        let open = expanded
+            .iter()
+            .any(|(at, was_live)| *was_live == live && range.contains(at));
+        let mut limit = key;
+        if !open {
+            let latest = range.end - 1;
+            rows.extract_if(self.start + at..self.start + end, |row| {
+                if !work(row) {
+                    return false;
+                }
+                if live && row.items.contains(&latest) {
+                    row.items = latest..latest + 1;
+                    limit = latest;
+                    return false;
+                }
+                limit = row.items.end;
+                true
+            })
+            .for_each(drop);
+        }
+        rows.insert(
+            self.start + at,
+            Row {
+                items: key..limit,
+                fold: Some(fold),
+                kind: MessageKind::Activity(Activity::Work),
+            },
+        );
+    }
 }
 
 pub fn rows(items: &[Item], expanded: &HashMap<usize, bool>, compact: bool) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
-    let mut run = 0;
+    let mut group = ActivityGroup::default();
     let mut i = 0;
     while i < items.len() {
         let first = i;
         let item = &items[i];
         i += 1;
-        if matches!(item, Item::Thinking(s) if s.trim().is_empty()) {
+        let Some(kind) = MessageKind::classify(item) else {
             continue;
-        }
+        };
         let pictures = !item.read_images().is_empty();
         if pictures || groups_with_files(item) {
             // Bound the work per virtualized row even for a long series of reads.
@@ -51,88 +189,25 @@ pub fn rows(items: &[Item], expanded: &HashMap<usize, bool>, compact: bool) -> V
                 i += 1;
             }
         }
-        if auto_preview(item) {
-            run += 1;
-        } else {
-            let closed = matches!(
-                item,
-                Item::Answer(_) | Item::TurnOutcome(_) | Item::ChildResult { .. }
-            ) || matches!(item, Item::Status(status) if status.retry.is_none());
-            if compact {
-                compact_run(&mut rows, run, items, expanded, !closed);
-            } else if closed && run > EDGE * 2 {
-                let hidden = run - EDGE * 2;
-                let start = rows.len() - run + EDGE;
-                let end = rows.len() - EDGE;
-                let key = rows[start].items.start;
-                let run_start = rows[rows.len() - run].items.start;
-                let open = expanded.keys().any(|at| (run_start..first).contains(at));
-                let limit = if open { key } else { rows[end].items.start };
-                rows.splice(
-                    start..if open { start } else { end },
-                    [Row {
-                        items: key..limit,
-                        fold: Some(Fold::Middle(hidden)),
-                    }],
-                );
+        match kind {
+            MessageKind::Activity(Activity::Work) => group.count += i - first,
+            MessageKind::Activity(_) => {}
+            _ => {
+                group.finish(&mut rows, expanded, compact, false);
+                group = ActivityGroup {
+                    start: rows.len() + 1,
+                    count: 0,
+                };
             }
-            run = 0;
         }
         rows.push(Row {
             items: first..i,
             fold: None,
+            kind,
         });
     }
-    if compact {
-        compact_run(&mut rows, run, items, expanded, true);
-    }
+    group.finish(&mut rows, expanded, compact, true);
     rows
-}
-
-fn compact_run(
-    rows: &mut Vec<Row>,
-    run: usize,
-    items: &[Item],
-    expanded: &HashMap<usize, bool>,
-    live: bool,
-) {
-    let start = rows.len() - run;
-    let is_tool = |row: &Row| matches!(items[row.items.start], Item::Tool { .. });
-    let Some(offset) = rows[start..].iter().position(is_tool) else {
-        return;
-    };
-    let at = start + offset;
-    let key = rows[at].items.start;
-    let (count, last) = rows[at..]
-        .iter()
-        .filter(|row| is_tool(row))
-        .fold((0, key), |(count, _), row| {
-            (count + row.items.len(), row.items.end - 1)
-        });
-    if live && count == 1 {
-        return;
-    }
-    // History can prepend calls to this run. A live expansion expires at the closing boundary.
-    let open = expanded
-        .iter()
-        .any(|(at, was_live)| *was_live == live && (key..=last).contains(at));
-    if !open {
-        rows.extract_if(at.., |row| {
-            if live && row.items.contains(&last) {
-                row.items = last..last + 1;
-                return false;
-            }
-            is_tool(row)
-        })
-        .for_each(drop);
-    }
-    rows.insert(
-        at,
-        Row {
-            items: key..if open { key } else { key + 1 },
-            fold: Some(Fold::Tools { count, live }),
-        },
-    );
 }
 
 #[cfg(test)]
@@ -144,7 +219,7 @@ mod tests {
     };
 
     #[test]
-    fn compact_counts_calls_keeps_thinking_and_closes_live_expansion() {
+    fn compact_counts_mixed_work_and_closes_live_expansion() {
         let read = Item::Tool {
             label: "Read a".into(),
             detail: Default::default(),
@@ -156,39 +231,33 @@ mod tests {
             read.clone(),
             Item::Thinking("next".into()),
             read.clone(),
-            read.clone(),
+            Item::Thinking("latest".into()),
         ];
         let folded = rows(&items, &HashMap::new(), true);
         assert_eq!(
             folded[0].fold,
-            Some(Fold::Tools {
-                count: 4,
+            Some(Fold::Entries {
+                count: 5,
                 live: true
             })
         );
-        assert_eq!(
-            folded
-                .iter()
-                .skip(1)
-                .map(|r| r.items.clone())
-                .collect::<Vec<_>>(),
-            [2..3, 4..5]
-        );
+        assert_eq!(folded.len(), 2);
+        assert_eq!(folded[1].items, 4..5);
         let live = HashMap::from([(0, true)]);
         items.push(read.clone());
         let open = rows(&items, &live, true);
         assert!(open.iter().flat_map(|r| r.items.clone()).eq(0..6));
         items.push(Item::Answer("done".into()));
         let closed = rows(&items, &live, true);
-        assert_eq!(closed.len(), 3);
+        assert_eq!(closed.len(), 2);
         assert_eq!(
             closed[0].fold,
-            Some(Fold::Tools {
-                count: 5,
+            Some(Fold::Entries {
+                count: 6,
                 live: false
             })
         );
-        assert_eq!(closed[1].items, 2..3);
+        assert_eq!(closed[1].items, 6..7);
         let reopened = rows(&items, &HashMap::from([(0, false)]), true);
         assert!(
             reopened
@@ -203,11 +272,44 @@ mod tests {
         );
         assert_eq!(
             single[0].fold,
-            Some(Fold::Tools {
+            Some(Fold::Entries {
                 count: 1,
                 live: false
             })
         );
+    }
+
+    #[test]
+    fn temporary_progress_preserves_the_open_group_and_does_not_count_as_work() {
+        let read = Item::Tool {
+            label: "Read path".into(),
+            detail: Default::default(),
+            snapshot: None,
+            timing: Default::default(),
+        };
+        let items = [
+            Item::User("request".into()),
+            Item::Thinking("check".into()),
+            read.clone(),
+            read,
+            Item::Thinking(" \n".into()),
+            Item::Progress("sending".into()),
+        ];
+        let plan = rows(&items, &HashMap::new(), true);
+        assert_eq!(
+            plan[1].fold,
+            Some(Fold::Entries {
+                count: 3,
+                live: true
+            })
+        );
+        assert_eq!(
+            plan.iter().map(|row| row.items.clone()).collect::<Vec<_>>(),
+            [0..1, 1..3, 3..4, 5..6]
+        );
+        let open = rows(&items, &HashMap::from([(1, true)]), true);
+        assert_eq!(open[3].items, 2..4);
+        assert_eq!(open.last().unwrap().items, 5..6);
     }
 
     #[test]
@@ -232,15 +334,13 @@ mod tests {
         items.pop();
         items.extend(vec![Item::Thinking("more".into()); 4]);
         assert_eq!(rows(&items, &closed).len(), 10);
-        items.push(Item::Notice("retry".into()));
-        assert_eq!(rows(&items, &closed).len(), 11);
-        items.pop();
         let mut retry = Status::new(Phase::Active, None);
         retry.retry = Some(Retry::default());
-        items.push(Item::Status(retry));
-        assert_eq!(rows(&items, &closed).len(), 11);
-        items.pop();
         for boundary in [
+            Item::Status(retry),
+            Item::Notice("notice".into()),
+            Item::User("next".into()),
+            Item::submitted("/skill review".into()),
             Item::Status(Status::new(Phase::Active, None)),
             Item::Status(Status::new(Phase::Success, None)),
             Item::Answer("done".into()),

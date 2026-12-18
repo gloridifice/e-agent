@@ -1333,6 +1333,7 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.message_clock.begin_frame(cx);
         self.picker_buttons.clear();
         self.card_images
             .begin_frame(self.attachment_style.thumbnails);

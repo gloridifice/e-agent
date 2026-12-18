@@ -305,6 +305,7 @@ impl Transcript {
                     | Item::Answer(Answer { text: t, .. })
                     | Item::Thinking(t)
                     | Item::Notice(t)
+                    | Item::Progress(t)
                     | Item::TurnOutcome(t) => t.len(),
                 };
                 bytes <= MAX_BYTES
@@ -341,7 +342,7 @@ impl Transcript {
                 };
                 items.push((
                     format!("progress:{}", entry.id),
-                    Item::Notice(format!("{progress} · {}", entry.route.backend.name())),
+                    Item::Progress(format!("{progress} · {}", entry.route.backend.name())),
                 ));
             }
         }

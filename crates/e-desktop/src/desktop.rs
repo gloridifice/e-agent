@@ -107,6 +107,7 @@ pub struct Desktop {
     pub menu_project: Option<PathBuf>,
     pub drag: Option<Drag>,
     pub error: Option<String>,
+    pub message_clock: crate::content::AnimationClock,
     pub elapsed_tick: Option<Task<()>>,
     pub bounds: HashMap<Id, Transition<Rect>>,
     pub tab_motion: crate::ui::TabMotion,
@@ -371,6 +372,7 @@ impl Desktop {
             menu_project: None,
             drag: None,
             error: None,
+            message_clock: Default::default(),
             elapsed_tick: None,
             bounds: HashMap::new(),
             tab_motion: Default::default(),
@@ -1657,16 +1659,13 @@ impl Desktop {
                                 return;
                             }
                             Applied::Suffix(index) => {
-                                if let Some(list) = &c.viewport.list {
-                                    let row = c
-                                        .transcript
-                                        .rows
-                                        .partition_point(|row| row.items.end <= index);
-                                    if row < c.transcript.rows.len() {
-                                        list.remeasure_items(row..row + 1);
-                                        c.gallery.heights.remove(&row);
-                                        c.gallery.dirty = true;
-                                    }
+                                if let Some(list) = &c.viewport.list
+                                    && let Some(row) =
+                                        chat::Transcript::row_for_item(&c.transcript.rows, index)
+                                {
+                                    list.remeasure_items(row..row + 1);
+                                    c.gallery.heights.remove(&row);
+                                    c.gallery.dirty = true;
                                 }
                                 return;
                             }

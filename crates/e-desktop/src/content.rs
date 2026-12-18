@@ -5,6 +5,10 @@ use e_desktop::components::copy as controls;
 use e_runtime::tool_observation::PROTECTED_DETAIL;
 mod fence;
 mod graphics;
+mod indicator;
+pub(crate) use indicator::AnimationClock;
+use indicator::{MessageIndicator, Symbol, WorkingIndicator};
+use rows::{Activity, MessageKind};
 pub(crate) mod links;
 mod mermaid;
 mod reveal;
@@ -32,11 +36,7 @@ use crate::port::{
     Item, Section, Snapshot, ToolDetail,
     transcript::{Index, Source},
 };
-use e_desktop::components::{
-    feedback::{Indicator, indicator},
-    motion::entrance,
-    surface::Surface,
-};
+use e_desktop::components::{motion::entrance, surface::Surface};
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 use crate::typography::{mono, mono_font, text as type_size};
@@ -59,7 +59,9 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
         Item::Skill { .. } => tr("技能调用", "Skill invocation"),
         Item::Answer(_) => tr("助手回复", "Assistant reply"),
         Item::Thinking(_) => tr("思考过程", "Thinking"),
-        Item::Notice(_) | Item::Status(_) | Item::TurnOutcome(_) => tr("提示", "Notice"),
+        Item::Notice(_) | Item::Progress(_) | Item::Status(_) | Item::TurnOutcome(_) => {
+            tr("提示", "Notice")
+        }
         Item::ChildResult { .. } => tr("子任务", "Subtask"),
         Item::Tool { label, .. } => {
             let title = &label[..label.floor_char_boundary(512)];
@@ -82,6 +84,7 @@ pub fn text(item: &Item) -> &str {
         | Item::Answer(crate::port::Answer { text: s, .. })
         | Item::Thinking(s)
         | Item::Notice(s)
+        | Item::Progress(s)
         | Item::TurnOutcome(s) => s,
         Item::Skill { original, .. } => original,
         Item::ChildResult { summary, .. } => summary,
@@ -172,7 +175,6 @@ fn file_tool(label: &str) -> bool {
         )
 }
 
-const ACTIVITY_GROUP_MARGIN: f32 = 8.;
 const ACTIVITY_PADDING: f32 = 5.;
 pub(crate) const ACTIVITY_HEIGHT: f32 = 20.;
 const MARKER_WIDTH: f32 = 14.;
@@ -187,30 +189,31 @@ pub(crate) fn activity_text_inset(cx: &App) -> Pixels {
     marker_inset(cx) + px(ACTIVITY_PADDING)
 }
 
-fn activity_marker(symbol: &'static str, cx: &App) -> Div {
+fn activity_marker(indicator: impl MessageIndicator, clock: &AnimationClock, cx: &App) -> Div {
     div()
         .w(mono(cx, MARKER_WIDTH))
         .mr(px(MARKER_GAP))
         .flex_none()
-        .text_center()
-        .child(symbol)
+        .child(indicator.render(clock, cx))
 }
 
-fn working_marker(cx: &App) -> Div {
-    indicator(Indicator::Working, cx)
-        .w(mono(cx, MARKER_WIDTH))
-        .mr(px(MARKER_GAP))
-}
-
-pub(crate) fn responding(cx: &App) -> Div {
+fn progress(label: impl IntoElement, clock: &AnimationClock, cx: &App) -> Div {
     h_flex()
         .pl(px(ACTIVITY_PADDING))
         .font(mono_font(cx))
         .text_size(mono(cx, 13.))
         .line_height(mono(cx, ACTIVITY_HEIGHT))
         .text_color(rgb(crate::theme::colors(cx).activity_detail))
-        .child(working_marker(cx))
-        .child(tr("响应中...", "Responding..."))
+        .child(activity_marker(WorkingIndicator, clock, cx))
+        .child(label)
+}
+
+pub(crate) fn responding(rows: &[Row], clock: &AnimationClock, cx: &App) -> (Pixels, Div) {
+    let gap = MessageKind::Activity(Activity::Responding).gap_after(rows.last());
+    (
+        px(gap),
+        progress(tr("响应中...", "Responding..."), clock, cx),
+    )
 }
 
 fn skill_identity(
@@ -239,15 +242,19 @@ fn skill_identity(
 }
 
 fn activity_row(
-    reveal: &Reveal,
+    frame: &TranscriptFrame,
     first: usize,
     items: &[Item],
     chat: &crate::desktop::Chat,
-    selected: Option<usize>,
     preview: &Preview,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let reveal = &frame.reveal;
+    let clock = &frame.clock;
+    let selected = (chat.panels.active == crate::desktop::PanelTab::Preview)
+        .then_some(chat.preview.selected)
+        .flatten();
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     // Hang the first target's marker in the gutter, keeping it inside the click area.
@@ -354,15 +361,15 @@ fn activity_row(
                 .when(offset == 0, |this| {
                     let this = this.ml(-indent);
                     if active {
-                        return this.child(working_marker(cx));
+                        return this.child(activity_marker(WorkingIndicator, clock, cx));
                     }
                     use e_runtime::shared_session::ToolStatus;
                     let marker = match skill.as_ref().map(|s| s.2) {
                         Some(ToolStatus::Failed) => {
-                            activity_marker("×", cx).text_color(rgb(colors.error))
+                            activity_marker(Symbol("×"), clock, cx).text_color(rgb(colors.error))
                         }
-                        Some(ToolStatus::Cancelled) => activity_marker("–", cx),
-                        _ => activity_marker("•", cx),
+                        Some(ToolStatus::Cancelled) => activity_marker(Symbol("–"), clock, cx),
+                        _ => activity_marker(Symbol("•"), clock, cx),
                     };
                     this.child(marker)
                 })
@@ -420,8 +427,10 @@ fn activity_row(
 }
 
 pub(crate) struct TranscriptFrame {
+    pub clock: AnimationClock,
     pub reveal: Reveal,
     pub flight: Option<BubbleFrame>,
+    pub animate: bool,
     pub responding: bool,
 }
 
@@ -438,15 +447,12 @@ pub fn transcript(
     let reveal = &frame.reveal;
     let flight = frame.flight.as_ref();
     let items = &chat.transcript.items;
-    let selected = (chat.panels.active == crate::desktop::PanelTab::Preview)
-        .then_some(chat.preview.selected)
-        .flatten();
     let key = reveal.key;
     let view = cx.weak_entity();
     let preview: Preview = Rc::new(move |token, force, w, cx| {
         let _ = view.update(cx, |s, cx| s.select_tool(key, token, force, w, cx));
     });
-    let mut stack = v_flex()
+    let mut transcript = v_flex()
         .id(("transcript", key))
         .w_full()
         .min_w_0()
@@ -456,23 +462,10 @@ pub fn transcript(
         .line_height(type_size(27.));
     let rows = &chat.transcript.rows;
     let visible = row_index.map_or(0..rows.len(), |i| i..i + 1);
-    let margin = |neighbor: Option<&Row>, prose_gap: f32| match neighbor
-        .map(|row| &items[row.items.start])
-    {
-        Some(Item::Thinking(_) | Item::Tool { .. }) => 0.,
-        Some(Item::Answer(_)) => prose_gap + ACTIVITY_GROUP_MARGIN,
-        _ => ACTIVITY_GROUP_MARGIN,
-    };
     for index in visible {
         let row = &rows[index];
-        let activity_top = || px(margin(rows[..index].last(), 6.));
-        let activity_bottom = || {
-            if index + 1 == rows.len() && frame.responding {
-                px(0.)
-            } else {
-                px(margin(rows.get(index + 1), 8.))
-            }
-        };
+        let gap = row.kind.gap_after(rows[..index].last());
+        let mut stack = v_flex().min_w_0().w_full().flex_none().mt(px(gap));
         let range = &row.items;
         let i = range.start;
         let token = chat.transcript.index.token(i);
@@ -488,11 +481,11 @@ pub fn transcript(
                     "…",
                     format!("{} {count} {}", tr("展开", "Show"), tr("行", "more")),
                 ),
-                Fold::Tools { count, live } => {
+                Fold::Entries { count, live } => {
                     let unit = if count == 1 {
-                        tr("个工具调用", "tool call")
+                        tr("个条目", "entry")
                     } else {
-                        tr("个工具调用", "tool calls")
+                        tr("个条目", "entries")
                     };
                     let (marker, action) = if range.is_empty() {
                         ("⌃", tr(" · 收起", " · Collapse"))
@@ -507,16 +500,14 @@ pub fn transcript(
             stack = stack.child(
                 div()
                     .id(("fold", token))
-                    .mt(activity_top())
-                    .mb(activity_bottom())
-                    .when(matches!(fold, Fold::Tools { .. }), |el| {
+                    .when(matches!(fold, Fold::Entries { .. }), |el| {
                         el.font(mono_font(cx))
                             .text_color(rgb(colors.message_secondary))
                     })
                     .flex()
                     .items_center()
                     .pl(px(ACTIVITY_PADDING))
-                    .child(activity_marker(marker, cx))
+                    .child(activity_marker(Symbol(marker), &frame.clock, cx))
                     .opacity(opacity)
                     .cursor_pointer()
                     .text_size(type_size(13.))
@@ -533,6 +524,7 @@ pub fn transcript(
                         }
                     })),
             );
+            transcript = transcript.child(stack);
             continue;
         }
         let item = &items[i];
@@ -589,13 +581,7 @@ pub fn transcript(
                             base::SelectableText::new("message", body).document_order(i as u64),
                         ))
                     });
-                stack = stack.child(
-                    h_flex()
-                        .justify_end()
-                        .when(i > 0, |this| this.mt(px(16.)))
-                        .when(i + 1 < items.len(), |this| this.mb(px(12.)))
-                        .child(bubble.child(surface)),
-                );
+                stack = stack.child(h_flex().justify_end().child(bubble.child(surface)));
             }
             Item::ChildResult {
                 command_log,
@@ -613,7 +599,6 @@ pub fn transcript(
                 stack = stack.child(
                     h_flex()
                         .w_full()
-                        .my(px(6.))
                         .gap(px(7.))
                         .font(mono_font(cx))
                         .text_size(mono(cx, 13.))
@@ -654,11 +639,11 @@ pub fn transcript(
                         }),
                 );
             }
-            Item::Status(s) => stack = stack.child(status::row(s, window, cx)),
+            Item::Progress(label) => stack = stack.child(progress(label.clone(), &frame.clock, cx)),
+            Item::Status(s) => stack = stack.child(status::row(s, &frame.clock, cx)),
             Item::Notice(notice) | Item::TurnOutcome(notice) => {
                 stack = stack.child(
                     div()
-                        .my(px(8.))
                         .text_center()
                         .text_size(type_size(13.))
                         .text_color(rgb(colors.message_secondary))
@@ -702,64 +687,42 @@ pub fn transcript(
                         })
                         .child(chat.markdown().view(reply, icons, images, cx)),
                 );
-                if matches!(
-                    items.get(i + 1),
-                    None | Some(
-                        Item::User(_)
-                            | Item::Skill { .. }
-                            | Item::Notice(_)
-                            | Item::Status(_)
-                            | Item::TurnOutcome(_)
-                            | Item::ChildResult { .. }
-                    )
-                ) {
-                    stack = stack.child(
-                        h_flex()
-                            .gap(px(4.))
-                            .mt(px(4.))
-                            .child(controls::copy(
-                                || crate::i18n::tr("复制回复", "Copy reply"),
-                                key,
-                                token,
-                                body,
-                                window,
-                                cx,
-                            ))
-                            .when_some(answer.completed.clone(), |row, time| {
-                                row.child(
-                                    div()
-                                        .font(mono_font(cx))
-                                        .text_size(mono(cx, 12.))
-                                        .text_color(rgb(colors.activity_detail))
-                                        .child(time),
-                                )
-                            }),
-                    );
-                }
+                stack = stack.child(
+                    h_flex()
+                        .gap(px(4.))
+                        .mt(px(4.))
+                        .child(controls::copy(
+                            || crate::i18n::tr("复制回复", "Copy reply"),
+                            key,
+                            token,
+                            body,
+                            window,
+                            cx,
+                        ))
+                        .when_some(answer.completed.clone(), |row, time| {
+                            row.child(
+                                div()
+                                    .font(mono_font(cx))
+                                    .text_size(mono(cx, 12.))
+                                    .text_color(rgb(colors.activity_detail))
+                                    .child(time),
+                            )
+                        }),
+                );
             }
             Item::Thinking(_) | Item::Tool { .. } => {
                 stack = stack.child(
-                    activity_row(
-                        reveal,
-                        i,
-                        &items[range.clone()],
-                        chat,
-                        selected,
-                        &preview,
-                        window,
-                        cx,
-                    )
-                    .opacity(opacity)
-                    .mt(activity_top())
-                    .mb(activity_bottom()),
+                    activity_row(frame, i, &items[range.clone()], chat, &preview, window, cx)
+                        .opacity(opacity),
                 );
                 if let Some(gallery) = chat.gallery.render(&items[range.clone()], window, cx) {
                     stack = stack.child(div().pl(activity_text_inset(cx)).child(gallery));
                 }
             }
         }
+        transcript = transcript.child(stack);
     }
-    stack.into_any_element()
+    transcript.into_any_element()
 }
 
 pub fn restored_read(item: &Item, cwd: &std::path::Path) -> Option<String> {

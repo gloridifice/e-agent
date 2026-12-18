@@ -64,7 +64,7 @@ Settings → Terminal chooses the shell for new [terminal tabs](interaction-and-
 
 Settings → General → Mask sensitive previews controls [protected tool previews](presentation.md#native-desktop-workspace) immediately in all conversations. Desktop state saves `mask_sensitive_previews` on normal shutdown. Missing values default to enabled. Never persist a one-time reveal.
 
-Settings → Appearance → Tool call display switches all desktop conversations, including loaded history, between Standard and Compact immediately. Desktop state saves `compact_tool_calls` on normal shutdown. A missing or false value selects Standard.
+Settings → Appearance → Activity display switches tool and thinking groups in all desktop conversations, including loaded history, between Standard and Compact immediately. Desktop state saves `compact_tool_calls` on normal shutdown. A missing or false value selects Standard.
 
 Settings → Appearance → Show keyboard shortcut hints controls the [window hint row](presentation.md#native-desktop-workspace). It takes effect immediately. Desktop state saves `show_key_hints` on normal shutdown; a missing value means enabled. Menu shortcuts remain visible independently.
 

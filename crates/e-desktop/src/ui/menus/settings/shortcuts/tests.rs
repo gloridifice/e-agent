@@ -1107,6 +1107,42 @@ fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn compact_keeps_visible_progress_anchored_inside_a_fold(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let mut items = vec![Item::Thinking("first".into()); 4];
+    items.push(Item::Progress("sending".into()));
+    items.push(Item::Thinking("last".into()));
+    items.extend((0..40).map(|i| Item::User(format!("later {i}"))));
+    app.tx
+        .try_send(snapshot(app.k, items, false, TranscriptOrigin::Live))
+        .unwrap();
+    cx.run_until_parked();
+    let list = cx.update(|cx| {
+        app.view.read(cx).chats[&app.k]
+            .viewport
+            .list
+            .clone()
+            .unwrap()
+    });
+    list.scroll_to(gpui::ListOffset {
+        item_ix: 4,
+        offset_in_item: px(4.),
+    });
+    for (compact, expected) in [(true, 1), (false, 4)] {
+        cx.update_window(app.handle, |_, w, cx| {
+            app.view.update(cx, |s, cx| {
+                s.set_compact_tool_calls(compact, w);
+                cx.notify();
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(list.logical_scroll_top().item_ix, expected);
+        assert_eq!(list.logical_scroll_top().offset_in_item, px(4.));
+    }
+}
+
+#[gpui::test]
 fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let k = app.k;

@@ -279,12 +279,12 @@ impl Desktop {
                 ),
             )
             .child(column().flex_none().gap(px(6.))
-                .child(section(tr("工具调用显示模式", "Tool call display"), cx))
+                .child(section(tr("条目显示模式", "Activity display"), cx))
                 .child(modes)
                 .child(description(if self.compact_tool_calls {
-                    tr("执行时只显示最新调用，结束后收起为可展开的摘要。", "Show only the latest call during execution, then an expandable summary.")
+                    tr("只显示最新的工具调用或思考，分组结束后收起全部条目。", "Show only the latest tool call or thought, then collapse the entire group.")
                 } else {
-                    tr("执行时显示全部活动，结束后折叠长列表的中间部分。", "Show all activity during execution, then fold the middle of long runs.")
+                    tr("显示全部条目，长分组结束后折叠中间部分。", "Show all activity, then fold the middle of long groups.")
                 }, cx)))
             .child(self.font_settings(narrow, w, cx))
             .child(
