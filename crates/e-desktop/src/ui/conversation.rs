@@ -875,8 +875,8 @@ impl ChatFrame {
                 .w_full()
                 .flex_shrink_0()
                 .gap(px(6.))
-                .children(child_rows(k, c, w, cx))
                 .children(queue::strip(k, c, w, cx))
+                .children(child_rows(k, c, w, cx))
                 .child(composer(k, c, deck, self.voice.as_ref(), w, cx)),
         )
     }
@@ -911,6 +911,8 @@ fn command_icon(cx: &App) -> Div {
     )
 }
 
+const STRIP_ROW_HEIGHT: f32 = 22.;
+
 fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     let live = c
         .session
@@ -926,17 +928,14 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let mut rows = column()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(8.))
-        .text_size(type_size(12.));
+    let mut rows = column().w_full().flex_shrink_0().text_size(type_size(12.));
     if c.session.callbacks_paused {
         rows = rows.child(
             row()
                 .w_full()
+                .px(px(8.))
                 .gap(px(8.))
-                .h(type_size(22.))
+                .h(type_size(STRIP_ROW_HEIGHT))
                 .text_color(rgb(colors.text_secondary))
                 .child(
                     div()
@@ -967,6 +966,14 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         active,
     } in slots
     {
+        let can_stop = active && c.session.connected && c.session.controller;
+        let icon = if waiting {
+            status_icon(Status::Blocked, cx)
+        } else if task.command_log.is_some() {
+            row().flex_none().justify_center().child(command_icon(cx))
+        } else {
+            status_icon(Status::Working, cx)
+        };
         let state = if waiting {
             tr("等待输入", "Waiting for input")
         } else if task.retrying {
@@ -991,20 +998,14 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                 .flex_none()
                 .overflow_hidden()
                 .opacity(opacity)
-                .h(type_size(22.) * extent)
+                .h(type_size(STRIP_ROW_HEIGHT) * extent)
                 .child(
                     row()
                         .w_full()
-                        .gap(px(8.))
-                        .h(type_size(22.))
+                        .pl(px(content::ACTIVITY_PADDING))
+                        .h(type_size(STRIP_ROW_HEIGHT))
                         .text_color(rgb(colors.text_secondary))
-                        .child(if waiting {
-                            status_icon(Status::Blocked, cx)
-                        } else if task.command_log.is_some() {
-                            command_icon(cx)
-                        } else {
-                            status_icon(Status::Working, cx)
-                        })
+                        .child(content::activity_icon(icon, cx))
                         .child(
                             div()
                                 .max_w(relative(0.35))
@@ -1012,7 +1013,7 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                 .text_color(rgb(colors.text))
                                 .child(task.label.clone()),
                         )
-                        .child(div().flex_1().min_w_0().truncate().map(|line| {
+                        .child(div().ml(px(8.)).flex_1().min_w_0().truncate().map(|line| {
                             if let Some(path) = task.command_log.clone() {
                                 line.id(SharedString::from(format!("command-log-{k}-{id}")))
                                     .cursor_pointer()
@@ -1025,6 +1026,7 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                         }))
                         .child(
                             div()
+                                .mx(px(8.))
                                 .flex_shrink_0()
                                 .font(mono_font(cx))
                                 .text_size(mono(cx, 11.))
@@ -1032,36 +1034,39 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                     now.saturating_sub(task.started_unix_ms) / 1000,
                                 )),
                         )
-                        .child(div().flex_shrink_0().text_color(color).child(state))
-                        .when(
-                            active && c.session.connected && c.session.controller,
-                            |line| {
-                                let id = task.task.clone();
-                                line.child(
-                                    tool(
-                                        w,
-                                        cx,
-                                        SharedString::from(format!("cancel-child-{k}-{id}")),
-                                        Glyph::Square,
-                                        format!(
-                                            "{}: {}",
-                                            if task.command_log.is_some() {
-                                                tr("停止命令", "Stop command")
-                                            } else {
-                                                tr("停止子代理", "Stop child agent")
-                                            },
-                                            task.label
-                                        ),
-                                    )
-                                    .on_click(click(
-                                        cx,
-                                        move |s, _, _| {
-                                            s.dispatch(Command::CancelChild(k, id.clone()));
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .when(can_stop, |state| state.mr(px(8.)))
+                                .text_color(color)
+                                .child(state),
+                        )
+                        .when(can_stop, |line| {
+                            let id = task.task.clone();
+                            line.child(
+                                tool(
+                                    w,
+                                    cx,
+                                    SharedString::from(format!("cancel-child-{k}-{id}")),
+                                    Glyph::Square,
+                                    format!(
+                                        "{}: {}",
+                                        if task.command_log.is_some() {
+                                            tr("停止命令", "Stop command")
+                                        } else {
+                                            tr("停止子代理", "Stop child agent")
                                         },
-                                    )),
+                                        task.label
+                                    ),
                                 )
-                            },
-                        ),
+                                .on_click(click(
+                                    cx,
+                                    move |s, _, _| {
+                                        s.dispatch(Command::CancelChild(k, id.clone()));
+                                    },
+                                )),
+                            )
+                        }),
                 ),
         );
     }

@@ -31,7 +31,7 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     if has_rows {
         let mut rows = column()
             .id(("waiting", k))
-            .max_h(type_size(128.))
+            .max_h(type_size(STRIP_ROW_HEIGHT) * 4.)
             .overflow_y_scroll();
         for effects::SlotFrame {
             key: id,
@@ -49,26 +49,29 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
             let mut line = line
                 .w_full()
                 .flex_shrink_0()
-                .h(type_size(32.))
-                .gap(px(8.))
-                .pl(px(12.))
+                .h(type_size(STRIP_ROW_HEIGHT))
+                .text_size(type_size(12.))
+                .pl(px(content::ACTIVITY_PADDING))
                 .pr(px(4.))
                 .rounded(px(radius.md.into()))
                 .bg(rgb(colors.hover).opacity(hover * 0.6))
-                .child(
+                .child(content::activity_icon(
                     div()
-                        .flex_shrink_0()
-                        .text_size(type_size(16.))
+                        .flex_none()
+                        .text_center()
+                        .text_size(type_size(14.))
                         .text_color(rgb(colors.accent))
                         .child(match delivery {
                             PromptDelivery::Asap => "⌁",
                             PromptDelivery::AfterTurn => "○",
                         }),
-                );
+                    cx,
+                ));
             if let Some(agent) = transition {
                 line = line.child(
                     div()
                         .flex_shrink_0()
+                        .mr(px(8.))
                         .child(format!("↱ {}", agent.display_name())),
                 );
             }
@@ -83,54 +86,52 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                     .find(|q| q.entry.id == id && q.entry.editable())
             {
                 let target = target.clone();
-                line = line.child(div().flex_shrink_0().w(px(26.)).opacity(hover).when(
-                    hover > 0.,
-                    |r| {
-                        r.child(
-                            tool(
-                                w,
-                                cx,
-                                SharedString::from(format!("edit-queued-{k}-{id}")),
-                                Glyph::Pencil,
-                                tr("编辑排队消息", "Edit queued message"),
-                            )
-                            .on_click(click(cx, move |s, w, cx| {
-                                let Some(chat) = s.chats.get_mut(&k) else {
-                                    return;
-                                };
-                                if chat.composer.queue_edit.is_some()
-                                    || !chat.session.controller
-                                    || !chat
-                                        .session
-                                        .waiting
-                                        .iter()
-                                        .any(|item| item.same_revision(&target))
-                                {
-                                    return;
-                                }
-                                let editor = cx.new(|cx| {
-                                    TextareaState::new(w, cx)
-                                        .auto_grow(1, 5)
-                                        .default_value(target.entry.text.clone())
-                                });
-                                cx.focus_view(&editor, w);
-                                chat.composer.queue_edit = Some(QueueEdit {
-                                    target: target.clone(),
-                                    editor,
-                                    saving: false,
-                                    error: None,
-                                });
-                            })),
+                let edit_slot = div().ml(px(8.)).flex_shrink_0().w(px(26.));
+                line = line.child(edit_slot.opacity(hover).when(hover > 0., |r| {
+                    r.child(
+                        tool(
+                            w,
+                            cx,
+                            SharedString::from(format!("edit-queued-{k}-{id}")),
+                            Glyph::Pencil,
+                            tr("编辑排队消息", "Edit queued message"),
                         )
-                    },
-                ));
+                        .on_click(click(cx, move |s, w, cx| {
+                            let Some(chat) = s.chats.get_mut(&k) else {
+                                return;
+                            };
+                            if chat.composer.queue_edit.is_some()
+                                || !chat.session.controller
+                                || !chat
+                                    .session
+                                    .waiting
+                                    .iter()
+                                    .any(|item| item.same_revision(&target))
+                            {
+                                return;
+                            }
+                            let editor = cx.new(|cx| {
+                                TextareaState::new(w, cx)
+                                    .auto_grow(1, 5)
+                                    .default_value(target.entry.text.clone())
+                            });
+                            cx.focus_view(&editor, w);
+                            chat.composer.queue_edit = Some(QueueEdit {
+                                target: target.clone(),
+                                editor,
+                                saving: false,
+                                error: None,
+                            });
+                        })),
+                    )
+                }));
             }
             rows = rows.child(
                 div()
                     .flex_none()
                     .overflow_hidden()
                     .opacity(opacity)
-                    .h(type_size(32.) * extent)
+                    .h(type_size(STRIP_ROW_HEIGHT) * extent)
                     .child(line),
             );
         }

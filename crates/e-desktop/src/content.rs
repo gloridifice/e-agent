@@ -175,7 +175,7 @@ fn file_tool(label: &str) -> bool {
         )
 }
 
-const ACTIVITY_PADDING: f32 = 5.;
+pub(crate) const ACTIVITY_PADDING: f32 = 5.;
 pub(crate) const ACTIVITY_HEIGHT: f32 = 20.;
 const MARKER_WIDTH: f32 = 14.;
 const MARKER_GAP: f32 = 4.;
@@ -189,12 +189,12 @@ pub(crate) fn activity_text_inset(cx: &App) -> Pixels {
     marker_inset(cx) + px(ACTIVITY_PADDING)
 }
 
+pub(crate) fn activity_icon(icon: Div, cx: &App) -> Div {
+    icon.w(mono(cx, MARKER_WIDTH)).mr(px(MARKER_GAP))
+}
+
 fn activity_marker(indicator: impl MessageIndicator, clock: &AnimationClock, cx: &App) -> Div {
-    div()
-        .w(mono(cx, MARKER_WIDTH))
-        .mr(px(MARKER_GAP))
-        .flex_none()
-        .child(indicator.render(clock, cx))
+    activity_icon(div().flex_none().child(indicator.render(clock, cx)), cx)
 }
 
 fn progress(label: impl IntoElement, clock: &AnimationClock, cx: &App) -> Div {
