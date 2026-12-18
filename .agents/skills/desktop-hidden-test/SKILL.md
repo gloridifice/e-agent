@@ -32,6 +32,19 @@ In the bundled mock, verify that search contains the query and the sidebar shows
 
 For a pointer check, pick a target from the image and substitute its center for `x` and `y` in `await desk.send({ op: 'click', x, y })`. Inspect a new frame after each change. See the [hidden fixture guide](../../../doco/guides/development.md#hidden-windows-fixtures) for hover, drag, scroll, resize and modified clicks. Use its PowerShell pipeline if no persistent REPL is available.
 
+## Replay and inspect a sequence
+
+For the [Preview privacy and sidebar scenarios](../../../doco/guides/development.md#hidden-windows-fixtures), run `node .agents/skills/desktop-hidden-test/scripts/scenarios.mjs` with FFmpeg on PATH. Inspect the numbered PNGs against the guide. If the layout changes, measure targets in the original frames before updating the replay.
+
+`desk.steps(commands, waitMs)` yields the initial PNG, then one PNG after each command. It waits 350 ms per frame by default. Use it once you have located the targets in the full-size image. The optional `preview` helper uses FFmpeg on PATH to crop `[x, y, width, height]` in original pixels and then shrink to a maximum width. It leaves the input buffer and input coordinates unchanged. Full frames need no FFmpeg.
+
+```js
+const { preview } = await import('./.agents/skills/desktop-hidden-test/scripts/desktop.mjs')
+for await (const frame of desk.steps([{ op: 'key', key: 'ctrl-k' }, { op: 'text', text: '表格' }])) {
+  await nodeRepl.emitImage(preview(frame, { crop: [0, 0, 420, 600], width: 320 }))
+}
+```
+
 ## Finish and report
 
 Check `await desk.send({ op: 'status' })` after the interaction. Confirm the PID still matches `desk.ready.pid` and `hidden` is true. The client checks its own visibility, native focus and mouse capture. A status reply describes that instant.

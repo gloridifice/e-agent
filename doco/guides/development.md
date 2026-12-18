@@ -106,6 +106,11 @@ Use an interactive Windows desktop with DirectX. Build only the client with `car
 
 For interactive acceptance, use the [project skill](../../.agents/skills/desktop-hidden-test/SKILL.md) and its [Node launcher](../../.agents/skills/desktop-hidden-test/scripts/desktop.mjs). Keep the same process alive while inspecting frames. Avoid desktop capture tools that show a hidden window to read it. See the [isolation contract](../specs/interaction-and-sessions.md#hidden-desktop-fixtures).
 
+To replay two visual checks after building the client, run `node .agents/skills/desktop-hidden-test/scripts/scenarios.mjs` from the repository root with FFmpeg on PATH. The [script](../../.agents/skills/desktop-hidden-test/scripts/scenarios.mjs) uses the default 1200 × 800 logical layout and prints a fresh output directory under `target/`. Inspect the numbered PNGs in order. A successful exit checks input delivery and window isolation, not the visual results.
+
+- [Preview privacy](../../crates/e-desktop/fixtures/preview-privacy.json): the example configuration starts masked with no copy button. Clicking reveals the synthetic value and copy button. Selecting the Cargo row shows its version; returning to the protected row hides the details again.
+- [Sidebar agents](../../crates/e-desktop/fixtures/sidebar-agents.json): compare a working parent with a session running only child tasks. Select the second session. Check the shared selection background, three worktrees and retry indicator. Hovering Keyboard replaces `fix/keyboard` with its action; moving away restores the branch.
+
 Read the initial line with `"event":"ready"` before sending commands. It reports `pid`, `hidden`, `width`, `height` and `scale`. Write one UTF-8 JSON object per line (up to 64 KiB including the newline). Read one line per request. Success includes `"ok":true`. Command errors include `"ok":false` and an `error` message. Startup and transport failures exit with a nonzero code. Diagnostics go to stderr. Treat input success as dispatch and check the next frame for the intended result.
 
 | Example request | Effect |

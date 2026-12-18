@@ -1,0 +1,29 @@
+[
+  {
+    "id": "sidebar-working",
+    "cwd": "D:/Projects/atlas",
+    "title": "代理能力测试",
+    "route": {"backend": "codex", "model": null},
+    "status": "Working",
+    "items": [{"User": "让 SolAcceptance 验证代理能力，完成后汇报。"}],
+    "children": [
+      {"task": "acceptance", "label": "SolAcceptance", "backend": "pi", "model": null, "started_unix_ms": 0, "retrying": false}
+    ]
+  },
+  {
+    "id": "sidebar-children",
+    "cwd": "D:/Projects/atlas",
+    "title": "子代理并行检查",
+    "route": {"backend": "pi", "model": null},
+    "items": [
+      {"User": "请并行检查布局、键盘导航和滚动行为。"},
+      {"Answer": {"text": "已分别启动三个子代理检查这些交互。", "completed": "13:30"}}
+    ],
+    "worktree_count": 3,
+    "children": [
+      {"task": "layout", "label": "Layout", "backend": "pi", "model": null, "started_unix_ms": 0, "retrying": false, "worktree_branch": "ui/layout"},
+      {"task": "keyboard", "label": "Keyboard", "backend": "codex", "model": null, "started_unix_ms": 0, "retrying": false, "worktree_branch": "fix/keyboard"},
+      {"task": "scroll", "label": "滚动回归测试", "backend": "pi", "model": null, "started_unix_ms": 0, "retrying": true, "worktree_branch": "test/scroll"}
+    ]
+  }
+]

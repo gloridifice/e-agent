@@ -20,7 +20,8 @@ use e_runtime::{
         Action, AttachTarget, ClientMessage, Control, HistoryFact, Route, ServerMessage,
         SubmissionPhase, Update, WorkspaceTrustKey, WorkspaceTrustReview,
     },
-    AgentEvent, ApprovalDecision, BackendId, Binding,
+    AgentEvent, AgentLifecycle, AgentRegistry, ApprovalDecision, BackendId, Binding,
+    RuntimeErrorKind,
 };
 use e_server::storage::{Inspection, WorkspaceMaintenance};
 use serde_json::{json, Value};
@@ -47,6 +48,24 @@ async fn main() -> anyhow::Result<()> {
         first = args.next();
     }
     match first.as_deref() {
+        Some("--desktop-discovery") => desktop_discovery().await?,
+        Some("--probe") => {
+            assert_eq!(
+                std::env::var_os("EAGENT_CURSOR_EXECUTABLE"),
+                Some(std::env::current_exe()?.into_os_string())
+            );
+            probe().await?;
+        }
+        Some("--list-models") => {
+            assert!(args.next().is_none());
+            assert_eq!(std::env::var("NO_OPEN_BROWSER").as_deref(), Ok("1"));
+            let attempt = fs::read_to_string("attempt")?.parse::<u32>()? + 1;
+            fs::write("attempt", attempt.to_string())?;
+            if attempt <= 5 {
+                std::process::exit(1);
+            }
+            println!("Available models\n\n{MODEL} - Test after retry\n");
+        }
         Some("acp") => fixture(false),
         Some("--trust") => {
             assert_eq!(args.collect::<Vec<_>>(), ["acp"]);
@@ -66,6 +85,7 @@ async fn main() -> anyhow::Result<()> {
             println!("official Cursor via e-server: missing authentication verified");
         }
         _ => {
+            desktop_discovery().await?;
             complete_conversation().await?;
             println!("ok: owned multi-turn, stream, tools, approval, route, cancel, cleanup, history reopen, two-way handoff");
             workspace_trust_suite().await?;
@@ -99,6 +119,45 @@ async fn main() -> anyhow::Result<()> {
             println!("ok: CLI cursor alias");
         }
     }
+    Ok(())
+}
+
+async fn desktop_discovery() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let executable = std::env::current_exe()?;
+    let status = isolate(Command::new(&executable), root.path())?
+        .current_dir(root.path())
+        .env("EAGENT_CURSOR_EXECUTABLE", &executable)
+        .arg("--probe")
+        .status()
+        .await?;
+    assert!(status.success());
+    println!("ok: bounded desktop discovery, manual retry and automatic recovery");
+    Ok(())
+}
+
+async fn probe() -> anyhow::Result<()> {
+    let mut agents = AgentRegistry::default();
+    for id in BackendId::ALL {
+        agents.set(id, id == BackendId::Cursor);
+    }
+    let cwd = tempfile::tempdir()?;
+    let attempt = cwd.path().join("attempt");
+    fs::write(&attempt, "0")?;
+    let mut probes =
+        e_server::model_probes::ModelProbes::for_desktop(&agents, cwd.path().to_owned());
+    let (id, result) = tokio::time::timeout(WAIT, probes.next()).await?.unwrap();
+    assert_eq!(id, BackendId::Cursor);
+    assert_eq!(result.unwrap_err().kind, RuntimeErrorKind::Transport);
+    assert_eq!(fs::read_to_string(&attempt)?, "4");
+    assert!(!probes.pending(id));
+
+    // The first listing after manual retry also fails. The next must recover automatically.
+    probes.register(id);
+    let (id, result) = tokio::time::timeout(WAIT, probes.next()).await?.unwrap();
+    assert_eq!(id, BackendId::Cursor);
+    assert_eq!(result.unwrap()[0].models[0].id, MODEL);
+    assert_eq!(fs::read_to_string(&attempt)?, "6");
     Ok(())
 }
 

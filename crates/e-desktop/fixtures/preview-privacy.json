@@ -1,0 +1,22 @@
+[
+  {
+    "id": "preview-privacy",
+    "cwd": "D:/Projects/atlas",
+    "title": "检查示例配置",
+    "route": {"backend": "codex", "model": null},
+    "status": "Working",
+    "items": [
+      {"User": "检查项目配置和本地环境，确认验收测试能否运行。"},
+      {"Tool": {
+        "label": "bash cargo --version",
+        "timing": {"Finished": 62},
+        "detail": "cargo 1.99.1"
+      }},
+      {"Tool": {
+        "label": "bash (Sensitive information protected)",
+        "timing": {"Finished": 105},
+        "detail": "$ cat .env.example\n\n# Demo only\nPROJECT=atlas\nAPI_KEY=demo-not-a-real-key\nAPI_HOST=https://example.invalid\n\n[testing]\n    suite = sidebar\n    retry = 2"
+      }}
+    ]
+  }
+]

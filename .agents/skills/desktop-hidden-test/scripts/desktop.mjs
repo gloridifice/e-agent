@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { readFile, realpath, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, resolve } from 'node:path'
@@ -6,6 +6,27 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
+
+export function preview(png, { crop, width } = {}) {
+  const filters = []
+  const w = png.readUInt32BE(16), h = png.readUInt32BE(20)
+  if (crop) {
+    const [x, y, cw, ch] = crop
+    if (crop.length !== 4 || !crop.every(Number.isInteger) || x < 0 || y < 0 ||
+        cw <= 0 || ch <= 0 || x + cw > w || y + ch > h) {
+      throw new RangeError(`Crop must fit inside ${w}x${h}`)
+    }
+    filters.push(`crop=${cw}:${ch}:${x}:${y}`)
+  }
+  if (width !== undefined) {
+    if (!Number.isInteger(width) || width <= 0) throw new RangeError('Expected a positive pixel width')
+    if (width < (crop?.[2] ?? w)) filters.push(`scale=${width}:-1:flags=lanczos`)
+  }
+  if (!filters.length) return png
+  return execFileSync('ffmpeg', [
+    '-v', 'error', '-i', 'pipe:0', '-vf', filters.join(','), '-c:v', 'png', '-f', 'image2pipe', 'pipe:1',
+  ], { input: png, windowsHide: true, maxBuffer: 80 * 1024 * 1024, timeout: 15000 })
+}
 
 export async function launch({ fixture, exe = 'target/debug/e-desktop.exe' } = {}) {
   const source = fixture === undefined ? ['--mock'] : ['--fixture', resolve(root, fixture)]
@@ -56,6 +77,14 @@ export async function launch({ fixture, exe = 'target/debug/e-desktop.exe' } = {
     }
   }
 
+  async function* steps(commands, waitMs = 350) {
+    yield await shot(waitMs)
+    for (const command of commands) {
+      await send(command)
+      yield await shot(waitMs)
+    }
+  }
+
   async function close() {
     child.stdin.end()
     const timer = setTimeout(() => child.kill(), 5000)
@@ -69,7 +98,7 @@ export async function launch({ fixture, exe = 'target/debug/e-desktop.exe' } = {
     if (ready.event !== 'ready' || !ready.hidden || ready.pid !== child.pid) {
       throw new Error('Unexpected hidden desktop handshake.')
     }
-    return { ready, send, shot, close }
+    return { ready, send, shot, steps, close }
   } catch (error) {
     await close().catch(() => {})
     throw error
