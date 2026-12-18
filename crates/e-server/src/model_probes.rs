@@ -5,7 +5,7 @@ use e_runtime::{agent::ModelProvider, AgentLifecycle, AgentRegistry, BackendId, 
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::{
-    backends::{claude, cursor, pi},
+    backends::{claude, cursor, dsh, pi},
     delegation::NativeLaunch,
 };
 
@@ -20,10 +20,14 @@ pub fn installed_agents() -> Vec<BackendId> {
             BackendId::Pi => pi::process::PiLaunchOptions::for_cwd(cwd.clone())
                 .locate_executable()
                 .is_some(),
-            BackendId::Dsh => crate::backends::dsh::dsh_env::installed_executable().is_some(),
-            BackendId::Codex | BackendId::Antigravity => NativeLaunch::defaults(id, cwd.clone())
-                .locate_executable()
-                .is_some(),
+            BackendId::Dsh if !dsh::acp::requested() => {
+                dsh::dsh_env::installed_executable().is_some()
+            }
+            BackendId::Codex | BackendId::Antigravity | BackendId::Dsh => {
+                NativeLaunch::defaults(id, cwd.clone())
+                    .locate_executable()
+                    .is_some()
+            }
         })
         .collect()
 }
@@ -159,6 +163,39 @@ async fn discover(id: BackendId, cwd: PathBuf, executable: Option<PathBuf>) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn dsh_scan_follows_selected_transport() {
+        const EXPECTED: &str = "EAGENT_TEST_DSH_SCAN_EXPECTED";
+        if let Ok(expected) = std::env::var(EXPECTED) {
+            assert_eq!(
+                installed_agents().contains(&BackendId::Dsh),
+                expected == "yes"
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path();
+        std::fs::write(bin.join("custom.exe"), []).unwrap();
+        std::fs::write(bin.join("npx.cmd"), []).unwrap();
+        let check = |acp: &str, launcher: &str, expected: &str| {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("dsh_scan_follows_selected_transport")
+                .env("PATH", bin)
+                .env("EAGENT_EXPERIMENTAL_DSH_ACP", acp)
+                .env("EAGENT_DSH_ACP_EXECUTABLE", bin.join(launcher))
+                .env(EXPECTED, expected)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+        };
+        check("1", "custom.exe", "yes");
+        check("0", "custom.exe", "no");
+        std::fs::write(bin.join("dsh.cmd"), []).unwrap();
+        check("0", "missing.exe", "yes");
+        check("1", "missing.exe", "no");
+    }
 
     #[tokio::test]
     async fn only_the_current_registration_can_publish_discovery() {

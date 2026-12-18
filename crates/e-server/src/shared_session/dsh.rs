@@ -32,8 +32,8 @@ pub(super) enum Options {
 
 impl Options {
     pub fn new(url: String, mode: String) -> anyhow::Result<Self> {
-        if std::env::var("EAGENT_EXPERIMENTAL_DSH_ACP").as_deref() == Ok("1") {
-            let executable = std::env::var_os("EAGENT_DSH_ACP_EXECUTABLE").map(PathBuf::from);
+        if acp::requested() {
+            let executable = acp::configured_executable();
             ensure!(
                 executable.as_ref().is_none_or(|path| path.is_absolute()),
                 "EAGENT_DSH_ACP_EXECUTABLE must be an absolute path"
