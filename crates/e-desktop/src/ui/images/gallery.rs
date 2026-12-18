@@ -15,7 +15,7 @@ fn decode_source(bytes: &[u8]) -> Option<DynamicImage> {
 }
 
 struct Photo {
-    name: String,
+    path: PathBuf,
     source: Arc<Vec<u8>>,
     image: Arc<RenderImage>,
     ratio: f32,
@@ -34,7 +34,7 @@ impl Photo {
             source
         };
         Some(Self {
-            name: Path::new(path).file_name()?.to_string_lossy().into_owned(),
+            path: cwd.join(path),
             source: Arc::new(bytes),
             image: render_image(preview),
             ratio,
@@ -59,6 +59,25 @@ impl Photo {
         entity
     }
 
+    fn open(entity: &Entity<Self>, s: &mut Desktop, w: &mut Window, cx: &mut Cx) {
+        let bytes = entity.read(cx).source.clone();
+        let picture = cx.new(|cx| {
+            Picture::load_with(w, cx, move || Some(render_image(decode_source(&bytes)?)))
+        });
+        s.show_picture(
+            entity
+                .read(cx)
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            picture,
+            w,
+            cx,
+        );
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) {
         let source = self.source.clone();
         let decoders = cx.default_global::<ImageBudget>().decoders.clone();
@@ -66,11 +85,10 @@ impl Photo {
             let png = cx
                 .background_spawn(async move {
                     let _permit = decoders.acquire().await.ok()?;
-                    let mut png = Cursor::new(Vec::new());
-                    decode_source(&source)?
-                        .write_to(&mut png, image::ImageFormat::Png)
-                        .ok()?;
-                    Some(Image::from_bytes(ImageFormat::Png, png.into_inner()))
+                    Some(Image::from_bytes(
+                        ImageFormat::Png,
+                        encode_png(decode_source(&source)?)?,
+                    ))
                 })
                 .await;
             let Some(png) = png else { return };
@@ -303,9 +321,10 @@ impl Tile {
         let colors = crate::theme::colors(cx);
         let photo = entity.read(cx);
         let image = photo.image.clone();
-        let source = photo.source.clone();
         let copied = photo.copied;
-        let name = photo.name.clone();
+        let target = entity.clone();
+        let menu_target = entity.clone();
+        let menu_view = view.clone();
         let id = entity.entity_id();
         let (button, hover) = interactive(("gallery-image", id), w, cx);
         let copy = entity.downgrade();
@@ -319,13 +338,33 @@ impl Tile {
             .rounded(px(6.))
             .overflow_hidden()
             .cursor_pointer()
+            .on_mouse_down(MouseButton::Right, move |_, w, cx| {
+                cx.stop_propagation();
+                let open = menu_target.clone();
+                let copy = open.clone();
+                let path = open.read(cx).path.to_string_lossy().into_owned();
+                let _ = menu_view.update(cx, |s, cx| {
+                    s.open_context(
+                        vec![
+                            menus::Entry::new(tr("查看原图", "View image"), move |s, w, cx| {
+                                Photo::open(&open, s, w, cx)
+                            })
+                            .icon(Glyph::Image),
+                            menus::Entry::new(tr("复制图片", "Copy image"), move |_, _, cx| {
+                                copy.update(cx, Photo::copy)
+                            })
+                            .icon(Glyph::Copy),
+                            menus::Entry::copy(tr("复制图片路径", "Copy image path"), path)
+                                .icon(Glyph::Link),
+                        ],
+                        w,
+                        cx,
+                    )
+                });
+            })
             .on_click(move |_, w, cx| {
                 cx.stop_propagation();
-                let bytes = source.clone();
-                let picture = cx.new(|cx| {
-                    Picture::load_with(w, cx, move || Some(render_image(decode_source(&bytes)?)))
-                });
-                let _ = view.update(cx, |s, cx| s.show_picture(name.clone(), picture, w, cx));
+                let _ = view.update(cx, |s, cx| Photo::open(&target, s, w, cx));
             })
             .child(
                 img(image)

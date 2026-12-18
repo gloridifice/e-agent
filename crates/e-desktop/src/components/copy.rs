@@ -47,19 +47,31 @@ pub fn copy(
 
 pub fn block_copy(
     id: impl Into<ElementId>,
+    icon: Glyph,
     label: fn() -> &'static str,
     body: SharedString,
     content: impl IntoElement,
 ) -> impl IntoElement {
     div().id(id).w_full().min_w_0().child(BlockCopy {
+        icon,
         label,
         body,
         content: content.into_any_element(),
     })
 }
 
+#[derive(Default)]
+struct BlockTarget(Option<(Glyph, &'static str, SharedString)>);
+impl Global for BlockTarget {}
+
+/// The inner block contributes a copy command to the enclosing message on the same mouse-up.
+pub fn take_block_target(cx: &mut App) -> Option<(Glyph, &'static str, SharedString)> {
+    cx.default_global::<BlockTarget>().0.take()
+}
+
 #[derive(IntoElement)]
 struct BlockCopy {
+    icon: Glyph,
     label: fn() -> &'static str,
     body: SharedString,
     content: AnyElement,
@@ -69,9 +81,16 @@ impl RenderOnce for BlockCopy {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let view =
             window.use_keyed_state("block-copy", cx, |_, _| CopyButton::new(self.label, true));
-        let copy = CopyButton::bind(view, self.body, cx);
+        let copy = CopyButton::bind(view, self.body.clone(), cx);
         div()
             .id("block")
+            .on_mouse_up(MouseButton::Right, move |_, w, cx| {
+                cx.default_global::<BlockTarget>().0 =
+                    Some((self.icon, (self.label)(), self.body.clone()));
+                w.defer(cx, |_, cx| {
+                    take_block_target(cx);
+                });
+            })
             .relative()
             .w_full()
             .min_w_0()

@@ -57,7 +57,10 @@ impl Desktop {
         if event.keystroke.key != "space" && self.voice.space_pending() {
             self.voice_space_up(w, cx);
         }
-        if event.keystroke.key == "escape" && self.voice.active().is_some() {
+        if self.context_menu.is_none()
+            && event.keystroke.key == "escape"
+            && self.voice.active().is_some()
+        {
             self.cancel_voice();
             w.prevent_default();
             cx.stop_propagation();

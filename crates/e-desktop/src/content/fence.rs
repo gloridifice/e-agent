@@ -176,6 +176,7 @@ impl Render for Fence {
             );
         super::controls::block_copy(
             "code-block",
+            super::Glyph::Code,
             || crate::i18n::tr("复制代码", "Copy code"),
             self.raw.clone(),
             block,

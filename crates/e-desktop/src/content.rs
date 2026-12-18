@@ -560,7 +560,23 @@ pub fn transcript(
                             |window| deck.sent_cards(cards, window, cx),
                         ));
                 }
+                let copy_body = body.clone();
                 let surface = div()
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            if !copy_body.is_empty() {
+                                s.message_context(
+                                    key,
+                                    tr("复制消息", "Copy message"),
+                                    copy_body.clone(),
+                                    w,
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
                     .min_w_0()
                     .px(px(18.))
                     .py(px(13.))
@@ -674,8 +690,24 @@ pub fn transcript(
                         })
                     });
                 let reply = reveal.reply(token, prose, window, cx);
+                let copy_body = body.clone();
                 stack = stack.child(
                     div()
+                        .on_mouse_up(
+                            MouseButton::Right,
+                            cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                if links::context_available(cx) {
+                                    s.message_context(
+                                        key,
+                                        tr("复制回复", "Copy reply"),
+                                        copy_body.clone(),
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            }),
+                        )
                         .w_full()
                         .min_w_0()
                         .when_some(images.clone(), |row, images| {

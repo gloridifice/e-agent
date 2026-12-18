@@ -58,7 +58,7 @@ use crate::i18n::tr;
 pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
 pub use menus::Menu;
-pub(crate) use menus::{FontPicker, ModelPicker, ShortcutMenu};
+pub(crate) use menus::{ContextMenu, Entry, FontPicker, ModelPicker, ShortcutMenu};
 pub(crate) use navigation::Navigation;
 use navigation::Track;
 use paging::PageTarget;
@@ -308,7 +308,7 @@ impl Desktop {
             &self.search,
             tr("搜索会话", "Search conversations"),
             cx,
-            |input| input.context_menu(menus::text_context(cx)),
+            |input| input.context_menu(menus::text_context(cx, self.search.clone())),
         )
         .mx(px(12.))
         .mt(px(4.))
@@ -585,7 +585,7 @@ impl Desktop {
                 cx.listener(move |s, _, w, cx| {
                     cx.stop_propagation();
                     if !temporary {
-                        s.popup(Menu::Project(i), w, cx);
+                        s.project_context(i, w, cx);
                     }
                     cx.notify();
                 }),
@@ -1076,6 +1076,13 @@ impl Desktop {
                                     .child(self.animated_title(key, title, w)),
                             )
                             .child(action)
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.session_context(key, w, cx);
+                                }),
+                            )
                             .map(|row| Source::Session(key).bind(row, !filtered, cx)),
                     );
                 }
@@ -1210,6 +1217,13 @@ impl Desktop {
             }
             let tab = tab
                 .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.tab_context(id, k, w, cx);
+                    }),
+                )
+                .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, e: &MouseDownEvent, _, cx| {
                         s.begin_tabs(id, Some(k), e, cx)
@@ -1236,6 +1250,13 @@ impl Desktop {
                 Some(handle),
                 self.drag.is_none() && !self.tab_motion.opening(key),
             ))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    s.strip_context(id, w, cx);
+                }),
+            )
             .h(px(51.))
             .pl(px(9.))
             .pr(action_inset(radius))
@@ -1405,6 +1426,7 @@ impl Render for Desktop {
                 cx.stop_propagation();
             }
         });
+        let remember_focus = cx.listener(Self::remember_context_focus);
         let wheel = cx.listener(|s, e: &ScrollEvent, w, cx| {
             s.paging = None;
             if e.modifiers.control {
@@ -1448,7 +1470,7 @@ impl Render for Desktop {
             }))
             .capture_key_down(cx.listener(|s, e, w, cx| {
                 if !w.default_prevented() {
-                    if s.voice_key(e, w, cx) {
+                    if s.context_menu.is_none() && s.voice_key(e, w, cx) {
                         w.prevent_default();
                         cx.stop_propagation();
                         cx.notify();
@@ -1464,6 +1486,11 @@ impl Render for Desktop {
                     move |_, _, w, _| {
                         #[cfg(feature = "tracy")]
                         crate::profile::switch::paint();
+                        w.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
+                            if phase.capture() {
+                                remember_focus(e, w, cx);
+                            }
+                        });
                         w.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
                             if phase == DispatchPhase::Capture {
                                 wheel(e, w, cx);
@@ -1537,7 +1564,7 @@ impl Render for Desktop {
             let body = if key == 0 {
                 self.explorer(rect.w, w, cx)
             } else if let Some(panel) = self.panels.get(&key) {
-                panel.body()
+                Self::terminal_body(key, panel, cx)
             } else {
                 self.conversation(key, rect, w, cx)
             };
@@ -1550,7 +1577,10 @@ impl Render for Desktop {
                     .overflow_hidden()
                     .child(head)
                     .child(body)
-                    .capture_any_mouse_down(cx.listener(move |s, _, w, cx| {
+                    .capture_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        if e.button == MouseButton::Right || s.context_menu.is_some() {
+                            return;
+                        }
                         s.preview_focus = None;
                         if s.layout.focused() != id {
                             w.focus(&s.focus, cx);
@@ -1596,11 +1626,7 @@ impl Render for Desktop {
             );
         }
         let settings = matches!(self.menu, Some((Menu::Settings, _)));
-        let page = if self.text_menu.is_some() {
-            2
-        } else {
-            self.menu_index
-        };
+        let page = self.menu_index;
         let mut progress = 0.;
         if let Some((page, t, active)) =
             effects::presence("settings-modal", settings.then_some(page), 150., w, cx)
@@ -1615,22 +1641,24 @@ impl Render for Desktop {
         } else if let Some(popup) = self.completion_overlay(w, cx) {
             root = root.child(popup);
         }
-        if let Some((_, point)) = &self.text_menu {
-            root = root.child(self.overlay(Menu::Text, *point, 1., w, cx));
-        }
         if let Some(overlay) = self.image_overlay(w, cx) {
             root = root.child(overlay);
-            if self.viewer.is_some() {
-                return root;
-            }
         }
-        root.child(crate::content::links::overlay(w, cx))
-            .child(grab::cursor(
-                matches!(
-                    self.drag,
-                    Some(Drag::Tabs { tab: None, .. } | Drag::Tabs { at: Some(_), .. })
-                ),
-                self.drag.is_none() && self.menu.is_none() && self.text_menu.is_none(),
-            ))
+        if self.viewer.is_none() {
+            root = root.child(crate::content::links::overlay(w, cx));
+        }
+        if let Some(menu) = self.context_overlay(w, cx) {
+            return root.child(menu);
+        }
+        if self.viewer.is_some() {
+            return root;
+        }
+        root.child(grab::cursor(
+            matches!(
+                self.drag,
+                Some(Drag::Tabs { tab: None, .. } | Drag::Tabs { at: Some(_), .. })
+            ),
+            self.drag.is_none() && self.menu.is_none(),
+        ))
     }
 }

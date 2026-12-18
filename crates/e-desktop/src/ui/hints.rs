@@ -90,7 +90,7 @@ impl Desktop {
     fn collect_hints(&self, h: &mut Hints, w: &mut Window, cx: &mut Cx) {
         use KeyAction::*;
         let key = |a| self.shortcuts.hint(a);
-        if self.viewer.is_some() {
+        if self.viewer.is_some() && self.context_menu.is_none() {
             h.name = tr("图片预览", "Image preview");
             h.close();
             return;

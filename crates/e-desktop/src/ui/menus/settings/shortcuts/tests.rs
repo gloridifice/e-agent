@@ -482,6 +482,106 @@ fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn context_menu_closes_the_background_tab_without_dismissing_its_session(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    app.tx.try_send(Event::State(app.k, Status::Idle)).unwrap();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.chats[&app.k]
+                .composer
+                .editor
+                .clone()
+                .unwrap()
+                .update(cx, |e, cx| e.set_value("keep me", w, cx));
+            s.create(s.cwd(), None, w, cx);
+            cx.notify();
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Command::Attach { key: active, .. } = app.rx.try_recv().unwrap() else {
+        panic!("expected a second conversation")
+    };
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    let point = window.update(|_, cx| {
+        let s = app.view.read(cx);
+        let dock = s.layout.dock(s.layout.focused()).unwrap();
+        let index = dock.tabs.iter().position(|&k| k == app.k).unwrap();
+        s.tab_scroll[&dock.id]
+            .bounds_for_item(index)
+            .unwrap()
+            .center()
+    });
+    window.simulate_mouse_move(point, None, Default::default());
+    window.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+    window.simulate_mouse_up(point, gpui::MouseButton::Right, Default::default());
+    window.update(|_, cx| assert_eq!(app.view.read(cx).current, active));
+    press(app.handle, &mut window, "enter", false);
+    window.update(|_, cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.current, active);
+        assert!(!s.is_open_chat(app.k) && s.matches(app.k, ""));
+        assert_eq!(
+            s.chats[&app.k]
+                .composer
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value()
+                .as_str(),
+            "keep me"
+        );
+    });
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
+fn context_menu_cancel_preserves_the_other_docks_input_owner(cx: &mut TestAppContext) {
+    use crate::layout::{DropTarget, Rect, Zone};
+    let app = open_desktop(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (left, right, active) = cx
+        .update_window(app.handle, |_, w, cx| {
+            app.view.update(cx, |s, cx| {
+                s.create(s.cwd(), None, w, cx);
+                let dock = s.layout.focused();
+                s.layout.move_tabs(
+                    dock,
+                    Some(s.current),
+                    DropTarget {
+                        dock: Some(dock),
+                        zone: Zone::Right,
+                        hint: Rect::default(),
+                    },
+                );
+                let left = s.chats[&app.k].composer.editor.clone().unwrap();
+                let right = s.chats[&s.current].composer.editor.clone().unwrap();
+                left.update(cx, |e, cx| e.set_value("left", w, cx));
+                right.update(cx, |e, cx| e.focus(w, cx));
+                cx.notify();
+                (left, right, s.current)
+            })
+        })
+        .unwrap();
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    window.run_until_parked();
+    let point = window.update(|_, cx| left.read(cx).input_bounds().center());
+    window.simulate_mouse_move(point, None, Default::default());
+    window.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+    window.simulate_mouse_up(point, gpui::MouseButton::Right, Default::default());
+    window.update(|_, cx| assert!(app.view.read(cx).active_menu() == Some(Menu::Context)));
+    press(app.handle, &mut window, "escape", false);
+    window.simulate_input("right");
+    window.update(|_, cx| {
+        assert_eq!(app.view.read(cx).current, active);
+        assert_eq!(left.read(cx).value().as_str(), "left");
+        assert_eq!(right.read(cx).value().as_str(), "right");
+    });
+}
+
+#[gpui::test]
 fn close_shortcut_keeps_work_running_but_hides_idle_conversations(cx: &mut TestAppContext) {
     let OpenDesktop {
         _dir,
@@ -1963,10 +2063,14 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         window.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
         window.simulate_mouse_move(from, None, Default::default());
         window.simulate_keystrokes("ctrl-c");
-        window
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .unwrap_or_default()
+        let keyboard = window.read_from_clipboard().and_then(|item| item.text());
+        window.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        window.simulate_mouse_down(from, gpui::MouseButton::Right, Default::default());
+        window.simulate_mouse_up(from, gpui::MouseButton::Right, Default::default());
+        window.simulate_keystrokes("enter");
+        let copied = window.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, keyboard);
+        copied.unwrap_or_default()
     };
     for end in [blank, reply + gpui::point(px(0.), px(150.))] {
         let copied = copy_drag(start, end);

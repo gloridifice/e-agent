@@ -130,6 +130,43 @@ impl TerminalTab {
     }
 }
 
+impl Desktop {
+    pub(super) fn terminal_body(key: Key, panel: &crate::desktop::MovablePanel, cx: &Cx) -> Div {
+        panel.body().on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                let Some(tab) = s.panels.get(&key).and_then(|p| p.as_terminal()) else {
+                    return;
+                };
+                if tab.composing(cx) {
+                    return;
+                }
+                let selected = tab.hint_state(cx).0;
+                let copy = tab.view.downgrade();
+                let paste = copy.clone();
+                s.open_context(
+                    vec![
+                        Entry::new(tr("复制", "Copy"), move |_, _, cx| {
+                            let _ = copy.update(cx, |s, cx| s.copy_selection(cx));
+                        })
+                        .icon(Glyph::Copy)
+                        .keys("Ctrl+Shift+C")
+                        .enabled(selected),
+                        Entry::new(tr("粘贴", "Paste"), move |_, _, cx| {
+                            let _ = paste.update(cx, Screen::paste);
+                        })
+                        .icon(Glyph::ClipboardPaste)
+                        .keys("Ctrl+V"),
+                    ],
+                    w,
+                    cx,
+                );
+            }),
+        )
+    }
+}
+
 #[derive(Clone, Default)]
 struct Replies(Rc<RefCell<Vec<Event>>>);
 
@@ -243,6 +280,9 @@ impl Render for Screen {
             .overflow_hidden()
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))

@@ -150,7 +150,10 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         .gap(px(6.))
         .raised(cx)
         .text_color(rgb(colors.text))
-        .child(embedded_textarea(&edit.editor).context_menu(menus::text_context(cx)));
+        .child(
+            embedded_textarea(&edit.editor)
+                .context_menu(menus::text_context(cx, edit.editor.clone())),
+        );
     if let Some(error) = &edit.error {
         panel = panel.child(div().text_color(rgb(colors.error)).child(error.clone()));
     } else if !current && !edit.saving {

@@ -281,7 +281,7 @@ impl Desktop {
             }
         }
         body.child(field(tr("HTTPS 镜像前缀（可选）", "HTTPS mirror prefix (optional)"))
-            .child(input(&self.voice.fields[4], cx))
+            .child(input(&self.voice.fields[4], cx).context_menu(text_context(cx,self.voice.fields[4].clone())))
             .child(description(tr("留空使用官方源。镜像前缀后会追加完整的原始 URL。", "Leave blank for official sources. The full source URL is appended to the prefix."), cx)))
     }
     pub(super) fn voice_settings(&self, w: &mut Window, cx: &Cx) -> Div {
@@ -308,7 +308,12 @@ impl Desktop {
             .into_iter()
             .enumerate()
             {
-                body = body.child(field(label).child(input(&self.voice.fields[i], cx)));
+                body = body.child(
+                    field(label).child(
+                        input(&self.voice.fields[i], cx)
+                            .context_menu(text_context(cx, self.voice.fields[i].clone())),
+                    ),
+                );
             }
         } else {
             body = body.child(self.local_settings(w, cx));
@@ -350,7 +355,10 @@ impl Desktop {
                     "自定义词典（用逗号分隔）",
                     "Vocabulary (comma-separated)",
                 ))
-                .child(input(&self.voice.fields[3], cx)),
+                .child(
+                    input(&self.voice.fields[3], cx)
+                        .context_menu(text_context(cx, self.voice.fields[3].clone())),
+                ),
             )
         })
         .child(

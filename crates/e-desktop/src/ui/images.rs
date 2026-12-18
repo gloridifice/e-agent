@@ -162,7 +162,125 @@ pub(crate) struct Viewer {
     previous: Option<FocusHandle>,
 }
 
+fn encode_png(image: DynamicImage) -> Option<Vec<u8>> {
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
 impl Desktop {
+    fn export_image(
+        &mut self,
+        load: impl FnOnce() -> Option<DynamicImage> + Send + 'static,
+        save: Option<&str>,
+        cx: &mut Cx,
+    ) {
+        let prompt = save.map(|name| {
+            let name = Path::new(name).with_extension("png");
+            cx.prompt_for_new_path(&self.cwd(), name.to_str())
+        });
+        let decoders = cx.default_global::<ImageBudget>().decoders.clone();
+        cx.spawn(async move |view, cx| {
+            let destination = match prompt {
+                None => None,
+                Some(dialog) => match dialog.await {
+                    Ok(Ok(Some(path))) => Some(path),
+                    Ok(Ok(None)) => return,
+                    _ => {
+                        let _ = view.update(cx, |s, cx| {
+                            s.error =
+                                Some(tr("无法打开保存对话框", "Cannot open save dialog").into());
+                            cx.notify();
+                        });
+                        return;
+                    }
+                },
+            };
+            let result = cx
+                .background_spawn(async move {
+                    let _permit = decoders.acquire().await.ok()?;
+                    let bytes = encode_png(load()?)?;
+                    if let Some(mut path) = destination {
+                        if path.extension().is_none() {
+                            path.set_extension("png");
+                            std::fs::File::create_new(&path)
+                                .ok()
+                                .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes).ok())?;
+                        } else if path.extension()?.eq_ignore_ascii_case("png") {
+                            std::fs::write(path, bytes).ok()?;
+                        } else {
+                            return None;
+                        }
+                        Some(None)
+                    } else {
+                        Some(Some(bytes))
+                    }
+                })
+                .await;
+            let _ = view.update(cx, |s, cx| match result {
+                Some(Some(bytes)) => cx.write_to_clipboard(ClipboardItem::new_image(
+                    &Image::from_bytes(ImageFormat::Png, bytes),
+                )),
+                Some(None) => (),
+                None => {
+                    s.error = Some(
+                        tr(
+                            "无法复制图片或保存为 PNG",
+                            "Could not copy image or save as PNG",
+                        )
+                        .into(),
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn copy_image_file(&mut self, path: PathBuf, cx: &mut Cx) {
+        self.export_image(move || load_source(&path), None, cx);
+    }
+
+    fn viewer_context(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(viewer) = &self.viewer else {
+            return;
+        };
+        let Picture::Ready(image) = viewer.picture.read(cx) else {
+            return;
+        };
+        let rows = [
+            (tr("复制图片", "Copy image"), false),
+            (tr("另存为 PNG…", "Save as PNG…"), true),
+        ]
+        .into_iter()
+        .map(|(label, save)| {
+            let image = image.clone();
+            let name = viewer.name.clone();
+            Entry::new(label, move |s, _, cx| {
+                let image = image.clone();
+                s.export_image(
+                    move || {
+                        let size = image.size(0);
+                        let mut pixels = image.as_bytes(0)?.to_vec();
+                        for pixel in pixels.as_chunks_mut::<4>().0 {
+                            pixel.swap(0, 2);
+                        }
+                        Some(DynamicImage::ImageRgba8(image::RgbaImage::from_raw(
+                            size.width.0 as u32,
+                            size.height.0 as u32,
+                            pixels,
+                        )?))
+                    },
+                    save.then_some(name.as_str()),
+                    cx,
+                );
+            })
+            .icon(if save { Glyph::Save } else { Glyph::Copy })
+        })
+        .collect();
+        self.open_context(rows, w, cx);
+    }
+
     pub(crate) fn open_image(&mut self, path: PathBuf, w: &mut Window, cx: &mut Cx) {
         let name = path
             .file_name()
@@ -286,12 +404,27 @@ impl Desktop {
                     .h(size.height * scale)
                     .justify_center()
                     .child(
-                        img(image.clone())
-                            .debug_selector(|| "viewer-image".into())
-                            .when(active, |image| image.block_mouse_except_scroll())
+                        div()
+                            .id("viewer-picture")
+                            .when(active, |picture| {
+                                picture
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|s, _, w, cx| {
+                                            cx.stop_propagation();
+                                            s.viewer_context(w, cx);
+                                        }),
+                                    )
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                            })
                             .flex_shrink_0()
                             .w(size.width * scale)
-                            .h(size.height * scale),
+                            .h(size.height * scale)
+                            .child(
+                                img(image.clone())
+                                    .debug_selector(|| "viewer-image".into())
+                                    .size_full(),
+                            ),
                     ),
             )
         } else {

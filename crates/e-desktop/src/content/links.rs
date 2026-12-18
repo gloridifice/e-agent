@@ -18,6 +18,10 @@ struct Gesture {
 }
 impl Global for Gesture {}
 
+pub(super) fn context_available(cx: &mut App) -> bool {
+    cx.default_global::<Gesture>().press.is_some()
+}
+
 fn track_gestures(window: &mut Window) {
     window.on_mouse_event(|event: &MouseDownEvent, phase, _, cx| {
         if !phase.capture() {

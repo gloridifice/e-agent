@@ -41,6 +41,112 @@ impl Desktop {
         Some((id, import))
     }
 
+    fn attachment_context(&mut self, card: &Card, draft: Option<Key>, w: &mut Window, cx: &mut Cx) {
+        let mut rows = Vec::new();
+        let path = card.path.clone();
+        if let Some(file) = &card.file {
+            if file.image {
+                let original = path.clone();
+                let image = path.clone();
+                rows.push(
+                    Entry::new(tr("查看原图", "View image"), move |s, w, cx| {
+                        s.open_image(original.clone(), w, cx)
+                    })
+                    .icon(Glyph::Image),
+                );
+                rows.push(
+                    Entry::new(tr("复制图片", "Copy image"), move |s, _, cx| {
+                        s.copy_image_file(image.clone(), cx)
+                    })
+                    .icon(Glyph::Copy),
+                );
+            } else if file.lines.is_some() {
+                let file = file.clone();
+                rows.push(
+                    Entry::new(
+                        tr("复制文本内容", "Copy text contents"),
+                        move |_, _, cx| {
+                            let file = file.clone();
+                            cx.spawn(async move |view, cx| {
+                                let result = cx
+                                    .background_spawn(async move {
+                                        use std::io::Read;
+                                        let mut text = String::new();
+                                        std::fs::File::open(&file.path)
+                                            .ok()?
+                                            .take(file.bytes.saturating_add(1))
+                                            .read_to_string(&mut text)
+                                            .ok()?;
+                                        (text.len() as u64 == file.bytes).then_some(text)
+                                    })
+                                    .await;
+                                let _ = view.update(cx, |s, cx| {
+                                    if let Some(text) = result {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    } else {
+                                        s.error = Some(
+                                            tr("无法读取粘贴文本", "Could not read pasted text")
+                                                .into(),
+                                        );
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        },
+                    )
+                    .icon(Glyph::FileText),
+                );
+            }
+        }
+        rows.push(
+            Entry::copy(
+                tr("复制路径", "Copy path"),
+                path.to_string_lossy().into_owned(),
+            )
+            .icon(Glyph::Link),
+        );
+        if card.file.is_some() {
+            rows.push(
+                Entry::new(
+                    tr("在文件管理器中显示", "Show in file manager"),
+                    move |_, _, cx| cx.reveal_path(&path),
+                )
+                .icon(Glyph::FolderOpen),
+            );
+        }
+        if let Some(k) = draft
+            && let Some(file) = card.file.clone()
+        {
+            let id = card.id;
+            for (label, remove) in [
+                (tr("插入引用", "Insert reference"), false),
+                (tr("移除附件", "Remove attachment"), true),
+            ] {
+                let file = file.clone();
+                let entry = Entry::new(label, move |s, w, cx| {
+                    if s.chats
+                        .get(&k)
+                        .and_then(|c| c.composer.attachments.files.get(&id)?.as_ref())
+                        .is_some_and(|f| Arc::ptr_eq(f, &file))
+                    {
+                        if remove {
+                            s.remove_attachment(k, id, w, cx);
+                        } else {
+                            s.insert_reference(k, id, w, cx);
+                        }
+                    }
+                });
+                rows.push(if remove {
+                    entry.danger()
+                } else {
+                    entry.icon(Glyph::TextCursor)
+                });
+            }
+        }
+        self.open_context(rows, w, cx);
+    }
+
     fn insert_reference(&mut self, k: Key, id: u64, w: &mut Window, cx: &mut Cx) -> bool {
         let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.clone()) else {
             return false;
@@ -392,6 +498,17 @@ impl Deck {
             let file = item.file.as_deref();
             let image = file.is_some_and(|f| f.image);
             let mut card = column().id(("attachment", id));
+            if active {
+                let target = item.clone();
+                let owner = draft.map(|(k, _)| k);
+                card = card.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.attachment_context(&target, owner, w, cx);
+                    }),
+                );
+            }
             let raised = if let Some((k, draft)) = draft {
                 if active {
                     card =

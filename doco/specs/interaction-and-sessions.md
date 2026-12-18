@@ -42,6 +42,18 @@ Move a terminal to a dock to keep it available when switching or closing convers
 
 The active desktop key mapping takes precedence only for actions applicable at the current focus. This includes Alt tab navigation. Composer-only or unavailable conversation actions, unbound keys and disabled bindings do not intercept terminal input. Ctrl+C copies selected text or sends an interrupt without a selection. Ctrl+Shift+C copies, Ctrl+V and Ctrl+Shift+V paste. Shift-drag selects text when a terminal program captures the mouse.
 
+## Desktop context menus
+
+Right-click a message or Tool Preview to copy text. A selection in that pane comes first, followed by any block source and the message or Preview's own copy action. Use the [same sources as the copy buttons](presentation.md#native-desktop-workspace), including restored paths. Masked Preview content is unavailable until revealed. Right-clicking a Markdown link still copies its original destination directly.
+
+Text editors offer undo, redo, cut, copy, paste and select all. Copy and cut require a selection. Paste in the composer follows the [attachment rules](#desktop-attachments), including when invoked from the editor's padding. In a terminal, Copy never sends an interrupt and Paste uses terminal input rules. When a program captures the mouse, hold Shift while right-clicking for the desktop menu.
+
+Right-clicking a tab, project or conversation does not activate it. Tab actions apply to the clicked tab. Group closes affect only conversation tabs in that dock. They never hide conversations, delete temporary workspaces or close independent terminal tabs. Resolve queue edits first and confirm stopping busy embedded terminals. The project tab and Tool Preview cannot close. Right-click a strip for workspace actions or a terminal tab to move or close it. Sidebar management actions retain the [session rules](#desktop-sessions).
+
+Right-click a gallery image to view it, copy it at original resolution or copy its path. The viewer can copy or save a PNG. Attachment menus offer paths, file reveal and applicable image or pasted-text actions. Only draft cards can insert a reference or remove an attachment.
+
+Use Up/Down and Enter to choose an action. Escape dismisses the menu before affecting its editor, dialog or viewer. A click outside dismisses it; a right-click on another target opens that menu directly.
+
 ## Desktop sessions
 
 In the unfiltered sidebar, drag a project header to move its entire group, or drag a conversation within its group. Temporary sessions stay at the top but can be reordered inside the group. Child agents move with their parent. A floating label and insertion line preview the drop. Rows make room as the pointer moves, without animation under reduced motion. Hold near the list edges to scroll. Escape or release outside the valid area cancels. Dragging does not open a tab, change selection, fold a group or affect work. Sidebar navigation follows the new order. New conversations append; activity and hiding then restoring a row do not reset its position.

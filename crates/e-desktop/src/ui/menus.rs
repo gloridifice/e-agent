@@ -3,6 +3,9 @@ use crate::{
     desktop::{ChatClose, PanelPlace, PanelTab},
     port::same_model,
 };
+mod context;
+pub(super) use context::text_context;
+pub(crate) use context::{ContextMenu, Entry};
 mod fonts;
 mod keyboard;
 mod models;
@@ -23,11 +26,10 @@ pub enum Menu {
     Settings,
     File,
     Edit,
-    Text,
+    Context,
     View,
     Help,
     Dock(Id),
-    Project(usize),
     HiddenProjects,
     ConfirmDelete(usize),
     ConfirmTerminal(Key),
@@ -76,7 +78,6 @@ enum Op {
     Model(Key, Route),
     Effort(Key, Option<String>),
     Apply,
-    Text(&'static str, fn() -> Box<dyn Action>),
     Hide,
     HiddenProjects,
     Restore(PathBuf),
@@ -125,7 +126,6 @@ impl Op {
     fn shortcut(&self, s: &Desktop) -> Option<String> {
         use e_frontend::key_mapping::Action as A;
         let action = match self {
-            Self::Text(keys, _) => return Some((*keys).into()),
             Self::New => A::NewConversation,
             Self::Terminal(PanelPlace::Conversation(_)) => A::NewTerminal,
             Self::Terminal(PanelPlace::Dock) => A::NewDockTerminal,
@@ -140,26 +140,6 @@ impl Op {
             .bindings(e_frontend::key_mapping::Scope::Global, action)
             .is_empty())
         .then(|| s.shortcuts.hint(action))
-    }
-}
-
-// Keep the native input's selection, clipboard and undo handling. Only replace
-// its popup surface; a rename form can remain open underneath it.
-pub(super) fn text_context(
-    cx: &Cx,
-) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + use<> {
-    let desktop = cx.weak_entity();
-    move |empty, w, cx| {
-        if let Some(target) = w.focused(cx) {
-            let _ = desktop.update(cx, |s, cx| {
-                s.text_menu = Some((target, w.mouse_position()));
-                s.menu_index = 0;
-                s.opened_menu = Instant::now();
-                w.focus(&s.focus, cx);
-                cx.notify();
-            });
-        }
-        empty
     }
 }
 
@@ -332,7 +312,7 @@ impl Desktop {
                 }
             });
         self.menu_project = match m {
-            Menu::Project(i) | Menu::ConfirmDelete(i) => self.projects.get(i).cloned(),
+            Menu::ConfirmDelete(i) => self.projects.get(i).cloned(),
             _ => None,
         };
         if m == Menu::Settings {
@@ -437,8 +417,8 @@ impl Desktop {
         }
     }
     pub(super) fn active_menu(&self) -> Option<Menu> {
-        if self.text_menu.is_some() {
-            Some(Menu::Text)
+        if self.context_menu.is_some() {
+            Some(Menu::Context)
         } else {
             self.menu.map(|(menu, _)| menu)
         }
@@ -448,18 +428,6 @@ impl Desktop {
         self.prompts.discard = false;
         if page == settings::PROMPTS && self.prompts.saved.is_none() {
             self.dispatch(Command::ReadPrompts);
-        }
-    }
-    fn text_settings_page(&self, target: &FocusHandle, cx: &App) -> usize {
-        if self
-            .prompts
-            .fields
-            .iter()
-            .any(|f| f.read(cx).focus_handle(cx) == *target)
-        {
-            settings::PROMPTS
-        } else {
-            2
         }
     }
     fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -477,14 +445,7 @@ impl Desktop {
         }
         self.shortcut_menu = None;
         self.shortcuts.capture = None;
-        if let Some((target, _)) = self.text_menu.take() {
-            self.menu_index = if matches!(self.menu, Some((Menu::Settings, _))) {
-                self.text_settings_page(&target, cx)
-            } else {
-                0
-            };
-            w.focus(&target, cx);
-        } else if let Some(k) = self.active_menu().and_then(Menu::picker_key) {
+        if let Some(k) = self.active_menu().and_then(Menu::picker_key) {
             self.menu = None;
             if self.picker.return_to_editor
                 && self.focus.is_focused(w)
@@ -511,11 +472,6 @@ impl Desktop {
     }
 
     fn execute(&mut self, op: Op, w: &mut Window, cx: &mut Cx) {
-        if let Op::Text(_, action) = op {
-            self.dismiss_menu(w, cx);
-            w.dispatch_action(action(), cx);
-            return;
-        }
         if matches!(op, Op::Model(..) | Op::Effort(..)) {
             self.dismiss_menu(w, cx);
         }
@@ -564,6 +520,9 @@ impl Desktop {
                 self.dispatch(Command::List);
             }
             Op::Rename(k) => {
+                if !self.chats.contains_key(&k) {
+                    return;
+                }
                 if self
                     .chats
                     .get(&k)
@@ -577,10 +536,16 @@ impl Desktop {
                 self.dispatch(Command::Rename(k, None));
             }
             Op::Copy(k) => {
-                let text = self.chats[&k]
+                let Some(chat) = self.chats.get(&k) else {
+                    return;
+                };
+                let text = chat
                     .transcript
                     .items
                     .iter()
+                    .filter(|item| {
+                        !self.mask_sensitive_previews || !crate::content::protected(item)
+                    })
                     .map(crate::content::text)
                     .collect::<Vec<_>>()
                     .join("\n\n");
@@ -647,7 +612,7 @@ impl Desktop {
                     c.composer.selection = Some(route);
                 }
             }
-            Op::Apply | Op::Text(..) => unreachable!(),
+            Op::Apply => unreachable!(),
         }
         if self.menu.is_none() {
             if self.menu_terminal_focus.is_some() && self.focus.is_focused(w) {
@@ -657,6 +622,9 @@ impl Desktop {
         }
     }
     pub(crate) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.context_menu.is_some() {
+            return self.context_key(e, w, cx);
+        }
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         if self.viewer.is_some() {
@@ -760,7 +728,7 @@ impl Desktop {
         cx.stop_propagation();
         cx.notify();
     }
-    fn options(&self, menu: Menu, cx: &App) -> Vec<(String, Op)> {
+    fn options(&self, menu: Menu, _cx: &App) -> Vec<(String, Op)> {
         let k = self.current;
         let mut rows = vec![];
         let mut add = |text: &str, op| rows.push((text.to_owned(), op));
@@ -787,38 +755,7 @@ impl Desktop {
                     add(tr("关闭标签页", "Close tab"), Op::Close(k));
                 }
             }
-            Menu::Text => {
-                use base::input::{Copy, Cut, Paste, SelectAll};
-                let Some((target, _)) = &self.text_menu else {
-                    return rows;
-                };
-                let selected = [&self.rename, &self.search, &self.paste_limit]
-                    .into_iter()
-                    .any(|field| {
-                        let field = field.read(cx);
-                        field.focus_handle(cx) == *target && field.is_copyable()
-                    })
-                    || self.prompts.fields.iter().any(|f| {
-                        f.read(cx).focus_handle(cx) == *target && f.read(cx).is_copyable()
-                    })
-                    || self
-                        .chats
-                        .values()
-                        .filter_map(|c| c.composer.editor.as_ref())
-                        .any(|field| {
-                            let field = field.read(cx);
-                            field.focus_handle(cx) == *target && field.is_copyable()
-                        });
-                if selected {
-                    add(tr("剪切", "Cut"), Op::Text("Ctrl+X", || Box::new(Cut)));
-                    add(tr("复制", "Copy"), Op::Text("Ctrl+C", || Box::new(Copy)));
-                }
-                add(tr("粘贴", "Paste"), Op::Text("Ctrl+V", || Box::new(Paste)));
-                add(
-                    tr("全选", "Select all"),
-                    Op::Text("Ctrl+A", || Box::new(SelectAll)),
-                );
-            }
+            Menu::Context => unreachable!(),
             Menu::Edit => {
                 add(tr("搜索会话", "Search conversations"), Op::Search);
                 if self.chats.contains_key(&k) {
@@ -834,10 +771,6 @@ impl Desktop {
                 add(tr("恢复默认布局", "Reset layout"), Op::Reset);
             }
             Menu::Help => {}
-            Menu::Project(_) => {
-                add(tr("隐藏该项目", "Hide project"), Op::Hide);
-                add(tr("删除该项目…", "Delete project…"), Op::ConfirmDelete);
-            }
             Menu::HiddenProjects => {
                 for path in self
                     .projects
@@ -1006,11 +939,7 @@ impl Desktop {
             .unzip();
         let count = rows.len();
         let opened = self.opened_menu;
-        let id = if m == Menu::Text {
-            "text-options"
-        } else {
-            "options"
-        };
+        let id = "options";
         let highlighted = count.checked_sub(1).map(|last| self.menu_index.min(last));
         let mut list = options_popup(id, rows, opened, highlighted)
             .on_select(cx.listener(move |s, i: &usize, w, cx| {
@@ -1027,7 +956,6 @@ impl Desktop {
         list = match m {
             Menu::ConfirmDelete(_) | Menu::ConfirmTerminal(_) | Menu::ConfirmChatPanels(..) => list,
             Menu::SessionPanels(_) => list.above(p, px(18.)),
-            Menu::Project(_) => list.at(p),
             _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),
         };
         if m == Menu::Help {
@@ -1060,8 +988,8 @@ impl Desktop {
                 .p(px(10.))
                 .line_height(type_size(25.))
                 .child(div().flex_none().child(tr(
-                    "e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。\n单击链接复制目标，Ctrl+单击或双击打开安全链接。",
-                    "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand.\nClick a link to copy its target. Ctrl-click or double-click to open supported links.",
+                    "e Desktop\n拖动标签以排序、合并或分屏。\n拖动面板右上角的圆弧移动整组，双击标签最大化。\n单击工具更新预览，双击展开。\n单击链接打开，右键复制目标。右键文字、标签或会话显示菜单。",
+                    "e Desktop\nDrag tabs to reorder, merge or split.\nDrag the corner arc to move a dock. Double-click a tab to maximize.\nClick a tool to preview, double-click to expand.\nClick a link to open it, right-click to copy its target. Right-click text, tabs or conversations for actions.",
                 )))
                 .children(keys.map(|(label, shortcut)| {
                     row()
@@ -1084,7 +1012,7 @@ impl Desktop {
                     tr("会话名称", "Conversation name"),
                     InputSize::default(),
                     cx,
-                    |input| input.context_menu(text_context(cx)),
+                    |input| input.context_menu(text_context(cx, self.rename.clone())),
                 ),
                 size(px(250.), px(40.)),
             );

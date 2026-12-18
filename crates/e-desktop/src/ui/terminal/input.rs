@@ -94,27 +94,11 @@ impl Screen {
         }
         if m.control && !m.alt && !m.platform {
             if stroke.key == "c" {
-                if let Some(text) = self.term.selection_to_string().filter(|s| !s.is_empty()) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    self.term.selection = None;
-                    cx.notify();
-                    return true;
-                }
-                if m.shift {
+                if self.copy_selection(cx) || m.shift {
                     return true;
                 }
             } else if stroke.key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    let text = if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
-                        format!(
-                            "\x1b[200~{}\x1b[201~",
-                            text.replace(|ch: char| matches!(ch, '\x1b' | '\u{80}'..='\u{9f}'), "")
-                        )
-                    } else {
-                        text.replace("\r\n", "\r").replace('\n', "\r")
-                    };
-                    self.input(text, cx);
-                }
+                self.paste(cx);
                 return true;
             }
         }
@@ -123,6 +107,30 @@ impl Screen {
             true
         } else {
             false
+        }
+    }
+
+    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.term.selection_to_string().filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.term.selection = None;
+        cx.notify();
+        true
+    }
+
+    pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            let text = if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
+                format!(
+                    "\x1b[200~{}\x1b[201~",
+                    text.replace(|ch: char| matches!(ch, '\x1b' | '\u{80}'..='\u{9f}'), "")
+                )
+            } else {
+                text.replace("\r\n", "\r").replace('\n', "\r")
+            };
+            self.input(text, cx);
         }
     }
 
@@ -169,8 +177,13 @@ impl Screen {
     ) {
         if !e.modifiers.shift && self.term.mode().intersects(TermMode::MOUSE_MODE) {
             self.reporting_click = true;
-            self.mouse_report(e.position, 0, false);
-        } else {
+            self.mouse_report(
+                e.position,
+                if e.button == MouseButton::Right { 2 } else { 0 },
+                false,
+            );
+            cx.stop_propagation();
+        } else if e.button == MouseButton::Left {
             self.selecting = true;
             let (pos, side) = self.cell(e.position);
             let ty = match e.click_count {
@@ -216,7 +229,11 @@ impl Screen {
 
     pub(super) fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         if std::mem::take(&mut self.reporting_click) {
-            self.mouse_report(e.position, 0, true);
+            self.mouse_report(
+                e.position,
+                if e.button == MouseButton::Right { 2 } else { 0 },
+                true,
+            );
         }
         self.selecting = false;
     }

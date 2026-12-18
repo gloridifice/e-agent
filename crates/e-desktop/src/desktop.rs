@@ -103,7 +103,8 @@ pub struct Desktop {
     pub search: Entity<InputState>,
     pub rename: Entity<InputState>,
     pub menu: Option<(Menu, Point<Pixels>)>,
-    pub text_menu: Option<(FocusHandle, Point<Pixels>)>,
+    pub context_menu: Option<crate::ui::ContextMenu>,
+    pub context_origin: Option<FocusHandle>,
     pub menu_index: usize,
     pub menu_project: Option<PathBuf>,
     pub drag: Option<Drag>,
@@ -238,7 +239,8 @@ impl Desktop {
                 s.shortcut_menu = None;
                 s.menu = None;
                 s.menu_terminal_focus = None;
-                s.text_menu = None;
+                s.context_menu = None;
+                s.context_origin = None;
             }
             cx.notify();
         })
@@ -369,7 +371,8 @@ impl Desktop {
             search,
             rename,
             menu: None,
-            text_menu: None,
+            context_menu: None,
+            context_origin: None,
             menu_index: 0,
             menu_project: None,
             drag: None,
@@ -1305,6 +1308,56 @@ impl Desktop {
             ChatClose::Replace => {
                 self.replace_chat(k, true, w, cx);
             }
+        }
+    }
+
+    pub(crate) fn close_group(&mut self, keys: &[Key], w: &mut Window, cx: &mut Context<Self>) {
+        if keys.iter().any(|&k| self.editing_queue(k)) {
+            return;
+        }
+        let busy: Vec<_> = keys
+            .iter()
+            .copied()
+            .filter(|&k| self.busy_chat_panels(k, cx))
+            .collect();
+        if !busy.is_empty() {
+            self.open_context(
+                vec![
+                    crate::ui::Entry::new(tr("取消", "Cancel"), |_, _, _| {}),
+                    crate::ui::Entry::new(
+                        tr(
+                            "终止内嵌终端任务并关闭这些标签页",
+                            "Stop embedded terminal tasks and close these tabs",
+                        ),
+                        {
+                            let keys = keys.to_vec();
+                            move |s, w, cx| {
+                                if keys.iter().all(|&k| s.is_open_chat(k))
+                                    && !keys.iter().any(|&k| s.editing_queue(k))
+                                {
+                                    if keys
+                                        .iter()
+                                        .any(|&k| !busy.contains(&k) && s.busy_chat_panels(k, cx))
+                                    {
+                                        s.close_group(&keys, w, cx);
+                                        return;
+                                    }
+                                    for &k in &keys {
+                                        s.close_chat(k, ChatClose::Close, true, w, cx);
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    .danger(),
+                ],
+                w,
+                cx,
+            );
+            return;
+        }
+        for &k in keys {
+            self.close_chat(k, ChatClose::Close, true, w, cx);
         }
     }
 

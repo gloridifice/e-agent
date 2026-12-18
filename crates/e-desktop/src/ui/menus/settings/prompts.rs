@@ -100,7 +100,7 @@ impl Desktop {
                     div().raised(cx).child(
                         embedded_textarea(area)
                             .aria_label(label)
-                            .context_menu(text_context(cx)),
+                            .context_menu(text_context(cx, area.clone())),
                     ),
                 );
             }

@@ -246,6 +246,7 @@ impl MarkdownPlugin for Table {
         );
         controls::block_copy(
             ("table-block", offset),
+            Glyph::Table,
             || crate::i18n::tr("复制表格", "Copy table"),
             raw,
             table,
@@ -257,6 +258,7 @@ fn formula(node: &MarkdownNode, cx: &App) -> AnyElement {
     let offset = node.source_range().map_or(0, |range| range.start);
     controls::block_copy(
         ("formula", offset),
+        Glyph::Sigma,
         || crate::i18n::tr("复制公式", "Copy formula"),
         node.as_text().to_owned().into(),
         Graphic::Formula {
@@ -317,6 +319,7 @@ impl MarkdownPlugin for Block {
         if let Some(chart) = node.data::<super::chart::Chart>() {
             return controls::block_copy(
                 id,
+                Glyph::ChartNoAxesColumn,
                 || crate::i18n::tr("复制图表源码", "Copy chart source"),
                 node.as_text().to_owned().into(),
                 chart.view(cx),
@@ -328,6 +331,7 @@ impl MarkdownPlugin for Block {
                 let source: SharedString = node.as_text().to_owned().into();
                 return controls::block_copy(
                     id,
+                    Glyph::Workflow,
                     || crate::i18n::tr("复制 Mermaid 源码", "Copy Mermaid source"),
                     source.clone(),
                     Graphic::Mermaid(source, crate::theme::selected(cx)),

@@ -21,6 +21,14 @@ pub(super) fn strip(
         .gap(px(2.))
         .px(px(6.))
         .text_size(type_size(12.));
+    let active = area.active;
+    bar = bar.on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |s, _, w, cx| {
+            cx.stop_propagation();
+            s.panel_context(chat, active, w, cx);
+        }),
+    );
     if area.instances.is_empty() {
         bar = bar.child(
             div()
@@ -118,6 +126,13 @@ pub(super) fn strip(
                         colors.text_secondary
                     }))
                     .child(div().min_w_0().truncate().child(label.to_owned()))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.panel_context(chat, tab, w, cx);
+                        }),
+                    )
                     .on_click(click(cx, move |s, w, cx| s.select_panel(chat, tab, w, cx))),
             );
         }

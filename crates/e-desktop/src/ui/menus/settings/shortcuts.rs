@@ -350,7 +350,7 @@ impl Desktop {
                         tr("搜索操作或快捷键", "Find an action or shortcut"),
                         InputSize::default(),
                         cx,
-                        |input| input,
+                        |input| input.context_menu(text_context(cx, self.key_filter.clone())),
                     )))
                     .child(
                         tool(

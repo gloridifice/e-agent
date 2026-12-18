@@ -503,7 +503,8 @@ impl Desktop {
                             .gap(px(8.))
                             .child(
                                 div().w(px(140.)).child(
-                                    input(&self.paste_limit, cx).context_menu(text_context(cx)),
+                                    input(&self.paste_limit, cx)
+                                        .context_menu(text_context(cx, self.paste_limit.clone())),
                                 ),
                             )
                             .child(
@@ -566,12 +567,18 @@ impl Desktop {
             .child(secondary_label(help, cx))
             .when(self.shell.shell == ShellKind::Custom, |body| {
                 body.child(
-                    field(tr("可执行文件路径", "Executable path"))
-                        .child(input(&self.shell.executable, cx)),
+                    field(tr("可执行文件路径", "Executable path")).child(
+                        input(&self.shell.executable, cx)
+                            .context_menu(text_context(cx, self.shell.executable.clone())),
+                    ),
                 )
                 .child(
-                    field(tr("启动参数（每行一个）", "Arguments (one per line)"))
-                        .child(div().raised(cx).child(embedded_textarea(&self.shell.args))),
+                    field(tr("启动参数（每行一个）", "Arguments (one per line)")).child(
+                        div().raised(cx).child(
+                            embedded_textarea(&self.shell.args)
+                                .context_menu(text_context(cx, self.shell.args.clone())),
+                        ),
+                    ),
                 )
             })
     }
@@ -579,11 +586,7 @@ impl Desktop {
     pub(super) fn settings_modal(&self, progress: f32, w: &mut Window, cx: &Cx) -> Div {
         let colors = theme::colors(cx);
         let radius = theme::radius(cx);
-        let page = if let Some((target, _)) = &self.text_menu {
-            self.text_settings_page(target, cx)
-        } else {
-            self.menu_index
-        };
+        let page = self.menu_index;
         let pages = pages();
         let (width, height, rail, compact) = self.settings_size(w);
         let inset = px(if compact { 14. } else { 24. });

@@ -147,14 +147,17 @@ impl Desktop {
                 PanelTab::Preview => {
                     let preview = detail(k, c, full, self.mask_sensitive_previews, w, cx)
                         .key_context("Preview")
-                        .capture_any_mouse_down(
+                        .on_mouse_down(
+                            MouseButton::Left,
                             cx.listener(move |s, _, w, cx| s.focus_preview(k, w, cx)),
                         );
                     let ty = typography::current(cx);
                     let preview = selection_pane(preview, c.preview.preview_scope, owner, cx);
                     ty.pane(ty.preview, preview).into_any_element()
                 }
-                PanelTab::Instance(key) => self.panels[&key].body().into_any_element(),
+                PanelTab::Instance(key) => {
+                    Self::terminal_body(key, &self.panels[&key], cx).into_any_element()
+                }
             };
             body = body.child(
                 column()
@@ -1396,6 +1399,22 @@ fn composer(
                 }),
         );
     let field = column()
+        .on_mouse_up(
+            MouseButton::Right,
+            cx.listener(move |_, _, w, cx| {
+                let view = cx.weak_entity();
+                w.defer(cx, move |w, cx| {
+                    let _ = view.update(cx, |s, cx| {
+                        if s.context_menu.is_none()
+                            && let Some(editor) =
+                                s.chats.get(&k).and_then(|c| c.composer.editor.clone())
+                        {
+                            s.editor_menu(&editor.into(), w, cx);
+                        }
+                    });
+                });
+            }),
+        )
         .flex_shrink_0()
         .composer(cx)
         .px(size.input_px())
@@ -1441,7 +1460,7 @@ fn composer(
             cx,
             |textarea| {
                 textarea
-                    .context_menu(menus::text_context(cx))
+                    .context_menu(menus::text_context(cx, editor.clone()))
                     .on_token_hover(cx.listener(
                         move |s, event: &base::input::InlineTokenHoverEvent, _, cx| {
                             if let Some(id) = files::reference(event.token()) {
@@ -1590,7 +1609,19 @@ fn detail(k: Key, c: &Chat, full: bool, mask_sensitive: bool, w: &mut Window, cx
             })),
         );
     }
-    head = head.child(panels::size_control(k, full, w, cx));
+    let preview_menu = || {
+        let source = displayed.map(|i| c.transcript.index.source(i));
+        let path = path.cloned();
+        cx.listener(move |s, _: &MouseUpEvent, w, cx| {
+            cx.stop_propagation();
+            if let Some(source) = source {
+                s.preview_context(k, source, path.clone(), w, cx);
+            }
+        })
+    };
+    head = head
+        .on_mouse_up(MouseButton::Right, preview_menu())
+        .child(panels::size_control(k, full, w, cx));
     let mut panel = column()
         .text_size(type_size(13.))
         .w_full()
@@ -1602,6 +1633,7 @@ fn detail(k: Key, c: &Chat, full: bool, mask_sensitive: bool, w: &mut Window, cx
         return panel.child(
             div()
                 .id(("read-path", k))
+                .on_mouse_up(MouseButton::Right, preview_menu())
                 .track_scroll(&c.preview.detail)
                 .flex_1()
                 .min_h_0()
@@ -1621,7 +1653,12 @@ fn detail(k: Key, c: &Chat, full: bool, mask_sensitive: bool, w: &mut Window, cx
                 .flex_1()
                 .min_h_0()
                 .occlude()
-                .capture_any_mouse_down(cx.listener(move |s, _, w, cx| s.focus_preview(k, w, cx)))
+                .on_mouse_up(MouseButton::Right, preview_menu())
+                .capture_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    if e.button == MouseButton::Left {
+                        s.focus_preview(k, w, cx)
+                    }
+                }))
                 .overflow_scroll()
                 .track_scroll(&frame.scroll)
                 .child(content::detail(k, i, c, &frame, w, cx)),

@@ -19,11 +19,23 @@ pub fn options_popup(
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum MenuMark {
     Plain,
     Icon(Glyph),
     Checked,
     Destructive,
+}
+
+impl MenuMark {
+    pub fn icon(self, cx: &App) -> Option<Icon> {
+        Some(match self {
+            Self::Plain => return None,
+            Self::Icon(icon) => glyph(icon, 15.),
+            Self::Checked => glyph(Glyph::Check, 15.).text_color(rgb(theme::colors(cx).accent)),
+            Self::Destructive => glyph(Glyph::TriangleAlert, 15.),
+        })
+    }
 }
 
 pub fn menu_option(
@@ -38,12 +50,11 @@ pub fn menu_option(
         let (view, width) = shortcut::menu_keys(keys, w, cx);
         item = item.shortcut_element(keys.to_owned(), width, view);
     }
-    match mark {
-        MenuMark::Plain => item,
-        MenuMark::Icon(icon) => item.icon(Icon::new(icon)),
-        MenuMark::Checked => {
-            item.icon(glyph(Glyph::Check, 15.).text_color(rgb(theme::colors(cx).accent)))
-        }
-        MenuMark::Destructive => item.icon(Icon::new(Glyph::TriangleAlert)).danger(),
+    if let Some(icon) = mark.icon(cx) {
+        item = item.icon(icon);
     }
+    if matches!(mark, MenuMark::Destructive) {
+        item = item.danger();
+    }
+    item
 }
