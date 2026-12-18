@@ -184,6 +184,10 @@ pub enum Action {
         expected: String,
         text: String,
     },
+    RemoveQueuedPrompt {
+        submission: u64,
+        expected: String,
+    },
     CancelQueuedPrompt {
         submission: u64,
     },

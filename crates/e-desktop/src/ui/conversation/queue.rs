@@ -1,7 +1,7 @@
 use super::*;
 use crate::desktop::QueueEdit;
 use e_desktop::components::{
-    action::{Variant, button_with},
+    action::{Variant, button_with, tool_with_hover},
     input::embedded_textarea,
 };
 use e_runtime::prompt_queue::PromptDelivery;
@@ -85,9 +85,10 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                     .iter()
                     .find(|q| q.entry.id == id && q.entry.editable())
             {
+                let remove = target.clone();
                 let target = target.clone();
-                let edit_slot = div().ml(px(8.)).flex_shrink_0().w(px(26.));
-                line = line.child(edit_slot.opacity(hover).when(hover > 0., |r| {
+                let actions = row().ml(px(8.)).flex_shrink_0().w(px(52.));
+                line = line.child(actions.opacity(hover).when(hover > 0., |r| {
                     r.child(
                         tool(
                             w,
@@ -122,6 +123,19 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                 saving: false,
                                 error: None,
                             });
+                        })),
+                    )
+                    .child(
+                        tool_with_hover(
+                            w,
+                            cx,
+                            SharedString::from(format!("remove-queued-{k}-{id}")),
+                            Glyph::Close,
+                            tr("取消排队", "Remove from queue"),
+                            colors.error,
+                        )
+                        .on_click(click(cx, move |s, _, _| {
+                            s.dispatch(Command::RemoveQueued(k, remove.clone()));
                         })),
                     )
                 }));

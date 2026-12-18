@@ -68,7 +68,7 @@ pub(super) async fn after_turn() {
     )
     .await;
     let original = "second before edit";
-    for (id, text) in (3..).zip([FIRST, original, UNKNOWN, HELD]) {
+    for (id, text) in (3..).zip([FIRST, original, "discard", UNKNOWN]) {
         act(&mut controller, generation, id, binding, queue(text), None).await;
     }
     let edit = |text: &str| Action::EditQueuedPrompt {
@@ -86,6 +86,29 @@ pub(super) async fn after_turn() {
         Some("Message changed or no longer waiting. Edit not applied."),
     )
     .await;
+    let remove = |submission, expected: &str| Action::RemoveQueuedPrompt {
+        submission,
+        expected: expected.into(),
+    };
+    act(
+        &mut controller,
+        generation,
+        9,
+        binding,
+        remove(3, original),
+        Some("Message changed or no longer waiting. Not removed."),
+    )
+    .await;
+    act(
+        &mut controller,
+        generation,
+        10,
+        binding,
+        remove(4, "discard"),
+        None,
+    )
+    .await;
+    act(&mut controller, generation, 11, binding, queue(HELD), None).await;
     let mut observer = attach(&endpoint, &conversation, None).await;
     assert!(matches!(shared_message(&mut observer).await,
         ServerMessage::Attached { control, .. } if !control.controller && control.generation == generation));
@@ -94,7 +117,7 @@ pub(super) async fn after_turn() {
         generation,
         1,
         binding,
-        Action::CancelQueuedPrompt { submission: 5 },
+        Action::CancelQueuedPrompt { submission: 6 },
         Some("Observer cannot modify this conversation"),
     )
     .await;
@@ -141,7 +164,7 @@ pub(super) async fn after_turn() {
     act(
         &mut controller,
         generation,
-        9,
+        12,
         binding,
         Action::DecideApproval {
             key: approval,
@@ -170,7 +193,7 @@ pub(super) async fn after_turn() {
     act(
         &mut controller,
         generation,
-        10,
+        13,
         binding,
         Action::EditQueuedPrompt {
             submission: 2,

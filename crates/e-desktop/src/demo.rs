@@ -79,6 +79,8 @@ struct Fixture {
     context: Option<String>,
     #[serde(default)]
     children: Vec<ChildTaskStatus>,
+    #[serde(default)]
+    waiting: Vec<e_runtime::shared_session::Submission>,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +98,16 @@ impl Fixture {
         } else {
             self.status
         }
+    }
+
+    fn queue(&self, key: Key) -> Event {
+        Event::Queue(
+            key,
+            self.waiting
+                .iter()
+                .map(|entry| Queued::project(entry, None))
+                .collect(),
+        )
     }
 
     fn child_rows(&self, key: Key) -> Event {
@@ -289,6 +301,7 @@ impl Demo {
                     status: Status::Idle,
                     context: None,
                     children: vec![],
+                    waiting: vec![],
                 });
                 batch.push(Event::TemporaryCreated(info, dock));
             }
@@ -497,6 +510,7 @@ impl Demo {
                         status: Status::Idle,
                         context: None,
                         children: vec![],
+                        waiting: vec![],
                     });
                     self.rows.len() - 1
                 };
@@ -517,6 +531,9 @@ impl Demo {
                     view.publish(key, r, origin, false),
                     Event::State(key, r.activity()),
                 ]);
+                if !r.waiting.is_empty() {
+                    batch.push(r.queue(key));
+                }
                 self.views.insert(key, view);
                 if r.status == Status::Working
                     && matches!(
@@ -660,10 +677,28 @@ impl Demo {
                     ]);
                 }
             }
-            Command::Edit(key, ..) => batch.push(Event::Edited(
-                key,
-                Err(tr("消息不在队列中", "Message no longer queued").into()),
-            )),
+            Command::Edit(key, ref target, _) | Command::RemoveQueued(key, ref target) => {
+                let Some(&i) = self.active.get(&key) else {
+                    return batch;
+                };
+                let r = &mut self.rows[i];
+                let index = r
+                    .waiting
+                    .iter()
+                    .position(|entry| entry.editable() && entry == &target.entry);
+                if let Command::Edit(_, _, text) = command {
+                    let result = index
+                        .map(|i| {
+                            r.waiting[i].text = text.clone();
+                            text
+                        })
+                        .ok_or_else(|| tr("消息不在队列中", "Message no longer queued").into());
+                    batch.push(Event::Edited(key, result));
+                } else if let Some(i) = index {
+                    r.waiting.remove(i);
+                }
+                batch.push(r.queue(key));
+            }
             Command::ResumeCallbacks(key) => batch.push(Event::CallbacksPaused(key, false)),
             Command::CancelChild(key, id) => {
                 let Some(&i) = self.active.get(&key) else {

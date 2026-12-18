@@ -293,6 +293,17 @@ impl Scheduler {
         true
     }
 
+    pub fn remove_waiting(&mut self, id: u64, expected: &str) -> anyhow::Result<()> {
+        ensure!(
+            self.queue
+                .iter()
+                .any(|entry| entry.id == id && entry.editable() && entry.text == expected),
+            "Message changed or no longer waiting. Not removed."
+        );
+        self.remove(id);
+        Ok(())
+    }
+
     pub fn cancellation(&self, id: u64) -> anyhow::Result<Cancellation> {
         ensure!(
             cancellable_submission(&self.queue) == Some(id),

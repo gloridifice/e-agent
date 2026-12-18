@@ -28,7 +28,7 @@ pub fn indicator(state: Indicator, cx: &App) -> Div {
             Indicator::Background => svg()
                 .path(Glyph::Hourglass.path())
                 .size(px(13.))
-                .text_color(rgb(colors.activity_detail))
+                .text_color(rgb(colors.mist))
                 .when(!cx.reduce_motion(), |icon| {
                     icon.with_timed_transformation(
                         TimedTransformation::new(Duration::from_millis(2800))

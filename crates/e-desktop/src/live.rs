@@ -551,6 +551,7 @@ async fn run(
             | Command::Older(key)
             | Command::Resync(key, _)
             | Command::Edit(key, ..)
+            | Command::RemoveQueued(key, _)
             | Command::Interrupt(key)
             | Command::StopAll(key)
             | Command::ResumeCallbacks(key)
@@ -1110,11 +1111,11 @@ impl Client {
                 "命令目录或会话已切换，请重新确认",
                 "Commands or session changed. Confirm again.",
             ))
-        } else if matches!(&command, Command::Edit(_, target, _) if !target.entry.editable() || !self.waiting.iter().any(|row| row.same_revision(target)))
+        } else if matches!(&command, Command::Edit(_, target, _) | Command::RemoveQueued(_, target) if !target.entry.editable() || !self.waiting.iter().any(|row| row.same_revision(target)))
         {
             Some(tr(
-                "排队消息已变更，未保存",
-                "Queued message changed. Edit not saved.",
+                "排队消息已变更，操作未执行",
+                "Queued message changed. Action not applied.",
             ))
         } else if !self.control.controller && !matches!(command, Command::TakeControl(_)) {
             Some(tr(
@@ -1177,6 +1178,10 @@ impl Client {
                     text: replacement,
                 })
             }
+            Command::RemoveQueued(_, target) => Some(Action::RemoveQueuedPrompt {
+                submission: target.entry.id,
+                expected: target.entry.text.clone(),
+            }),
             Command::CancelChild(_, task) => {
                 if !self.tasks.iter().any(|row| row.task == task) {
                     return Ok(());

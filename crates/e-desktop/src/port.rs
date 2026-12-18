@@ -448,6 +448,7 @@ pub enum Command {
     Send(Key, String, Route, PromptDelivery),
     Native(Key, String, Arc<Directory>, PromptDelivery),
     Edit(Key, Arc<Queued>, String),
+    RemoveQueued(Key, Arc<Queued>),
     Interrupt(Key),
     StopAll(Key),
     ResumeCallbacks(Key),

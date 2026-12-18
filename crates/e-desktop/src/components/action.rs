@@ -125,9 +125,20 @@ pub fn tool(
     g: crate::Glyph,
     name: impl Into<SharedString>,
 ) -> IconButton {
+    tool_with_hover(w, cx, id, g, name, theme::colors(cx).text)
+}
+
+pub fn tool_with_hover(
+    w: &mut Window,
+    cx: &App,
+    id: impl Into<ElementId>,
+    g: crate::Glyph,
+    name: impl Into<SharedString>,
+    hover_ink: u32,
+) -> IconButton {
     let id = id.into();
     let name = name.into();
-    let style = tool_style(w, cx, &id, name.clone(), theme::colors(cx).text);
+    let style = tool_style(w, cx, &id, name.clone(), hover_ink);
     IconButton::new(id, g, name)
         .icon_only(true)
         .motion(IconMotion::None)

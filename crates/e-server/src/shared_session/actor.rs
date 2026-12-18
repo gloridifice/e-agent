@@ -855,6 +855,7 @@ impl Actor {
                         Action::Submit { .. }
                             | Action::SubmitRecord { .. }
                             | Action::EditQueuedPrompt { .. }
+                            | Action::RemoveQueuedPrompt { .. }
                             | Action::CancelQueuedPrompt { .. }
                             | Action::DecideWorkspaceTrust { .. }
                             | Action::SavePrompts { .. }
@@ -924,6 +925,13 @@ impl Actor {
                             expected,
                             text,
                         } => self.edit_submission(submission, expected, text),
+                        Action::RemoveQueuedPrompt {
+                            submission,
+                            expected,
+                        } => {
+                            self.scheduler.remove_waiting(submission, &expected)?;
+                            self.publish_queue()
+                        }
                         Action::CancelQueuedPrompt { submission } => {
                             self.cancel_submission(submission).await
                         }
@@ -1163,6 +1171,7 @@ impl Actor {
             | Action::ConfirmRecovery { .. }
             | Action::DecideWorkspaceTrust { .. }
             | Action::EditQueuedPrompt { .. }
+            | Action::RemoveQueuedPrompt { .. }
             | Action::CancelQueuedPrompt { .. }
             | Action::SwitchWorkspace { .. } => {
                 unreachable!("handled by the session owner")
