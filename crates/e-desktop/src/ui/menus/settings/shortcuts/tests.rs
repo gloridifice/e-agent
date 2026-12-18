@@ -1044,6 +1044,35 @@ fn selectable_reply(
 }
 
 #[gpui::test]
+fn virtual_tool_tail_keeps_preview_while_responding(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let mut items: Vec<_> = (0..60)
+        .map(|i| Item::User(format!("message {i}")))
+        .collect();
+    let tool = items.len();
+    items.push(Item::Tool {
+        label: "Read result.txt".into(),
+        detail: "done".to_owned().into(),
+        snapshot: None,
+        timing: crate::port::ToolTiming::Finished(std::time::Duration::from_millis(50)),
+    });
+    app.tx
+        .try_send(snapshot(app.k, items, false, TranscriptOrigin::Live))
+        .unwrap();
+    app.tx.try_send(Event::Responding(app.k, true)).unwrap();
+    cx.run_until_parked();
+    for (key, following) in [("ctrl-home", false), ("ctrl-end", true)] {
+        press(app.handle, cx, key, false);
+        cx.update(|cx| {
+            let chat = &app.view.read(cx).chats[&app.k];
+            let list = chat.viewport.list.as_ref().unwrap();
+            assert_eq!(list.is_following_tail(), following);
+            assert_eq!(chat.selected_index(), Some(tool));
+        });
+    }
+}
+
+#[gpui::test]
 fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let k = app.k;

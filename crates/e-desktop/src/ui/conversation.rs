@@ -317,21 +317,24 @@ fn chat(
         width,
         deck,
         animate,
-        reveal,
-        flight,
         visible_heights: Default::default(),
         top: c
             .viewport
             .list
             .as_ref()
             .map(|list| list.viewport_bounds().top()),
-        responding: c.show_responding(),
+        // GPUI holds the list's mutable borrow while rendering rows.
+        transcript: content::TranscriptFrame {
+            reveal,
+            flight,
+            responding: c.show_responding(),
+        },
     };
     let container = column()
         .id(("chat", k))
         .relative()
         .overflow_hidden()
-        .child(frame.reveal.activity_layer(cx))
+        .child(frame.transcript.reveal.activity_layer(cx))
         .text_size(type_size(13.))
         .flex_1()
         .min_h_0()
@@ -637,13 +640,11 @@ fn chat_inset(width: f32) -> f32 {
 
 struct ChatFrame {
     voice: Option<VoicePreview>,
-    responding: bool,
+    transcript: content::TranscriptFrame,
     k: Key,
     width: f32,
     deck: Deck,
     animate: bool,
-    reveal: content::Reveal,
-    flight: Option<content::BubbleFrame>,
     visible_heights: std::cell::RefCell<Vec<(usize, f32)>>,
     top: Option<Pixels>,
 }
@@ -716,10 +717,8 @@ impl ChatFrame {
             width,
             ref deck,
             animate,
-            ref reveal,
-            ref flight,
+            ref transcript,
             top: list_top,
-            responding: working,
             ..
         } = *self;
         let inset = chat_inset(width);
@@ -777,14 +776,13 @@ impl ChatFrame {
                     ),
             );
         } else if !footer || first {
-            let transcript =
-                content::transcript(reveal, c, row_index, deck, flight.as_ref(), w, cx);
+            let transcript = content::transcript(transcript, c, row_index, deck, w, cx);
             stack = stack.child(column().flex_shrink_0().child(transcript));
         }
         if !footer {
             return stack;
         }
-        if working {
+        if transcript.responding {
             let joins_activity = matches!(
                 c.transcript.items.last(),
                 Some(crate::port::Item::Tool { .. } | crate::port::Item::Thinking(_))

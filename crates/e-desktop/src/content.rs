@@ -419,17 +419,24 @@ fn activity_row(
     row
 }
 
+pub(crate) struct TranscriptFrame {
+    pub reveal: Reveal,
+    pub flight: Option<BubbleFrame>,
+    pub responding: bool,
+}
+
 pub fn transcript(
-    reveal: &Reveal,
+    frame: &TranscriptFrame,
     chat: &crate::desktop::Chat,
     row_index: Option<usize>,
     deck: &crate::ui::Deck,
-    flight: Option<&BubbleFrame>,
     window: &mut Window,
     cx: &mut Context<crate::desktop::Desktop>,
 ) -> AnyElement {
     let colors = crate::theme::colors(cx);
     zone!("Content.Transcript");
+    let reveal = &frame.reveal;
+    let flight = frame.flight.as_ref();
     let items = &chat.transcript.items;
     let selected = (chat.panels.active == crate::desktop::PanelTab::Preview)
         .then_some(chat.preview.selected)
@@ -460,7 +467,7 @@ pub fn transcript(
         let row = &rows[index];
         let activity_top = || px(margin(rows[..index].last(), 6.));
         let activity_bottom = || {
-            if index + 1 == rows.len() && chat.show_responding() {
+            if index + 1 == rows.len() && frame.responding {
                 px(0.)
             } else {
                 px(margin(rows.get(index + 1), 8.))
