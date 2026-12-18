@@ -9,6 +9,15 @@ use e_desktop::components::{
     action::disabled_button, form::section, popup::OptionsPopup, shortcut::keycap,
 };
 
+struct ShortcutList {
+    fields: std::rc::Rc<[(usize, Field)]>,
+    draft: e_frontend::key_mapping::KeyMapping,
+    typography: typography::Typography,
+    language: Language,
+    narrow: bool,
+    state: ListState,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ShortcutMenu {
     field: Field,
@@ -288,11 +297,9 @@ impl Desktop {
             )
     }
 
-    pub(super) fn shortcut_editor(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
-        let c = theme::colors(cx);
+    fn shortcut_list(&self, narrow: bool, w: &mut Window, cx: &Cx) -> AnyElement {
         let query = self.key_filter.read(cx).value().trim().to_lowercase();
-        let mut rows = column().id("key-rows").flex_1().overflow_y_scroll();
-        let mut previous = None;
+        let mut fields = Vec::new();
         for (index, field @ (scope, action)) in self.shortcuts.draft.entries().enumerate() {
             if !query.is_empty()
                 && !format!(
@@ -308,27 +315,80 @@ impl Desktop {
             {
                 continue;
             }
-            if previous != Some(scope) {
-                rows = rows.child(
-                    section(scope_name(scope), cx)
-                        .when(previous.is_some(), |r| r.mt(px(12.)))
-                        .mb(px(3.)),
-                );
-                previous = Some(scope);
-            }
-            rows = rows.child(w.with_element_namespace(("shortcut", index), |w| {
-                self.shortcut_row(index, field, narrow, w, cx)
-            }));
+            fields.push((index, field));
         }
-        if previous.is_none() {
-            rows = rows.child(
-                div()
-                    .py(px(20.))
-                    .text_center()
-                    .text_color(rgb(c.text_secondary))
-                    .child(tr("未找到匹配的操作", "No matching actions")),
-            );
+        if fields.is_empty() {
+            return div()
+                .flex_1()
+                .py(px(20.))
+                .text_center()
+                .text_color(rgb(theme::colors(cx).text_secondary))
+                .child(tr("未找到匹配的操作", "No matching actions"))
+                .into_any_element();
         }
+        let fields: std::rc::Rc<[_]> = fields.into();
+        let state = w.with_global_id("key-rows".into(), |id, w| {
+            w.with_element_state(id, |old: Option<ShortcutList>, _| {
+                let draft = &self.shortcuts.draft;
+                let typography = typography::current(cx);
+                let state = if let Some(old) = old.filter(|old| old.fields == fields) {
+                    if old.draft != *draft
+                        || old.typography != *typography
+                        || old.language != self.language
+                        || old.narrow != narrow
+                    {
+                        old.state.remeasure();
+                    }
+                    old.state
+                } else {
+                    // Unmeasured items have zero height after a width change. Keep a
+                    // page measured so a large wheel delta can reach the next page.
+                    ListState::new(fields.len(), ListAlignment::Top, px(560.))
+                };
+                (
+                    state.clone(),
+                    ShortcutList {
+                        fields: fields.clone(),
+                        draft: draft.clone(),
+                        typography: typography.clone(),
+                        language: self.language,
+                        narrow,
+                        state,
+                    },
+                )
+            })
+        });
+        let owner = cx.weak_entity();
+        list(state, move |i, w, cx| {
+            let (index, field @ (scope, _)) = fields[i];
+            let heading = i == 0 || (fields[i - 1].1).0 != scope;
+            owner
+                .update(cx, |s, cx| {
+                    w.with_element_namespace(("shortcut", index), |w| {
+                        column()
+                            .w_full()
+                            .when(heading, |r| {
+                                r.child(
+                                    section(scope_name(scope), cx)
+                                        .when(i != 0, |r| r.mt(px(12.)))
+                                        .mb(px(3.)),
+                                )
+                            })
+                            .child(s.shortcut_row(index, field, narrow, w, cx))
+                            .into_any_element()
+                    })
+                })
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+        .flex_1()
+        .w_full()
+        .min_h_0()
+        .into_any_element()
+    }
+
+    pub(super) fn shortcut_editor(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
+        let c = theme::colors(cx);
+        let rows = self.shortcut_list(narrow, w, cx);
         let dirty = self.shortcuts.dirty();
         let status = if self.shortcuts.busy {
             tr("正在保存…", "Saving…")

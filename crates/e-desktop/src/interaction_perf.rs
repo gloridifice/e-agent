@@ -73,32 +73,89 @@ fn click(w: &mut Window, cx: &mut App, position: Point<gpui::Pixels>) {
     );
 }
 
+thread_local! { static RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+struct MeasuredDesktop(Entity<Desktop>);
+
+impl gpui::Render for MeasuredDesktop {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        RENDERS.set(RENDERS.get() + 1);
+        self.0.clone()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sample {
+    input: Duration,
+    total: Duration,
+    automatic: usize,
+    forced: usize,
+}
+
+fn report(name: &str, samples: &[Sample]) {
+    let count = samples.len();
+    let times = |metric: fn(&Sample) -> Duration| {
+        let mut values: Vec<_> = samples.iter().map(metric).collect();
+        values.sort_unstable();
+        let ms = |p: usize| values[(count * p).div_ceil(100) - 1].as_secs_f64() * 1000.;
+        format!("p50={:.3}ms p95={:.3}ms", ms(50), ms(95))
+    };
+    let mut renders = std::collections::BTreeMap::new();
+    for sample in samples {
+        *renders
+            .entry((sample.automatic, sample.forced))
+            .or_insert(0usize) += 1;
+    }
+    println!(
+        "{name}: n={count} {} input[{}] forced[{}] renders={renders:?}",
+        times(|s| s.total),
+        times(|s| s.input),
+        times(|s| s.total - s.input)
+    );
+}
+
 fn measure(
     app: &mut TestApp,
+    handle: AnyWindowHandle,
     name: &str,
     warmup: usize,
     count: usize,
-    mut action: impl FnMut(&mut TestApp, usize),
+    mut action: impl FnMut(&mut TestApp, usize) -> Option<&'static str>,
     mut verify: impl FnMut(&TestApp, usize),
 ) {
     for i in 0..warmup {
         action(app, i);
+        frame(app, handle);
         verify(app, i);
     }
     let mut samples = Vec::with_capacity(count);
+    let mut pages = std::collections::BTreeMap::<_, Vec<_>>::new();
     for i in warmup..warmup + count {
+        RENDERS.set(0);
         let start = Instant::now();
-        action(app, i);
-        samples.push(start.elapsed().as_secs_f64() * 1000.);
+        let page = action(app, i);
+        let input = start.elapsed();
+        let automatic = RENDERS.replace(0);
+        frame(app, handle);
+        let total = start.elapsed();
+        let forced = RENDERS.get();
+        assert!(forced > 0, "missing forced render");
+        let sample = Sample {
+            input,
+            total,
+            automatic,
+            forced,
+        };
+        samples.push(sample);
+        if let Some(page) = page {
+            pages.entry(page).or_default().push(sample);
+        }
         verify(app, i);
     }
-    samples.sort_by(f64::total_cmp);
-    let percentile = |p: usize| samples[(count * p).div_ceil(100) - 1];
-    println!(
-        "{name}: n={count} p50={:.3}ms p95={:.3}ms",
-        percentile(50),
-        percentile(95)
-    );
+    report(name, &samples);
+    for (page, samples) in pages {
+        report(page, &samples);
+    }
 }
 
 fn nav(i: usize) -> Point<gpui::Pixels> {
@@ -136,6 +193,7 @@ fn settings(app: &mut TestApp, handle: AnyWindowHandle, view: &Entity<Desktop>) 
 
     measure(
         app,
+        handle,
         "settings_hover_appearance",
         20,
         120,
@@ -143,28 +201,35 @@ fn settings(app: &mut TestApp, handle: AnyWindowHandle, view: &Entity<Desktop>) 
             window(app, handle, |w, cx| {
                 hover(w, cx, nav([0, 2, 3, 4, 5, 6][i % 6]));
             });
-            frame(app, handle);
+            None
         },
         |_, _| {},
     );
     assert_eq!(app.read_entity(view, |s, _| s.menu_index), 1);
 
-    const PAGES: [usize; 6] = [0, 1, 3, 4, 5, 2];
+    const PAGES: [(usize, &str); 6] = [
+        (0, "general"),
+        (1, "appearance"),
+        (3, "shortcuts"),
+        (4, "voice"),
+        (5, "terminal"),
+        (2, "input"),
+    ];
     measure(
         app,
+        handle,
         "settings_switch",
         24,
         120,
         |app, i| {
-            window(app, handle, |w, cx| {
-                click(w, cx, nav(PAGES[i % PAGES.len()]));
-            });
-            frame(app, handle);
+            let (page, name) = PAGES[i % PAGES.len()];
+            window(app, handle, |w, cx| click(w, cx, nav(page)));
+            Some(name)
         },
         |app, i| {
             assert_eq!(
                 app.read_entity(view, |s, _| s.menu_index),
-                PAGES[i % PAGES.len()]
+                PAGES[i % PAGES.len()].0
             )
         },
     );
@@ -223,8 +288,8 @@ fn desktop_interaction_v1() {
         fonts.dedup();
         crate::typography::Typography::default().install(&fonts, cx);
         crate::theme::install(Default::default(), Some(&cwd), cx);
-        kit::open_window(options, cx, |w, cx| {
-            cx.new(|cx| {
+        let (handle, measured) = kit::open_window(options, cx, |w, cx| {
+            let desktop = cx.new(|cx| {
                 Desktop::new(
                     Startup {
                         initial: None,
@@ -239,9 +304,11 @@ fn desktop_interaction_v1() {
                     w,
                     cx,
                 )
-            })
+            });
+            cx.new(|_| MeasuredDesktop(desktop))
         })
-        .unwrap()
+        .unwrap();
+        (handle, measured.read(cx).0.clone())
     });
     let session = Session {
         id: "perf-long".into(),
@@ -329,6 +396,7 @@ fn desktop_interaction_v1() {
     let mut previous = list.logical_scroll_top();
     measure(
         &mut app,
+        handle,
         "transcript_scroll",
         40,
         160,
@@ -347,7 +415,7 @@ fn desktop_interaction_v1() {
                     },
                 );
             });
-            frame(app, handle);
+            None
         },
         |_, _| {
             let next = list.logical_scroll_top();

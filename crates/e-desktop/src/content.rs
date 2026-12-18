@@ -4,6 +4,7 @@ use e_desktop::Glyph;
 use e_desktop::components::copy as controls;
 use e_runtime::tool_observation::PROTECTED_DETAIL;
 mod fence;
+mod file_label;
 mod graphics;
 mod indicator;
 pub(crate) use indicator::AnimationClock;
@@ -243,13 +244,15 @@ fn skill_identity(
 
 fn activity_row(
     frame: &TranscriptFrame,
-    first: usize,
-    items: &[Item],
+    range: &std::ops::Range<usize>,
+    width: Pixels,
     chat: &crate::desktop::Chat,
     preview: &Preview,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let first = range.start;
+    let items = &chat.transcript.items[range.clone()];
     let reveal = &frame.reveal;
     let clock = &frame.clock;
     let selected = (chat.panels.active == crate::desktop::PanelTab::Preview)
@@ -343,42 +346,65 @@ fn activity_row(
             reveal.ink(index)
         };
         let ink = |base, bright| rgb(base).blend(rgb(bright).opacity(emphasis));
-        row = row.child(
-            reveal
-                .activity
-                .item(index, target(index, preview))
-                .when(thinking, |item| item.w_full())
-                .when(duration.is_some(), |item| item.flex_1())
-                .flex()
-                .items_center()
-                .min_w_0()
-                .max_w_full()
-                .min_h(mono(cx, ACTIVITY_HEIGHT))
-                .rounded(px(radius.sm.into()))
-                .px(px(ACTIVITY_PADDING))
-                .text_color(ink(colors.activity, colors.message))
-                .tooltip(e_desktop::components::tooltip(tooltip))
-                .when(offset == 0, |this| {
-                    let this = this.ml(-indent);
-                    if active {
-                        return this.child(activity_marker(WorkingIndicator, clock, cx));
+        let detail_color = ink(colors.activity_detail, colors.message_secondary);
+        let text_color = ink(colors.activity, colors.message);
+        let separator = offset + 1 < items.len();
+        let target = reveal
+            .activity
+            .item(index, target(index, preview))
+            .when(thinking, |item| item.w_full())
+            .when(duration.is_some(), |item| item.flex_1())
+            .flex()
+            .items_center()
+            .min_w_0()
+            .max_w_full()
+            .min_h(mono(cx, ACTIVITY_HEIGHT))
+            .rounded(px(radius.sm.into()))
+            .px(px(ACTIVITY_PADDING))
+            .text_color(text_color)
+            .tooltip(e_desktop::components::tooltip(tooltip))
+            .when(offset == 0, |this| {
+                let this = this.ml(-indent);
+                if active {
+                    return this.child(activity_marker(WorkingIndicator, clock, cx));
+                }
+                use e_runtime::shared_session::ToolStatus;
+                let marker = match skill.as_ref().map(|s| s.2) {
+                    Some(ToolStatus::Failed) => {
+                        activity_marker(Symbol("×"), clock, cx).text_color(rgb(colors.error))
                     }
-                    use e_runtime::shared_session::ToolStatus;
-                    let marker = match skill.as_ref().map(|s| s.2) {
-                        Some(ToolStatus::Failed) => {
-                            activity_marker(Symbol("×"), clock, cx).text_color(rgb(colors.error))
-                        }
-                        Some(ToolStatus::Cancelled) => activity_marker(Symbol("–"), clock, cx),
-                        _ => activity_marker(Symbol("•"), clock, cx),
-                    };
-                    this.child(marker)
-                })
+                    Some(ToolStatus::Cancelled) => activity_marker(Symbol("–"), clock, cx),
+                    _ => activity_marker(Symbol("•"), clock, cx),
+                };
+                this.child(marker)
+            });
+        if items.len() > 1
+            && !active
+            && skill.is_none()
+            && matches!(item, Item::Tool { detail, .. } if detail.restored)
+            && let Some(label) = window.with_element_namespace(("file-labels", reveal.key), |w| {
+                file_label::restored(
+                    index,
+                    (verb, operand),
+                    (detail_color, text_color),
+                    separator,
+                    width - indent - px(2. * ACTIVITY_PADDING),
+                    w,
+                    cx,
+                )
+            })
+        {
+            row = row.child(target.aria_label(format!("{verb} {operand}")).child(label));
+            continue;
+        }
+        row = row.child(
+            target
                 .child(
                     div()
                         .flex_none()
                         .max_w_full()
                         .truncate()
-                        .text_color(ink(colors.activity_detail, colors.message_secondary))
+                        .text_color(detail_color)
                         .child(reveal.label(
                             ("verb", index),
                             if skill.is_some() { "read" } else { verb }.to_owned(),
@@ -391,7 +417,7 @@ fn activity_row(
                         name,
                         path.as_deref(),
                         colors,
-                        ink(colors.activity_detail, colors.message_secondary),
+                        detail_color,
                     )))
                 })
                 .when(skill.is_none() && !operand.is_empty(), |this| {
@@ -409,9 +435,7 @@ fn activity_row(
                             )),
                     )
                 })
-                .when(offset + 1 < items.len(), |this| {
-                    this.child(div().flex_none().child(";"))
-                }),
+                .when(separator, |this| this.child(div().flex_none().child(";"))),
         );
     }
     if let Some(duration) = duration {
@@ -744,7 +768,7 @@ pub fn transcript(
             }
             Item::Thinking(_) | Item::Tool { .. } => {
                 stack = stack.child(
-                    activity_row(frame, i, &items[range.clone()], chat, &preview, window, cx)
+                    activity_row(frame, range, px(deck.width), chat, &preview, window, cx)
                         .opacity(opacity),
                 );
                 if let Some(gallery) = chat.gallery.render(&items[range.clone()], window, cx) {

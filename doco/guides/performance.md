@@ -65,7 +65,9 @@ Use the same terminal dimensions, build profile, input fixture, machine power st
 
 Run `cargo test --locked --release -p e-desktop --bin e-desktop desktop_interaction_v1 -- --ignored --nocapture` in a separate process for each sample. This opt-in workload uses a 1200 × 800 GPUI test window with native text and bundled assets. It measures navigation hover on Appearance, cycling six Settings pages and scrolling through 2,000 restored items with wrapped read/edit groups. Check the hover, page, wrapping and scroll assertions before comparing results.
 
-Each scenario reports nearest-rank P50 and P95 milliseconds after warmup. Samples include input dispatch and one forced CPU-side scene build, not subsequent animation frames, GPU presentation or service latency. Alternate revisions on the same machine and compare paired process results over multiple rounds. Report spread; do not gate CI on timing.
+Each scenario and each switch destination reports nearest-rank P50 and P95 milliseconds after warmup. The first pair covers the whole operation. `input` includes dispatch, the TestApp update and any automatic redraws it triggers. `forced` measures the subsequent explicit draw and update. `renders` maps `(input renders, forced renders)` to sample counts, observed at an uncached parent of Desktop. A single operation can build several scenes. Compare matching render counts and the same workload version; do not sum percentiles or convert these timings to displayed FPS. The workload does not measure later animation frames, GPU presentation or service latency.
+
+Alternate revisions on the same machine and compare paired process results over multiple rounds. Report spread; do not gate CI on timing.
 
 ## Interpretation
 
