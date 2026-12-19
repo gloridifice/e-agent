@@ -745,6 +745,25 @@ fn slash_quit_deletes_an_idle_temporary_workspace_once(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn close_during_temporary_dictation_only_closes_the_tab(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    let app = open_desktop(cx);
+    app.tx.try_send(Event::State(app.k, Status::Idle)).unwrap();
+    cx.run_until_parked();
+    app.view.update(cx, |s, _| {
+        s.chats.get_mut(&app.k).unwrap().session.info.temporary = true;
+    });
+    press(app.handle, cx, "ctrl-shift-m", false);
+    press(app.handle, cx, "secondary-w", false);
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(!s.is_open_chat(app.k));
+        assert!(s.error.is_none(), "unexpected close error: {:?}", s.error);
+    });
+    assert!(app.rx.is_empty(), "must not delete the recording workspace");
+}
+
+#[gpui::test]
 fn temporary_new_preserves_source_and_idle_close_deletes_once(cx: &mut TestAppContext) {
     let OpenDesktop {
         _dir,

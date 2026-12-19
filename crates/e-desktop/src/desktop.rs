@@ -1283,6 +1283,9 @@ impl Desktop {
         Some(if c.busy() || c.session.stopping {
             RowAction::Stop
         } else if c.session.info.temporary {
+            if self.voice.active(k) {
+                return None;
+            }
             RowAction::Delete
         } else {
             RowAction::Hide
@@ -1343,8 +1346,7 @@ impl Desktop {
         };
         let c = &self.chats[&k];
         if action == RowAction::Delete {
-            if self.voice.active(k)
-                || (c.composer.editor.is_some() && (!c.session.connected || !c.session.controller))
+            if (c.composer.editor.is_some() && (!c.session.connected || !c.session.controller))
                 || !c.panels.instances.is_empty()
                 || self
                     .panels
