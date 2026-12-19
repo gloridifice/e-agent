@@ -25,6 +25,8 @@ pub struct Conversation {
     pub id: String,
     pub title: String,
     pub activity_unix_ms: Option<i64>,
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

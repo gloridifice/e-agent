@@ -5,8 +5,9 @@ mod models;
 pub(crate) mod tests;
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 use anyhow::{ensure, Context, Result};
@@ -24,6 +25,7 @@ pub struct HostCatalog {
     config_file: PathBuf,
     inspection: Inspection,
     workers: Arc<Semaphore>,
+    hidden: Arc<RwLock<HashSet<ConversationId>>>,
 }
 
 const DENIED: &str = "workspace or conversation unavailable";
@@ -150,6 +152,7 @@ impl HostCatalog {
             state,
             config_file,
             workers: Arc::new(Semaphore::new(4)),
+            hidden: Default::default(),
         };
         catalog.refresh().await?;
         Ok(catalog)
@@ -296,6 +299,11 @@ impl HostCatalog {
         Ok(path)
     }
 
+    #[cfg(feature = "lan")]
+    pub(crate) fn replace_hidden(&self, ids: HashSet<ConversationId>) {
+        *self.hidden.write().unwrap() = ids;
+    }
+
     pub async fn list_conversations(
         &self,
         id: &WorkspaceId,
@@ -314,9 +322,11 @@ impl HostCatalog {
                 activity_unix_ms: r.activity_unix_ms.unwrap_or_default(),
                 id: r.id.as_str().to_owned(),
             });
+        let hidden = self.hidden.read().unwrap();
         let conversations = rows
             .into_iter()
             .map(|r| Conversation {
+                hidden: hidden.contains(&r.id),
                 id: r.id.as_str().to_owned(),
                 title: r.title.chars().take(256).collect(),
                 activity_unix_ms: r.activity_unix_ms,

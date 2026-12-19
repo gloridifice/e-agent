@@ -36,7 +36,7 @@ impl Source {
                     s.project_scroll.set_offset(point(px(0.), px(0.)));
                 }
             }
-            Self::Session(key) if s.chats.contains_key(key) => s.activate(*key, None, w, cx),
+            Self::Session(key) if s.chats.contains_key(key) => s.open_sidebar_session(*key, w, cx),
             _ => {}
         }
     }
@@ -129,7 +129,7 @@ impl Outline {
         match source {
             Source::Project(path) => {
                 for (index, frame) in frames.iter().enumerate().skip(1) {
-                    if frame.project.active {
+                    if frame.project.active && matches!(frame.project.key, ProjectKey::Local(_)) {
                         slots.push(Slot {
                             index,
                             top: frame.top,
@@ -137,9 +137,9 @@ impl Outline {
                         });
                     }
                 }
-                let from = slots
-                    .iter()
-                    .position(|s| frames[s.index].project.key == *path)?;
+                let from = slots.iter().position(
+                    |s| matches!(&frames[s.index].project.key, ProjectKey::Local(p) if p == path),
+                )?;
                 Some(Self {
                     branch: None,
                     slots,
@@ -215,7 +215,17 @@ impl Outline {
             for (slot, rank) in self.slots.iter().zip(ranks) {
                 desktop.chats.get_mut(&key(slot)).unwrap().session.row_order = Some(rank);
             }
-            desktop.ordered_groups.insert(frame.project.key.clone());
+            match &frame.project.key {
+                ProjectKey::Local(path) => {
+                    desktop.ordered_groups.insert(path.clone());
+                }
+                ProjectKey::Remote(ws) => {
+                    if let Some(page) = desktop.remote.get_mut(ws) {
+                        page.keys
+                            .sort_by_key(|k| desktop.chats[k].session.row_order.unwrap_or(*k));
+                    }
+                }
+            }
         } else {
             let index = |i: usize| frames[self.slots[i].index].project.data;
             let path = desktop.projects.remove(index(self.from));

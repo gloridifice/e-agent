@@ -167,6 +167,7 @@ impl Chat {
             _ => Status::Idle,
         };
         let mut next = Self::new(self.session.info, status, self.preview.prefs);
+        next.remote = self.remote;
         next.session.settled = self.session.settled;
         next.session.error = self.session.error;
         next.composer.selection = self.composer.selection;
@@ -181,9 +182,11 @@ impl Chat {
     }
 
     pub(crate) fn markdown(&self) -> &crate::content::MarkdownWorkspace {
-        self.transcript
-            .markdown
-            .get_or_init(|| crate::content::MarkdownWorkspace::new(&self.session.info.cwd))
+        self.transcript.markdown.get_or_init(|| {
+            crate::content::MarkdownWorkspace::new(
+                self.remote.is_none().then_some(&self.session.info.cwd),
+            )
+        })
     }
 }
 
@@ -562,11 +565,6 @@ impl Chat {
             && (self.panels_full() || (focused && !self.panels_collapsed()))
     }
     pub(crate) fn panels_collapsed(&self) -> bool {
-        if self.remote.is_some()
-            && (!self.preview.manual_preview || self.selected_index().is_none())
-        {
-            return true;
-        }
         self.preview.prefs.hidden
             || self.panels.auto_hidden
             || (self.panels.active == PanelTab::Preview

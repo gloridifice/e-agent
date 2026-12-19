@@ -205,6 +205,11 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     });
     let host = Driver::start(host_root);
     let guest = Driver::start(visitor_root.clone());
+    let mut hidden: Vec<_> = (0..e_runtime::remote::VISIBILITY_BATCH)
+        .map(|i| format!("{i:032x}"))
+        .collect();
+    hidden.push(id.as_str().to_owned());
+    host.send(Device::Visibility(hidden)).await?;
     let devices = pair(&host, &guest).await?;
     assert!(devices.projects.is_empty());
     let node = &devices.outgoing[0];
@@ -213,7 +218,55 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
         workspace: node.available[0].id.0.clone(),
     };
     guest.send(Device::Attach(key.clone())).await?;
-    guest.devices(|d| !d.projects.is_empty()).await?;
+    guest
+        .devices(|d| d.projects.iter().any(|p| p.path.is_some()))
+        .await?;
+    guest
+        .tx
+        .send(Command::RemoteList(key.clone(), None, 72))
+        .await?;
+    let (page, _) = guest
+        .until(|event| match event {
+            Event::RemoteList {
+                request: 72,
+                result,
+                ..
+            } => Some(result),
+            _ => None,
+        })
+        .await?
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(page.conversations.len(), 1);
+    assert!(page.conversations[0].hidden);
+    let second_root = tmp.path().join("second-visitor");
+    let second = Driver::start(second_root.clone());
+    pair(&host, &second).await?;
+    second.send(Device::Attach(key.clone())).await?;
+    second
+        .devices(|d| d.projects.iter().any(|p| p.path.is_some()))
+        .await?;
+    let mut visitor_choice = crate::settings::Visibility::default();
+    visitor_choice.set(&key, id.as_str(), false);
+    second
+        .tx
+        .send(Command::RemoteList(key.clone(), None, 74))
+        .await?;
+    let (other_page, _) = second
+        .until(|event| match event {
+            Event::RemoteList {
+                request: 74,
+                result,
+                ..
+            } => Some(result),
+            _ => None,
+        })
+        .await?
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(page, other_page);
+    assert!(!visitor_choice.hidden(&key, id.as_str(), page.conversations[0].hidden));
+    second.close().await?;
+    check_private(second_root, &[id.as_str(), "A-only title"])?;
+    host.send(Device::Visibility(vec![])).await?;
     let attach = |chat| Command::RemoteAttach {
         key: chat,
         workspace: key.clone(),
@@ -297,6 +350,7 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
         .await?
         .map_err(anyhow::Error::msg)?;
     assert_eq!(page.conversations[0].id, id.as_str());
+    assert!(!page.conversations[0].hidden);
     guest.tx.send(attach(1)).await?;
     let mut screen = Screen::default();
     let mut observing = false;
@@ -343,6 +397,8 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     )
     .await?
     .context("missing preview")?;
+    let detail = crate::live::remote_preview(&preview).context("invalid projected preview")?;
+    assert_eq!(detail.raw, "example.txt");
     let preview = String::from_utf8(preview)?;
     assert!(preview.contains("example.txt") && !preview.contains("raw secret output"));
     assert!(

@@ -107,7 +107,7 @@ fn shared_body(id: impl Into<ElementId>, text: &str, window: &mut Window) -> Sha
 
 fn markdown(
     view: base::TextView,
-    cwd: Arc<std::path::Path>,
+    cwd: Option<Arc<std::path::Path>>,
     extensions: base::MarkdownExtensions,
     cx: &App,
 ) -> base::TextView {
@@ -125,7 +125,7 @@ fn markdown(
                 )))
             }))
         })
-        .on_link_click(move |url, event, w, cx| links::click(url, event, &cwd, w, cx))
+        .on_link_click(move |url, event, w, cx| links::click(url, event, cwd.as_deref(), w, cx))
         .w_full()
         .text_size(type_size(15.))
         .line_height(type_size(27.))
@@ -552,60 +552,9 @@ pub fn transcript(
             continue;
         }
         let item = &items[i];
-        if chat.remote.is_some() && !matches!(item, Item::User(_)) {
-            // Remote text is never a local Markdown, file or log capability.
-            for (offset, entry) in items[range.clone()].iter().enumerate() {
-                if let Item::Tool { label, detail, .. } = entry
-                    && let (Some(occurrence), Some(media)) = (&detail.remote, &chat.media)
-                {
-                    let at = i + offset;
-                    let token = chat.transcript.index.token(at);
-                    let open = preview.clone();
-                    stack = stack.child(
-                        div()
-                            .id(("remote-tool", token))
-                            .cursor_pointer()
-                            .text_size(type_size(13.))
-                            .text_color(rgb(colors.message_secondary))
-                            .hover(|d| d.text_color(rgb(colors.message)))
-                            .child(format!("{}  ›  {}", label, tr("预览", "Preview")))
-                            .on_click(move |_, w, cx| open(token, true, w, cx)),
-                    );
-                    if label == "Image" && detail.succeeded {
-                        stack = stack.child(crate::ui::remote_thumbnail(
-                            key,
-                            token,
-                            chat.transcript.index.source(at),
-                            media,
-                            occurrence,
-                            window,
-                            cx,
-                        ));
-                    }
-                    continue;
-                }
-                let body = match entry {
-                    Item::Tool { label, .. } => label.as_str(),
-                    _ => text(entry),
-                };
-                let line = base::SelectableText::new(("remote-text", i + offset), body.to_owned())
-                    .document_order((i + offset) as u64);
-                stack = stack.child(
-                    div()
-                        .cursor_text()
-                        .when(!matches!(entry, Item::Answer(_)), |d| {
-                            d.text_color(rgb(colors.message_secondary))
-                                .text_size(type_size(13.))
-                        })
-                        .child(line),
-                );
-            }
-            transcript = transcript.child(stack);
-            continue;
-        }
         match item {
             Item::User(message) | Item::Skill { message, .. } => {
-                let files = if matches!(item, Item::User(_)) {
+                let files = if chat.remote.is_none() && matches!(item, Item::User(_)) {
                     crate::attachments::split(message).and_then(|(body, mapping)| {
                         chat.transcript
                             .sent_files
@@ -718,16 +667,19 @@ pub fn transcript(
                                 .text_color(rgb(colors.activity_detail))
                                 .child(summary.to_owned()),
                         )
-                        .when_some(command_log.clone(), |row, path| {
-                            row.child(
-                                div()
-                                    .id(("command-log", token))
-                                    .cursor_pointer()
-                                    .text_color(rgb(colors.activity_detail))
-                                    .child(tr("查看日志", "Open log"))
-                                    .on_click(move |_, _, cx| cx.open_with_system(&path)),
-                            )
-                        }),
+                        .when_some(
+                            command_log.clone().filter(|_| chat.remote.is_none()),
+                            |row, path| {
+                                row.child(
+                                    div()
+                                        .id(("command-log", token))
+                                        .cursor_pointer()
+                                        .text_color(rgb(colors.activity_detail))
+                                        .child(tr("查看日志", "Open log"))
+                                        .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                                )
+                            },
+                        ),
                 );
             }
             Item::Progress(label) => stack = stack.child(progress(label.clone(), &frame.clock, cx)),
@@ -747,15 +699,17 @@ pub fn transcript(
                         window.with_element_namespace(token, |window| {
                             let body = shared_body("source", &answer.text, window);
                             let prose = rich::prose(body.clone(), "tex", window, cx);
-                            let (prose, images) =
-                                if !answer.unfinished && links::images::candidate(&prose) {
-                                    crate::ui::ReplyImages::prepare(chat, i, prose, window, cx)
-                                } else {
-                                    (prose, None)
-                                };
+                            let (prose, images) = if chat.markdown().cwd.is_some()
+                                && !answer.unfinished
+                                && links::images::candidate(&prose)
+                            {
+                                crate::ui::ReplyImages::prepare(chat, i, prose, window, cx)
+                            } else {
+                                (prose, None)
+                            };
                             let (prose, icons) = links::icons::decorate(
                                 prose,
-                                &chat.session.info.cwd,
+                                chat.markdown().cwd.as_deref(),
                                 false,
                                 "links",
                                 window,
@@ -822,7 +776,9 @@ pub fn transcript(
                     activity_row(frame, range, px(deck.width), chat, &preview, window, cx)
                         .opacity(opacity),
                 );
-                if let Some(gallery) = chat.gallery.render(&items[range.clone()], window, cx) {
+                if let Some(gallery) =
+                    crate::ui::activity_gallery(chat, key, range.clone(), window, cx)
+                {
                     stack = stack.child(div().pl(activity_text_inset(cx)).child(gallery));
                 }
             }
@@ -881,6 +837,23 @@ pub(crate) struct PreviewFrame {
     pub path: Option<String>,
     pub scroll: ScrollHandle,
     listing: Option<Rc<code::Listing>>,
+    pub remote_copy: Option<RemoteCopy>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RemoteCopy {
+    media: crate::port::Media,
+    text: SharedString,
+}
+
+impl RemoteCopy {
+    fn current(&self, chat: &crate::desktop::Chat) -> bool {
+        !self.media.0.is_closed()
+            && chat
+                .media
+                .as_ref()
+                .is_some_and(|media| media.0.same_channel(&self.media.0))
+    }
 }
 
 impl PreviewFrame {
@@ -911,6 +884,7 @@ pub(crate) fn preview_frame(
         path,
         scroll: chat.preview.detail.clone(),
         listing: None,
+        remote_copy: None,
     };
     let mut pending = false;
     if next.path.is_none()
@@ -922,7 +896,12 @@ pub(crate) fn preview_frame(
         }) = item
     {
         let owner = source.expect("selected tool owner");
-        let media = chat.media.as_ref();
+        let media = chat.media.as_ref().filter(|_| chat.remote.is_some());
+        let snapshot = if chat.remote.is_some() {
+            &None
+        } else {
+            snapshot
+        };
         let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
             SnapshotBody::start(owner, label, detail, snapshot, media, window, cx)
         });
@@ -938,15 +917,21 @@ pub(crate) fn preview_frame(
             });
         }
         if !media.is_some_and(|m| m.0.is_closed()) {
-            next.listing = state.read(cx).body.clone();
+            let loaded = state.read(cx);
+            next.listing = loaded.body.clone();
+            next.remote_copy = loaded.remote_copy.clone();
         }
         pending = next.listing.is_none();
     }
     window.with_global_id(("displayed-preview", key).into(), |id, window| {
         window.with_element_state(id, |previous: Option<PreviewFrame>, _| {
             if pending
-                && chat.remote.is_none()
                 && let Some(mut old) = previous
+                && (chat.remote.is_none()
+                    || old
+                        .remote_copy
+                        .as_ref()
+                        .is_some_and(|copy| copy.current(chat)))
                 && let Some(index) = old
                     .source
                     .and_then(|source| chat.transcript.index.current(source))
@@ -992,7 +977,7 @@ pub(crate) fn detail(
         let prose = rich::prose(body, ("preview-tex", key), window, cx);
         let (prose, icons) = links::icons::decorate(
             prose,
-            &chat.session.info.cwd,
+            chat.markdown().cwd.as_deref(),
             false,
             ("preview-links", key),
             window,
@@ -1047,6 +1032,7 @@ struct SnapshotBody {
     media: Option<crate::port::Media>,
     request: Arc<PreviewRequest>,
     body: Option<Rc<code::Listing>>,
+    remote_copy: Option<RemoteCopy>,
     _task: Task<()>,
 }
 
@@ -1076,30 +1062,30 @@ impl SnapshotBody {
         let remote = media.cloned().zip(detail.remote.clone());
         let task = cx.spawn(async move |this, cx| {
             let wanted = job.clone();
-            let body = cx
+            let (body, copy) = cx
                 .background_executor()
                 .spawn(async move {
                     if let Some((media, occurrence)) = remote {
-                        let raw = media
+                        let Some(mut detail) = media
                             .read(
                                 occurrence,
                                 e_runtime::remote_resources::ResourceKind::Preview,
                             )
                             .await
-                            .and_then(|bytes| {
-                                serde_json::from_slice::<e_runtime::tool_data::ToolPreview>(&bytes)
-                                    .ok()
-                            })
-                            .and_then(|preview| preview.primary.activity_operand())
-                            .and_then(|text| {
-                                e_runtime::tool_data::literal_tool_text(&text, 4096, false)
-                            })
-                            .unwrap_or_else(|| {
-                                tr("主机未提供预览", "Preview unavailable on host").into()
-                            });
-                        code::Listing::new(&job.label, &ToolDetail::from(raw))
+                            .and_then(|bytes| crate::live::remote_preview(&bytes))
+                        else {
+                            let unavailable = ToolDetail::from(
+                                tr("主机未提供预览", "Preview unavailable on host").to_owned(),
+                            );
+                            return (code::Listing::new(&job.label, &unavailable), None);
+                        };
+                        detail.facts.clone_from(&job.fallback.facts);
+                        (
+                            code::Listing::new(&job.label, &detail),
+                            Some((media, detail.raw)),
+                        )
                     } else {
-                        job.load()
+                        (job.load(), None)
                     }
                 })
                 .await;
@@ -1107,6 +1093,10 @@ impl SnapshotBody {
                 let current = Arc::ptr_eq(&state.request, &wanted);
                 if current {
                     state.body = Some(Rc::new(body));
+                    state.remote_copy = copy.map(|(media, raw)| RemoteCopy {
+                        media,
+                        text: raw.into(),
+                    });
                 }
                 current
             });
@@ -1118,13 +1108,29 @@ impl SnapshotBody {
             media: media.cloned(),
             request,
             body: None,
+            remote_copy: None,
             _task: task,
         }
     }
 }
 
 /// Full original text for copying; snapshot-backed tools load off the UI thread.
-pub fn copy(item: &Item, cx: &mut App) {
+pub fn copy(
+    chat: &crate::desktop::Chat,
+    source: Source,
+    remote: Option<&RemoteCopy>,
+    cx: &mut App,
+) {
+    let Some(index) = chat.transcript.index.current(source) else {
+        return;
+    };
+    let item = &chat.transcript.items[index];
+    if chat.remote.is_some() && matches!(item, Item::Tool { .. }) {
+        if let Some(copy) = remote.filter(|copy| copy.current(chat)) {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy.text.to_string()));
+        }
+        return;
+    }
     let Item::Tool {
         snapshot: Some(snapshot),
         detail,

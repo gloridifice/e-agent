@@ -28,6 +28,7 @@ use crate::port::{
 };
 
 mod tool;
+pub(crate) use tool::remote_preview;
 
 const MAX_ITEMS: usize = 4096;
 const MAX_BYTES: usize = 8 * 1024 * 1024;

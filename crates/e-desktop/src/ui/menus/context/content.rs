@@ -55,6 +55,7 @@ impl Desktop {
         key: Key,
         source: Source,
         path: Option<String>,
+        remote: Option<content::RemoteCopy>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
@@ -74,13 +75,14 @@ impl Desktop {
         let mut rows = self.copy_selection(chat.preview.preview_scope, w, cx);
         if let Some(path) = path {
             rows.push(Entry::copy(tr("复制路径", "Copy path"), path).icon(Glyph::Copy));
-        } else {
+        } else if chat.remote.is_none()
+            || remote.is_some()
+            || !matches!(chat.transcript.items[i], crate::port::Item::Tool { .. })
+        {
             rows.push(
                 Entry::new(tr("复制原文", "Copy original text"), move |s, _, cx| {
-                    if let Some(chat) = s.chats.get(&key)
-                        && let Some(i) = chat.transcript.index.current(source)
-                    {
-                        content::copy(&chat.transcript.items[i], cx);
+                    if let Some(chat) = s.chats.get(&key) {
+                        content::copy(chat, source, remote.as_ref(), cx);
                     }
                 })
                 .icon(Glyph::FileText),

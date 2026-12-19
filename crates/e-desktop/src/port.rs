@@ -316,6 +316,15 @@ impl ToolDetail {
 }
 
 impl Item {
+    pub fn remote_image(&self) -> Option<&e_runtime::remote_resources::Occurrence> {
+        match self {
+            Self::Tool { label, detail, .. } if label == "Image" && detail.succeeded => {
+                detail.remote.as_ref()
+            }
+            _ => None,
+        }
+    }
+
     pub fn read_images(&self) -> &[ReadImage] {
         match self {
             Self::Tool { detail, .. } if detail.succeeded => &detail.images,

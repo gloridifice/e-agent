@@ -86,13 +86,138 @@ impl Picture {
 }
 
 struct Thumbnail {
-    media: Media,
-    source: crate::port::transcript::Source,
+    origin: Origin,
     occurrence: Occurrence,
     picture: Entity<Picture>,
+    desktop: WeakEntity<Desktop>,
+    copying: Option<Task<()>>,
+    copied: bool,
 }
 
-pub(crate) fn remote_thumbnail(
+impl gallery::TileSource for Thumbnail {
+    fn copied(&self) -> bool {
+        self.copied
+    }
+
+    fn open_tile(entity: &Entity<Self>, desktop: &mut Desktop, w: &mut Window, cx: &mut Cx) {
+        let source = entity.read(cx);
+        let origin = source.origin.clone();
+        if !origin.current(desktop) {
+            return;
+        }
+        let occurrence = source.occurrence.clone();
+        let picture = cx.new(|cx| {
+            Picture::remote(
+                origin.media.clone(),
+                occurrence,
+                ResourceKind::ImagePng,
+                w,
+                cx,
+            )
+        });
+        desktop.show_picture(tr("远程图片", "Remote image").into(), picture, w, cx);
+        if let Some(viewer) = &mut desktop.viewer {
+            viewer.remote = Some(origin);
+        }
+    }
+
+    fn copy_tile(&mut self, cx: &mut Context<Self>) {
+        let origin = self.origin.clone();
+        let occurrence = self.occurrence.clone();
+        let desktop = self.desktop.clone();
+        let decoders = cx.default_global::<ImageBudget>().decoders.clone();
+        self.copying = Some(cx.spawn(async move |tile, cx| {
+            if !desktop
+                .read_with(cx, |s, _| origin.current(s))
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let Some(bytes) = origin.media.read(occurrence, ResourceKind::ImagePng).await else {
+                return;
+            };
+            let png = cx
+                .background_spawn(async move {
+                    let _permit = decoders.acquire().await.ok()?;
+                    encode_png(decode_limited(&bytes, 8192, 16 * 1024 * 1024)?)
+                })
+                .await;
+            let Some(png) = png else {
+                return;
+            };
+            if !desktop
+                .read_with(cx, |s, _| origin.current(s))
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let _ = tile.update(cx, |tile, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+                    ImageFormat::Png,
+                    png,
+                )));
+                tile.copied = true;
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = tile.update(cx, |tile, cx| {
+                tile.copied = false;
+                cx.notify();
+            });
+        }));
+    }
+}
+
+pub(crate) fn activity_gallery(
+    chat: &crate::desktop::Chat,
+    key: Key,
+    range: std::ops::Range<usize>,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> Option<Div> {
+    if chat.remote.is_none() {
+        return chat.gallery.render(&chat.transcript.items[range], w, cx);
+    }
+    let media = chat.media.as_ref()?;
+    let mut ready = Vec::new();
+    let mut sizes = Vec::new();
+    for i in range {
+        let Some(occurrence) = chat.transcript.items[i].remote_image() else {
+            continue;
+        };
+        let index = &chat.transcript.index;
+        let Some((tile, image)) = thumbnail(
+            key,
+            index.token(i),
+            index.source(i),
+            media,
+            occurrence,
+            w,
+            cx,
+        ) else {
+            continue;
+        };
+        let size = image.size(0);
+        sizes.push((
+            index.token(i) as u64,
+            size.height.0 as f32 / size.width.0 as f32,
+        ));
+        ready.push((tile, image));
+    }
+    if ready.is_empty() {
+        return None;
+    }
+    let (tiles, height) = gallery::masonry(chat.gallery.width, &sizes);
+    let mut surface = gallery::surface(height);
+    for (tile, (entity, image)) in tiles.into_iter().zip(ready) {
+        surface = surface.child(tile.interactive(&entity, image, cx.weak_entity(), w, cx));
+    }
+    Some(surface)
+}
+
+fn thumbnail(
     key: Key,
     token: usize,
     source: crate::port::transcript::Source,
@@ -100,13 +225,20 @@ pub(crate) fn remote_thumbnail(
     occurrence: &Occurrence,
     w: &mut Window,
     cx: &mut Cx,
-) -> AnyElement {
+) -> Option<(Entity<Thumbnail>, Arc<RenderImage>)> {
     if media.0.is_closed() {
-        return div().into_any_element();
+        return None;
     }
+    let desktop = cx.weak_entity();
     let load = |w: &mut Window, cx: &mut Context<Thumbnail>| Thumbnail {
-        media: media.clone(),
-        source,
+        desktop: desktop.clone(),
+        copying: None,
+        copied: false,
+        origin: Origin {
+            key,
+            media: media.clone(),
+            source,
+        },
         occurrence: occurrence.clone(),
         picture: cx.new(|cx| {
             Picture::remote(
@@ -120,52 +252,14 @@ pub(crate) fn remote_thumbnail(
     };
     let thumbnail = w.use_keyed_state(("remote-thumb", token), cx, load);
     let cached = thumbnail.read(cx);
-    if !cached.media.0.same_channel(&media.0)
-        || cached.source != source
+    if !cached.origin.media.0.same_channel(&media.0)
+        || cached.origin.source != source
         || cached.occurrence != *occurrence
     {
         thumbnail.update(cx, |state, cx| *state = load(w, cx));
     }
     let Picture::Ready(image) = thumbnail.read(cx).picture.read(cx) else {
-        return div().into_any_element();
+        return None;
     };
-    let image = image.clone();
-    let origin = Origin {
-        key,
-        source,
-        media: media.clone(),
-    };
-    let occurrence = occurrence.clone();
-    div()
-        .id(("open-remote", token))
-        .debug_selector(|| "gallery-image".into())
-        .w(px(224.))
-        .h(px(160.))
-        .max_w_full()
-        .child(
-            img(image)
-                .size_full()
-                .rounded(px(6.))
-                .object_fit(ObjectFit::Contain),
-        )
-        .cursor_pointer()
-        .on_click(click(cx, move |s, w, cx| {
-            if !origin.current(s) {
-                return;
-            }
-            let picture = cx.new(|cx| {
-                Picture::remote(
-                    origin.media.clone(),
-                    occurrence.clone(),
-                    ResourceKind::ImagePng,
-                    w,
-                    cx,
-                )
-            });
-            s.show_picture(tr("远程图片", "Remote image").into(), picture, w, cx);
-            if let Some(viewer) = &mut s.viewer {
-                viewer.remote = Some(origin.clone());
-            }
-        }))
-        .into_any_element()
+    Some((thumbnail, image.clone()))
 }

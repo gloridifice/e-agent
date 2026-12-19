@@ -129,7 +129,10 @@ impl Desktop {
             let _ = view.update_in(cx, |s, w, cx| {
                 s.navigation = None;
                 if s.current == origin && s.navigation_order(track, cx).contains(&key) {
-                    s.activate(key, None, w, cx);
+                    match track {
+                        Track::Sidebar => s.open_sidebar_session(key, w, cx),
+                        Track::Tabs(_) => s.activate(key, None, w, cx),
+                    }
                 }
                 cx.notify();
             });

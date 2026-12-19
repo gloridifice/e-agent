@@ -4,7 +4,7 @@ mod gallery;
 mod remote;
 pub(crate) use gallery::{Gallery, ReplyImages};
 use image::{DynamicImage, ImageDecoder, ImageReader};
-pub(crate) use remote::remote_thumbnail;
+pub(crate) use remote::activity_gallery;
 use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
@@ -195,6 +195,7 @@ impl Desktop {
         &mut self,
         load: impl FnOnce() -> Option<DynamicImage> + Send + 'static,
         save: Option<&str>,
+        origin: Option<remote::Origin>,
         cx: &mut Cx,
     ) {
         let prompt = save.map(|name| {
@@ -218,6 +219,13 @@ impl Desktop {
                     }
                 },
             };
+            if let Some(origin) = &origin
+                && !view
+                    .read_with(cx, |s, _| origin.current(s))
+                    .unwrap_or(false)
+            {
+                return;
+            }
             let result = cx
                 .background_spawn(async move {
                     let _permit = decoders.acquire().await.ok()?;
@@ -240,6 +248,7 @@ impl Desktop {
                 })
                 .await;
             let _ = view.update(cx, |s, cx| match result {
+                _ if origin.as_ref().is_some_and(|o| !o.current(s)) => (),
                 Some(Some(bytes)) => cx.write_to_clipboard(ClipboardItem::new_image(
                     &Image::from_bytes(ImageFormat::Png, bytes),
                 )),
@@ -260,7 +269,7 @@ impl Desktop {
     }
 
     pub(super) fn copy_image_file(&mut self, file: Arc<crate::attachments::File>, cx: &mut Cx) {
-        self.export_image(move || load_attachment(&file), None, cx);
+        self.export_image(move || load_attachment(&file), None, None, cx);
     }
 
     pub(super) fn open_attachment(
@@ -295,7 +304,11 @@ impl Desktop {
         .map(|(label, save)| {
             let image = image.clone();
             let name = viewer.name.clone();
+            let origin = viewer.remote.clone();
             Entry::new(label, move |s, _, cx| {
+                if origin.as_ref().is_some_and(|o| !o.current(s)) {
+                    return;
+                }
                 let image = image.clone();
                 s.export_image(
                     move || {
@@ -311,6 +324,7 @@ impl Desktop {
                         )?))
                     },
                     save.then_some(name.as_str()),
+                    origin.clone(),
                     cx,
                 );
             })

@@ -7,7 +7,7 @@ pub(super) enum Target {
     Folder(PathBuf),
 }
 
-pub(super) fn resolve(raw: &str, cwd: &Path) -> Option<Target> {
+pub(super) fn resolve(raw: &str, local_root: Option<&Path>) -> Option<Target> {
     if raw.is_empty() || raw.chars().any(char::is_control) {
         return None;
     }
@@ -19,6 +19,7 @@ pub(super) fn resolve(raw: &str, cwd: &Path) -> Option<Target> {
         let url = Url::parse(raw).ok()?;
         return url.has_host().then_some(Target::Web(url));
     }
+    let cwd = local_root?;
     let path = local_path(raw)?;
     let page = scheme.eq_ignore_ascii_case("file") && is_html(&path);
     let target = resolve_local(path, cwd, LocalUse::Link)?;

@@ -92,6 +92,7 @@ pub struct Fleet {
     directory: Directory,
     nodes: HashMap<ServerId, Node>,
     host: Option<mpsc::Sender<HostCommand>>,
+    hidden: watch::Sender<std::sync::Arc<[String]>>,
     pairing: Option<(u64, tokio::task::AbortHandle)>,
     devices: Devices,
     tasks: JoinSet<Done>,
@@ -113,6 +114,7 @@ impl Fleet {
             directory,
             nodes: HashMap::new(),
             host: None,
+            hidden: watch::channel(Default::default()).0,
             pairing: None,
             devices: Devices::default(),
             tasks: JoinSet::new(),
@@ -328,14 +330,18 @@ impl Fleet {
 
     pub fn command(&mut self, command: DeviceCommand) -> Result<()> {
         match command {
+            DeviceCommand::Visibility(ids) => {
+                self.hidden.send_replace(ids.into());
+            }
             DeviceCommand::Host(command) => {
                 if self.host.is_none() {
                     let (tx, rx) = mpsc::channel(16);
                     self.host = Some(tx);
                     let local = self.local.clone();
                     let updates = self.updates.clone();
+                    let visibility = self.hidden.subscribe();
                     self.tasks.spawn(async move {
-                        let _ = manage(local, rx, updates).await;
+                        let _ = manage(local, rx, updates, visibility).await;
                         Done::HostClosed
                     });
                 }
@@ -807,10 +813,26 @@ async fn manage(
     local: LocalHost,
     mut commands: mpsc::Receiver<HostCommand>,
     updates: mpsc::Sender<Done>,
+    mut visibility: watch::Receiver<std::sync::Arc<[String]>>,
 ) -> Result<()> {
+    use e_runtime::remote::VISIBILITY_BATCH;
     let (mut reader, mut writer) = local.management().await?.split();
+    visibility.mark_changed();
     loop {
         tokio::select! {
+            biased;
+            result = visibility.changed() => {
+                result?;
+                let ids = visibility.borrow_and_update().clone();
+                let mut rest = ids.as_ref();
+                loop {
+                    let (batch, remaining) = rest.split_at(rest.len().min(VISIBILITY_BATCH));
+                    let command = HostCommand::Visibility { hidden: batch.to_vec(), more: !remaining.is_empty() };
+                    timeout(Duration::from_secs(5), writer.send(&command)).await??;
+                    if remaining.is_empty() { break; }
+                    rest = remaining;
+                }
+            }
             command = commands.recv() => match command {
                 Some(command) => timeout(Duration::from_secs(5), writer.send(&command)).await??,
                 None => return Ok(()),

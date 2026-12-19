@@ -16,15 +16,18 @@ fn local_links_reveal_files_across_workspaces_and_recheck_before_reveal() {
     std::fs::write(&outside, "").unwrap();
     std::fs::write(cwd.join("a b.md"), "").unwrap();
     std::fs::write(cwd.join("install.CmD"), "").unwrap();
-    assert!(matches!(resolve(".", &cwd), Some(Target::Folder(_))));
+    assert!(matches!(resolve(".", Some(&cwd)), Some(Target::Folder(_))));
     for (input, expected) in [
         ("a%20b.md", cwd.join("a b.md")),
         ("../videos/review.html", outside.clone()),
         (outside.to_str().unwrap(), outside.clone()),
         ("install.CmD", cwd.join("install.CmD")),
     ] {
-        assert!(matches!(resolve(input, &cwd), Some(Target::File(path))
-            if path.canonicalize().unwrap() == expected.canonicalize().unwrap()));
+        assert!(resolve(input, None).is_none());
+        assert!(
+            matches!(resolve(input, Some(&cwd)), Some(Target::File(path))
+            if path.canonicalize().unwrap() == expected.canonicalize().unwrap())
+        );
     }
     std::fs::remove_file(cwd.join("a b.md")).unwrap();
     for input in [
@@ -35,7 +38,7 @@ fn local_links_reveal_files_across_workspaces_and_recheck_before_reveal() {
         "https:///invalid",
         "data:text/html,test",
     ] {
-        assert!(resolve(input, &cwd).is_none(), "{input}");
+        assert!(resolve(input, Some(&cwd)).is_none(), "{input}");
     }
 }
 
@@ -46,12 +49,18 @@ fn only_file_urls_to_existing_html_pages_open_as_web_links() {
     for name in ["review page.html", "index.HTM", "install.cmd"] {
         let path = cwd.join(name);
         let url = url::Url::from_file_path(&path).unwrap();
-        assert!(resolve(url.as_str(), cwd).is_none());
+        assert!(resolve(url.as_str(), Some(cwd)).is_none());
         std::fs::write(&path, "").unwrap();
+        assert!(resolve(url.as_str(), None).is_none());
         if name == "install.cmd" {
-            assert!(matches!(resolve(url.as_str(), cwd), Some(Target::File(_))));
+            assert!(matches!(
+                resolve(url.as_str(), Some(cwd)),
+                Some(Target::File(_))
+            ));
         } else {
-            assert!(matches!(resolve(url.as_str(), cwd), Some(Target::Web(page)) if page == url));
+            assert!(
+                matches!(resolve(url.as_str(), Some(cwd)), Some(Target::Web(page)) if page == url)
+            );
         }
     }
 }
@@ -59,7 +68,7 @@ fn only_file_urls_to_existing_html_pages_open_as_web_links() {
 struct Reply(&'static str);
 impl Render for Reply {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let cwd = Path::new(".");
+        let cwd = Some(Path::new("."));
         let (body, icons) = icons::decorate(self.0.into(), cwd, false, "icons", w, cx);
         div()
             .child(base::TextSelectionLayer)
