@@ -14,6 +14,8 @@ Both native effort pickers mark the Codex `persistent` option with ∞ and a loc
 
 ## Native desktop workspace
 
+On macOS, the native window controls sit to the left of Settings in the workspace menu row. Drag the empty area to move the window; double-click it for the system title-bar action. The menu row and project sidebar use opaque theme backgrounds.
+
 The optional shortcut row reserves one scaled line below the dock tree. It takes no focus or input. The left group follows the current keyboard owner and operation state; the quieter right group shows available global shortcuts. Local input layers replace underlying hints. At narrow widths drop whole hints rather than splitting chords or wrapping. Disabling the row returns its space to the docks. Menus and the row display effective bindings using SVG modifiers, arrows and Return, without changing how keys are dispatched.
 
 Desktop composer completion is a nonmodal list anchored to the active query. Keep its width stable as results change and fit it above or below the editor. Show search progress, empty results, incomplete coverage and directory errors distinctly. Previous results may stay visible during refresh only as inactive rows. Group local commands, Pi commands, extensions and skills by source. Highlight matches, distinguish filenames from their parent directories and show full project-relative paths on hover over both results and accepted labels. Keep the [keyboard selection](interaction-and-sessions.md#desktop-sessions) visible independently of pointer hover.

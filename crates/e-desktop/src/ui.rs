@@ -25,6 +25,8 @@ use yummy_gpui::{
         *,
     },
 };
+pub(crate) const TITLE_HEIGHT: f32 = 36.;
+
 macro_rules! primary_key {
     ($key:literal) => {
         if cfg!(target_os = "macos") {
@@ -251,10 +253,19 @@ impl Desktop {
     fn titlebar(&self, w: &mut Window, cx: &Cx) -> Div {
         let colors = crate::theme::colors(cx);
         let mut bar = row()
-            .h(px(36.))
+            .h(px(TITLE_HEIGHT))
             .w_full()
             .pl(px(8.))
             .gap(px(4.))
+            .when(cfg!(target_os = "macos") && !w.is_fullscreen(), |bar| {
+                bar.pl(px(78.)).child(
+                    div()
+                        .w(px(1.))
+                        .h(px(14.))
+                        .mr(px(4.))
+                        .bg(rgb(colors.text).opacity(0.16)),
+                )
+            })
             .text_color(rgb(colors.text_secondary))
             .child(
                 self.title_button(
@@ -263,6 +274,7 @@ impl Desktop {
                         .w(px(24.))
                         .px_0()
                         .justify_center()
+                        .role(Role::Button)
                         .aria_label(tr("设置", "Settings"))
                         .child(glyph(Glyph::Settings, 15.)),
                     0,
@@ -279,7 +291,10 @@ impl Desktop {
         .into_iter()
         .enumerate()
         {
-            let trigger = ghost_button(w, cx, ("main-menu", i)).child(text);
+            let trigger = ghost_button(w, cx, ("main-menu", i))
+                .role(Role::Button)
+                .aria_label(text)
+                .child(text);
             bar = bar.child(self.title_button(menu, trigger, i + 1, w, cx));
         }
         if self.demo {
@@ -291,9 +306,16 @@ impl Desktop {
                     .child(tr("模拟数据", "Demo")),
             );
         }
-        bar = bar
-            .children(self.voice_indicator(w, cx))
-            .child(chrome::title_drag_space());
+        let drag = chrome::title_drag_space();
+        #[cfg(target_os = "macos")]
+        let drag = drag.child(
+            component::TitleBar::new()
+                .h(px(TITLE_HEIGHT))
+                .pl_0()
+                .border_0()
+                .bg(transparent_black()),
+        );
+        bar = bar.children(self.voice_indicator(w, cx)).child(drag);
         #[cfg(target_os = "windows")]
         {
             let controls = chrome::window_controls(w, cx, |_, w, _| w.remove_window());
@@ -1374,7 +1396,7 @@ impl Render for Desktop {
         self.tick_paging(w, cx);
         let size = w.viewport_size();
         let hint_height = self.key_hint_height(w);
-        let top = 36.;
+        let top = TITLE_HEIGHT;
         let area = Rect {
             x: WORKSPACE_INSET,
             y: top,

@@ -24,7 +24,24 @@ actions!(
     ]
 );
 
-pub fn install(view: &Entity<Desktop>, cx: &mut App) {
+pub fn configure(options: &mut WindowOptions) {
+    let y = (crate::ui::TITLE_HEIGHT - 16.) / 2.;
+    options
+        .titlebar
+        .get_or_insert_default()
+        .traffic_light_position = Some(point(px(14.), px(y)));
+}
+
+pub fn install(handle: AnyWindowHandle, view: &Entity<Desktop>, cx: &mut App) {
+    handle
+        .update(cx, |_, window, cx| {
+            window.on_window_should_close(cx, |_, cx| {
+                // Keep the single workspace and its live tabs available for Dock reopen.
+                cx.hide();
+                false
+            });
+        })
+        .expect("configure e Desktop window");
     // Workspace shortcuts are remappable and go through Desktop's focus arbitration.
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),

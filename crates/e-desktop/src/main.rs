@@ -141,11 +141,13 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
-        let mut options = if cfg!(target_os = "windows") {
+        let mut options = if cfg!(any(target_os = "windows", target_os = "macos")) {
             TitleBar::window_options()
         } else {
             WindowOptions::default()
         };
+        #[cfg(target_os = "macos")]
+        macos::configure(&mut options);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         #[cfg(target_os = "macos")]
         let bounds = cx.active_display().map_or(bounds, |display| {
@@ -195,9 +197,9 @@ fn main() -> anyhow::Result<()> {
         }
     });
     app.run(move |cx| {
-        let (_, _desktop) = open(cx).expect("open e Desktop");
+        let (_window, _desktop) = open(cx).expect("open e Desktop");
         #[cfg(target_os = "macos")]
-        macos::install(&_desktop, cx);
+        macos::install(_window, &_desktop, cx);
         cx.activate(true);
     });
     Ok(())
