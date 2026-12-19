@@ -103,6 +103,7 @@ pub(super) struct Transcript {
     extensions: BTreeMap<String, String>,
     /// Trusted state root and this transcript's own conversation id.
     source: Option<(Arc<Path>, String)>,
+    pub remote: bool,
 }
 
 pub fn snapshot_detail(facts: Vec<TimelineFact>) -> ToolDetail {
@@ -225,6 +226,13 @@ impl Transcript {
                 } => history_tool(tool, summary, facts, self.snapshot(snapshot)),
                 HistoryFact::Notice(text) => Item::Notice(text),
             };
+            if self.remote
+                && let Item::Tool { detail, .. } = &mut item
+            {
+                detail.remote = Some(e_runtime::remote_resources::Occurrence::History(
+                    entry.sequence,
+                ));
+            }
             item.mark_restored();
             self.rows.push_front(Row::new(
                 self.scope.history(entry.sequence),
@@ -765,10 +773,10 @@ impl Transcript {
         };
         let mut detail = tool::call(&tool);
         detail.facts.status = tool_status(tool.state);
-        if !self.restoring {
+        if !self.restoring && !self.remote {
             detail.images = tool::images(&tool);
-            detail.succeeded = tool.state == ActivityState::Success;
         }
+        detail.succeeded = (self.remote || !self.restoring) && tool.state == ActivityState::Success;
         let mut label = tool.label;
         if let Some(operand) = tool
             .preview
@@ -852,7 +860,7 @@ impl Transcript {
             }
             detail.restored = false;
             detail.facts.status = tool_status(state);
-            detail.succeeded = !self.restoring && state == ActivityState::Success;
+            detail.succeeded = (self.remote || !self.restoring) && state == ActivityState::Success;
             match state {
                 ActivityState::Failure | ActivityState::Cancelled => {
                     let mut summary = label
@@ -889,6 +897,7 @@ impl Transcript {
                     path.push_str(hint);
                 }
                 patch.images = std::mem::take(&mut detail.images);
+                patch.remote = detail.remote.take();
                 patch.succeeded = detail.succeeded;
                 patch.facts = std::mem::take(&mut detail.facts);
                 *detail = patch;
@@ -949,7 +958,20 @@ impl Transcript {
             _ => None,
         };
         self.dirty();
+        let activity = match &record.fact {
+            TimelineFact::ToolCall(tool) if self.remote => Some(tool.id.clone()),
+            _ => None,
+        };
         self.project(record.fact, record.sequence);
+        if let Some(activity) = activity
+            && let Some(index) = self.locate(&Id::Activity(activity.clone()))
+            && let Item::Tool { detail, .. } = &mut self.rows[index].item
+        {
+            detail.remote = Some(e_runtime::remote_resources::Occurrence::Timeline {
+                sequence: record.sequence,
+                activity,
+            });
+        }
         self.pending_append = append;
     }
 

@@ -47,6 +47,9 @@ async fn project_delete_preflights_every_lease_and_only_removes_exact_workspace_
     let paste = first
         .create_paste(ArtifactId::random()?, "body".into())
         .await?;
+    let remote = state.join("remote-resources").join(a.as_str());
+    fs::create_dir_all(&remote)?;
+    fs::write(remote.join("attachment-saved.txt"), "remote attachment")?;
     let snapshots = state.join("snapshots").join(a.as_str());
     fs::create_dir_all(&snapshots)?;
     fs::write(
@@ -95,7 +98,7 @@ async fn project_delete_preflights_every_lease_and_only_removes_exact_workspace_
         Err(Error::UnsafePath(_))
     ));
     store.acquire(a.clone()).await?;
-    assert!(paste.path.exists() && snapshots.exists());
+    assert!(paste.path.exists() && snapshots.exists() && remote.exists());
     // Interrupt a single deletion, then retry its tombstone with the whole project.
     assert!(matches!(
         store.delete(b.clone()).await,
@@ -107,7 +110,7 @@ async fn project_delete_preflights_every_lease_and_only_removes_exact_workspace_
     ));
     fs::remove_dir(blocked)?;
     store.delete_project(cwd).await?;
-    assert!(!paste.path.exists() && !snapshots.exists());
+    assert!(!paste.path.exists() && !snapshots.exists() && !remote.exists());
     assert!(!state.join("artifacts").join(b.as_str()).exists());
     assert_eq!(fs::read_to_string(source)?, "keep");
     assert!(matches!(store.acquire(a).await, Err(Error::Missing(_))));

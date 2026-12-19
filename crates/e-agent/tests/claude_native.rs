@@ -6,7 +6,6 @@ mod real;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
@@ -53,8 +52,9 @@ fn main() {
         .block_on(async {
             timeout(Duration::from_secs(150), async {
                 if let [flag, path] = args.as_slice() {
-                    assert_eq!(flag, "--real-claude");
-                    real::run(Path::new(path)).await;
+                    let remote = cfg!(windows) && flag == "--real-claude-lan";
+                    assert!(remote || flag == "--real-claude");
+                    real::run(Path::new(path), remote).await;
                 } else {
                     read_only().await;
                     prompt_refresh().await;
@@ -132,51 +132,9 @@ async fn read_only() {
     }
 }
 
-fn isolated(executable: &Path, root: &Path) -> Command {
-    let mut command = Command::new(executable);
-    command
-        .env_clear()
-        .current_dir(root)
-        .kill_on_drop(true)
-        .stdin(Stdio::null());
-    for key in [
-        "SYSTEMROOT",
-        "WINDIR",
-        "SYSTEMDRIVE",
-        "PATH",
-        "PATHEXT",
-        "COMSPEC",
-        "NUMBER_OF_PROCESSORS",
-    ] {
-        if let Some(value) = env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    for (key, name) in [
-        ("HOME", "home"),
-        ("USERPROFILE", "home"),
-        ("CLAUDE_CONFIG_DIR", "claude"),
-        ("EAGENT_CONFIG_DIR", "config"),
-        ("LOCALAPPDATA", "local"),
-        ("APPDATA", "roaming"),
-        ("TEMP", "temp"),
-        ("TMP", "temp"),
-    ] {
-        let path = root.join(name);
-        fs::create_dir_all(&path).unwrap();
-        command.env(key, path);
-    }
-    command
-}
-
-fn copy_binary(binary: &Path, root: &Path) -> PathBuf {
-    // Do not run under Cargo's Windows development-data marker.
-    let copy = root.join(binary.file_name().unwrap());
-    if !copy.exists() {
-        fs::copy(binary, &copy).unwrap();
-    }
-    copy
-}
+#[path = "support/claude_gateway.rs"]
+mod gateway;
+use gateway::{copy_binary, isolated};
 
 fn server(root: &Path, endpoint: &Endpoint) -> Command {
     let binary = copy_binary(Path::new(env!("CARGO_BIN_EXE_e-server")), root);

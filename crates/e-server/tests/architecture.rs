@@ -1182,6 +1182,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
         packages.keys().copied().collect::<Vec<_>>(),
         [
             "e-agent",
+            "e-client",
             "e-desktop",
             "e-frontend",
             "e-runtime",
@@ -1216,7 +1217,8 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             .collect();
         let expected = match name {
             "e-agent" => BTreeSet::from(["e-runtime", "e-server", "e-tui"]),
-            "e-desktop" => BTreeSet::from(["e-frontend", "e-runtime", "e-server"]),
+            "e-client" => BTreeSet::from(["e-runtime"]),
+            "e-desktop" => BTreeSet::from(["e-client", "e-frontend", "e-runtime", "e-server"]),
             "e-tui" => BTreeSet::from(["e-frontend", "e-runtime"]),
             "e-runtime" | "e-frontend" => BTreeSet::new(),
             _ => BTreeSet::from(["e-runtime"]),
@@ -1236,7 +1238,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
                 }
                 &["crossterm", "ratatui"][..]
             }
-            "e-frontend" => &[
+            "e-client" | "e-frontend" => &[
                 "arboard",
                 "crossterm",
                 "ratatui",

@@ -3,6 +3,9 @@ use e_desktop::components::action::disabled_button;
 
 impl Desktop {
     fn save_prompts(&mut self, cx: &mut Cx) {
+        if self.remote_workspace(self.current).is_some() {
+            return;
+        }
         if self.prompts.saving || !self.prompts.dirty(cx) {
             return;
         }
@@ -71,7 +74,7 @@ impl Desktop {
             || self
                 .chats
                 .get(&self.current)
-                .is_some_and(|c| c.session.controller && c.session.connected);
+                .is_some_and(|c| c.remote.is_none() && c.session.controller && c.session.connected);
         body = body.child(Toggle::new("prompts-master",tr("启用提示词注入","Enable prompt injection"),s.enabled).disabled(editor.saving)
             .on_toggle(w,cx,click(cx,|s,w,cx| { s.prompts.draft.enabled = !s.prompts.draft.enabled; w.focus(&s.focus,cx); })))
             .child(description(tr("保存后，下次发送普通消息时应用。正在运行的任务不会中断。", "Saved changes apply on the next ordinary send. Running tasks continue uninterrupted."),cx));

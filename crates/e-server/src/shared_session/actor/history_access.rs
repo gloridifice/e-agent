@@ -13,7 +13,6 @@ use e_runtime::{
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
-pub(super) const KEY_PREFIX: &str = "e-history-once-";
 const ACCESS_TIME: Duration = Duration::from_secs(45);
 
 #[derive(Default)]
@@ -191,7 +190,11 @@ impl Actor {
         else {
             return Ok(ReadAction::Reply(field_status(field, "unavailable")));
         };
-        let Some(owner) = self.subscriptions.live_owner() else {
+        let Some(owner) = self
+            .subscriptions
+            .live_owner()
+            .filter(|&(client, _)| !self.subscriptions.remote(client))
+        else {
             return Ok(ReadAction::Reply(field_status(
                 field,
                 "permission_required",
@@ -236,7 +239,7 @@ impl Actor {
             automation: None,
             key: ApprovalKey {
                 binding,
-                request_id: format!("{KEY_PREFIX}{}", RecordId::random()?.as_str()),
+                request_id: format!("{HISTORY_REVIEW_PREFIX}{}", RecordId::random()?.as_str()),
             },
             action: ApprovalAction::Permission,
             scope: ApprovalScope::Once,

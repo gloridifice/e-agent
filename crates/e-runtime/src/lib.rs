@@ -7,6 +7,9 @@ pub mod agent;
 pub mod delegation_guidance;
 mod duration;
 pub use duration::format_duration_ms;
+pub mod host_catalog;
+#[cfg(feature = "lan")]
+pub mod lan;
 pub mod lifecycle;
 pub mod link;
 #[cfg(any(unix, windows))]
@@ -15,6 +18,8 @@ pub mod mcp;
 pub mod model_preferences;
 pub mod prompt;
 pub mod prompt_queue;
+pub mod remote;
+pub mod remote_resources;
 pub mod resume;
 #[cfg(any(unix, windows))]
 pub mod session_client;

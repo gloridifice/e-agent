@@ -14,6 +14,8 @@ use e_runtime::{
 #[cfg(test)]
 mod tests;
 mod tool_activity;
+#[cfg(feature = "lan")]
+pub(crate) use tool_activity::image_path;
 
 pub struct LiveTranscript {
     conversation: Conversation,
@@ -1051,15 +1053,22 @@ impl LiveTranscript {
         }
     }
 
+    fn tool_run(&self) -> Option<&RunId> {
+        self.dsh_observation
+            .as_ref()
+            .map(|o| &o.run)
+            .or_else(|| self.native_input.as_ref().map(|i| &i.run))
+            .or(self.pi_run.as_ref())
+    }
+
+    #[cfg(feature = "lan")]
+    pub(crate) fn pending_image(&self, activity: &str) -> Option<(String, String)> {
+        self.activities.pending_image(activity, self.tool_run()?)
+    }
+
     pub(crate) fn link_tool_preview(&mut self, event: &mut AgentEvent) {
         if let AgentEvent::Timeline(TimelineEvent::Append(record)) = event {
-            let run = self
-                .dsh_observation
-                .as_ref()
-                .map(|o| &o.run)
-                .or_else(|| self.native_input.as_ref().map(|i| &i.run))
-                .or(self.pi_run.as_ref());
-            self.activities.link(&mut record.fact, run);
+            self.activities.link(&mut record.fact, self.tool_run());
         }
     }
 

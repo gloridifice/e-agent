@@ -3,6 +3,7 @@ use std::{
     sync::Arc,
 };
 
+use super::{Remote, Scope};
 use anyhow::{ensure, Context};
 use e_runtime::{
     agent::InteractionEvent,
@@ -11,7 +12,18 @@ use e_runtime::{
     },
     AgentEvent, ApprovalKey,
 };
-use tokio::sync::mpsc;
+use tokio::{
+    sync::{mpsc, watch},
+    time::{Duration, Instant},
+};
+
+const RECOVERY: Duration = Duration::from_secs(30);
+
+struct Reservation {
+    client: u64,
+    link: watch::Receiver<()>,
+    until: Instant,
+}
 
 use super::{measure, Watermark, Wire};
 
@@ -19,6 +31,7 @@ const REPLAY_EVENTS: usize = 2048;
 const REPLAY_BYTES: usize = 8 * 1024 * 1024;
 
 struct Peer {
+    remote: Option<Remote>,
     frontend: Option<crate::prompts::Registration>,
     out: mpsc::Sender<Wire>,
     last_id: u64,
@@ -67,6 +80,8 @@ pub(super) struct Join {
 
 pub(super) struct SubscriptionSet {
     controller: Option<u64>,
+    previous_local: Option<u64>,
+    reservation: Option<Reservation>,
     generation: u64,
     peers: HashMap<u64, Peer>,
     stream: String,
@@ -85,6 +100,8 @@ impl SubscriptionSet {
     ) -> Self {
         Self {
             controller: None,
+            previous_local: None,
+            reservation: None,
             generation: 0,
             peers: HashMap::new(),
             stream,
@@ -96,14 +113,56 @@ impl SubscriptionSet {
         }
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.peers.is_empty()
+    pub(super) fn can_retire(&self) -> bool {
+        self.peers.is_empty() && self.reservation.is_none()
+    }
+
+    pub(super) fn reserved(&self) -> bool {
+        self.reservation.is_some()
+    }
+
+    pub(super) async fn reservation_end(&self) {
+        let Some(reservation) = &self.reservation else {
+            return std::future::pending().await;
+        };
+        let mut link = reservation.link.clone();
+        tokio::select! {
+            _ = tokio::time::sleep_until(reservation.until) => (),
+            _ = link.changed() => (),
+        }
+    }
+
+    pub(super) fn expire(&mut self) {
+        if self
+            .reservation
+            .as_ref()
+            .is_some_and(|r| r.until <= Instant::now() || r.link.has_changed().is_err())
+        {
+            self.restore_local();
+        }
+    }
+
+    pub(super) fn remote(&self, client: u64) -> bool {
+        self.peers
+            .get(&client)
+            .is_some_and(|peer| peer.remote.is_some())
+    }
+
+    pub(super) fn scope(&self, client: u64) -> Option<Arc<Scope>> {
+        Some(self.peers.get(&client)?.remote.as_ref()?.scope.clone())
+    }
+
+    pub(super) fn workspace_changed(&mut self) {
+        self.retain(|_, peer| peer.remote.is_none());
+        if self.reservation.is_some() {
+            self.restore_local();
+        }
     }
 
     pub(super) fn presence(&self) -> FrontendPresence {
         if self.controller.is_some() {
             FrontendPresence::Controller
-        } else if self.is_empty() {
+        } else if self.peers.is_empty() {
             FrontendPresence::Unattached
         } else {
             FrontendPresence::ObserversOnly
@@ -128,10 +187,13 @@ impl SubscriptionSet {
 
     pub(super) fn owns_live(&self, client: u64, generation: u64) -> bool {
         self.owns(client, generation)
-            && self
-                .peers
-                .get(&client)
-                .is_some_and(|peer| !peer.out.is_closed())
+            && self.peers.get(&client).is_some_and(|peer| {
+                !peer.out.is_closed()
+                    && peer
+                        .remote
+                        .as_ref()
+                        .is_none_or(|remote| remote.link.has_changed().is_ok())
+            })
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -160,10 +222,43 @@ impl SubscriptionSet {
         self.sequence - self.replay.len() as u64
     }
 
-    pub(super) fn prepare(&mut self, client: u64, cursor: Option<&Cursor>) -> anyhow::Result<Join> {
-        self.peers.retain(|_, peer| !peer.out.is_closed());
+    pub(super) fn prepare(
+        &mut self,
+        client: u64,
+        cursor: Option<&Cursor>,
+        remote: Option<&Remote>,
+    ) -> anyhow::Result<Join> {
+        self.expire();
+        self.retain(|_, peer| !peer.out.is_closed());
         self.clear_abandoned_control();
-        if self.peers.is_empty() {
+        let grant = if let Some(remote) = remote {
+            ensure!(remote.link.has_changed().is_ok(), "Remote link closed");
+            let same = |peer: &Peer| {
+                peer.remote
+                    .as_ref()
+                    .is_some_and(|r| r.link.same_channel(&remote.link))
+            };
+            ensure!(
+                !self
+                    .peers
+                    .iter()
+                    .any(|(&id, peer)| id > client && same(peer)),
+                "Superseded subscription"
+            );
+            self.retain(|_, peer| !same(peer));
+            self.clear_abandoned_control();
+            remote.creating
+                || self
+                    .reservation
+                    .as_ref()
+                    .is_some_and(|r| r.client < client && r.link.same_channel(&remote.link))
+        } else {
+            self.controller.is_none()
+                && !self.reserved()
+                && self.peers.values().all(|p| p.remote.is_some())
+        };
+        if grant {
+            self.reservation = None;
             self.advance_control(Some(client))?;
         }
         let base = self.replay_base();
@@ -242,6 +337,7 @@ impl SubscriptionSet {
     pub(super) fn register(
         &mut self,
         client: u64,
+        remote: Option<Remote>,
         frontend: Option<crate::prompts::Registration>,
         out: mpsc::Sender<Wire>,
         before: Option<Watermark>,
@@ -249,6 +345,7 @@ impl SubscriptionSet {
         self.peers.insert(
             client,
             Peer {
+                remote,
                 frontend,
                 out,
                 last_id: 0,
@@ -257,9 +354,74 @@ impl SubscriptionSet {
         );
     }
 
-    pub(super) fn leave(&mut self, client: u64) {
-        self.peers.remove(&client);
-        self.clear_abandoned_control();
+    fn retain(&mut self, mut keep: impl FnMut(u64, &Peer) -> bool) {
+        self.peers.retain(|&id, peer| {
+            if keep(id, peer) {
+                return true;
+            }
+            if let Some(remote) = &peer.remote {
+                remote.evict.notify_one();
+                if self.controller == Some(id) {
+                    self.reservation = Some(Reservation {
+                        client: id,
+                        link: remote.link.clone(),
+                        until: Instant::now() + RECOVERY,
+                    });
+                }
+            }
+            false
+        });
+    }
+
+    pub(super) fn leave(&mut self, client: u64, explicit: bool) {
+        self.retain(|id, _| id != client);
+        if explicit
+            && self
+                .reservation
+                .as_ref()
+                .is_some_and(|r| r.client == client)
+        {
+            self.restore_local();
+        } else {
+            self.clear_abandoned_control();
+        }
+    }
+
+    #[cfg(any(feature = "lan", test))]
+    pub(super) fn release(&mut self, link: &watch::Receiver<()>) {
+        self.retain(|_, peer| {
+            !peer
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.link.same_channel(link))
+        });
+        if self
+            .reservation
+            .as_ref()
+            .is_some_and(|r| r.link.same_channel(link))
+        {
+            self.restore_local();
+        }
+    }
+
+    fn restore_local(&mut self) {
+        self.reservation = None;
+        loop {
+            let next = self
+                .peers
+                .iter()
+                .filter(|(_, peer)| peer.remote.is_none() && !peer.out.is_closed())
+                .map(|(&id, _)| id)
+                .min_by_key(|&id| (Some(id) != self.previous_local, id));
+            if self.advance_control(next).is_err() {
+                self.controller = None;
+                break;
+            }
+            if next.is_none_or(|id| self.peers.contains_key(&id)) {
+                break;
+            }
+        }
+        self.previous_local = None;
     }
 
     fn clear_abandoned_control(&mut self) {
@@ -273,6 +435,15 @@ impl SubscriptionSet {
     }
 
     pub(super) fn take_control(&mut self, client: u64) -> anyhow::Result<()> {
+        if self.remote(client) {
+            ensure!(!self.reserved(), "Control reserved for reconnect");
+            if let Some(local) = self.controller.filter(|&id| !self.remote(id)) {
+                self.previous_local = Some(local);
+            }
+        } else {
+            self.reservation = None;
+            self.previous_local = None;
+        }
         self.advance_control(Some(client))?;
         self.clear_abandoned_control();
         Ok(())
@@ -287,13 +458,13 @@ impl SubscriptionSet {
         self.generation = generation;
         self.controller = controller;
         self.remember(sequence, Replay::Control, 128);
-        self.peers.retain(|id, peer| {
+        self.retain(|id, peer| {
             peer.out
                 .try_send(Arc::new(ServerMessage::Update {
                     sequence,
                     update: Update::Control(Control {
                         generation,
-                        controller: Some(*id) == controller,
+                        controller: Some(id) == controller,
                     }),
                 }))
                 .is_ok()
@@ -314,6 +485,26 @@ impl SubscriptionSet {
         while self.replay_bytes > REPLAY_BYTES || self.replay.len() > REPLAY_EVENTS {
             self.replay_bytes -= self.replay.pop_front().expect("nonempty replay window").1;
         }
+    }
+
+    pub(super) fn check_queue_frame(&self, update: Update) -> anyhow::Result<()> {
+        measure(&ServerMessage::Update {
+            sequence: self.next_sequence()?,
+            update,
+        })?;
+        Ok(())
+    }
+
+    #[cfg(feature = "lan")]
+    pub(super) fn permits_content(&self, client: u64, request: Option<u64>) -> bool {
+        self.peers.get(&client).is_some_and(|peer| {
+            !peer.out.is_closed()
+                && peer
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.link.has_changed(), Ok(false)))
+                && request.is_none_or(|id| id > peer.last_id)
+        })
     }
 
     pub(super) fn broadcast(&mut self, update: Update) -> anyhow::Result<(Wire, usize)> {
@@ -338,8 +529,7 @@ impl SubscriptionSet {
             pending.unwrap_or_else(|| Replay::Shared(wire.clone())),
             size,
         );
-        self.peers
-            .retain(|_, peer| peer.out.try_send(wire.clone()).is_ok());
+        self.retain(|_, peer| peer.out.try_send(wire.clone()).is_ok());
         self.clear_abandoned_control();
         Ok((wire, size))
     }
@@ -350,12 +540,18 @@ impl SubscriptionSet {
             .get(&client)
             .is_some_and(|peer| peer.out.try_send(message).is_err())
         {
-            self.leave(client);
+            self.leave(client, false);
         }
     }
 
     pub(super) fn fence(&mut self, client: u64, id: u64, generation: u64) -> anyhow::Result<()> {
         let peer = self.peers.get_mut(&client).context("Not subscribed")?;
+        if let Some(remote) = &peer.remote {
+            ensure!(
+                remote.link.has_changed().is_ok() && !peer.out.is_closed(),
+                "Remote link closed"
+            );
+        }
         ensure!(id > peer.last_id, "Stale or duplicate request ID");
         peer.last_id = id;
         ensure!(generation == self.generation, "Stale control generation");
@@ -388,7 +584,7 @@ fn desktop_guidance_follows_only_the_live_controller() {
     let (desktop, desktop_rx) = mpsc::channel(8);
     use e_runtime::prompt::Frontend::{Desktop, Tui};
     for (client, frontend, out) in [(1, Tui, terminal), (2, Desktop, desktop)] {
-        peers.prepare(client, None).unwrap();
+        peers.prepare(client, None, None).unwrap();
         let sections = if frontend == Desktop {
             ["desktop.image", "desktop.chart"]
                 .map(|id| e_runtime::prompt::Section {
@@ -401,7 +597,7 @@ fn desktop_guidance_follows_only_the_live_controller() {
         };
         let registration =
             crate::prompts::Registration::new(frontend, 0, &Default::default(), sections).unwrap();
-        peers.register(client, Some(registration), out, None);
+        peers.register(client, None, Some(registration), out, None);
         assert_eq!(peers.frontend(), Some(Tui));
     }
     peers.take_control(2).unwrap();

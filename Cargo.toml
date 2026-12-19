@@ -6,6 +6,7 @@
 [workspace]
 members = [
     "crates/e-agent",
+    "crates/e-client",
     "crates/e-desktop",
     "crates/e-frontend",
     "crates/e-runtime",
@@ -24,6 +25,7 @@ repository = "https://github.com/gloridifice/e"
 homepage = "https://github.com/gloridifice/e"
 
 [workspace.dependencies]
+e-client = { path = "crates/e-client" }
 e-frontend = { version = "=0.2.1", path = "crates/e-frontend" }
 e-runtime = { version = "=0.2.1", path = "crates/e-runtime" }
 e-server = { version = "=0.2.1", path = "crates/e-server" }

@@ -43,6 +43,9 @@ impl Desktop {
     }
 
     pub(crate) fn shortcut_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Cx) {
+        if self.devices.open() {
+            return self.device_key(event, w, cx);
+        }
         if event.keystroke.key == "escape" && self.navigation.take().is_some() {
             self.pressed.insert(event.keystroke.key.clone());
             if let Some(id) = self.reveal_navigation_tab(self.current) {

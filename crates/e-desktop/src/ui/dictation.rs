@@ -253,6 +253,9 @@ impl Desktop {
         }
     }
     pub(crate) fn toggle_voice(&mut self, k: Key, held: bool, w: &mut Window, cx: &mut Cx) {
+        if self.remote_workspace(k).is_some() {
+            return;
+        }
         if self.voice.session.is_some() {
             self.stop_voice(cx);
             return;

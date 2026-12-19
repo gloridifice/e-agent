@@ -6,11 +6,27 @@ use e_runtime::{
     tool_snapshot::{self, ToolSnapshot},
     RuntimeEvent, RuntimeEventKind,
 };
-use tokio::task::JoinHandle;
 
 use crate::storage::RecordId;
 
-pub(super) type Pending = Option<JoinHandle<RuntimeEvent>>;
+pub(super) type Pending = Option<futures_util::future::BoxFuture<'static, Option<RuntimeEvent>>>;
+
+pub(super) fn start(actor: &super::Actor, event: RuntimeEvent) -> Pending {
+    let root = actor.store.root.clone();
+    let conversation = actor.id.as_str().to_owned();
+    #[cfg(feature = "lan")]
+    let image = actor.image_capture(&event);
+    let job = tokio::task::spawn_blocking(move || publish(root, conversation, event));
+    Some(Box::pin(async move {
+        let event = job.await.ok()?;
+        #[cfg(feature = "lan")]
+        if let Some(image) = image {
+            // Keep native events ordered without holding up the actor's command queue.
+            let _ = image.publish(&event).await;
+        }
+        Some(event)
+    }))
+}
 
 pub(super) fn needs_write(event: &RuntimeEvent) -> bool {
     matches!(&event.kind, RuntimeEventKind::CapturedTool { .. })
@@ -22,7 +38,7 @@ pub(super) async fn receive(pending: &mut Pending) -> Option<RuntimeEvent> {
     let job = pending.as_mut()?;
     let result = job.await;
     *pending = None;
-    result.ok()
+    result
 }
 
 pub(super) fn publish(
@@ -219,6 +235,9 @@ fn reference(value: &ToolReference) -> Option<ToolReference> {
         path: literal_tool_path(path)?,
     })
 }
+
+#[cfg(all(test, feature = "lan", windows))]
+mod images;
 
 #[cfg(test)]
 mod tests {

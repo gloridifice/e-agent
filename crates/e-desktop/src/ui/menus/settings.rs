@@ -31,25 +31,8 @@ pub(super) fn pages() -> [(Glyph, &'static str); 8] {
 }
 
 impl Desktop {
-    fn settings_size(&self, w: &Window) -> (Pixels, Pixels, Pixels, bool) {
-        let view = w.viewport_size();
-        let width = px(900.).min(view.width - px(24.)).max(px(0.));
-        let height = px(700.)
-            .min(view.height - self.key_hint_height(w) - px(24.))
-            .max(px(0.));
-        let compact = width < px(760.) || w.rem_size() > px(21.);
-        let rail = if compact {
-            px(58.)
-        } else if self.language == Language::English {
-            px(72.) + w.rem_size() * 9.
-        } else {
-            px(200.)
-        };
-        (width, height, rail, compact)
-    }
-
     pub(in crate::ui) fn settings_exit(&self, page: usize, t: f32, w: &Window, cx: &App) -> Div {
-        let (width, height, rail, compact) = self.settings_size(w);
+        let (width, height, rail, compact) = self.sidebar_dialog_size(w);
         let colors = theme::colors(cx);
         let title = pages()[page].1;
         row()
@@ -364,10 +347,9 @@ impl Desktop {
         };
         let can_edit = self.permission_level.is_some()
             && (self.demo
-                || self
-                    .chats
-                    .get(&self.current)
-                    .is_some_and(|chat| chat.session.controller && chat.session.connected));
+                || self.chats.get(&self.current).is_some_and(|chat| {
+                    chat.remote.is_none() && chat.session.controller && chat.session.connected
+                }));
         let mut permissions = choice_buttons();
         for level in PERMISSION_LEVELS {
             permissions = permissions.child(
@@ -616,7 +598,7 @@ impl Desktop {
         let radius = theme::radius(cx);
         let page = self.menu_index;
         let pages = pages();
-        let (width, height, rail, compact) = self.settings_size(w);
+        let (width, height, rail, compact) = self.sidebar_dialog_size(w);
         let inset = px(if compact { 14. } else { 24. });
         let content_width = width - rail - inset * 2.;
         let nav = column()

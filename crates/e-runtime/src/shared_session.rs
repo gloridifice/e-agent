@@ -44,6 +44,7 @@ pub enum ClientMessage {
         conversations: Vec<String>,
     },
     ReadPermissionLevel,
+    ManageHost,
     Act {
         generation: u64,
         id: u64,

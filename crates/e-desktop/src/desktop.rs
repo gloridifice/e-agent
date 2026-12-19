@@ -19,6 +19,7 @@ use yummy_gpui::kit::{
 };
 
 mod projects;
+mod remote;
 mod setup;
 use crate::attachments;
 use crate::i18n::{Language, tr};
@@ -51,6 +52,8 @@ pub(crate) enum RowAction {
 }
 
 pub struct Desktop {
+    pub(crate) remote: HashMap<e_client::directory::WorkspaceKey, remote::RemoteProject>,
+    pub(crate) devices: crate::ui::DeviceState,
     pub drafts: Option<crate::drafts::Drafts>,
     pub voice: crate::ui::Dictation,
     pub shell: crate::shell::Editor,
@@ -214,7 +217,10 @@ impl Desktop {
         let search = cx.new(|cx| InputState::new(window, cx));
         let rename = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&search, window, |this, _, ev, w, cx| match ev {
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                this.search_remote(cx);
+                cx.notify();
+            }
             InputEvent::PressEnter { .. } => {
                 let q = this.search.read(cx).value();
                 let key = this.chats.keys().copied().find(|k| this.matches(*k, &q));
@@ -254,7 +260,7 @@ impl Desktop {
         cx.on_release(move |s, cx| {
             if let Some(drafts) = s.drafts.take() {
                 for (key, chat) in &s.chats {
-                    if !s.deleting_temporary.contains(key) {
+                    if chat.remote.is_none() && !s.deleting_temporary.contains(key) {
                         chat.composer.checkpoint(&drafts, &chat.session.info.id, cx);
                     }
                 }
@@ -310,6 +316,8 @@ impl Desktop {
         .detach();
         let mut this = Self {
             drafts: None,
+            remote: Default::default(),
+            devices: Default::default(),
             demo,
             commands,
             models: vec![],
@@ -489,7 +497,7 @@ impl Desktop {
         let mut settled = HashMap::new();
         let mut ordered = HashMap::<_, Vec<_>>::new();
         for (&key, c) in &self.chats {
-            if c.session.info.id.is_empty() {
+            if c.remote.is_some() || c.session.info.id.is_empty() {
                 layout.close(key);
                 continue;
             }
@@ -555,10 +563,12 @@ impl Desktop {
         let Some(c) = self.chats.get(&key) else {
             return tr("项目", "Projects").into();
         };
-        let t = self
-            .aliases
-            .get(&c.session.info.id)
-            .unwrap_or(&c.session.info.title);
+        let info = &c.session.info;
+        let t = if c.remote.is_some() {
+            &info.title
+        } else {
+            self.aliases.get(&info.id).unwrap_or(&info.title)
+        };
         if t.trim().is_empty() || t == e_server::storage::DEFAULT_CONVERSATION_TITLE {
             tr("新会话", "New conversation").into()
         } else {
@@ -571,21 +581,50 @@ impl Desktop {
         }
     }
     pub fn matches(&self, key: Key, q: &str) -> bool {
-        if q.trim().is_empty() {
-            let chat = &self.chats[&key];
-            return chat.session.settled.is_none()
-                && !self.hidden_projects.contains(&chat.session.info.cwd);
+        let chat = &self.chats[&key];
+        let hay = if let Some(ws) = &chat.remote {
+            if self
+                .remote
+                .get(ws)
+                .is_some_and(|page| page.unverified.contains(&key))
+            {
+                return false;
+            }
+            let Some(project) = self
+                .devices
+                .data
+                .projects
+                .iter()
+                .find(|p| &p.key == ws && self.online(p))
+            else {
+                return false;
+            };
+            if q.trim().is_empty() {
+                return self.remote.get(ws).is_some_and(|p| p.expanded);
+            }
+            format!(
+                "{} {} {} {}",
+                self.title(key),
+                project.host,
+                project.label,
+                project.path.as_deref().unwrap_or_default()
+            )
+        } else {
+            if q.trim().is_empty() {
+                return chat.session.settled.is_none()
+                    && !self.hidden_projects.contains(&chat.session.info.cwd);
+            }
+            format!("{} {}", self.title(key), chat.session.info.cwd.display())
         }
-        let hay = format!(
-            "{} {}",
-            self.title(key),
-            self.chats[&key].session.info.cwd.display()
-        )
         .to_lowercase();
         q.split_whitespace()
             .all(|word| hay.contains(&word.to_lowercase()))
     }
     pub fn dispatch(&mut self, cmd: Command) -> bool {
+        if matches!(&cmd, Command::Rename(k, _) | Command::Refine(k, ..) | Command::SavePrompts(k, _) | Command::SetPermissionLevel(k, _) | Command::SetSessionPermission(k, _) | Command::Native(k, ..) if self.remote_workspace(*k).is_some())
+        {
+            return false;
+        }
         if let Err(e) = self.commands.try_send(cmd) {
             self.error = Some(format!("{}: {e}", tr("命令未发送", "Command not sent")));
             false
@@ -626,6 +665,7 @@ impl Desktop {
         let mut known: HashMap<_, _> = self
             .chats
             .iter()
+            .filter(|(_, c)| c.remote.is_none())
             .map(|(&key, c)| (c.session.info.id.clone(), key))
             .collect();
         for info in rows {
@@ -767,6 +807,9 @@ impl Desktop {
         self.create_with_route(cwd, preferred, route, w, cx);
     }
     pub fn new_from_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(workspace) = self.remote_workspace(k).cloned() {
+            return self.new_remote(&workspace, None, w, cx);
+        }
         self.replace_chat(k, false, w, cx)
     }
 
@@ -905,6 +948,7 @@ impl Desktop {
         }
         self.chats
             .get(&self.current)
+            .filter(|c| c.remote.is_none())
             .map_or_else(|| self.default_dir.clone(), |c| c.session.info.cwd.clone())
     }
     fn can_open(&mut self, cx: &App) -> bool {
@@ -926,7 +970,8 @@ impl Desktop {
             >= crate::port::MAX_OPEN_SESSIONS
         {
             let idle = self.chats.iter().find_map(|(&k, c)| {
-                (!self.is_open_chat(k)
+                (c.remote.is_none()
+                    && !self.is_open_chat(k)
                     && c.session.connected
                     && !c.busy()
                     && !self.deleting_temporary.contains(&k)
@@ -1012,7 +1057,9 @@ impl Desktop {
             .into();
         c.session.error = None;
         let id = c.session.info.id.clone();
-        if let Some(reply) = self.drafts.as_ref().and_then(|drafts| drafts.load(&id)) {
+        if c.remote.is_none()
+            && let Some(reply) = self.drafts.as_ref().and_then(|drafts| drafts.load(&id))
+        {
             c.composer.draft_loading = true;
             cx.spawn_in(w, async move |view, cx| {
                 let restored = reply.recv().await;
@@ -1075,11 +1122,22 @@ impl Desktop {
     }
     fn connect(&mut self, key: Key) {
         let s = &self.chats[&key].session.info;
-        let cmd = Command::Attach {
-            key,
-            cwd: s.cwd.clone(),
-            route: s.route.clone(),
-            existing: (!s.id.is_empty()).then(|| s.id.clone()),
+        let route = s.route.clone();
+        let existing = (!s.id.is_empty()).then(|| s.id.clone());
+        let cmd = if let Some(workspace) = self.remote_workspace(key) {
+            Command::RemoteAttach {
+                key,
+                workspace: workspace.clone(),
+                route,
+                existing,
+            }
+        } else {
+            Command::Attach {
+                key,
+                cwd: s.cwd.clone(),
+                route,
+                existing,
+            }
         };
         if !self.dispatch(cmd) {
             let c = self.chats.get_mut(&key).unwrap();
@@ -1120,17 +1178,20 @@ impl Desktop {
             let attach = c.composer.editor.is_none();
             let restore = c.session.settled.is_some();
             let retry = !attach
-                && !self.is_open_chat(key)
+                && (c.remote.is_some() || !self.is_open_chat(key))
                 && !c.session.connected
                 && c.session.error.is_some();
             let cwd = c.session.info.cwd.clone();
-            if self.project_busy(&cwd) || (attach && !self.can_open(cx)) {
+            let local = c.remote.is_none();
+            if (local && self.project_busy(&cwd)) || (attach && !self.can_open(cx)) {
                 cx.notify();
                 return;
             }
             #[cfg(feature = "tracy")]
             crate::profile::switch::begin(key, attach);
-            if !self.search.read(cx).value().trim().is_empty() && self.hidden_projects.remove(&cwd)
+            if local
+                && !self.search.read(cx).value().trim().is_empty()
+                && self.hidden_projects.remove(&cwd)
             {
                 self.collapsed.remove(&cwd);
             }
@@ -1204,7 +1265,8 @@ impl Desktop {
     }
     pub(crate) fn row_action(&self, k: Key) -> Option<RowAction> {
         let c = self.chats.get(&k)?;
-        if c.session.settled.is_some() || self.deleting_temporary.contains(&k) {
+        if c.remote.is_some() || c.session.settled.is_some() || self.deleting_temporary.contains(&k)
+        {
             return None;
         }
         Some(if c.busy() || c.session.stopping {
@@ -1514,7 +1576,19 @@ impl Desktop {
             );
             return;
         }
-        let Some(text) = c.composer.attachments.message(&body) else {
+        let remote = c.remote.is_some();
+        let draft = &c.composer.attachments;
+        let message = if remote {
+            draft
+                .files
+                .iter()
+                .map(|(&id, f)| Some((id, f.clone()?)))
+                .collect::<Option<Vec<_>>>()
+                .map(|files| (body.to_string(), Some(files)))
+        } else {
+            draft.message(&body).map(|text| (text, None))
+        };
+        let Some((text, upload)) = message else {
             self.error = Some(
                 tr(
                     "请等待附件处理完成",
@@ -1543,20 +1617,26 @@ impl Desktop {
                 return;
             };
             Command::Native(k, text.clone(), directory, delivery)
+        } else if let Some(files) = upload.as_ref().filter(|f| !f.is_empty()) {
+            Command::RemoteSend(k, text.clone(), files.clone(), c.route().clone(), delivery)
         } else {
             Command::Send(k, text.clone(), c.route().clone(), delivery)
         };
         if self.dispatch(command) {
             let c = self.chats.get_mut(&k).unwrap();
             c.session.error = None;
+            c.composer.delivery_warning = None;
             c.motion.flight = (!slash && !cx.reduce_motion() && c.viewport.at_end())
                 .then(|| crate::content::SendFlight::new(&text, &c.transcript.items));
-            attachments::remember(
-                &c.composer.attachments,
-                &text,
-                &mut self.receipts,
-                &mut c.transcript.sent_files,
-            );
+            c.composer.pending_upload = upload;
+            if !remote {
+                attachments::remember(
+                    &c.composer.attachments,
+                    &text,
+                    &mut self.receipts,
+                    &mut c.transcript.sent_files,
+                );
+            }
             c.composer
                 .input_history
                 .record(editor.read(cx), &c.composer.attachments);
@@ -1577,16 +1657,48 @@ impl Desktop {
             RefreshSessions => {
                 self.dispatch(Command::List);
             }
-            Sessions(rows) => self.list(rows, w, cx),
             SetupScan(token, installed, configured) => {
                 self.setup_scan(token, Some(installed), configured)
             }
             SetupScanFailed(token) => self.setup_scan(token, None, None),
             SetupSaved(result) => self.setup_saved(result, w, cx),
+            Devices(state) => {
+                self.update_devices(*state);
+                self.reconcile_remote(w, cx);
+                self.search_remote(cx);
+            }
+            RemoteList {
+                workspace,
+                request,
+                result,
+            } => {
+                self.remote_list(workspace, request, result);
+                self.search_remote(cx);
+            }
+            DeliveryUnknown(k, warning) => {
+                if let Some(c) = self.attachment_owner(k).filter(|c| c.remote.is_some()) {
+                    c.composer.delivery_warning = Some(warning.clone());
+                    c.session.error = Some(warning);
+                }
+            }
+            RemoteMedia(k, media) => {
+                if let Some(chat) = self.chats.get_mut(&k).filter(|c| c.remote.is_some()) {
+                    chat.media = Some(media);
+                }
+            }
+            PairingCode(code) => self.show_pairing_code(code, cx),
+            Sessions(rows) => {
+                self.list(rows, w, cx);
+                if self.devices.open() || self.devices.data.host.listening.is_some() {
+                    self.register_local_projects();
+                }
+            }
             Title(k, title) => {
                 let old = self.title(k);
                 if let Some(chat) = self.chats.get_mut(&k) {
-                    self.aliases.remove(&chat.session.info.id);
+                    if chat.remote.is_none() {
+                        self.aliases.remove(&chat.session.info.id);
+                    }
                     if old != title && !self.reduced && !self.system_reduced {
                         chat.motion.old_title = Some((old, Instant::now()));
                     }
@@ -1605,7 +1717,7 @@ impl Desktop {
                 }
             }
             SessionPermissions(k, value) => {
-                if let Some(chat) = self.chats.get_mut(&k) {
+                if let Some(chat) = self.chats.get_mut(&k).filter(|c| c.remote.is_none()) {
                     chat.session.permissions = Some(value);
                     self.permission_level = Some(value.global);
                 }
@@ -1652,10 +1764,12 @@ impl Desktop {
                 self.discovery
                     .retain(|id, _| m.iter().any(|r| r.backend == *id));
                 for chat in self.chats.values_mut() {
-                    if chat.composer.selection.as_ref().is_some_and(|sel| {
-                        sel.backend != chat.session.info.route.backend
-                            && !m.iter().any(|r| r.backend == sel.backend)
-                    }) {
+                    if chat.remote.is_none()
+                        && chat.composer.selection.as_ref().is_some_and(|sel| {
+                            sel.backend != chat.session.info.route.backend
+                                && !m.iter().any(|r| r.backend == sel.backend)
+                        })
+                    {
                         chat.composer.selection = None;
                     }
                 }
@@ -1669,9 +1783,23 @@ impl Desktop {
                 self.marks = marks;
             }
             Efforts(data) => self.efforts = data,
-            Error(None, msg) => self.error = Some(msg),
+            Error(None, msg) => self.report_device_or_desktop_error(msg),
             Attached(k, mut info) => {
                 if let Some(c) = self.chats.get_mut(&k) {
+                    if c.remote.is_some() {
+                        if !info.cwd.as_os_str().is_empty()
+                            || info.id.len() != 32
+                            || !info.id.bytes().all(|b| b.is_ascii_hexdigit())
+                            || (!c.session.info.id.is_empty() && c.session.info.id != info.id)
+                        {
+                            return;
+                        }
+                        c.session.error.clone_from(&c.composer.delivery_warning);
+                        if let Some(page) = c.remote.as_ref().and_then(|ws| self.remote.get_mut(ws))
+                        {
+                            page.unverified.remove(&k);
+                        }
+                    }
                     if info.title.trim().is_empty()
                         || info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE
                     {
@@ -1686,7 +1814,10 @@ impl Desktop {
                     }
                     c.session.info = info;
                     c.session.connected = true;
-                    if !c.session.info.temporary && !self.projects.contains(&c.session.info.cwd) {
+                    if c.remote.is_none()
+                        && !c.session.info.temporary
+                        && !self.projects.contains(&c.session.info.cwd)
+                    {
                         self.projects.push(c.session.info.cwd.clone());
                     }
                 }
@@ -1715,6 +1846,18 @@ impl Desktop {
                     _ => unreachable!(),
                 };
                 let Some(c) = self.chats.get_mut(&k) else {
+                    if let Some(held) = self.attachment_owner(k) {
+                        match other {
+                            Accepted(_) => held.composer.accepted(w, cx),
+                            Rejected(_, text, _) => held.composer.rejected(&text),
+                            Disconnected(_, error) => {
+                                held.composer.pending = None;
+                                held.composer.pending_upload = None;
+                                held.session.disconnected(error);
+                            }
+                            _ => (),
+                        }
+                    }
                     return;
                 };
                 let failed = matches!(other, Error(..) | Disconnected(..) | Rejected(..));
@@ -1730,7 +1873,9 @@ impl Desktop {
                     Children(_, rows) => c.session.children = rows,
                     CallbacksPaused(_, paused) => c.session.callbacks_paused = paused,
                     WorktreeCount(_, count) => c.session.info.worktree_count = count,
-                    Directory(_, directory) => c.session.directory = directory,
+                    Directory(_, directory) => {
+                        c.session.directory = directory.filter(|_| c.remote.is_none())
+                    }
                     ContextUsage(_, usage) => c.session.context = usage,
                     Responding(_, responding) => c.session.responding = responding,
                     Compacting(_, active) => c.session.compacting = active,
@@ -1787,6 +1932,16 @@ impl Desktop {
                         c.session.observe_title(&c.transcript.items);
                         if c.transcript.timing_tools && !timing {
                             self.elapsed_tick = None;
+                        }
+                        if c.remote.is_some() {
+                            c.update_rows(
+                                first,
+                                anchor,
+                                origin == TranscriptOrigin::History,
+                                w.viewport_size().height,
+                                self.compact_tool_calls,
+                            );
+                            return;
                         }
                         c.preview
                             .reconcile(&c.transcript, initial, origin, &inserted);
@@ -1860,6 +2015,14 @@ impl Desktop {
                         c.invalidate_images(&evicted);
                     }
                     Decision(_, d) => {
+                        if c.remote.is_some()
+                            && matches!(
+                                d,
+                                Some((_, crate::port::DecisionReview::WorkspaceTrust { .. }))
+                            )
+                        {
+                            return;
+                        }
                         c.session.review_scroll = ScrollHandle::new();
                         c.session.decision = d;
                     }
@@ -1886,23 +2049,24 @@ impl Desktop {
                     }
                     Accepted(_) => {
                         c.composer.accepted(w, cx);
-                        if let Some(drafts) = &self.drafts {
+                        if c.remote.is_none()
+                            && let Some(drafts) = &self.drafts
+                        {
                             c.composer.checkpoint(drafts, &c.session.info.id, cx);
                         }
                     }
                     TrustCanceled(_, text) => {
-                        if std::mem::take(&mut c.composer.cleared_send) {
+                        if c.remote.is_none() && std::mem::take(&mut c.composer.cleared_send) {
                             c.restore_unsent(&text, w, cx);
                         }
                     }
                     Rejected(_, text, err) => {
                         c.motion.flight = None;
                         c.session.error = Some(err);
-                        if c.composer.pending.as_ref() == Some(&text) {
-                            c.composer.pending = None;
-                        }
+                        c.composer.rejected(&text);
                     }
                     Disconnected(_, err) => {
+                        c.media = None;
                         c.session.disconnected(err);
                         c.transcript.disconnected();
                         if let Some(edit) = &mut c.composer.queue_edit {
@@ -1910,6 +2074,7 @@ impl Desktop {
                         }
                         c.motion.flight = None;
                         c.composer.pending = None;
+                        c.composer.pending_upload = None;
                     }
                     Error(_, msg) => c.session.error = Some(msg),
                     _ => unreachable!(),

@@ -237,6 +237,7 @@ impl Desktop {
             return;
         }
         let Some(query) = query_at(editor.read(cx))
+            .filter(|q| chat.remote.is_none() || (q.kind == Kind::Path && chat.media.is_some()))
             .filter(|_| editor.update(cx, |state, cx| state.marked_text_range(w, cx).is_none()))
         else {
             self.dismiss_completion(key, cx);
@@ -290,7 +291,68 @@ impl Desktop {
                 scroll: UniformListScrollHandle::new(),
             });
         session.query = query;
-        if session.query.kind == Kind::Path {
+        if let Some(media) = chat.media.clone().filter(|_| chat.remote.is_some()) {
+            session.phase = Phase::Searching;
+            let query = session.query.needle.clone();
+            let generation = self.completion.generation.clone();
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                if generation.obsolete(id, paths::Work::Filter) {
+                    return;
+                }
+                let result = media.complete(query).await;
+                let _ = view.update(cx, |s, cx| {
+                    if s.completion.id() != id
+                        || !s
+                            .chats
+                            .get(&key)
+                            .and_then(|chat| chat.media.as_ref())
+                            .is_some_and(|m| m.0.same_channel(&media.0))
+                    {
+                        return;
+                    }
+                    let Some(session) = s.completion.active.as_mut().filter(|s| s.key == key)
+                    else {
+                        return;
+                    };
+                    if let Some(names) = result {
+                        let rows: Vec<_> = names
+                            .into_iter()
+                            .take(100)
+                            .filter(|name| {
+                                name.len() <= 4096
+                                    && !name.contains([':', '\\', '"'])
+                                    && !name.chars().any(char::is_control)
+                                    && name
+                                        .trim_end_matches('/')
+                                        .split('/')
+                                        .all(|s| !matches!(s, "" | "." | ".."))
+                            })
+                            .map(|name| {
+                                Suggestion::new(
+                                    if name.ends_with('/') {
+                                        Source::Folder
+                                    } else {
+                                        Source::File
+                                    },
+                                    name,
+                                    "",
+                                )
+                            })
+                            .collect();
+                        let total = rows.len();
+                        session.publish(rows, total, total == 100, false);
+                    } else {
+                        session.rows = Rc::default();
+                        session.phase = Phase::Failed(paths::Failure::Unreadable);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else if session.query.kind == Kind::Path && chat.remote.is_none() {
             session.phase = Phase::Searching;
             if self
                 .completion

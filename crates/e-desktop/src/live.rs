@@ -8,6 +8,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender, bounded};
+use e_client::{
+    LocalHost,
+    fleet::{self, Fleet},
+};
 #[cfg(test)]
 use e_runtime::shared_session::{AttachMode, ClientMessage};
 use e_runtime::{
@@ -18,9 +22,7 @@ use e_runtime::{
     },
     local_ipc::Endpoint,
     prompt_queue::PromptDelivery,
-    session_client::{
-        self, Advertisement, Attachment, Intent, RequestKey, SendError, SessionClient,
-    },
+    session_client::{self, Attachment, Intent, RequestKey, SendError, SessionClient},
     shared_session::{
         Action, AttachTarget, ChildTaskStatus, Control, Route, ServerMessage, Update,
         cancellable_submission,
@@ -39,6 +41,8 @@ use crate::port::{
 
 mod catalog;
 mod decisions;
+mod remote;
+use remote::{Origin, Source};
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -152,6 +156,14 @@ async fn start_probes(
     Ok(Some(probes))
 }
 
+fn local_host(endpoint: Endpoint) -> LocalHost {
+    LocalHost::new(
+        endpoint,
+        e_runtime::prompt::Frontend::Desktop,
+        crate::prompts::publish,
+    )
+}
+
 async fn run(
     root: PathBuf,
     prefs: Preferences,
@@ -160,8 +172,7 @@ async fn run(
     probe_cwd: Option<PathBuf>,
     mut first_run: bool,
 ) -> Result<()> {
-    let endpoint = Arc::new(Endpoint::new(&root)?);
-    let snapshots: Arc<std::path::Path> = root.clone().into();
+    let host = local_host(Endpoint::new(&root)?);
     let inspection = Inspection::new(Some(root.clone()));
     let refresh = CatalogRefresh::new(Some(root.clone()));
     let maintenance = WorkspaceMaintenance::new(Some(root));
@@ -180,9 +191,24 @@ async fn run(
     let (models, updates) = bounded::<Models>(16);
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
+    let mut lists = JoinSet::new();
+    let mut fleet = Fleet::open(host.clone()).await.ok();
+    if fleet
+        .as_ref()
+        .is_some_and(|f| !f.view().outgoing.is_empty())
+    {
+        remote::publish(fleet.as_ref(), fleet::Event::Changed, &out).await?;
+    } else if fleet.is_none() {
+        remote::publish(None, fleet::Event::Failed, &out).await?;
+    }
     loop {
         let command = tokio::select! {
             _ = out.closed() => break,
+            Some(_) = lists.join_next(), if !lists.is_empty() => continue,
+            Some(event) = async { Some(fleet.as_mut()?.next().await) }, if fleet.is_some() => {
+                remote::publish(fleet.as_ref(), event, &out).await?;
+                continue;
+            }
             command = inbox.recv() => match command { Ok(command) => command, Err(_) => break },
             Some(result) = workers.join_next_with_id(), if !workers.is_empty() => {
                 match result {
@@ -328,17 +354,12 @@ async fn run(
                 continue;
             }
             Command::ReadPrompts => {
-                let value = session_client::prompt_settings(
-                    &endpoint,
-                    e_runtime::prompt::Frontend::Desktop,
-                )
-                .await
-                .map_err(|e| e.to_string());
+                let value = host.prompt_settings().await.map_err(|e| e.to_string());
                 out.send(Event::Prompts(value)).await?;
                 continue;
             }
             Command::ReadPermissions => {
-                let value = session_client::permission_level(&endpoint).await;
+                let value = host.permission_level().await;
                 if let Err(error) = &value {
                     out.send(Event::Error(None, error.to_string())).await?;
                 }
@@ -463,6 +484,36 @@ async fn run(
                 out.send(Event::ProjectDeleted(path, result)).await?;
                 continue;
             }
+            Command::Device(command) => {
+                let event = if fleet.as_mut().is_some_and(|f| f.command(command).is_ok()) {
+                    fleet::Event::Changed
+                } else {
+                    fleet::Event::Failed
+                };
+                remote::publish(fleet.as_ref(), event, &out).await?;
+                continue;
+            }
+            Command::RemoteList(workspace, cursor, request) => {
+                if let Some(updates) = fleet.as_ref().and_then(|f| f.workspace(&workspace))
+                    && lists.len() < 32
+                {
+                    lists.spawn(remote::list(
+                        updates,
+                        workspace,
+                        cursor,
+                        request,
+                        out.clone(),
+                    ));
+                } else {
+                    out.send(Event::RemoteList {
+                        workspace,
+                        request,
+                        result: Err(tr("远程工作区不可用", "Remote workspace unavailable").into()),
+                    })
+                    .await?;
+                }
+                continue;
+            }
             Command::List => {
                 catalog.publish(&out).await?;
                 match catalog::recent(&inspection).await {
@@ -484,12 +535,7 @@ async fn run(
                 out.send(Event::PasteLimit(paste_limit)).await?;
                 continue;
             }
-            Command::Attach {
-                key,
-                cwd,
-                route,
-                existing,
-            } => {
+            Command::Attach { key, .. } | Command::RemoteAttach { key, .. } => {
                 if peers.len() >= crate::port::MAX_OPEN_SESSIONS && !peers.contains_key(&key) {
                     out.send(Event::Disconnected(
                         key,
@@ -502,23 +548,65 @@ async fn run(
                     .await?;
                     continue;
                 }
-                let target = match catalog.target(cwd, route, existing) {
-                    Ok(target) => target,
-                    Err(error) => {
-                        out.send(Event::Disconnected(key, error.to_string()))
+                enum Target {
+                    Local(AttachTarget),
+                    Remote(fleet::WorkspaceUpdates, Route, Option<String>),
+                }
+                let target = match command {
+                    Command::Attach {
+                        cwd,
+                        route,
+                        existing,
+                        ..
+                    } => match catalog.target(cwd, route, existing) {
+                        Ok(target) => Target::Local(target),
+                        Err(error) => {
+                            out.send(Event::Disconnected(key, error.to_string()))
+                                .await?;
+                            continue;
+                        }
+                    },
+                    Command::RemoteAttach {
+                        workspace,
+                        route,
+                        existing,
+                        ..
+                    } => {
+                        let Some(updates) = fleet.as_ref().and_then(|f| f.workspace(&workspace))
+                        else {
+                            out.send(Event::Disconnected(
+                                key,
+                                tr("远程工作区不可用", "Remote workspace unavailable").into(),
+                            ))
                             .await?;
-                        continue;
+                            continue;
+                        };
+                        Target::Remote(updates, route, existing)
                     }
+                    _ => unreachable!(),
                 };
                 let (tx, rx) = bounded(16);
-                let endpoint = endpoint.clone();
+                let host = host.clone();
                 let out = out.clone();
                 let models = models.clone();
-                let snapshots = snapshots.clone();
+
                 let task = workers.spawn(async move {
-                    if let Err(error) =
-                        subscribe(&endpoint, target, key, &rx, &out, models, snapshots).await
-                    {
+                    let result = match target {
+                        Target::Local(target) => {
+                            subscribe(&host, target, key, &rx, &out, models).await
+                        }
+                        Target::Remote(updates, route, existing) => {
+                            remote::subscribe_remote(updates, route, existing, key, &rx, &out)
+                                .await
+                                .map_err(|_| {
+                                    anyhow::anyhow!(tr(
+                                        "远程会话已断开",
+                                        "Remote session disconnected"
+                                    ))
+                                })
+                        }
+                    };
+                    if let Err(error) = result {
                         rx.close();
                         while let Ok(command) = rx.try_recv() {
                             reject(
@@ -535,7 +623,9 @@ async fn run(
                     }
                     key
                 });
-                peers.insert(key, (tx, task));
+                if let Some((_, old)) = peers.insert(key, (tx, task)) {
+                    old.abort();
+                }
                 continue;
             }
             Command::Detach(key) => {
@@ -561,6 +651,7 @@ async fn run(
             | Command::SetSessionPermission(key, _)
             | Command::Decide(key, ..)
             | Command::Native(key, ..)
+            | Command::RemoteSend(key, ..)
             | Command::Send(key, ..) => key,
         };
         if let Some((tx, _)) = peers.get(&key) {
@@ -597,6 +688,9 @@ async fn run(
         }
     }
     workers.shutdown().await;
+    if let Some(fleet) = fleet {
+        fleet.shutdown().await;
+    }
     Ok(())
 }
 
@@ -651,9 +745,9 @@ async fn delete_temporary(maintenance: &WorkspaceMaintenance, id: &str) -> Resul
 
 async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
     let event = match command {
-        Command::Send(_, text, ..) | Command::Native(_, text, ..) => {
-            Event::Rejected(key, text, reason.into())
-        }
+        Command::Send(_, text, ..)
+        | Command::RemoteSend(_, text, ..)
+        | Command::Native(_, text, ..) => Event::Rejected(key, text, reason.into()),
         Command::Refine(_, id, _) => Event::Refined(key, id, None),
         Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
@@ -663,40 +757,40 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
 }
 
 async fn subscribe(
-    endpoint: &Endpoint,
+    host: &LocalHost,
     target: AttachTarget,
     key: Key,
     rx: &Receiver<Command>,
     out: &Sender<Event>,
     models: Sender<Models>,
-    snapshots: Arc<std::path::Path>,
 ) -> Result<()> {
-    let connection = endpoint
-        .connect_or_launch()
+    let opened = host
+        .attach(target)
         .await
-        .context(tr("连接 e-server 失败", "Failed to connect to e-server"))?;
-    let (mut subscription, attachment) = session_client::attach(
-        connection,
-        target,
-        Advertisement::Prompts(
-            e_runtime::prompt::Frontend::Desktop,
-            crate::prompts::publish,
-        ),
-    )
-    .await
-    .context(tr("打开会话失败", "Failed to open session"))?;
-    let mut client = Client::attach(
-        attachment,
-        key,
-        out.clone(),
-        models.clone(),
-        &snapshots,
-        None,
-    )
-    .await?;
+        .context(tr("打开会话失败", "Failed to open session"))?;
+    drive(Source::Local(host, models), opened, key, rx, out).await
+}
+
+async fn drive(
+    mut source: Source<'_>,
+    (mut subscription, attachment): (SessionClient, Attachment),
+    key: Key,
+    rx: &Receiver<Command>,
+    out: &Sender<Event>,
+) -> Result<()> {
+    let mut client = Client::attach(attachment, key, out.clone(), source.origin()?, None).await?;
     loop {
         let connected = std::time::Instant::now();
         let result = client.listen(&mut subscription, rx).await;
+        if let Some(text) = client.uploading.take() {
+            client.staging.shutdown().await;
+            out.send(Event::Rejected(
+                key,
+                text,
+                tr("上传中断，未发送", "Upload interrupted. Not sent.").into(),
+            ))
+            .await?;
+        }
         let mut resume = subscription.resume_point();
         if client
             .pending
@@ -710,7 +804,10 @@ async fn subscribe(
             .into())))
                 .await?;
         }
-        if client.decisions.blocked() || client.pending.as_ref().is_some_and(|r| r.deciding) {
+        if matches!(source, Source::Visitor(_))
+            || client.decisions.blocked()
+            || client.pending.as_ref().is_some_and(|r| r.deciding)
+        {
             resume.require_snapshot();
         }
         if client
@@ -718,14 +815,15 @@ async fn subscribe(
             .as_ref()
             .is_some_and(|r| r.deciding || r.permission_edit)
         {
-            out.send(Event::Error(
-                Some(key),
-                tr(
-                    "连接中断，决定是否送达未知；不会重试，正在同步",
-                    "Disconnected. Decision delivery unknown; syncing without retry.",
-                )
-                .into(),
-            ))
+            let warning = tr(
+                "连接中断，决定是否送达未知；不会重试，正在同步",
+                "Disconnected. Decision delivery unknown; syncing without retry.",
+            );
+            out.send(if matches!(source, Source::Visitor(_)) {
+                Event::DeliveryUnknown(key, warning.into())
+            } else {
+                Event::Error(Some(key), warning.into())
+            })
             .await?;
         }
         drop(subscription);
@@ -742,6 +840,10 @@ async fn subscribe(
                 "连接中断，送达情况未知；请先检查会话，勿重复发送",
                 "Disconnected. Delivery unknown. Check the session before resending.",
             );
+            if matches!(source, Source::Visitor(_)) {
+                out.send(Event::DeliveryUnknown(key, warning.into()))
+                    .await?;
+            }
             out.send(if request.edit {
                 Event::Edited(key, Err(warning.into()))
             } else {
@@ -750,8 +852,9 @@ async fn subscribe(
             .await?;
         }
         if !result.as_ref().is_err_and(|e| {
-            e.downcast_ref::<std::io::Error>()
-                .is_some_and(session_client::reconnectable)
+            matches!(source, Source::Visitor(_))
+                || e.downcast_ref::<std::io::Error>()
+                    .is_some_and(session_client::reconnectable)
         }) {
             return result;
         }
@@ -760,14 +863,8 @@ async fn subscribe(
         if connected.elapsed() < Duration::from_secs(2) {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        let (replacement, attachment) = resume
-            .reconnect(
-                endpoint.connect_or_launch().await?,
-                Advertisement::Prompts(
-                    e_runtime::prompt::Frontend::Desktop,
-                    crate::prompts::publish,
-                ),
-            )
+        let (replacement, attachment) = source
+            .resume(&client.origin, resume)
             .await
             .context(tr("重新连接失败", "Reconnection failed"))?;
         subscription = replacement;
@@ -780,15 +877,8 @@ async fn subscribe(
             )
             .await;
         }
-        client = Client::attach(
-            attachment,
-            key,
-            out.clone(),
-            models.clone(),
-            &snapshots,
-            Some(client),
-        )
-        .await?;
+        client =
+            Client::attach(attachment, key, out.clone(), source.origin()?, Some(client)).await?;
     }
 }
 
@@ -808,12 +898,14 @@ const HISTORY_BATCH: usize = 50;
 struct Client {
     key: Key,
     out: Sender<Event>,
-    models: Sender<Models>,
+    origin: Origin,
     session: Session,
     control: Control,
     binding: Option<Binding>,
     directory: Arc<Directory>,
     pending: Option<Request>,
+    uploading: Option<String>,
+    staging: JoinSet<std::io::Result<session_client::StagedFiles>>,
     history_remaining: usize,
     transcript: Transcript,
     waiting: Vec<Arc<Queued>>,
@@ -834,8 +926,7 @@ impl Client {
         attachment: Attachment,
         key: Key,
         out: Sender<Event>,
-        models: Sender<Models>,
-        snapshots: &Arc<std::path::Path>,
+        origin: Origin,
         previous: Option<Self>,
     ) -> Result<Self> {
         let Attachment {
@@ -863,6 +954,7 @@ impl Client {
                 .out
                 .send(Event::SessionPermissions(key, attachment.permissions))
                 .await?;
+            client.origin = origin;
             client.transcript.replay_possible = true;
             if client.session.worktree_count != worktree_count {
                 client.session.worktree_count = worktree_count;
@@ -882,7 +974,7 @@ impl Client {
         let mut client = Self {
             key,
             out,
-            models,
+            origin,
             session: Session {
                 temporary: false,
                 worktree_count,
@@ -898,6 +990,8 @@ impl Client {
             binding,
             directory: Arc::default(),
             pending: None,
+            uploading: None,
+            staging: JoinSet::new(),
             history_remaining: HISTORY_BATCH.saturating_sub(entries.len()),
             transcript: Transcript::new(&conversation, &stream, binding),
             waiting: vec![],
@@ -924,9 +1018,14 @@ impl Client {
             client.decisions = old.decisions;
             client.decisions.retire();
         }
-        client
-            .transcript
-            .source(snapshots.clone(), client.session.id.clone());
+        if let Origin::Local { snapshots, .. } = &client.origin {
+            client
+                .transcript
+                .source(snapshots.clone(), client.session.id.clone());
+        } else {
+            client.session.cwd.clear();
+            client.transcript.remote = true;
+        }
         client.transcript.history(entries, before.is_some());
         client.transcript.restoring = true;
         for event in events {
@@ -964,6 +1063,13 @@ impl Client {
         subscription: &mut SessionClient,
         rx: &Receiver<Command>,
     ) -> Result<()> {
+        let (tx, mut media) = tokio::sync::mpsc::channel(16);
+        let mut transfers = JoinSet::new();
+        if matches!(self.origin, Origin::Visitor(_)) {
+            self.out
+                .send(Event::RemoteMedia(self.key, crate::port::Media(tx)))
+                .await?;
+        }
         let mut batch = 0;
         let mut since = Instant::now();
         loop {
@@ -980,6 +1086,37 @@ impl Client {
             batch += 1;
             tokio::select! {
                 _ = e_runtime::wait_for_deadline(self.transcript.deadline) => self.flush().await?,
+                Some(staged) = self.staging.join_next(), if !self.staging.is_empty() => {
+                    self.finish_upload(subscription, staged.ok().and_then(Result::ok)).await?;
+                }
+                Some(_) = transfers.join_next(), if !transfers.is_empty() => (),
+                Some(request) = media.recv(), if transfers.len() < 3 => {
+                    if let Origin::Visitor(mount) = &self.origin {
+                        use crate::port::ResourceRequest;
+                        match request {
+                            ResourceRequest::Read { occurrence, kind, mut reply } => {
+                                let fetch = mount.resource(subscription, occurrence, kind);
+                                transfers.spawn(async move {
+                                    tokio::select! {
+                                        biased;
+                                        _ = reply.closed() => (),
+                                        result = fetch => if let Ok((_, bytes)) = result { let _ = reply.send(bytes); },
+                                    }
+                                });
+                            }
+                            ResourceRequest::Complete { query, mut reply } => {
+                                let mount = mount.clone();
+                                transfers.spawn(async move {
+                                    tokio::select! {
+                                        biased;
+                                        _ = reply.closed() => (),
+                                        result = mount.complete(query) => if let Ok(rows) = result { let _ = reply.send(rows); },
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
                 Ok(command) = rx.recv() => self.command(subscription, command).await?,
                 delivery = subscription.next() => {
                     let delivery = delivery?;
@@ -991,7 +1128,8 @@ impl Client {
     }
 
     fn native_available(&self) -> bool {
-        self.control.controller
+        matches!(self.origin, Origin::Local { .. })
+            && self.control.controller
             && self.binding.is_some()
             && self.session.route.backend == BackendId::Pi
     }
@@ -1099,6 +1237,16 @@ impl Client {
             }
             return Ok(());
         }
+        if let Some(text) = self.uploading.take() {
+            self.staging.shutdown().await;
+            self.out
+                .send(Event::Rejected(
+                    self.key,
+                    text,
+                    tr("上传已取消，未发送", "Upload canceled. Not sent.").into(),
+                ))
+                .await?;
+        }
         let deciding = matches!(command, Command::Decide(..));
         let prompt_edit = match &command {
             Command::SavePrompts(_, edit) => Some(edit.after.clone()),
@@ -1108,7 +1256,23 @@ impl Client {
             command,
             Command::SetPermissionLevel(..) | Command::SetSessionPermission(..)
         );
-        let blocked = if matches!(&command, Command::Send(_, text, ..) | Command::Native(_, text, ..) | Command::Edit(_, _, text) if text.len() > MAX_TEXT_BYTES)
+        let blocked = if matches!(&self.origin, Origin::Visitor(mount) if !mount.live())
+            || matches!(
+                (&self.origin, &command),
+                (Origin::Local { .. }, Command::RemoteSend(..))
+                    | (
+                        Origin::Visitor(_),
+                        Command::SavePrompts(..)
+                            | Command::SetPermissionLevel(..)
+                            | Command::SetSessionPermission(..)
+                            | Command::Native(..)
+                    )
+            ) {
+            Some(tr(
+                "当前主机不支持此请求",
+                "Request unavailable on this host",
+            ))
+        } else if matches!(&command, Command::Send(_, text, ..) | Command::RemoteSend(_, text, ..) | Command::Native(_, text, ..) | Command::Edit(_, _, text) if text.len() > MAX_TEXT_BYTES)
         {
             Some(tr(
                 "消息超过服务允许的长度，未发送",
@@ -1156,6 +1320,24 @@ impl Client {
             } else {
                 requested
             }
+        };
+        let mut uploads = Vec::new();
+        let command = match command {
+            Command::RemoteSend(key, body, files, route, delivery) => {
+                use e_runtime::remote_resources::UploadKind;
+                for (index, file) in files {
+                    let kind = if file.image {
+                        UploadKind::Image
+                    } else if file.lines.is_some() {
+                        UploadKind::Text
+                    } else {
+                        UploadKind::File
+                    };
+                    uploads.push((index, kind, file.upload_source()));
+                }
+                Command::Send(key, body, route, delivery)
+            }
+            other => other,
         };
         let action = match command {
             Command::Native(_, original, directory, requested) => {
@@ -1246,6 +1428,14 @@ impl Client {
         };
         let intent =
             confirmation.unwrap_or_else(|| action.map_or(Intent::TakeControl, Intent::Act));
+        if let Origin::Visitor(mount) = &self.origin
+            && !uploads.is_empty()
+        {
+            self.uploading = text;
+            self.staging
+                .spawn(mount.stage_files(subscription, intent, uploads));
+            return Ok(());
+        }
         let (key, failure) = match subscription.request(intent).await {
             Ok(key) => (key, None),
             Err(SendError::Unknown(key, error)) => (key, Some(error)),
@@ -1297,6 +1487,54 @@ impl Client {
             text,
             recovering: false,
             edit,
+        });
+        if let Some(error) = failure {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    async fn finish_upload(
+        &mut self,
+        subscription: &mut SessionClient,
+        staged: Option<session_client::StagedFiles>,
+    ) -> Result<()> {
+        let text = self.uploading.take().context("missing upload owner")?;
+        let result = match staged {
+            Some(staged) if matches!(&self.origin, Origin::Visitor(mount) if mount.live()) => {
+                subscription.commit_files(staged).await
+            }
+            _ => Err(SendError::Unsent(std::io::Error::other(
+                "upload unavailable",
+            ))),
+        };
+        let (key, failure) = match result {
+            Ok(key) => (key, None),
+            Err(SendError::Unknown(key, error)) => (key, Some(error)),
+            Err(SendError::Unsent(_)) => {
+                self.out
+                    .send(Event::Rejected(
+                        self.key,
+                        text,
+                        tr(
+                            "附件上传失败或会话已切换，未发送",
+                            "Attachment upload failed or session changed. Not sent.",
+                        )
+                        .into(),
+                    ))
+                    .await?;
+                return Ok(());
+            }
+        };
+        self.pending = Some(Request {
+            key,
+            text: Some(text),
+            deciding: false,
+            recovering: false,
+            edit: false,
+            permission_edit: false,
+            prompt_edit: None,
+            cancel_trust: None,
         });
         if let Some(error) = failure {
             return Err(error.into());
@@ -1451,6 +1689,9 @@ impl Client {
                 self.out.send(Event::SessionPermissions(key, value)).await?
             }
             Update::Workspace(cwd) => {
+                if matches!(self.origin, Origin::Visitor(_)) {
+                    return Ok(());
+                }
                 self.session.cwd = cwd;
                 self.out
                     .send(Event::Attached(key, self.session.clone()))
@@ -1464,7 +1705,11 @@ impl Client {
                 self.transcript.submissions(entries);
                 self.publish_queue().await?;
             }
-            Update::SessionCreated(_) => self.out.send(Event::RefreshSessions).await?,
+            Update::SessionCreated(_) => {
+                if matches!(self.origin, Origin::Local { .. }) {
+                    self.out.send(Event::RefreshSessions).await?;
+                }
+            }
             Update::Notice(message) => self.transcript.notice(message),
             Update::Failure(message) => self.failure(message).await?,
             Update::ChildDecisions(decisions) => self.decisions.children(decisions),
@@ -1570,9 +1815,9 @@ impl Client {
                             .context_window
                             .filter(|n| *n > 0)
                     });
-                self.models
-                    .send((self.session.route.backend, providers))
-                    .await?;
+                if let Origin::Local { models, .. } = &self.origin {
+                    models.send((self.session.route.backend, providers)).await?;
+                }
             }
             AgentEvent::Interaction(InteractionEvent::Error { message, .. }) => {
                 self.failure(message).await?

@@ -62,6 +62,38 @@ impl Inspection {
             .await
     }
 
+    pub(crate) async fn host_picker_roots(
+        &self,
+        conversation: Option<ConversationId>,
+    ) -> Result<Vec<PathBuf>> {
+        self.read(move |db, version| db.host_picker_roots(version, conversation.as_ref()))
+            .await
+    }
+
+    pub(crate) async fn host_picker_page(
+        &self,
+        workspace: &Path,
+        before: Option<(i64, ConversationId)>,
+    ) -> Result<Vec<ResumeSummary>> {
+        let workspace = workspace_path(workspace)?;
+        self.read(move |db, version| {
+            db.filtered_picker_page(version, None, None, before, Some(&workspace))
+        })
+        .await
+    }
+
+    pub(crate) async fn temporary_roots(&self) -> Result<Vec<PathBuf>> {
+        self.read(|db, version| {
+            if version < 16 {
+                return Ok(Vec::new());
+            }
+            let mut query = db.sql.prepare("SELECT workspace FROM temporary_sessions")?;
+            let rows = query.query_map([], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     pub async fn recent_for_picker(
         &self,
         workspace: &Path,

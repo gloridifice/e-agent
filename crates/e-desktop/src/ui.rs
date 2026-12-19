@@ -32,13 +32,15 @@ pub(crate) use images::deck::CardImages;
 mod images;
 mod imports;
 pub(crate) use branches::Branches;
-pub(crate) use images::{Gallery, ReplyImages, Viewer};
+pub(crate) use images::{Gallery, ReplyImages, Viewer, remote_thumbnail};
 mod completion;
 pub(crate) mod composer;
 pub(crate) use completion::Completion;
 pub(crate) use composer::{InputHistory, activity::ComposerActivity};
 mod commands;
 mod conversation;
+mod devices;
+pub(crate) use devices::DeviceState;
 mod dictation;
 pub(crate) use dictation::Dictation;
 mod effects;
@@ -200,6 +202,23 @@ fn status_icon(state: Status, cx: &App) -> Div {
     )
 }
 impl Desktop {
+    fn sidebar_dialog_size(&self, w: &Window) -> (Pixels, Pixels, Pixels, bool) {
+        let view = w.viewport_size();
+        let width = px(900.).min(view.width - px(24.)).max(px(0.));
+        let height = px(700.)
+            .min(view.height - self.key_hint_height(w) - px(24.))
+            .max(px(0.));
+        let compact = width < px(760.) || w.rem_size() > px(21.);
+        let rail = if compact {
+            px(58.)
+        } else if self.language == crate::i18n::Language::English {
+            px(72.) + w.rem_size() * 9.
+        } else {
+            px(200.)
+        };
+        (width, height, rail, compact)
+    }
+
     fn animated_title(&self, key: Key, title: SharedString, w: &Window) -> Div {
         if !self.reduced
             && !self.system_reduced
@@ -347,7 +366,14 @@ impl Desktop {
             .justify_between()
             .text_color(rgb(colors.text_secondary))
             .text_size(type_size(12.))
-            .child(tr("项目", "Projects"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(tr("项目", "Projects")),
+            )
+            .child(self.device_globe(w, cx))
             .child(
                 sidebar_tool(
                     w,
@@ -366,7 +392,8 @@ impl Desktop {
             .px(px(12.))
             .pb(px(16.));
         let mut grouped = self.session_groups(&q);
-        let has_matches = !grouped.is_empty();
+        let remote_rows = self.remote_rows(&q, w, cx);
+        let has_matches = !grouped.is_empty() || !remote_rows.is_empty();
         let candidate = self
             .navigation
             .as_ref()
@@ -525,14 +552,17 @@ impl Desktop {
             .child(input)
             .child(head)
             .child(column().flex_shrink_0().px(px(12.)).child(pinned))
-            .child(list.child(tree).when(!has_matches && !q.is_empty(), |l| {
-                l.child(
-                    div()
-                        .p(px(12.))
-                        .text_color(rgb(colors.text_muted))
-                        .child(tr("没有匹配的会话", "No matching conversations")),
-                )
-            }))
+            .child(list.child(tree).children(remote_rows).when(
+                !has_matches && !q.is_empty(),
+                |l| {
+                    l.child(
+                        div()
+                            .p(px(12.))
+                            .text_color(rgb(colors.text_muted))
+                            .child(tr("没有匹配的会话", "No matching conversations")),
+                    )
+                },
+            ))
             .children(self.usage.footer(width, w, cx))
     }
     fn project_header(
@@ -1195,6 +1225,22 @@ impl Desktop {
                         .text_color(rgb(colors.accent))
                         .into_any_element()
                 };
+                if let Some(workspace) = self.remote_workspace(k)
+                    && let Some(project) = self
+                        .devices
+                        .data
+                        .projects
+                        .iter()
+                        .find(|p| &p.key == workspace)
+                {
+                    tab = tab.child(glyph(Glyph::Globe, 12.)).tooltip(
+                        e_desktop::components::tooltip(format!(
+                            "{} · {}",
+                            project.host,
+                            project.path.as_deref().unwrap_or(&project.label)
+                        )),
+                    );
+                }
                 tab = tab
                     .child(mark)
                     .child(div().max_w(px(170.)).truncate().child(self.animated_title(
@@ -1283,6 +1329,8 @@ impl Desktop {
                 .on_click(click(cx, move |s, w, cx| {
                     if terminal {
                         s.new_terminal(crate::desktop::PanelPlace::Dock, w, cx);
+                    } else if let Some(workspace) = s.remote_workspace(key).cloned() {
+                        s.new_remote(&workspace, Some(id), w, cx);
                     } else if let Some(chat) = s.chats.get(&key) {
                         s.create(chat.session.info.cwd.clone(), Some(id), w, cx)
                     }
@@ -1354,6 +1402,7 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.retire_viewer(w, cx);
         self.message_clock.begin_frame(cx);
         self.picker_buttons.clear();
         self.card_images
@@ -1469,7 +1518,7 @@ impl Render for Desktop {
                 s.pressed.remove(&e.keystroke.key);
             }))
             .capture_key_down(cx.listener(|s, e, w, cx| {
-                if !w.default_prevented() {
+                if !s.devices.open() && !w.default_prevented() {
                     if s.context_menu.is_none() && s.voice_key(e, w, cx) {
                         w.prevent_default();
                         cx.stop_propagation();
@@ -1648,6 +1697,15 @@ impl Render for Desktop {
         }
         if self.viewer.is_none() {
             root = root.child(crate::content::links::overlay(w, cx));
+        }
+        if self.devices.open() {
+            return root.child(self.device_panel(w, cx));
+        }
+        if !self.devices.data.host.pending.is_empty()
+            && self.menu.is_none()
+            && self.viewer.is_none()
+        {
+            root = root.child(self.device_alert(w, cx));
         }
         if let Some(menu) = self.context_overlay(w, cx) {
             return root.child(menu);

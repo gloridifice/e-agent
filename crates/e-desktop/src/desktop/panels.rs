@@ -143,6 +143,9 @@ impl Desktop {
     }
 
     pub(crate) fn panel_target(&self) -> Option<Key> {
+        if self.remote_workspace(self.current).is_some() {
+            return None;
+        }
         self.layout
             .dock(self.layout.focused())
             .map(|dock| dock.active)
@@ -154,7 +157,7 @@ impl Desktop {
                     .into_iter()
                     .flat_map(|d| d.tabs.iter().copied()),
             )
-            .find(|&key| self.is_open_chat(key))
+            .find(|&key| self.is_open_chat(key) && self.remote_workspace(key).is_none())
     }
 
     pub(crate) fn panel_place(&self, key: Key) -> Option<PanelPlace> {
@@ -179,6 +182,15 @@ impl Desktop {
     ) {
         if !self.loaded {
             self.error = Some(tr("工作区尚未就绪", "Workspace not ready").into());
+            return;
+        }
+        if self
+            .remote_workspace(match place {
+                PanelPlace::Conversation(key) => key,
+                PanelPlace::Dock => self.current,
+            })
+            .is_some()
+        {
             return;
         }
         let cwd = match place {
@@ -274,7 +286,9 @@ impl Desktop {
         let Some(from) = self.panel_place(key) else {
             return;
         };
-        if from == to || matches!(to, PanelPlace::Conversation(chat) if !self.is_open_chat(chat)) {
+        if from == to
+            || matches!(to, PanelPlace::Conversation(chat) if !self.is_open_chat(chat) || self.remote_workspace(chat).is_some())
+        {
             return;
         }
         self.unplace_panel(key, from);
@@ -393,6 +407,8 @@ impl Desktop {
     ) {
         if let Some(c) = self.chats.get_mut(&chat)
             && let Some(index) = c.transcript.index.resolve(token)
+            && (c.remote.is_none()
+                || matches!(&c.transcript.items[index], crate::port::Item::Tool { detail, .. } if detail.remote.is_some()))
         {
             c.panels.select(PanelTab::Preview);
             c.select(index, reveal);
@@ -409,6 +425,9 @@ impl Desktop {
         let Some(c) = self.chats.get_mut(&chat) else {
             return;
         };
+        if c.remote.is_some() && !c.preview.manual_preview {
+            return;
+        }
         c.toggle();
         if c.panels_collapsed() {
             self.preview_focus = None;

@@ -1,3 +1,4 @@
+mod devices;
 mod gallery;
 
 use crate::{i18n::tr, live::Preferences, port::*};
@@ -176,6 +177,7 @@ impl View {
 struct Demo {
     permission_level: e_runtime::PermissionLevel,
     permission_overrides: HashMap<String, e_runtime::PermissionLevel>,
+    devices: e_client::devices::Devices,
     prompts: e_runtime::prompt::Settings,
     views: HashMap<Key, View>,
     rows: Vec<Fixture>,
@@ -220,6 +222,7 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
             let mut demo = Demo {
                 permission_level: Default::default(),
                 permission_overrides: HashMap::new(),
+                devices: Default::default(),
                 prompts: Default::default(),
                 rows,
                 samples: Default::default(),
@@ -360,6 +363,8 @@ impl Demo {
             Command::ReadPermissions => {
                 batch.push(Event::PermissionLevel(Some(self.permission_level)))
             }
+            Command::Device(command) => self.device_command(command, &mut batch),
+            Command::RemoteList(..) | Command::RemoteAttach { .. } | Command::RemoteSend(..) => (),
             Command::ReadPrompts => batch.push(Event::Prompts(Ok(self.prompts.clone()))),
             Command::SavePrompts(_, edit) => {
                 self.prompts = edit.after;

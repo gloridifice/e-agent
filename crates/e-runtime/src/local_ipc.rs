@@ -25,7 +25,7 @@ mod tests;
 
 pub use frame::{Connection, Reader, Writer, MAX_FRAME_BYTES};
 
-pub const PROTOCOL_VERSION: u32 = 45;
+pub const PROTOCOL_VERSION: u32 = 46;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_RETRY: Duration = Duration::from_millis(40);
@@ -41,6 +41,15 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> AsyncStream for T {}
 type Stream = Box<dyn AsyncStream>;
 type ReadStream = ReadHalf<Stream>;
 type WriteStream = WriteHalf<Stream>;
+
+/// Reuse bounded session framing without conferring same-user endpoint authority.
+pub(crate) fn session_frames(
+    io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
+) -> (Reader, Writer) {
+    Connection::with_owner(Box::new(io), Owner::new(Scope::Connection))
+        .negotiated()
+        .split()
+}
 
 /// Endpoint identity is scoped to the current OS user and canonical state root.
 pub struct Endpoint {

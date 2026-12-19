@@ -84,6 +84,52 @@ async fn script(
 }
 
 #[tokio::test]
+async fn remote_substreams_cannot_request_local_launch_options_or_publish_legacy_drafts(
+) -> io::Result<()> {
+    use super::remote::{Open, SessionStream};
+    let (a, b) = tokio::io::duplex(4096);
+    let mut server = SessionStream::new(a);
+    let (_, mut writer) = SessionStream::new(b).split();
+    writer
+        .send(&serde_json::json!({
+            "session": "observe", "workspace": "project", "revision": 7, "conversation": "C", "cursor": null,
+            "executable": "untrusted"
+        }))
+        .await?;
+    assert_eq!(
+        server.accept().await.err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+
+    let (a, b) = tokio::io::duplex(4096);
+    let mut server = SessionStream::new(a);
+    let peer = async move {
+        let request = server.accept().await?;
+        assert_eq!(request.workspace(), "project");
+        assert_eq!(request.revision(), 7);
+        let (_, mut writer) = server.split();
+        let mut frame = header(AttachMode::Initial);
+        if let ServerMessage::Attached { seed_draft, .. } = &mut frame {
+            *seed_draft = Some("private text".into());
+        }
+        writer.send(&frame).await?;
+        writer.send(&history(Some(9), &[9])).await
+    };
+    let (result, sent) = tokio::join!(
+        SessionStream::new(b).attach(Open::Observe {
+            workspace: "project".into(),
+            revision: 7,
+            conversation: "C".into(),
+            cursor: None,
+        }),
+        peer
+    );
+    sent?;
+    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
     let snapshot = |state_events| {
         header(AttachMode::Snapshot {

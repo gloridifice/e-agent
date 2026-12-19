@@ -33,6 +33,7 @@ url = "2"
 mermaid-svg = "0.8"
 resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
 async-channel = "2"
+e-client = { workspace = true, features = ["lan"] }
 e-runtime.workspace = true
 e-server.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
@@ -59,6 +60,9 @@ futures-channel = "0.3"
 gpui-pre-windows = { version = "=0.3.14", default-features = false, features = ["test-support"] }
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+e-server = { workspace = true, features = ["lan"] }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }

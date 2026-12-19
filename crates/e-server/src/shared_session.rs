@@ -24,12 +24,28 @@ mod actor;
 mod antigravity;
 mod claude;
 mod codex;
+#[cfg(feature = "lan")]
+mod content;
 mod cursor;
 mod dsh;
+#[cfg(feature = "lan")]
+mod gateway;
 mod lifecycle;
 mod pi;
 mod presence;
+mod remote;
+use remote::Remote;
 
+#[cfg(any(feature = "lan", test))]
+#[must_use = "dropping the hold closes the authenticated link"]
+pub(crate) struct RemoteHold {
+    registry: Arc<Registry>,
+    name: String,
+    link: watch::Receiver<()>,
+    _attachment: lifecycle::Attachment,
+}
+
+const HISTORY_REVIEW_PREFIX: &str = "e-history-once-";
 const SESSION_LIMIT: usize = 32;
 const QUEUE: usize = 32;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -38,6 +54,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Service(Arc<Registry>);
 
 struct Registry {
+    #[cfg(feature = "lan")]
+    gateway: tokio::sync::OnceCell<Arc<gateway::Gateway>>,
     prompts: tokio::sync::OnceCell<Arc<crate::prompts::Authority>>,
     store: Store,
     sessions: Mutex<Sessions>,
@@ -49,6 +67,8 @@ struct Registry {
 struct Sessions {
     next_actor: u64,
     next_client: u64,
+    #[cfg(any(feature = "lan", test))]
+    links: HashMap<String, watch::Sender<()>>,
     entries: HashMap<ConversationId, Session>,
 }
 
@@ -74,6 +94,19 @@ impl Session {
 
 type Wire = Arc<ServerMessage>;
 
+type ResourceStore = Arc<tokio::sync::OnceCell<crate::remote_resources::ConversationResources>>;
+
+struct Joined {
+    initial: Vec<Wire>,
+    visitor: Option<ResourceStore>,
+}
+
+#[cfg(feature = "lan")]
+struct ResourceAccess {
+    lease: crate::storage::Conversation,
+    store: ResourceStore,
+}
+
 enum Command {
     SessionCreated(String),
     Start {
@@ -84,17 +117,36 @@ enum Command {
     },
     Join {
         client: u64,
+        remote: Option<Remote>,
         frontend: Option<crate::prompts::Registration>,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
-        reply: oneshot::Sender<Result<Vec<Wire>, String>>,
+        reply: oneshot::Sender<Result<Joined, String>>,
     },
     Message {
         client: u64,
         message: ClientMessage,
     },
+    #[cfg(feature = "lan")]
+    Resources {
+        client: u64,
+        upload: Option<(u64, u64, Option<e_runtime::Binding>)>,
+        reply: oneshot::Sender<ResourceAccess>,
+    },
+    #[cfg(feature = "lan")]
+    Files {
+        client: u64,
+        message: ClientMessage,
+        files: anyhow::Result<crate::remote_resources::PendingSubmission>,
+    },
+    #[cfg(any(feature = "lan", test))]
+    ReleaseRemote {
+        link: watch::Receiver<()>,
+        done: oneshot::Sender<()>,
+    },
     Leave {
         client: u64,
+        explicit: bool,
         attachment: lifecycle::Attachment,
     },
 }
@@ -228,6 +280,8 @@ impl Registry {
 impl Service {
     pub fn new(store: Store) -> Self {
         Self(Arc::new(Registry {
+            #[cfg(feature = "lan")]
+            gateway: Default::default(),
             prompts: Default::default(),
             store,
             sessions: Mutex::default(),
@@ -362,9 +416,8 @@ impl Service {
         }
     }
 
-    pub async fn serve(&self, mut connection: Connection) -> io::Result<()> {
-        let prompts = self
-            .0
+    async fn prompts(&self) -> io::Result<&Arc<crate::prompts::Authority>> {
+        self.0
             .prompts
             .get_or_try_init(|| async {
                 tokio::task::spawn_blocking(crate::prompts::Authority::load)
@@ -372,7 +425,11 @@ impl Service {
                     .map(Arc::new)
                     .map_err(io::Error::other)
             })
-            .await?;
+            .await
+    }
+
+    pub async fn serve(&self, mut connection: Connection) -> io::Result<()> {
+        let prompts = self.prompts().await?;
         let (target, frontend) = match timeout(WRITE_TIMEOUT, connection.recv()).await?? {
             Some(ClientMessage::Attach { target }) => (target, None),
             Some(ClientMessage::ReadPrompts { frontend }) => {
@@ -396,6 +453,8 @@ impl Service {
                     }
                 }
             }
+            #[cfg(feature = "lan")]
+            Some(ClientMessage::ManageHost) => return self.manage_host(connection).await,
             Some(ClientMessage::ReadPermissionLevel) => {
                 let value = tokio::task::spawn_blocking(crate::permissions::preference)
                     .await
@@ -408,7 +467,26 @@ impl Service {
             }
             _ => return Ok(()),
         };
+        self.subscribe(connection.split(), target, frontend, None)
+            .await
+    }
+
+    async fn subscribe(
+        &self,
+        (mut reader, mut writer): (e_runtime::local_ipc::Reader, e_runtime::local_ipc::Writer),
+        target: AttachTarget,
+        frontend: Option<crate::prompts::Registration>,
+        remote: Option<Remote>,
+    ) -> io::Result<()> {
         let attachment = self.0.lifecycle.reserve().ok_or_else(closed_service)?;
+        let visitor = remote.is_some();
+        let error_message = |message: String| ServerMessage::Error {
+            message: if visitor {
+                "Session unavailable".into()
+            } else {
+                message
+            },
+        };
         let cursor = match &target {
             AttachTarget::Existing { cursor, .. } => cursor.clone(),
             AttachTarget::NewCodex { .. }
@@ -421,17 +499,24 @@ impl Service {
         let (client, tx) = match self.session(target).await {
             Ok(session) => session,
             Err(error) => {
-                return connection
-                    .send(&ServerMessage::Error {
-                        message: error.to_string(),
-                    })
-                    .await
+                return timeout(
+                    WRITE_TIMEOUT,
+                    writer.send(&error_message(error.to_string())),
+                )
+                .await?
             }
         };
+        #[cfg(feature = "lan")]
+        let content = remote.as_ref().and_then(|r| r.content.clone());
+        #[cfg(feature = "lan")]
+        if let Some(content) = &content {
+            content.bind(client, &tx);
+        }
         let (out, mut updates) = mpsc::channel(QUEUE);
         let (reply, joined) = oneshot::channel();
         tx.send(Command::Join {
             client,
+            remote,
             frontend,
             cursor,
             out,
@@ -439,35 +524,80 @@ impl Service {
         })
         .await
         .map_err(closed)?;
-        let initial = match joined.await.map_err(closed)? {
-            Ok(initial) => initial,
-            Err(message) => return connection.send(&ServerMessage::Error { message }).await,
+        let mut departure = Departure {
+            tx: &tx,
+            client,
+            attachment: Some(attachment),
+            explicit: false,
         };
-        attachment.confirm();
-        let (mut reader, mut writer) = connection.split();
+        let Joined {
+            initial,
+            visitor: projection,
+        } = match joined.await.map_err(closed)? {
+            Ok(joined) => joined,
+            Err(message) => {
+                return timeout(WRITE_TIMEOUT, writer.send(&error_message(message))).await?
+            }
+        };
+        departure.attachment.as_ref().unwrap().confirm();
         let result = tokio::select! {
             result = async {
-                for message in initial {
-                    timeout(WRITE_TIMEOUT, writer.send(&*message)).await??;
-                }
-                while let Some(message) = updates.recv().await {
-                    timeout(WRITE_TIMEOUT, writer.send(&*message)).await??;
+                let mut initial = initial.into_iter();
+                loop {
+                    let message = match initial.next() {
+                        Some(message) => message,
+                        None => match updates.recv().await { Some(message) => message, None => break },
+                    };
+                    #[cfg(feature = "lan")]
+                    if let Some(content) = &content { content.observe(&message); }
+                    write_update(&mut writer, message, projection.as_ref()).await?;
                 }
                 Ok(())
             } => result,
             result = async {
                 loop {
-                    match reader.recv().await? {
-                        None | Some(ClientMessage::Detach) => return Ok(()),
-                        Some(ClientMessage::Attach { .. } | ClientMessage::AttachWithPrompts { .. } | ClientMessage::ReadPrompts { .. } | ClientMessage::WatchPresence { .. } | ClientMessage::ReadPermissionLevel) => return Err(io::Error::new(io::ErrorKind::InvalidData, "connection already subscribed")),
-                        Some(message) => tx.send(Command::Message {client, message}).await.map_err(closed)?,
+                    #[cfg(feature = "lan")]
+                    let frame = if let Some(content) = &content {
+                        use e_runtime::session_client::remote::VisitorFrame;
+                        match reader.recv().await? {
+                            Some(VisitorFrame::Ordinary(message)) => {
+                                if matches!(message, ClientMessage::Act { .. } | ClientMessage::TakeControl { .. }) {
+                                    content.cancel_upload();
+                                }
+                                Some(message)
+                            }
+                            Some(VisitorFrame::Files { batch, message: message @ ClientMessage::Act { action: e_runtime::shared_session::Action::Submit { .. }, .. } }) => {
+                                let files = content.prepare(batch, &message).await;
+                                tx.send(Command::Files { client, message, files }).await.map_err(closed)?;
+                                continue;
+                            }
+                            Some(_) => return Err(io::ErrorKind::InvalidData.into()),
+                            None => None,
+                        }
+                    } else { reader.recv().await? };
+                    #[cfg(not(feature = "lan"))]
+                    let frame = reader.recv().await?;
+                    match frame {
+                        None => return Ok(()),
+                        Some(ClientMessage::Detach) => {
+                            departure.explicit = true;
+                            return Ok(());
+                        }
+                        Some(message @ (ClientMessage::Act { .. } | ClientMessage::Older { .. } | ClientMessage::TakeControl { .. })) => {
+                            tx.send(Command::Message { client, message }).await.map_err(closed)?;
+                        }
+                        Some(message @ ClientMessage::ReleaseLocalShell { .. }) if !visitor => {
+                            tx.send(Command::Message { client, message }).await.map_err(closed)?;
+                        }
+                        Some(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid subscription message")),
                     }
                 }
             } => result,
         };
         drop(updates);
-        // Keep the reservation until the actor processes earlier client commands and Leave.
-        let _ = tx.send(Command::Leave { client, attachment }).await;
+        if let Ok(permit) = tx.reserve().await {
+            permit.send(departure.command());
+        }
         result
     }
 
@@ -477,11 +607,63 @@ impl Service {
 
     pub async fn shutdown(&self) {
         self.0.lifecycle.stop();
+        #[cfg(feature = "lan")]
+        if let Some(gateway) = self.0.gateway.get() {
+            gateway.stop().await;
+        }
         let sessions = std::mem::take(&mut self.0.sessions.lock().unwrap().entries);
         for (_, session) in sessions {
             let _ = session.task.await;
         }
         self.0.store.tracking.drain().await;
+    }
+}
+
+async fn write_update(
+    writer: &mut e_runtime::local_ipc::Writer,
+    message: Wire,
+    visitor: Option<&ResourceStore>,
+) -> io::Result<()> {
+    let message = if let Some(resources) = visitor {
+        let Some(projected) = remote::project(message, resources.get()) else {
+            return Ok(());
+        };
+        projected
+    } else {
+        message
+    };
+    timeout(WRITE_TIMEOUT, writer.send(&*message)).await?
+}
+
+// A cancelled gateway task must leave even if it was still waiting for Join.
+struct Departure<'a> {
+    tx: &'a mpsc::Sender<Command>,
+    client: u64,
+    attachment: Option<lifecycle::Attachment>,
+    explicit: bool,
+}
+
+impl Departure<'_> {
+    fn command(&mut self) -> Command {
+        Command::Leave {
+            client: self.client,
+            explicit: self.explicit,
+            attachment: self.attachment.take().unwrap(),
+        }
+    }
+}
+
+impl Drop for Departure<'_> {
+    fn drop(&mut self) {
+        if self.attachment.is_some() {
+            if let Err(mpsc::error::TrySendError::Full(command)) = self.tx.try_send(self.command())
+            {
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(command).await;
+                });
+            }
+        }
     }
 }
 

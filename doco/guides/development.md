@@ -90,7 +90,15 @@ With fresh desktop state, `--mock` opens **图片预览** (image previews) and a
 
 Live sends use the same [native launch permissions](../specs/runtime-and-adapters.md#interactive-launch-permissions) as the terminal. Review the project and selected agent before sending. Use the native CLI for sign-in. The desktop model picker reads the shared startup route, model marks and cached or attached agent catalogs. On a fresh install a backend's default route may be the only available choice. Non-binary agent questions require opening the conversation in `e -r` and taking control there.
 
-The composer’s `+` picker, file drops and clipboard imports create [indexed local references](../specs/interaction-and-sessions.md#desktop-attachments), not file uploads. The Help menu lists desktop gestures. Use File to add a project or refresh the conversation list, and View to restore the default workspace. Run `cargo test --locked -p e-desktop` for layout, Preview and isolated service checks.
+For local conversations, the composer’s `+` picker, file drops and clipboard imports create [indexed local references](../specs/interaction-and-sessions.md#desktop-attachments), not file uploads. The Help menu lists desktop gestures. Use File to add a project or refresh the conversation list, and View to restore the default workspace. Run `cargo test --locked -p e-desktop` for layout, Preview and isolated service checks.
+
+### LAN workspaces on Windows
+
+Use matching live Desktop and `e-server` builds on two Windows devices. Use separate test state directories and disposable projects. The globe beside Projects opens device management. On the execution host, open **Share this PC**. Review **Shared projects**, check the suggested private IPv4 address and choose a free UDP port before turning on **Allow LAN connections**. If the host has multiple interfaces, enter the address on the intended network. Shared agents can execute commands with the host user's permissions. Only share with devices you trust.
+
+Generate a one-time password or set a custom password. On the visiting desktop, open **Connect** and select a discovered host or enter its address manually. Compare the complete fingerprint independently before entering the password. On the host, compare the visitor fingerprint before allowing access. On the visitor, expand the host under **Devices** to add a project. See [remote workspaces](../specs/interaction-and-sessions.md#remote-workspaces-windows) for control and disconnect behavior.
+
+Discovery uses UDP broadcast on port 47621. If broadcasts are blocked, use the explicit host address and port. Check the firewall rule for the chosen private network and UDP port. Do not expose the listener to the Internet. Neither hidden fixtures nor loopback verify two-device discovery, routing or firewall behavior.
 
 ### Hidden Windows fixtures
 
@@ -171,6 +179,7 @@ Cargo uses the official crates.io registry. Add dependencies to the owning packa
 - Native backends and session service: `crates/e-server/Cargo.toml`
 - Application composition, effects, and executable targets: `crates/e-agent/Cargo.toml`
 - Headless contracts and worker infrastructure: `crates/e-runtime/Cargo.toml`
+- Execution host selection and headless client: `crates/e-client/Cargo.toml`
 - Shared highlighting and key bindings: `crates/e-frontend/Cargo.toml`
 - Terminal state or rendering: `crates/e-tui/Cargo.toml`
 - Native desktop, including the `vendor/yummy-gpui` path dependency: `crates/e-desktop/Cargo.toml`

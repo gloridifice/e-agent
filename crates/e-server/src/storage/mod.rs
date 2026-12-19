@@ -11,6 +11,9 @@ pub use environment::{config_root, initialize_environment};
 pub(crate) mod root;
 mod tasks;
 mod temporary;
+#[cfg(windows)]
+pub(crate) use temporary::directory_handle;
+pub(crate) use temporary::identity as directory_identity;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tracking;
