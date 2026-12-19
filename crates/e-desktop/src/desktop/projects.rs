@@ -112,7 +112,8 @@ impl Desktop {
         self.menu = None;
         self.projects.retain(|p| *p != path);
         self.hidden_projects.remove(&path);
-        self.heights.remove(&path);
+        self.heights
+            .remove(&crate::ui::ProjectKey::Local(path.clone()));
         self.collapsed.remove(&path);
         self.chats.retain(|_, chat| {
             if chat.session.info.cwd != path {

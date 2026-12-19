@@ -5,6 +5,7 @@ use e_runtime::{
     remote_resources::{Upload, UploadKind},
     tool_data::ToolPreviewSecondary,
 };
+use e_runtime::{tool_data::ToolPreviewPrimary, tool_observation::PROTECTED_DETAIL};
 use tempfile::TempDir;
 
 struct Fixture {

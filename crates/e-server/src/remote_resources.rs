@@ -12,8 +12,7 @@ use e_runtime::{
     remote_resources::{
         Publication, Resource, ResourceKey, ResourceKind, MAX_IMAGE_PIXELS, MAX_RESOURCE_BYTES,
     },
-    tool_data::{literal_tool_text, ToolPreview, ToolPreviewPrimary},
-    tool_observation::{sensitive, PROTECTED_DETAIL},
+    tool_data::ToolPreview,
 };
 use files::Directory;
 use image::{DynamicImage, ImageFormat, ImageReader};
@@ -344,36 +343,20 @@ fn entries(index: &Index) -> impl Iterator<Item = Resource> + '_ {
 }
 
 fn sanitized(activity: &ToolActivity) -> Result<ToolPreview> {
-    use ToolPreviewPrimary::*;
-    let safe = |text: &str| {
-        text.len() <= 4096
-            && !text.contains(PROTECTED_DETAIL)
-            && !sensitive(text)
-            && literal_tool_text(text, 4096, false).is_some()
-    };
+    use e_runtime::remote_resources::{public_preview, public_preview_text};
     let preview = activity.preview.as_ref().context("no public preview")?;
-    ensure!(
-        safe(&activity.label)
-            && (activity.summary.is_empty() || safe(&activity.summary))
-            && safe(&preview.name),
-        "private preview"
-    );
-    ensure!(
-        match &preview.primary {
-            Location { path, .. } => safe(path),
-            Locations { paths, .. } => paths.len() <= 16 && paths.iter().all(|s| safe(s)),
-            Named { tool, server } => safe(tool) && server.as_deref().is_none_or(safe),
-            Search { query, path } => safe(query) && path.as_deref().is_none_or(safe),
-            Command { command, .. } => safe(command),
-            Json { .. } => false,
-        },
-        "private preview"
-    );
-    Ok(ToolPreview {
+    let sanitized = ToolPreview {
         name: preview.name.clone(),
         primary: preview.primary.clone(),
         secondary: None,
-    })
+    };
+    ensure!(
+        public_preview_text(&activity.label)
+            && (activity.summary.is_empty() || public_preview_text(&activity.summary))
+            && public_preview(&sanitized),
+        "private preview"
+    );
+    Ok(sanitized)
 }
 
 fn decode(bytes: &[u8], expected: Option<ImageFormat>) -> Result<DynamicImage> {

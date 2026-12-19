@@ -213,178 +213,159 @@ impl Desktop {
             .collect()
     }
 
-    pub(in crate::ui) fn remote_rows(&self, query: &str, w: &mut Window, cx: &Cx) -> Vec<Div> {
-        let c = crate::theme::colors(cx);
-        self.devices
-            .data
-            .projects
-            .iter()
-            .filter_map(|p| {
-                let keys = self.remote_keys(p, query);
-                if !query.is_empty() && keys.is_empty() {
-                    return None;
-                }
-                let online = self.online(p);
-                let link = link_status(online, p.reconnecting);
-                let tip = format!(
-                    "{} · {}",
-                    p.host,
-                    p.path.as_deref().filter(|_| online).unwrap_or(link)
-                );
-                let key = p.key.clone();
-                let id = format!("remote-{}-{}", key.server.fingerprint(), key.workspace);
-                let mut label = row()
-                    .id(id.clone())
-                    .h_full()
-                    .min_w_0()
+    pub(in crate::ui) fn remote_project_tip(&self, p: &ProjectView) -> String {
+        let online = self.online(p);
+        let detail = p
+            .path
+            .as_deref()
+            .filter(|_| online)
+            .unwrap_or_else(|| link_status(online, p.reconnecting));
+        format!("{} · {detail}", p.host)
+    }
+
+    pub(in crate::ui) fn remote_project_actions(
+        &self,
+        mut actions: Div,
+        p: &ProjectView,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> Div {
+        let key = p.key.clone();
+        let id = format!("{}-{}", key.server.fingerprint(), key.workspace);
+        if !self.online(p) {
+            let server = key.server.clone();
+            actions = actions.child(
+                sidebar_tool(
+                    w,
+                    cx,
+                    format!("retry-{id}"),
+                    Glyph::RefreshCw,
+                    tr("重试", "Retry"),
+                )
+                .on_click(click(cx, move |s, _, _| {
+                    s.device_command(Device::Retry(server.clone()))
+                })),
+            );
+        } else if let Some(path) = p.path.clone() {
+            actions = actions.child(
+                sidebar_tool(
+                    w,
+                    cx,
+                    format!("copy-{id}"),
+                    Glyph::Copy,
+                    tr("复制工作区绝对路径", "Copy absolute workspace path"),
+                )
+                .on_click(click(cx, move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))
+                })),
+            );
+        }
+        actions.child(
+            sidebar_tool(
+                w,
+                cx,
+                format!("remove-{id}"),
+                Glyph::Close,
+                tr("移除远程项目", "Remove remote project"),
+            )
+            .on_click(click(cx, move |s, _, _| {
+                s.device_command(Device::Remove(key.clone()))
+            })),
+        )
+    }
+
+    pub(in crate::ui) fn remote_project_context(
+        &mut self,
+        ws: &e_client::directory::WorkspaceKey,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some(project) = self.devices.data.projects.iter().find(|p| &p.key == ws) else {
+            return;
+        };
+        let mut rows = Vec::new();
+        if self.online(project)
+            && let Some(path) = project.path.clone()
+        {
+            let key = ws.clone();
+            rows.push(
+                Entry::new(tr("新建会话", "New conversation"), move |s, w, cx| {
+                    s.start_remote_project(&key, w, cx)
+                })
+                .icon(Glyph::Plus),
+            );
+            rows.push(Entry::copy(
+                tr("复制工作区绝对路径", "Copy absolute workspace path"),
+                path,
+            ));
+        } else {
+            let host = ws.server.clone();
+            rows.push(
+                Entry::new(tr("重试", "Retry"), move |s, _, _| {
+                    s.device_command(Device::Retry(host.clone()))
+                })
+                .icon(Glyph::RefreshCw),
+            );
+        }
+        let key = ws.clone();
+        rows.push(
+            Entry::new(
+                tr("移除远程项目", "Remove remote project"),
+                move |s, _, _| s.device_command(Device::Remove(key.clone())),
+            )
+            .icon(Glyph::Close),
+        );
+        self.open_context(rows, w, cx);
+    }
+
+    pub(in crate::ui) fn remote_footer(&self, p: &ProjectView, w: &mut Window, cx: &Cx) -> Div {
+        let mut footer = row()
+            .px(px(10.))
+            .h(px(effects::row_height(w)))
+            .text_color(rgb(crate::theme::colors(cx).text_secondary));
+        let Some(page) = self.remote.get(&p.key) else {
+            return footer;
+        };
+        if page.loading.is_some() {
+            return footer.child(tr("加载中…", "Loading…"));
+        }
+        if let Some(error) = &page.error {
+            footer = footer.child(
+                div()
+                    .id(format!(
+                        "remote-error-{}-{}",
+                        p.key.server.fingerprint(),
+                        p.key.workspace
+                    ))
                     .flex_1()
-                    .gap(px(5.))
-                    .pl(px(5.))
-                    .rounded(px(crate::theme::radius(cx).md.into()))
-                    .tooltip(tooltip(tip))
-                    .when(online, |r| {
-                        r.child(glyph(
-                            if self.remote.get(&key).is_some_and(|p| p.expanded)
-                                || !query.is_empty()
-                            {
-                                Glyph::ChevronDown
-                            } else {
-                                Glyph::ChevronRight
-                            },
-                            CHEVRON,
-                        ))
-                    })
-                    .child(glyph(Glyph::Folder, 14.))
-                    .child(glyph(Glyph::Globe, 10.))
-                    .child(div().flex_1().min_w_0().truncate().child(p.label.clone()));
-                if online {
-                    let target = key.clone();
-                    label = label
-                        .cursor_pointer()
-                        .tab_index(0)
-                        .focus_visible(move |b| b.bg(rgb(c.hover)))
-                        .hover(move |b| b.bg(rgb(c.hover)))
-                        .on_click(click(cx, move |s, _, cx| {
-                            s.open_remote_project(target.clone(), cx);
-                        }));
-                }
-                let mut line = row()
-                    .h(px(PROJECT_HEADER))
-                    .flex_none()
-                    .mt(px(6.))
-                    .gap(px(2.))
-                    .text_color(rgb(if online { c.text } else { c.text_muted }))
-                    .child(label);
-                if !online {
-                    let server = key.server.clone();
-                    line = line.child(
-                        sidebar_tool(
-                            w,
-                            cx,
-                            format!("retry-{id}"),
-                            Glyph::RefreshCw,
-                            format!("{link} · {}", tr("重试", "Retry")),
-                        )
-                        .on_click(click(cx, move |s, _, _| {
-                            s.device_command(Device::Retry(server.clone()))
-                        })),
-                    );
-                }
-                let page = self.remote.get(&key).filter(|page| online && page.expanded);
-                if page.and_then(|page| page.route()).is_some() {
-                    let workspace = key.clone();
-                    line = line.child(
-                        sidebar_tool(
-                            w,
-                            cx,
-                            format!("new-{id}"),
-                            Glyph::Plus,
-                            tr("新建远程会话", "New remote conversation"),
-                        )
-                        .on_click(click(cx, move |s, w, cx| {
-                            s.new_remote(&workspace, None, w, cx);
-                        })),
-                    );
-                }
-                let remove = key.clone();
-                let line = line.child(
-                    sidebar_tool(
-                        w,
-                        cx,
-                        format!("remove-{id}"),
-                        Glyph::Close,
-                        tr("移除远程项目", "Remove remote project"),
-                    )
-                    .on_click(click(cx, move |s, _, _| {
-                        s.device_command(Device::Remove(remove.clone()))
-                    })),
-                );
-                let mut group = column().flex_none().child(line);
-                for &k in &keys {
-                    let chat = &self.chats[&k];
-                    let selected =
-                        self.current == k || self.navigation.as_ref().is_some_and(|n| n.key == k);
-                    let session = row()
-                        .id(("remote-session", k))
-                        .h(px(effects::row_height(w)))
-                        .pl(px(21.))
-                        .pr(px(6.))
-                        .gap(px(7.))
-                        .rounded(px(crate::theme::radius(cx).md.into()))
-                        .cursor_pointer()
-                        .when(selected, |r| r.bg(rgb(c.active)))
-                        .when(!selected, |r| {
-                            r.hover(move |r| r.bg(rgb(c.hover).opacity(0.6)))
-                        })
-                        .child(status(
-                            ("remote-status", k),
-                            chat.session.status,
-                            drafted(chat, cx),
-                            w,
-                            cx,
-                        ))
-                        .child(div().flex_1().min_w_0().truncate().child(self.title(k)))
-                        .on_click(click(cx, move |s, w, cx| s.activate(k, None, w, cx)));
-                    group = group.child(session);
-                }
-                if let Some(page) = page.filter(|_| query.is_empty()) {
-                    let hint = if page.loading.is_some() {
-                        Some(tr("加载中…", "Loading…"))
-                    } else if let Some(err) = page.error.as_deref() {
-                        Some(err)
-                    } else if keys.is_empty() {
-                        Some(tr(
-                            "暂无会话，点击 + 新建",
-                            "No conversations. Click + to start.",
-                        ))
-                    } else {
-                        None
-                    };
-                    if let Some(hint) = hint {
-                        group = group.child(
-                            div()
-                                .pl(px(21.))
-                                .text_color(rgb(c.text_secondary))
-                                .child(hint.to_owned()),
-                        );
-                    }
-                    if page.loading.is_none() && (page.next.is_some() || page.error.is_some()) {
-                        let append = page.next.is_some();
-                        group = group.child(
-                            ghost_button(w, cx, format!("more-{id}"))
-                                .child(if page.error.is_some() {
-                                    tr("重试", "Retry")
-                                } else {
-                                    tr("加载更多", "Load more")
-                                })
-                                .on_click(click(cx, move |s, _, _| {
-                                    s.load_remote(key.clone(), append)
-                                })),
-                        );
-                    }
-                }
-                Some(group)
+                    .truncate()
+                    .child(error.clone())
+                    .tooltip(tooltip(error.clone())),
+            );
+        }
+        if page.next.is_none() && page.error.is_none() {
+            if page.route().is_none() {
+                return footer.child(tr("主机没有可用的 Agent", "No agents available on host"));
+            }
+            return footer.child(tr(
+                "暂无会话，点击 + 新建",
+                "No conversations. Click + to start.",
+            ));
+        }
+        let key = p.key.clone();
+        let append = page.next.is_some();
+        footer.child(
+            ghost_button(
+                w,
+                cx,
+                format!("more-{}-{}", key.server.fingerprint(), key.workspace),
+            )
+            .child(if page.error.is_some() {
+                tr("重试", "Retry")
+            } else {
+                tr("加载更多", "Load more")
             })
-            .collect()
+            .on_click(click(cx, move |s, _, _| s.load_remote(key.clone(), append))),
+        )
     }
 }

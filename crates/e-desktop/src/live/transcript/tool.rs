@@ -73,17 +73,54 @@ pub(super) fn call(tool: &ToolActivity) -> ToolDetail {
     } else if matches!(tool.capability, ToolCapability::Command) {
         detail.result = Section::Terminal;
     }
-    match (primary, &tool.reference) {
+    primary_sections(&mut detail, primary, tool.reference.as_ref());
+    for item in &tool.items {
+        detail.push(Section::Name, &item.label);
+        reference_text(&mut detail, &item.reference);
+    }
+    if let Some(ToolPreviewSecondary::Terminal { output, truncated }) =
+        tool.preview.as_ref().and_then(|p| p.secondary.as_ref())
+    {
+        detail.push(Section::Terminal, output);
+        if *truncated {
+            detail.push(
+                Section::Plain,
+                crate::i18n::tr("[输出已截断]", "[Output truncated]"),
+            );
+        }
+    }
+    if detail.raw.trim().is_empty() {
+        detail.push(Section::Plain, &tool.summary);
+    }
+    detail
+}
+
+pub(crate) fn remote_preview(bytes: &[u8]) -> Option<ToolDetail> {
+    let preview: e_runtime::tool_data::ToolPreview = serde_json::from_slice(bytes).ok()?;
+    if !e_runtime::remote_resources::public_preview(&preview) {
+        return None;
+    }
+    let mut detail = ToolDetail::default();
+    primary_sections(&mut detail, Some(&preview.primary), None);
+    (!detail.sections.is_empty()).then_some(detail)
+}
+
+fn primary_sections(
+    detail: &mut ToolDetail,
+    primary: Option<&Primary>,
+    reference: Option<&ToolReference>,
+) {
+    match (primary, reference) {
         (Some(Primary::Json { source, .. }), _) => detail.push(Section::Json, source),
         (Some(Primary::Command { command, .. }), _) => {
             detail.push(Section::Command, command);
             detail.result = Section::Terminal;
         }
         (_, Some(reference @ (ToolReference::Diff { .. } | ToolReference::Hunks(_)))) => {
-            reference_text(&mut detail, reference)
+            reference_text(detail, reference)
         }
         (_, Some(reference @ ToolReference::Lines { lines, .. })) if !lines.is_empty() => {
-            reference_text(&mut detail, reference)
+            reference_text(detail, reference)
         }
         (Some(Primary::Location { path, .. }), _) => detail.push(Section::Path, path),
         (Some(Primary::Locations { paths, omitted }), _) => {
@@ -109,28 +146,9 @@ pub(super) fn call(tool: &ToolActivity) -> ToolDetail {
                 detail.push(Section::Plain, server);
             }
         }
-        (None, Some(reference)) => reference_text(&mut detail, reference),
+        (None, Some(reference)) => reference_text(detail, reference),
         (None, None) => {}
     }
-    for item in &tool.items {
-        detail.push(Section::Name, &item.label);
-        reference_text(&mut detail, &item.reference);
-    }
-    if let Some(ToolPreviewSecondary::Terminal { output, truncated }) =
-        tool.preview.as_ref().and_then(|p| p.secondary.as_ref())
-    {
-        detail.push(Section::Terminal, output);
-        if *truncated {
-            detail.push(
-                Section::Plain,
-                crate::i18n::tr("[输出已截断]", "[Output truncated]"),
-            );
-        }
-    }
-    if detail.raw.trim().is_empty() {
-        detail.push(Section::Plain, &tool.summary);
-    }
-    detail
 }
 
 fn reference_text(detail: &mut ToolDetail, value: &ToolReference) {

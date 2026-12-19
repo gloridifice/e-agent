@@ -8,6 +8,7 @@ use std::net::SocketAddrV4;
 
 pub enum DeviceCommand {
     Host(HostCommand),
+    Visibility(Vec<String>),
     Discover,
     Pair {
         request: u64,

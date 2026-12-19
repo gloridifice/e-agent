@@ -37,6 +37,8 @@ pub struct HostStatus {
     pub challenge: Option<ChallengeStatus>,
 }
 
+pub const VISIBILITY_BATCH: usize = 1024;
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "host", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostCommand {
@@ -61,6 +63,10 @@ pub enum HostCommand {
     },
     Register {
         paths: Vec<PathBuf>,
+    },
+    Visibility {
+        hidden: Vec<String>,
+        more: bool,
     },
     Share {
         workspace: WorkspaceId,

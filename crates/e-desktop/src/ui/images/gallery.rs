@@ -58,8 +58,25 @@ impl Photo {
         cx.observe(&entity, |_, _, cx| cx.notify()).detach();
         entity
     }
+}
 
-    fn open(entity: &Entity<Self>, s: &mut Desktop, w: &mut Window, cx: &mut Cx) {
+pub(super) trait TileSource: Sized + 'static {
+    fn path(&self) -> Option<&Path> {
+        None
+    }
+    fn copied(&self) -> bool;
+    fn open_tile(entity: &Entity<Self>, desktop: &mut Desktop, w: &mut Window, cx: &mut Cx);
+    fn copy_tile(&mut self, cx: &mut Context<Self>);
+}
+
+impl TileSource for Photo {
+    fn path(&self) -> Option<&Path> {
+        Some(&self.path)
+    }
+    fn copied(&self) -> bool {
+        self.copied
+    }
+    fn open_tile(entity: &Entity<Self>, s: &mut Desktop, w: &mut Window, cx: &mut Cx) {
         let bytes = entity.read(cx).source.clone();
         let picture = cx.new(|cx| {
             Picture::load_with(w, cx, move || Some(render_image(decode_source(&bytes)?)))
@@ -78,7 +95,7 @@ impl Photo {
         );
     }
 
-    fn copy(&mut self, cx: &mut Context<Self>) {
+    fn copy_tile(&mut self, cx: &mut Context<Self>) {
         let source = self.source.clone();
         let decoders = cx.default_global::<ImageBudget>().decoders.clone();
         self.copying = Some(cx.spawn(async move |photo, cx| {
@@ -124,7 +141,7 @@ pub(crate) struct Gallery {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Tile {
+pub(super) struct Tile {
     id: u64,
     x: f32,
     y: f32,
@@ -132,7 +149,7 @@ struct Tile {
     height: f32,
 }
 
-fn masonry(width: f32, photos: &[(u64, f32)]) -> (Vec<Tile>, f32) {
+pub(super) fn masonry(width: f32, photos: &[(u64, f32)]) -> (Vec<Tile>, f32) {
     let count = (((width + GAP) / (220. + GAP)).round() as usize)
         .min(photos.len())
         .max(1);
@@ -294,12 +311,7 @@ impl Gallery {
         if tiles.is_empty() {
             return None;
         }
-        let mut gallery = div()
-            .relative()
-            .w_full()
-            .flex_none()
-            .mt(px(GAP))
-            .h(px(height));
+        let mut gallery = surface(height);
         for tile in tiles {
             let Entry::Ready(entity) = &self.entries[&tile.id] else {
                 continue;
@@ -310,24 +322,17 @@ impl Gallery {
     }
 }
 
+pub(super) fn surface(height: f32) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .flex_none()
+        .mt(px(GAP))
+        .h(px(height))
+}
+
 impl Tile {
-    fn render(
-        self,
-        entity: &Entity<Photo>,
-        view: WeakEntity<Desktop>,
-        w: &mut Window,
-        cx: &App,
-    ) -> Stateful<Div> {
-        let colors = crate::theme::colors(cx);
-        let photo = entity.read(cx);
-        let image = photo.image.clone();
-        let copied = photo.copied;
-        let target = entity.clone();
-        let menu_target = entity.clone();
-        let menu_view = view.clone();
-        let id = entity.entity_id();
-        let (button, hover) = interactive(("gallery-image", id), w, cx);
-        let copy = entity.downgrade();
+    fn frame(self, button: Stateful<Div>, image: Arc<RenderImage>, cx: &App) -> Stateful<Div> {
         button
             .debug_selector(|| "gallery-image".into())
             .absolute()
@@ -338,34 +343,6 @@ impl Tile {
             .rounded(px(6.))
             .overflow_hidden()
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Right, move |_, w, cx| {
-                cx.stop_propagation();
-                let open = menu_target.clone();
-                let copy = open.clone();
-                let path = open.read(cx).path.to_string_lossy().into_owned();
-                let _ = menu_view.update(cx, |s, cx| {
-                    s.open_context(
-                        vec![
-                            menus::Entry::new(tr("查看原图", "View image"), move |s, w, cx| {
-                                Photo::open(&open, s, w, cx)
-                            })
-                            .icon(Glyph::Image),
-                            menus::Entry::new(tr("复制图片", "Copy image"), move |_, _, cx| {
-                                copy.update(cx, Photo::copy)
-                            })
-                            .icon(Glyph::Copy),
-                            menus::Entry::copy(tr("复制图片路径", "Copy image path"), path)
-                                .icon(Glyph::Link),
-                        ],
-                        w,
-                        cx,
-                    )
-                });
-            })
-            .on_click(move |_, w, cx| {
-                cx.stop_propagation();
-                let _ = view.update(cx, |s, cx| Photo::open(&target, s, w, cx));
-            })
             .child(
                 img(image)
                     .size_full()
@@ -378,8 +355,69 @@ impl Tile {
                     .inset_0()
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(rgb(colors.border)),
+                    .border_color(rgb(crate::theme::colors(cx).border)),
             )
+    }
+
+    fn render(
+        self,
+        entity: &Entity<Photo>,
+        view: WeakEntity<Desktop>,
+        w: &mut Window,
+        cx: &App,
+    ) -> Stateful<Div> {
+        self.interactive(entity, entity.read(cx).image.clone(), view, w, cx)
+    }
+
+    pub(super) fn interactive<T: TileSource>(
+        self,
+        entity: &Entity<T>,
+        image: Arc<RenderImage>,
+        view: WeakEntity<Desktop>,
+        w: &mut Window,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let colors = crate::theme::colors(cx);
+        let copied = entity.read(cx).copied();
+        let target = entity.clone();
+        let menu_target = entity.clone();
+        let menu_view = view.clone();
+        let id = entity.entity_id();
+        let (button, hover) = interactive(("gallery-image", id), w, cx);
+        let copy = entity.downgrade();
+        self.frame(button, image, cx)
+            .on_mouse_down(MouseButton::Right, move |_, w, cx| {
+                cx.stop_propagation();
+                let open = menu_target.clone();
+                let copy = open.clone();
+                let path = open
+                    .read(cx)
+                    .path()
+                    .map(|p| p.to_string_lossy().into_owned());
+                let _ = menu_view.update(cx, |s, cx| {
+                    let mut rows = vec![
+                        menus::Entry::new(tr("查看原图", "View image"), move |s, w, cx| {
+                            T::open_tile(&open, s, w, cx)
+                        })
+                        .icon(Glyph::Image),
+                        menus::Entry::new(tr("复制图片", "Copy image"), move |_, _, cx| {
+                            copy.update(cx, T::copy_tile)
+                        })
+                        .icon(Glyph::Copy),
+                    ];
+                    if let Some(path) = path {
+                        rows.push(
+                            menus::Entry::copy(tr("复制图片路径", "Copy image path"), path)
+                                .icon(Glyph::Link),
+                        );
+                    }
+                    s.open_context(rows, w, cx)
+                });
+            })
+            .on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                let _ = view.update(cx, |s, cx| T::open_tile(&target, s, w, cx));
+            })
             .when(hover > 0. || copied, |tile| {
                 tile.child(
                     row()
@@ -398,7 +436,7 @@ impl Tile {
                         )
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            let _ = copy.update(cx, Photo::copy);
+                            let _ = copy.update(cx, T::copy_tile);
                         }),
                 )
             })

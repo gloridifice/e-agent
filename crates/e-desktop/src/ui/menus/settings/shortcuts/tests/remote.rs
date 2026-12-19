@@ -97,6 +97,64 @@ fn remote_workspace_pastes_do_not_create_scratch_files(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn remote_workspace_markdown_and_table_links_are_copy_only_for_local_files(
+    cx: &mut TestAppContext,
+) {
+    let app = open_desktop(cx);
+    let path = app._dir.path().join("viewer-only.html");
+    std::fs::write(&path, "not a host resource").unwrap();
+    let url = url::Url::from_file_path(path).unwrap();
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        app.view.update(cx, |s, _| {
+            s.chats.get_mut(&app.k).unwrap().remote = Some(WorkspaceKey {
+                server: "1".repeat(64).parse().unwrap(),
+                workspace: "project".into(),
+            });
+        });
+    });
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    for (origin, answer) in [
+        (
+            TranscriptOrigin::Live,
+            crate::port::Answer::streaming(format!("~~reply~~ [page]({url})")),
+        ),
+        (
+            TranscriptOrigin::History,
+            format!("~~history~~\n\n| title |\n| --- |\n| [page]({url}) |").into(),
+        ),
+    ] {
+        app.tx
+            .try_send(snapshot(app.k, vec![Item::Answer(answer)], false, origin))
+            .unwrap();
+        window.run_until_parked();
+        let point = window.update(|w, _| {
+            let marks = w.painted_underlines();
+            assert!(marks.len() >= 2, "expected rendered strike and link");
+            let link = marks.last().unwrap().bounds.center();
+            gpui::point(
+                px(link.x.0 / w.scale_factor()),
+                px(link.y.0 / w.scale_factor() - 4.),
+            )
+        });
+        window.simulate_mouse_move(point, None, Default::default());
+        window.simulate_click(point, Default::default());
+        window.run_until_parked();
+        assert!(window.opened_url().is_none());
+        window.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+        window.simulate_mouse_up(point, gpui::MouseButton::Right, Default::default());
+        window.run_until_parked();
+        assert_eq!(
+            window
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(url.as_str())
+        );
+    }
+}
+
+#[gpui::test]
 fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestAppContext) {
     use crate::port::{Media, ResourceRequest, ToolDetail};
     use e_runtime::remote_resources::{Occurrence, ResourceKind};
@@ -127,6 +185,29 @@ fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestA
             TranscriptOrigin::History,
         ))
         .unwrap();
+    let resources = |requests: &mut tokio::sync::mpsc::Receiver<ResourceRequest>| {
+        let mut tile = None;
+        let mut preview = None;
+        while let Ok(request) = requests.try_recv() {
+            let ResourceRequest::Read {
+                occurrence: Occurrence::History(1),
+                kind,
+                reply,
+            } = request
+            else {
+                panic!("unexpected resource")
+            };
+            match kind {
+                ResourceKind::ThumbnailPng => tile = Some(reply),
+                ResourceKind::Preview => preview = Some(reply),
+                _ => panic!("full image before click"),
+            }
+        }
+        (
+            tile.expect("thumbnail"),
+            preview.expect("automatic Preview"),
+        )
+    };
     let mut pending = Vec::new();
     for _ in 0..2 {
         let (tx, mut requests) = tokio::sync::mpsc::channel(4);
@@ -134,18 +215,13 @@ fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestA
             .try_send(Event::RemoteMedia(app.k, Media(tx)))
             .unwrap();
         cx.run_until_parked();
-        let ResourceRequest::Read {
-            occurrence: Occurrence::History(1),
-            kind: ResourceKind::ThumbnailPng,
-            reply,
-        } = requests.try_recv().expect("fresh thumbnail request")
-        else {
-            panic!("unexpected resource request")
-        };
-        pending.push((requests, reply));
+        let (tile, preview) = resources(&mut requests);
+        pending.push((requests, tile, preview));
     }
     assert!(pending[0].1.is_closed(), "old download still owns the tile");
     assert!(!pending[1].1.is_closed());
+    assert!(pending[0].2.is_closed(), "retired Preview still active");
+    assert!(!pending[1].2.is_closed());
     #[cfg(debug_assertions)]
     {
         let png = |width, height| {
@@ -177,7 +253,7 @@ fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestA
                 };
                 reply
             };
-        let (mut old, tile) = pending.pop().unwrap();
+        let (mut old, tile, _preview) = pending.pop().unwrap();
         tile.send(png(80, 40)).unwrap();
         let late = open(&mut window, &mut old);
         let (tx, mut fresh) = tokio::sync::mpsc::channel(4);
@@ -191,14 +267,7 @@ fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestA
             window.debug_bounds("viewer-image").is_none(),
             "retired image filled the viewer"
         );
-        let ResourceRequest::Read {
-            kind: ResourceKind::ThumbnailPng,
-            reply,
-            ..
-        } = fresh.try_recv().unwrap()
-        else {
-            panic!("missing replacement thumbnail")
-        };
+        let (reply, _fresh_preview) = resources(&mut fresh);
         reply.send(png(40, 80)).unwrap();
         open(&mut window, &mut fresh).send(png(200, 400)).unwrap();
         window.run_until_parked();
@@ -209,18 +278,7 @@ fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestA
     }
 }
 
-#[gpui::test]
-fn remote_workspace_keeps_colliding_local_session_and_never_expands_upload_paths(
-    cx: &mut TestAppContext,
-) {
-    let app = open_desktop(cx);
-    let local = cx.update(|cx| app.view.read(cx).chats[&app.k].session.info.clone());
-    let id = "a".repeat(32);
-    let ws = WorkspaceKey {
-        server: "1".repeat(64).parse().unwrap(),
-        workspace: "project".into(),
-    };
-    let path = local.cwd.display().to_string();
+fn mounted(ws: &WorkspaceKey, path: String) -> Devices {
     let mut devices = Devices::default();
     devices.projects.push(ProjectView {
         key: ws.clone(),
@@ -242,6 +300,293 @@ fn remote_workspace_keeps_colliding_local_session_and_never_expands_upload_paths
             path,
         }],
     });
+    devices
+}
+
+#[gpui::test]
+fn remote_workspace_sidebar_inherits_until_minus_or_search_restore(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let ws = WorkspaceKey {
+        server: "1".repeat(64).parse().unwrap(),
+        workspace: "opaque-workspace".into(),
+    };
+    let visitor = mounted(&ws, "/host/private-project".into());
+    app.tx
+        .try_send(Event::Devices(Box::new(visitor.clone())))
+        .unwrap();
+    cx.run_until_parked();
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    let (list, h) = window.update(|w, cx| {
+        (
+            app.view.read(cx).project_scroll.bounds(),
+            crate::ui::effects::row_height(w),
+        )
+    });
+    let header = list.top() + px(24. + crate::ui::PROJECT_HEADER * 1.5 + h);
+    let session = header + px((crate::ui::PROJECT_HEADER + h) / 2.);
+    let click = |window: &mut gpui::VisualTestContext, p| {
+        window.simulate_mouse_move(p, None, Default::default());
+        window.run_until_parked();
+        window.simulate_click(p, Default::default());
+        window.run_until_parked();
+    };
+    let folder = gpui::point(list.left() + px(70.), header);
+    click(&mut window, folder);
+    let route = Route {
+        backend: BackendId::Codex,
+        model: None,
+    };
+    let row = |id: &str, hidden| Conversation {
+        id: id.repeat(32),
+        title: format!("nebula-{id}"),
+        activity_unix_ms: None,
+        hidden,
+    };
+    let page = |window: &mut gpui::VisualTestContext, conversations, append: bool, more: bool| {
+        let Command::RemoteList(workspace, cursor, request) =
+            app.rx.try_recv().expect("catalog request")
+        else {
+            panic!("expected listing")
+        };
+        assert_eq!(workspace, ws);
+        assert_eq!(cursor.is_some(), append);
+        app.tx
+            .try_send(Event::RemoteList {
+                workspace,
+                request,
+                result: Ok((
+                    ConversationPage {
+                        conversations,
+                        next: more.then(|| e_runtime::host_catalog::ConversationCursor {
+                            activity_unix_ms: 1,
+                            id: "f".repeat(32),
+                        }),
+                    },
+                    Models {
+                        startup: Some(route.clone()),
+                        choices: vec![],
+                    },
+                )),
+            })
+            .unwrap();
+        window.run_until_parked();
+    };
+    page(&mut window, vec![row("a", true)], false, true);
+    page(&mut window, vec![row("b", false)], true, false);
+    let keys = |window: &mut gpui::VisualTestContext, query: &str| {
+        window.update(|_, cx| app.view.read(cx).remote_keys(&visitor.projects[0], query))
+    };
+    let visible = keys(&mut window, "");
+    assert_eq!(visible, keys(&mut window, "nebula-b"));
+    assert_eq!(visible.len(), 1);
+    let settle = gpui::point(list.right() - px(28.), session);
+    click(&mut window, settle);
+    assert!(
+        keys(&mut window, "").is_empty(),
+        "hover minus did not hide idle row"
+    );
+    assert!(app.rx.is_empty(), "hiding unopened history must not attach");
+    let search = |window: &mut gpui::VisualTestContext, value: &'static str| {
+        window.update(|w, cx| {
+            app.view.update(cx, |s, cx| {
+                s.search.update(cx, |input, cx| {
+                    input.set_value(value, w, cx);
+                    input.focus(w, cx);
+                })
+            })
+        });
+        window.run_until_parked();
+    };
+    search(&mut window, "nebula-a");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    let Command::RemoteAttach { key, existing, .. } = app.rx.try_recv().unwrap() else {
+        panic!("search did not restore")
+    };
+    assert_eq!(existing, Some("a".repeat(32)));
+    search(&mut window, "");
+    assert_eq!(keys(&mut window, ""), [key]);
+    let info = window.update(|_, cx| app.view.read(cx).chats[&key].session.info.clone());
+    app.tx.try_send(Event::Attached(key, info)).unwrap();
+    app.tx.try_send(Event::Control(key, false)).unwrap();
+    app.tx.try_send(Event::State(key, Status::Working)).unwrap();
+    window.run_until_parked();
+    click(&mut window, settle);
+    assert!(app.rx.is_empty(), "observer interrupted work");
+    app.tx.try_send(Event::Control(key, true)).unwrap();
+    window.run_until_parked();
+    click(&mut window, settle);
+    assert!(matches!(app.rx.try_recv(), Ok(Command::StopAll(k)) if k == key));
+    click(&mut window, settle);
+    assert!(app.rx.is_empty());
+    app.tx.try_send(Event::State(key, Status::Idle)).unwrap();
+    window.run_until_parked();
+    window.update(|w, cx| app.view.update(cx, |s, cx| s.request_close(key, w, cx)));
+    assert_eq!(keys(&mut window, ""), [key]);
+    click(&mut window, folder);
+    click(&mut window, folder);
+    page(
+        &mut window,
+        vec![row("a", true), row("b", false), row("c", false)],
+        false,
+        false,
+    );
+    assert_eq!(keys(&mut window, "").len(), 2);
+    assert!(keys(&mut window, "").contains(&key));
+    assert!(!keys(&mut window, "").contains(&visible[0]));
+    click(&mut window, gpui::point(folder.x, session + px(h)));
+    let Command::RemoteAttach {
+        key: active,
+        existing,
+        ..
+    } = app.rx.try_recv().unwrap()
+    else {
+        panic!("expected normal open")
+    };
+    assert_eq!(existing, Some("c".repeat(32)));
+    let info = window.update(|_, cx| app.view.read(cx).chats[&active].session.info.clone());
+    app.tx.try_send(Event::Attached(active, info)).unwrap();
+    app.tx
+        .try_send(Event::State(active, Status::Working))
+        .unwrap();
+    window.run_until_parked();
+    click(&mut window, folder);
+    click(&mut window, folder);
+    page(
+        &mut window,
+        vec![row("a", true), row("b", false), row("c", true)],
+        false,
+        false,
+    );
+    assert_eq!(keys(&mut window, ""), [key]);
+    assert!(window.update(|_, cx| app.view.read(cx).is_open_chat(active)));
+    assert!(
+        app.rx.is_empty(),
+        "host hide must not stop or detach a live session"
+    );
+    click(&mut window, gpui::point(settle.x, header));
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::RemoteAttach { workspace, existing: None, route: selected, .. }) if workspace == ws && selected == route)
+    );
+    window.update(|_, cx| {
+        app.view
+            .update(cx, |s, cx| s.change_theme(crate::theme::Preset::Light, cx))
+    });
+    let path = app._dir.path().join("layout.json");
+    let saved = crate::settings::Saved::load(&path).unwrap();
+    let mut prefs = saved.remote_visibility;
+    assert!(!prefs.hidden(&ws, &"a".repeat(32), true));
+    assert!(prefs.hidden(&ws, &"b".repeat(32), false));
+    assert!(prefs.hidden(&ws, &"c".repeat(32), true));
+    assert!(!prefs.hidden(&ws, &"c".repeat(32), false));
+    let other_ws = WorkspaceKey {
+        workspace: "other".into(),
+        ..ws.clone()
+    };
+    let other_host = WorkspaceKey {
+        server: "2".repeat(64).parse().unwrap(),
+        ..ws.clone()
+    };
+    for other in [&other_ws, &other_host] {
+        assert!(prefs.hidden(other, &"a".repeat(32), true));
+        assert!(!prefs.hidden(other, &"b".repeat(32), false));
+    }
+    prefs.set(&other_host, &"b".repeat(32), true);
+    prefs.forget(&ws.server);
+    assert!(prefs.hidden(&ws, &"a".repeat(32), true));
+    assert!(!prefs.hidden(&ws, &"b".repeat(32), false));
+    assert!(prefs.hidden(&other_host, &"b".repeat(32), false));
+    assert!(saved.settled.is_empty() && saved.tabs.contains_key(&app.k));
+    let json = std::fs::read_to_string(path).unwrap();
+    for marker in [
+        "opaque-workspace",
+        "nebula-",
+        "/host/private-project",
+        &"a".repeat(32),
+        &"b".repeat(32),
+        &"c".repeat(32),
+    ] {
+        assert!(!json.contains(marker));
+    }
+}
+
+#[gpui::test]
+fn remote_workspace_hidden_history_can_open_without_model_routes(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let ws = WorkspaceKey {
+        server: "7".repeat(64).parse().unwrap(),
+        workspace: "history".into(),
+    };
+    let devices = mounted(&ws, "/host/history".into());
+    app.tx
+        .try_send(Event::Devices(Box::new(devices.clone())))
+        .unwrap();
+    cx.run_until_parked();
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    window.update(|w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.search.update(cx, |search, cx| search.focus(w, cx))
+        });
+    });
+    window.run_until_parked();
+    window.simulate_input("archived answer");
+    window.run_until_parked();
+    let Command::RemoteList(workspace, None, request) = app.rx.try_recv().unwrap() else {
+        panic!("expected online search")
+    };
+    let id = "e".repeat(32);
+    app.tx
+        .try_send(Event::RemoteList {
+            workspace,
+            request,
+            result: Ok((
+                ConversationPage {
+                    conversations: vec![Conversation {
+                        id: id.clone(),
+                        title: "Archived answer".into(),
+                        hidden: true,
+                        activity_unix_ms: None,
+                    }],
+                    next: None,
+                },
+                Models {
+                    startup: None,
+                    choices: vec![],
+                },
+            )),
+        })
+        .unwrap();
+    window.run_until_parked();
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    let Command::RemoteAttach { key, existing, .. } =
+        app.rx.try_recv().expect("observe hidden result")
+    else {
+        panic!("not an observation")
+    };
+    assert_eq!(existing, Some(id));
+    window.update(|w, cx| {
+        app.view.update(cx, |s, cx| {
+            assert_eq!(s.remote_keys(&devices.projects[0], ""), [key]);
+            assert!(!s.new_remote(&ws, None, w, cx));
+        })
+    });
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
+fn remote_workspace_keeps_colliding_local_session_and_never_expands_upload_paths(
+    cx: &mut TestAppContext,
+) {
+    let app = open_desktop(cx);
+    let local = cx.update(|cx| app.view.read(cx).chats[&app.k].session.info.clone());
+    let id = "a".repeat(32);
+    let ws = WorkspaceKey {
+        server: "1".repeat(64).parse().unwrap(),
+        workspace: "project".into(),
+    };
+    let mut devices = mounted(&ws, local.cwd.display().to_string());
     let twin = WorkspaceKey {
         server: "2".repeat(64).parse().unwrap(),
         workspace: ws.workspace.clone(),
@@ -269,6 +614,7 @@ fn remote_workspace_keeps_colliding_local_session_and_never_expands_upload_paths
                     id: id.clone(),
                     title: query.into(),
                     activity_unix_ms: None,
+                    hidden: false,
                 }],
                 next: None,
             },

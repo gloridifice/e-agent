@@ -53,7 +53,7 @@ use catalog::Catalog;
 use decisions::Decisions;
 pub(crate) use preferences::Preferences;
 use transcript::Transcript;
-pub(crate) use transcript::snapshot_detail;
+pub(crate) use transcript::{remote_preview, snapshot_detail};
 
 type Models = (BackendId, Vec<ModelProvider>);
 
@@ -506,6 +506,12 @@ async fn run(
                         _ => format!("{}: {e}", tr("项目历史清理未完成，请检查存储后重试", "Project history deletion incomplete. Check storage and retry")),
                     });
                 out.send(Event::ProjectDeleted(path, result)).await?;
+                continue;
+            }
+            Command::Device(command @ e_client::devices::DeviceCommand::Visibility(_)) => {
+                if let Some(fleet) = &mut fleet {
+                    fleet.command(command)?;
+                }
                 continue;
             }
             Command::Device(command) => {
