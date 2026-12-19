@@ -14,6 +14,7 @@ use std::net::SocketAddrV4;
 use yummy_gpui::kit::component::input::InputState;
 
 mod connected;
+mod listen;
 mod pairing;
 mod sharing;
 
@@ -252,10 +253,7 @@ impl Desktop {
                         }),
                 )
             }),
-            listen: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .default_value(sharing::listen_hint(d.host.listening, self.demo))
-            }),
+            listen: listen::field(d.host.listening, self.demo, w, cx),
             custom: secret(w, cx),
             code: None,
             waiting_code: false,

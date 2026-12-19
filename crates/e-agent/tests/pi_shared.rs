@@ -1692,16 +1692,22 @@ impl TaskBridge {
             assert_eq!(caps["unavailable_agents"][0]["agent"], "dsh");
             assert_eq!(error["error"], caps["unavailable_agents"][0]["reason"]);
         }
-        let target = targets
-            .iter()
-            .find(|target| target["agent"] == "codex")
-            .unwrap();
-        assert_eq!(target["mode"], "native");
+        assert_eq!(caps["default_execution"], "native");
+        assert!(caps["execution_guidance"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+        let pi = targets.iter().find(|t| t["agent"] == "pi").unwrap();
+        assert_eq!(pi["optional_execution_limits"], json!(["read_only"]));
+        assert!(pi.get("execution").is_none() && pi.get("mode").is_none());
+        let target = targets.iter().find(|t| t["agent"] == "codex").unwrap();
         assert_eq!(target["available"], true);
         let mut request = json!({"action":"delegate", "call_id":"fixture-call", "agent":"codex",
             "prompt":CHILD_BRIEF, "label":"Managed"});
         if let Ok(limit) = fs::read_to_string("child-limit") {
-            assert_eq!(target["execution"], json!(["read_only", "workspace_write"]));
+            assert_eq!(
+                target["optional_execution_limits"],
+                json!(["read_only", "workspace_write"])
+            );
             request["execution"] = json!(limit);
         }
         let mut wrong_session = request.clone();
