@@ -9,6 +9,8 @@ use e_runtime::{
 
 use crate::storage::RecordId;
 
+mod privacy;
+
 pub(super) type Pending = Option<futures_util::future::BoxFuture<'static, Option<RuntimeEvent>>>;
 
 pub(super) fn start(actor: &super::Actor, event: RuntimeEvent) -> Pending {
@@ -153,29 +155,52 @@ fn compact(tool: &mut ToolActivity) {
         agent::ToolCapability,
         tool_observation::{sensitive, PROTECTED_DETAIL},
     };
-    let private = sensitive(&tool.summary)
-        || sensitive(&tool.label)
-        || tool.preview.as_ref().is_some_and(|p| match &p.primary {
-            ToolPreviewPrimary::Locations { paths, .. } => paths.iter().any(|s| sensitive(s)),
-            ToolPreviewPrimary::Location { path, .. } => sensitive(path),
-            ToolPreviewPrimary::Search { query, path } => {
-                sensitive(query) || path.as_deref().is_some_and(sensitive)
+    let primary = tool.preview.as_ref().map(|p| &p.primary);
+    let any_detail = |check: fn(&str) -> bool| {
+        check(&tool.summary)
+            || check(&tool.label)
+            || primary.is_some_and(|p| match p {
+                ToolPreviewPrimary::Locations { paths, .. } => paths.iter().any(|s| check(s)),
+                ToolPreviewPrimary::Location { path, .. } => check(path),
+                ToolPreviewPrimary::Search { query, path } => {
+                    check(query) || path.as_deref().is_some_and(check)
+                }
+                ToolPreviewPrimary::Command { command, .. } => check(command),
+                ToolPreviewPrimary::Named { tool, server } => {
+                    check(tool) || server.as_deref().is_some_and(check)
+                }
+                ToolPreviewPrimary::Json { .. } => false,
+            })
+    };
+    let masked = any_detail(privacy::protected)
+        || matches!(primary, Some(ToolPreviewPrimary::Json { source, .. }) if privacy::protected(source));
+    let restricted = masked || any_detail(sensitive);
+    let label = literal_tool_text(&tool.label, 256, false).unwrap_or_else(|| "tool".into());
+    if restricted {
+        // Only the local label may regain a display operand. Keep the original
+        // exclusions for LAN preview publication and portable history facts.
+        if masked {
+            let name = if sensitive(&tool.label) || privacy::protected(&tool.label) {
+                "tool"
+            } else {
+                &label
+            };
+            tool.label = format!("{name} {PROTECTED_DETAIL}");
+        } else {
+            tool.label = label;
+            let operand = primary.and_then(ToolPreviewPrimary::activity_operand);
+            let text = operand.as_deref().unwrap_or(&tool.summary);
+            if let Some(text) =
+                literal_tool_text(text, 4096, false).filter(|s| !tool.label.contains(s))
+            {
+                tool.label.push(' ');
+                tool.label.push_str(&text);
             }
-            ToolPreviewPrimary::Command { command, .. } => sensitive(command),
-            ToolPreviewPrimary::Named { tool, server } => {
-                sensitive(tool) || server.as_deref().is_some_and(sensitive)
-            }
-            ToolPreviewPrimary::Json { .. } => false,
-        });
-    if private {
-        if sensitive(&tool.label) {
-            tool.label = "tool".into();
         }
-        if matches!(&tool.capability,ToolCapability::Custom{name,..} if sensitive(name)) {
+        if matches!(&tool.capability, ToolCapability::Custom { name, .. } if sensitive(name) || privacy::protected(name))
+        {
             tool.capability = ToolCapability::Generic;
         }
-        tool.label.push(' ');
-        tool.label.push_str(PROTECTED_DETAIL);
         tool.summary.clear();
         tool.items.clear();
         tool.reference = None;
@@ -185,7 +210,7 @@ fn compact(tool: &mut ToolActivity) {
         }
         return;
     }
-    tool.label = literal_tool_text(&tool.label, 256, false).unwrap_or_else(|| "tool".into());
+    tool.label = label;
     tool.summary = literal_tool_text(&tool.summary, 512, false).unwrap_or_default();
     tool.reference = tool.reference.as_ref().and_then(reference).or_else(|| {
         tool.items
@@ -247,6 +272,73 @@ mod tests {
         local_ipc::MAX_FRAME_BYTES,
         Binding,
     };
+
+    #[test]
+    fn local_activity_distinguishes_identifiers_from_credentials() {
+        use e_runtime::tool_observation::{Shell, Targets, ToolCall, PROTECTED_DETAIL};
+        let command = |s| ToolCall::command(Shell::Bash, Some(s), None);
+        let read = |s| ToolCall::Read {
+            targets: Targets::one(Some(s)),
+            view: false,
+        };
+        for (call, visible) in [
+            (
+                read("src/content/code/tokens.rs"),
+                Some("src/content/code/tokens.rs"),
+            ),
+            (read("task-ui.md"), Some("task-ui.md")),
+            (
+                ToolCall::search(Some("Authorization"), Some("src")),
+                Some("Authorization"),
+            ),
+            (command("rg token_count src"), Some("rg token_count src")),
+            (
+                command("rg 'private key' src"),
+                Some("rg 'private key' src"),
+            ),
+            (
+                command("curl https://example.org/docs?q=token"),
+                Some("https://example.org/docs?q=token"),
+            ),
+            (command("echo first\nrg password src"), Some("echo first")),
+            (command("TOKEN=demo"), None),
+            (command("AWS_SECRET_ACCESS_KEY=demo"), None),
+            (command("curl -u name:demo https://example.org"), None),
+            (command("curl https://example.org/?%74oken=demo"), None),
+            (command("curl -H 'Authorization: Basic demo'"), None),
+            (command("cli --api-key demo"), None),
+            (command("echo Bearer demo"), None),
+            (command("curl https://user:demo@example.org"), None),
+            (command("curl https://example.org/?access_token=demo"), None),
+            (
+                command("curl https://example.org/?X-Amz-Signature=demo"),
+                None,
+            ),
+            (command("echo sk-abcdefghijklmnopqrst"), None),
+            (command("echo '-----BEGIN RSA PRIVATE KEY-----'"), None),
+            (command("cat .env.local"), None),
+            (read(r"C:\project\.env"), None),
+            (read(".ssh/id_ed25519"), None),
+            (ToolCall::search(Some("hello"), Some("config/.env")), None),
+        ] {
+            let mut tool = call.invoke("id", ActivityState::Running).project();
+            let input = tool.summary.clone();
+            compact(&mut tool);
+            if let Some(text) = visible {
+                assert!(!tool.label.contains(PROTECTED_DETAIL), "{input}");
+                assert!(
+                    tool.label.contains(text) || tool.summary.contains(text),
+                    "{input}"
+                );
+            } else {
+                assert!(tool.label.ends_with(PROTECTED_DETAIL), "{input}");
+                assert!(
+                    tool.summary.is_empty() && tool.reference.is_none() && tool.preview.is_none()
+                );
+            }
+            assert!(tool.metadata.unwrap().operand.is_none(), "handoff: {input}");
+        }
+    }
 
     #[test]
     fn sensitive_command_is_local_even_if_publication_fails() {
@@ -379,8 +471,12 @@ mod tests {
             log.observe(Some(op), &AgentEvent::Interaction(event), None)
                 .await?;
         }
-        for (key, root) in [("saved", &state), ("blocked", &blocked)] {
-            let path = "secret-private-marker.txt";
+        let local_path = "src/tokens.rs";
+        for (key, root, path) in [
+            ("saved", &state, "secret-private-marker.txt"),
+            ("blocked", &blocked, "secret-private-marker.txt"),
+            ("local", &state, local_path),
+        ] {
             let hunk = MutationHunk {
                 path: Some(path.into()),
                 old: Some("private-marker-old".into()),
@@ -453,7 +549,7 @@ mod tests {
                 if let RecordContent::ToolSummary { facts, preview, .. } = record.content {
                     assert_eq!(facts.operation, Some(Operation::Edit));
                     assert!(facts.operand.is_none());
-                    saved.push(preview.is_some());
+                    saved.push(preview.as_ref().map(|(label, _)| label.clone()));
                     if let Some((_, snapshot)) = preview {
                         let body = serde_json::to_string(&snapshot.load(&state, id.as_str())?)?;
                         assert!(
@@ -464,7 +560,14 @@ mod tests {
                 }
             }
         }
-        assert_eq!(saved, [true, false]);
+        assert_eq!(
+            saved,
+            [
+                Some("edit (Sensitive information protected)".into()),
+                None,
+                Some(format!("edit {local_path}")),
+            ]
+        );
         let export = publish_application(&chat, ArtifactId::random()?).await?;
         let public = std::fs::read_to_string(
             export
@@ -484,8 +587,8 @@ mod tests {
         .await?
         .unwrap();
         for text in [public, handoff.prompt(BackendId::Pi, "continue")?] {
-            assert_eq!(text.matches("tool_summary").count(), 2);
-            assert!(!text.contains("private-marker"));
+            assert_eq!(text.matches("tool_summary").count(), 3);
+            assert!(!text.contains("private-marker") && !text.contains(local_path));
         }
         Ok(())
     }
