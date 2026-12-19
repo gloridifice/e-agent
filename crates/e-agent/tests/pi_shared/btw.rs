@@ -10,7 +10,7 @@ pub(super) async fn check() {
 async fn run() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
-    let (endpoint, mut server, mut client, target) = queue_fixture(temp.path()).await;
+    let (_, mut server, mut client, target) = queue_fixture(temp.path()).await;
     fs::write(cwd.join("btw-fixture"), []).unwrap();
     client
         .send(&ClientMessage::Attach { target })
@@ -129,7 +129,30 @@ async fn run() {
             }
         }
     }
-    let mut observer = endpoint.connect().await.unwrap();
+    let binding = binding.unwrap();
+    assert_eq!(
+        act(&mut client, generation, 6, binding, question(6)).await,
+        None
+    );
+    let failed = loop {
+        if let ServerMessage::Update {
+            update: Update::Btw { sequence, exchange },
+            ..
+        } = next(&mut client).await
+        {
+            assert_eq!(exchange.question, "private-marker-6");
+            assert!(matches!(&exchange.state, BtwState::Failed(reason) if !reason.is_empty()));
+            positions.push(sequence);
+            break exchange.state;
+        }
+    };
+    assert_eq!(
+        act(&mut client, generation, 7, binding, question(7)).await,
+        None
+    );
+    server.kill().await.unwrap();
+    drop(client);
+    let (_, mut server, mut observer) = start_queue_server(temp.path()).await;
     observer
         .send(&ClientMessage::Attach {
             target: AttachTarget::Existing {
@@ -139,21 +162,28 @@ async fn run() {
         })
         .await
         .unwrap();
-    let mut restored = Vec::new();
-    while restored.len() < 3 {
+    let mut expected = vec![
+        (2, BtwState::Answered("private-answer-2".into())),
+        (3, BtwState::Answered("private-answer-3".into())),
+        (4, BtwState::Answered("private-answer-4".into())),
+        (6, failed),
+        (7, BtwState::Interrupted),
+    ];
+    while !expected.is_empty() {
         if let ServerMessage::History { before, entries } = next(&mut observer).await {
             for entry in entries.into_iter().rev() {
                 if let HistoryFact::Btw(exchange) = entry.fact {
-                    let id = 4 - restored.len();
+                    let (id, state) = expected.pop().unwrap();
                     assert_eq!(exchange.question, format!("private-marker-{id}"));
-                    assert_eq!(
-                        exchange.state,
-                        BtwState::Answered(format!("private-answer-{id}"))
-                    );
-                    restored.push(entry.sequence);
+                    assert_eq!(exchange.state, state);
+                    if id == 7 {
+                        assert!(entry.sequence > *positions.last().unwrap());
+                    } else {
+                        assert_eq!(Some(entry.sequence), positions.pop());
+                    }
                 }
             }
-            if restored.len() < 3 {
+            if !expected.is_empty() {
                 observer
                     .send(&ClientMessage::Older {
                         before: before.unwrap(),
@@ -163,14 +193,13 @@ async fn run() {
             }
         }
     }
-    assert!(restored.into_iter().rev().eq(positions));
     server.kill().await.unwrap();
 }
 
 pub(super) fn native(request: &Value) {
     let text = request["message"].as_str().unwrap();
     assert!(text.contains("initial"));
-    assert!(!text.contains("queue fixture finished"));
+    assert!(!text.contains("private-answer-"));
     assert_eq!(text.matches("private-marker-").count(), 1);
     let id = text
         .split_once("private-marker-")
@@ -182,6 +211,14 @@ pub(super) fn native(request: &Value) {
     emit(json!({"type":"agent_start"}));
     emit(json!({"type":"message_end","message":{"role":"user","content":text}}));
     emit(json!({"type":"turn_start"}));
+    if matches!(id, "6" | "7") {
+        assert!(text.contains("queue fixture finished"));
+        if id == "6" {
+            finish_pi_turn("");
+        }
+        return;
+    }
+    assert!(!text.contains("queue fixture finished"));
     emit(
         json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"looking up"}],"stopReason":"toolUse"}}),
     );

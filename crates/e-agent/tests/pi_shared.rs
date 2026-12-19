@@ -425,6 +425,17 @@ async fn queue_fixture(root: &Path) -> (Endpoint, tokio::process::Child, Connect
     let cwd = root.join("workspace");
     fs::create_dir(&cwd).unwrap();
     fs::write(cwd.join("queue-fixture"), []).unwrap();
+    let (endpoint, server, connection) = start_queue_server(root).await;
+    let target = AttachTarget::NewPi {
+        cwd: Some(cwd),
+        executable: Some(std::env::current_exe().unwrap()),
+        route: None,
+        project_approval: Some(false),
+    };
+    (endpoint, server, connection, target)
+}
+
+async fn start_queue_server(root: &Path) -> (Endpoint, tokio::process::Child, Connection) {
     let endpoint = Endpoint::new(root.join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .env("EAGENT_CONFIG_DIR", root.join("config"))
@@ -433,20 +444,13 @@ async fn queue_fixture(root: &Path) -> (Endpoint, tokio::process::Child, Connect
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let connection = loop {
+    loop {
         assert!(server.try_wait().unwrap().is_none());
         if let Ok(client) = endpoint.connect().await {
-            break client;
+            return (endpoint, server, client);
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    let target = AttachTarget::NewPi {
-        cwd: Some(cwd),
-        executable: Some(std::env::current_exe().unwrap()),
-        route: None,
-        project_approval: Some(false),
-    };
-    (endpoint, server, connection, target)
+    }
 }
 
 async fn check_interrupt() {
@@ -1919,7 +1923,7 @@ fn native_fixture(args: &[String]) {
         .map(|d| Path::new(&d[1]).join("fixture.jsonl"))
         .unwrap_or_default();
     let cwd = std::env::current_dir().unwrap();
-    if cwd.join("checkpoint-fixture").is_file() {
+    if !restricted && cwd.join("checkpoint-fixture").is_file() {
         checkpoints::native_pi(&session, args.iter().any(|arg| arg == "--session"));
         return;
     }
@@ -1978,6 +1982,10 @@ fn native_fixture(args: &[String]) {
             "get_messages" => reply(json!({"messages":[]})),
             "get_available_models" => reply(json!({"models":[model]})),
             "get_session_stats" => reply(json!({"sessionId":"fixture-id","cost":0})),
+            "prompt" if restricted && cwd.join("checkpoint-fixture").exists() => {
+                reply(json!({"disposition":"started"}));
+                checkpoints::side_question(request["message"].as_str().unwrap());
+            }
             "prompt" if restricted && cwd.join("btw-fixture").exists() => {
                 reply(json!({"disposition":"started"}));
                 btw::native(&request);

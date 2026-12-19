@@ -1,8 +1,8 @@
 # Execution tasks
 
-- [ ] 1.1 Add typed protocol, durable ordered display records and isolation.
+- [x] 1.1 Add typed protocol, durable ordered display records and isolation.
   - Acceptance: Pending, completed, failed and interrupted rows replay in place; forward history, model selection and retrieval omit both halves.
-- [ ] 1.2 Run independent restricted requests on the session actor.
+- [x] 1.2 Run independent restricted requests on the session actor.
   - Dependencies: 1.1
   - Acceptance: Use the confirmed route and frozen context. Three concurrent workers settle out of order without steering, mutating, escalating, creating tasks or waking the parent. Reject unsupported launches and a fourth request.
 - [ ] 2.1 Route both clients through the service and retire the old Pi question path.
@@ -11,5 +11,11 @@
 - [ ] 3.1 Synchronize current contracts, run scoped checks and obtain independent S acceptance.
   - Dependencies: 2.1
   - Acceptance: Verify #27 workflows, review failures and record evidence and platform limits.
+
+## Verification
+
+- 1.1: Windows, `cargo test --locked --offline -p e-agent --test pi_shared -- btw` verified admission order, failure replay and interruption after forcibly restarting e-server. `-- checkpoints` verified a side question received the confirmed Pi summary and retained tail, without its markers reaching native compaction, cross-agent handoff, cold reopen or public history. Eight e-server tests (`storage::context::tests history::context::tests upgrade storage::tests::tool_facts`) passed, including history search/read denial and schema upgrades. Adjusted upgrade expectations to v23 and exercised each transport's actual capacity instead of assuming Cursor and Antigravity have the same limit.
+- 1.2: `pi_shared -- btw` held three workers alongside a busy main turn, rejected a fourth, allowed the main turn to finish and released the workers in reverse order. `-- receipts` and the service architecture checks passed. Windows PTY runs used the candidate `4edf4c0` clients and service with local model responses. Pi exposed read/grep/find/ls and Claude Code 2.1.185 exposed Glob/Grep/Read; both read synthetic files. Codex rejected an attempted patch in its read-only sandbox; no file appeared. All three returned only the final answer and handled another ordinary prompt. Pi's second question excluded the first exchange.
+- 2.1: Hidden Desktop mock captures covered command completion, pending and final Markdown. The live Desktop history/takeover test verified two local subscribers, interrupted replay, dictation isolation and original-draft rejection before native activation. Eleven TUI `shared_` cases passed. Windows fixtures and captures are in the external btw-qa directory.
 
 Blocked: none

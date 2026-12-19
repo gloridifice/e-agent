@@ -171,8 +171,10 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
     ));
     let large = Input::new(&large_input, None);
     for backend in [BackendId::Antigravity, BackendId::Cursor] {
+        let near_limit = "x".repeat(text_limit(backend) - MAX_TEXT_BYTES);
+        let input = Input::new(&near_limit, None);
         assert!(matches!(
-            prepare(&chat, backend, Watermark::default(), mark, large).await,
+            prepare(&chat, backend, Watermark::default(), mark, input).await,
             Err(Error::ContextTransportCapacity)
         ));
     }
