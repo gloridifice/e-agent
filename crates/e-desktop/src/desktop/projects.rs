@@ -49,9 +49,13 @@ impl Desktop {
             );
             return;
         }
-        let chats = self.chats.values().filter(|c| c.session.info.cwd == path);
-        if chats.clone().any(|c| {
-            c.composer.pending.is_some()
+        let chats = self
+            .chats
+            .iter()
+            .filter(|(_, c)| c.session.info.cwd == path);
+        if chats.clone().any(|(&key, c)| {
+            self.voice.active(key)
+                || c.composer.pending.is_some()
                 || !c.composer.attachments.files.is_empty()
                 || c.composer
                     .editor

@@ -411,6 +411,26 @@ fn unconfigured_dictation_preserves_spaces_and_opens_voice_settings_without_send
 }
 
 #[gpui::test]
+fn dictation_survives_edits_and_picker_escape_until_explicit_cancel(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    let app = open_desktop(cx);
+    press(app.handle, cx, "ctrl-shift-m", false);
+    cx.simulate_input(app.handle, "draft");
+    press(app.handle, cx, "left", false);
+    press(app.handle, cx, "secondary-l", false);
+    cx.update(|cx| assert!(matches!(app.view.read(cx).menu, Some((Menu::Models(_), _)))));
+    press(app.handle, cx, "escape", false);
+    cx.update(|cx| assert!(app.view.read(cx).menu.is_none()));
+    press(app.handle, cx, "enter", false);
+    assert!(app.rx.is_empty(), "Send must stay disabled while recording");
+    press(app.handle, cx, "escape", false);
+    press(app.handle, cx, "enter", false);
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::Send(k, text, ..)) if k == app.k && text == "draft")
+    );
+}
+
+#[gpui::test]
 fn slash_new_preserves_work_then_replaces_idle_tab_in_place(cx: &mut TestAppContext) {
     let OpenDesktop {
         _dir,

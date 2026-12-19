@@ -7,6 +7,7 @@ use crate::voice::{
 };
 pub(super) use preview::VoicePreview;
 use std::{
+    collections::HashMap,
     future::{Future, poll_fn},
     ops::Range,
     path::PathBuf,
@@ -142,7 +143,7 @@ pub(crate) struct Dictation {
     pub correction_status: Option<&'static str>,
     pub correction_busy: bool,
     fixture: bool,
-    notice: Option<(Key, &'static str)>,
+    notices: HashMap<Key, (u64, SharedString)>,
     pub dir: PathBuf,
     pub downloads: Manager,
     pub acknowledged: Option<Instant>,
@@ -150,10 +151,10 @@ pub(crate) struct Dictation {
     pub message: Option<String>,
     serial: u64,
     space: Option<(Key, Instant)>,
-    session: Option<Session>,
+    sessions: HashMap<Key, Session>,
 }
 struct Session {
-    key: Key,
+    id: u64,
     held: bool,
     conversation: String,
     editor: Entity<TextareaState>,
@@ -162,6 +163,17 @@ struct Session {
     job: Job,
     correction: Option<Task<()>>,
     preview: VoicePreview,
+    text: String,
+    pending_insert: Option<Result<(), CorrectionError>>,
+}
+impl Session {
+    fn stop(&mut self) {
+        self.held = false;
+        if self.preview.recording() {
+            self.preview.transcribing();
+            self.job.stop();
+        }
+    }
 }
 impl Dictation {
     pub fn new(config: Config, dir: PathBuf, demo: bool, w: &mut Window, cx: &mut Cx) -> Self {
@@ -239,7 +251,7 @@ impl Dictation {
             correction_status: None,
             correction_busy: false,
             fixture: false,
-            notice: None,
+            notices: HashMap::new(),
             config,
             fields,
             dir,
@@ -249,7 +261,7 @@ impl Dictation {
             message: None,
             serial: 0,
             space: None,
-            session: None,
+            sessions: HashMap::new(),
         }
     }
     pub fn settings(&self, cx: &App) -> Config {
@@ -287,95 +299,78 @@ impl Dictation {
         self.fixture = true;
         self.correction_worker = Some(Worker::start(Some(fixture)));
     }
-    pub(super) fn notice(&self, key: Key) -> Option<&'static str> {
-        self.notice
-            .filter(|(owner, _)| *owner == key)
-            .map(|(_, label)| label)
+    pub(super) fn notice(&self, key: Key) -> Option<SharedString> {
+        self.notices.get(&key).map(|(_, label)| label.clone())
     }
     pub fn space_pending(&self) -> bool {
         self.space.is_some()
     }
-    pub(super) fn recording(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.preview.recording())
+    pub(crate) fn disarm_space(&mut self) {
+        self.space = None;
+    }
+    pub(super) fn recording(&self, key: Key) -> bool {
+        self.sessions
+            .get(&key)
+            .is_some_and(|s| s.preview.recording())
     }
     pub(super) fn preview(&self, key: Key) -> Option<VoicePreview> {
-        self.session
-            .as_ref()
-            .filter(|s| s.key == key)
-            .map(|s| s.preview.clone())
+        self.sessions.get(&key).map(|s| s.preview.clone())
     }
-    pub fn active(&self) -> Option<Key> {
-        self.session.as_ref().map(|s| s.key)
+    pub fn active(&self, key: Key) -> bool {
+        self.sessions.contains_key(&key)
+    }
+    pub(crate) fn leave_chat(&mut self, key: Key) {
+        if self.space.is_some_and(|(owner, _)| owner == key) {
+            self.disarm_space();
+        }
+        if let Some(session) = self.sessions.get_mut(&key) {
+            session.stop();
+        }
+    }
+    pub(crate) fn focus_chat(&mut self, key: Key) {
+        if self.space.is_some_and(|(owner, _)| owner != key) {
+            self.disarm_space();
+        }
+        for (&owner, session) in &mut self.sessions {
+            if owner != key {
+                session.stop();
+            }
+        }
     }
 }
 
 impl Desktop {
-    pub(crate) fn cancel_voice(&mut self) {
-        self.voice.space = None;
-        self.voice.session = None;
+    pub(super) fn cancel_voice(&mut self, key: Key) {
+        self.voice.sessions.remove(&key);
     }
-    pub(crate) fn cancel_voice_for_editor(&mut self, key: Key, editor: &Entity<TextareaState>) {
-        if self
-            .voice
-            .session
-            .as_ref()
-            .is_some_and(|session| session.key == key && &session.editor == editor)
-        {
-            self.cancel_voice();
-        }
+    fn voice_owner(&self, key: Key) -> Option<&Session> {
+        let session = self.voice.sessions.get(&key)?;
+        let chat = self.chats.get(&key)?;
+        (chat.composer.editor.as_ref() == Some(&session.editor)
+            && (session.conversation.is_empty() || chat.session.info.id == session.conversation))
+            .then_some(session)
     }
-    pub(crate) fn validate_voice_editor(
-        &mut self,
-        key: Key,
-        editor: &Entity<TextareaState>,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        if self.voice.session.as_ref().is_some_and(|session| {
-            session.key == key
-                && &session.editor == editor
-                && !self.voice_editor_valid(session, w, cx)
-        }) {
-            self.cancel_voice();
-            cx.notify();
-        }
-    }
-    fn voice_editor_valid(&self, session: &Session, w: &mut Window, cx: &mut Cx) -> bool {
-        self.current == session.key
-            && (self.demo || w.is_window_active())
-            && self.chats.get(&session.key).is_some_and(|chat| {
-                chat.session.info.id == session.conversation
-                    && chat.composer.editor.as_ref() == Some(&session.editor)
-            })
-            && session.editor.read(cx).focus_handle(cx).is_focused(w)
-            && session.editor.update(cx, |editor, cx| {
-                editor.value().as_ref() == session.original
-                    && editor.selected_range() == session.selection
-                    && editor.marked_text_range(w, cx).is_none()
-            })
+    pub(crate) fn voice_at_exit(&self, key: Key) -> Option<&str> {
+        self.voice_owner(key)
+            .map(|s| s.text.as_str())
+            .filter(|s| !s.is_empty())
     }
     pub(crate) fn voice_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) -> bool {
         let key = e.keystroke.key.as_str();
-        if key == "escape" && self.voice.session.is_some() {
-            self.cancel_voice();
-            return true;
-        }
         if key != "space" || e.keystroke.modifiers.modified() {
             if self.voice.space.is_some() {
                 self.voice_space_up(w, cx);
             }
             return false;
         }
-        if self.voice.space.is_some() || self.voice.session.as_ref().is_some_and(|s| s.held) {
+        if self.voice.space.is_some() || self.voice.sessions.values().any(|s| s.held) {
             return true;
         }
         if e.is_held
             || !self.voice.config.hold_space
             || self.menu.is_some()
             || self.viewer.is_some()
-            || self.voice.session.is_some()
+            || self.voice.active(self.current)
         {
             return false;
         }
@@ -415,22 +410,15 @@ impl Desktop {
             && editor.read(cx).focus_handle(cx).is_focused(w)
         {
             editor.update(cx, |ed, cx| ed.replace(" ", w, cx));
-        } else if self.voice.session.as_ref().is_some_and(|s| s.held) {
-            self.stop_voice(cx);
-        }
-    }
-    fn stop_voice(&mut self, cx: &mut Cx) {
-        if let Some(s) = &mut self.voice.session
-            && s.preview.recording()
-        {
-            s.preview.transcribing();
-            s.job.stop();
+        } else if let Some(session) = self.voice.sessions.values_mut().find(|s| s.held) {
+            session.stop();
             cx.notify();
         }
     }
     pub(crate) fn toggle_voice(&mut self, k: Key, held: bool, w: &mut Window, cx: &mut Cx) {
-        if self.voice.active() == Some(k) {
-            self.stop_voice(cx);
+        if let Some(session) = self.voice.sessions.get_mut(&k) {
+            session.stop();
+            cx.notify();
             return;
         }
         if self.current != k {
@@ -493,84 +481,105 @@ impl Desktop {
         };
         let events = job.events.clone();
         self.voice.serial += 1;
-        self.voice.notice = None;
+        self.voice.notices.remove(&k);
         let id = self.voice.serial;
-        self.voice.session = Some(Session {
-            key: k,
-            held,
-            conversation: self.chats[&k].session.info.id.clone(),
-            original: editor.read(cx).value().to_string(),
-            selection: editor.read(cx).selected_range(),
-            editor,
-            job,
-            correction: None,
-            preview: VoicePreview::new(self.demo),
-        });
+        self.voice.sessions.insert(
+            k,
+            Session {
+                id,
+                held,
+                conversation: self.chats[&k].session.info.id.clone(),
+                original: editor.read(cx).value().to_string(),
+                selection: editor.read(cx).selected_range(),
+                editor,
+                job,
+                correction: None,
+                preview: VoicePreview::new(self.demo),
+                text: String::new(),
+                pending_insert: None,
+            },
+        );
         cx.notify();
         cx.spawn_in(w, async move |view, cx| {
-            while let Ok(event) = events.recv().await {
+            loop {
+                let event = events.recv().await.ok();
                 if view
-                    .update_in(cx, |s, w, cx| s.voice_event(id, event, w, cx))
+                    .update_in(cx, |s, w, cx| s.voice_event(k, id, event, w, cx))
                     .ok()
                     != Some(true)
                 {
-                    return;
+                    break;
                 }
             }
-            let _ = view.update_in(cx, |s, _, cx| {
-                if s.voice.serial == id {
-                    s.cancel_voice();
-                    cx.notify();
-                }
-            });
         })
         .detach();
     }
-    fn voice_event(&mut self, id: u64, event: Event, w: &mut Window, cx: &mut Cx) -> bool {
-        if self.voice.serial != id {
+    fn voice_event(
+        &mut self,
+        k: Key,
+        id: u64,
+        event: Option<Event>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> bool {
+        if self.voice.sessions.get(&k).is_none_or(|s| s.id != id) {
             return false;
-        }
-        let Some(session) = self.voice.session.as_ref() else {
-            return false;
-        };
-        if !self.voice_editor_valid(session, w, cx) {
-            self.cancel_voice();
-            cx.notify();
-            return false;
-        }
-        let session = self.voice.session.as_mut().unwrap();
-        match event {
-            Event::Level(level) if session.preview.recording() => session.preview.level(level),
-            Event::Partial(text) if session.preview.recording() => session.preview.partial(text),
-            Event::Transcribing => session.preview.transcribing(),
-            Event::Error(error) => {
-                self.cancel_voice();
-                self.error = Some(error);
-                cx.notify();
-                return false;
-            }
-            Event::Final(text) => {
-                self.correct_voice(id, text, w, cx);
-                return false;
-            }
-            _ => return true,
         }
         cx.notify();
+        if self.voice_owner(k).is_none() {
+            self.cancel_voice(k);
+            return false;
+        }
+        let session = self.voice.sessions.get_mut(&k).unwrap();
+        match event {
+            Some(Event::Level(level)) if session.preview.recording() => {
+                session.preview.level(level)
+            }
+            Some(Event::Partial(text)) if !text.trim().is_empty() => {
+                if session.preview.recording() {
+                    session.preview.partial(text.clone());
+                }
+                session.text = text;
+            }
+            Some(Event::Transcribing) => session.stop(),
+            Some(Event::Final(text)) if !text.trim().is_empty() => {
+                session.text = text;
+                self.correct_voice(k, w, cx);
+                return false;
+            }
+            Some(Event::Error(_) | Event::Final(_)) | None => {
+                if self.demo && !self.voice.fixture {
+                    self.cancel_voice(k);
+                } else if session.text.is_empty() {
+                    let error = match event {
+                        Some(Event::Error(error)) => error,
+                        _ => tr("未识别到语音", "No speech detected").into(),
+                    };
+                    self.cancel_voice(k);
+                    self.voice_notice(k, id, error.into(), w, cx);
+                } else {
+                    self.finish_voice(k, Ok(()), w, cx);
+                    return false;
+                }
+                self.finish_hidden_chat(k, cx);
+                return false;
+            }
+            _ => (),
+        }
         true
     }
-    fn correct_voice(&mut self, id: u64, raw: String, w: &mut Window, cx: &mut Cx) {
+    fn correct_voice(&mut self, k: Key, w: &mut Window, cx: &mut Cx) {
         let deadline = Instant::now() + correction::DEADLINE;
-        let session = self.voice.session.as_ref().unwrap();
+        let session = &self.voice.sessions[&k];
+        let id = session.id;
         let config = self.voice.settings(cx);
-        if raw.trim().is_empty()
-            || !config.correction.enabled
-            || self.remote_workspace(session.key).is_some()
-        {
-            self.finish_voice(id, raw, None, w, cx);
-            return;
-        }
-        let Some(worker) = self.voice.correction_worker.as_ref() else {
-            self.finish_voice(id, raw, None, w, cx);
+        let Some(worker) = self
+            .voice
+            .correction_worker
+            .as_ref()
+            .filter(|_| config.correction.enabled && self.remote_workspace(k).is_none())
+        else {
+            self.finish_voice(k, Ok(()), w, cx);
             return;
         };
         let (draft, history) = if config.correction.use_context {
@@ -592,7 +601,7 @@ impl Desktop {
             (None, None)
         };
         let request = Request {
-            utterance: raw.clone(),
+            utterance: session.text.clone(),
             draft,
             vocabulary: config.vocabulary,
             rules: config.correction.rules,
@@ -600,11 +609,11 @@ impl Desktop {
         let result = match worker.correct(request, history, deadline) {
             Ok(result) => result,
             Err(error) => {
-                self.finish_voice(id, raw, Some(error), w, cx);
+                self.finish_voice(k, Err(error), w, cx);
                 return;
             }
         };
-        let session = self.voice.session.as_mut().unwrap();
+        let session = self.voice.sessions.get_mut(&k).unwrap();
         session.preview.correcting();
         session.correction = Some(cx.spawn_in(w, async move |view, cx| {
             let result = correction_reply(
@@ -613,35 +622,54 @@ impl Desktop {
                     .timer(deadline.saturating_duration_since(Instant::now())),
             )
             .await;
-            let _ = view.update_in(cx, |s, w, cx| match result {
-                Ok(text) => s.finish_voice(id, text, None, w, cx),
-                Err(error) => s.finish_voice(id, raw, Some(error), w, cx),
+            let _ = view.update_in(cx, |s, w, cx| {
+                let Some(session) = s.voice.sessions.get_mut(&k).filter(|s| s.id == id) else {
+                    return;
+                };
+                let status = result.map(|text| session.text = text);
+                s.finish_voice(k, status, w, cx);
             });
         }));
         cx.notify();
     }
     fn finish_voice(
         &mut self,
-        id: u64,
-        text: String,
-        failed: Option<CorrectionError>,
+        k: Key,
+        status: Result<(), CorrectionError>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if self.voice.serial != id {
-            return;
-        }
-        let Some(session) = self.voice.session.take() else {
+        let session = self.voice.sessions.get_mut(&k).unwrap();
+        session.stop();
+        session.pending_insert = Some(status);
+        self.insert_voice(k, w, cx);
+    }
+    pub(crate) fn insert_voice(&mut self, k: Key, w: &mut Window, cx: &mut Cx) {
+        let Some(status) = self.voice.sessions.get(&k).and_then(|s| s.pending_insert) else {
             return;
         };
-        cx.notify();
-        if text.trim().is_empty() || !self.voice_editor_valid(&session, w, cx) {
+        let Some(session) = self.voice_owner(k) else {
+            self.cancel_voice(k);
+            cx.notify();
+            return;
+        };
+        if session
+            .editor
+            .update(cx, |e, cx| e.marked_text_range(w, cx).is_some())
+        {
             return;
         }
-        session
-            .editor
-            .update(cx, |editor, cx| editor.replace(text, w, cx));
-        if let Some(error) = failed {
+        let session = self.voice.sessions.remove(&k).unwrap();
+        session.editor.update(cx, |editor, cx| {
+            if editor.value().as_ref() == session.original
+                && editor.selected_range() == session.selection
+            {
+                editor.replace(session.text, w, cx);
+            } else {
+                editor.insert(session.text, w, cx);
+            }
+        });
+        if let Err(error) = status {
             let label = if error == CorrectionError::Timeout {
                 tr(
                     "校正超时，已插入原始听写",
@@ -653,18 +681,27 @@ impl Desktop {
                     "Correction failed. Inserted the original dictation.",
                 )
             };
-            self.voice.notice = Some((session.key, label));
-            cx.spawn_in(w, async move |view, cx| {
-                cx.background_executor().timer(Duration::from_secs(5)).await;
-                let _ = view.update_in(cx, |s, _, cx| {
-                    if s.voice.serial == id {
-                        s.voice.notice = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+            self.voice_notice(k, session.id, label.into(), w, cx);
         }
+        self.finish_hidden_chat(k, cx);
+        cx.notify();
+    }
+    fn voice_notice(&mut self, k: Key, id: u64, label: SharedString, w: &mut Window, cx: &mut Cx) {
+        self.voice.notices.insert(k, (id, label));
+        cx.spawn_in(w, async move |view, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = view.update_in(cx, |s, _, cx| {
+                if s.voice
+                    .notices
+                    .get(&k)
+                    .is_some_and(|&(owner, _)| owner == id)
+                {
+                    s.voice.notices.remove(&k);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
     pub(super) fn voice_indicator(&self, w: &mut Window, cx: &Cx) -> Option<impl IntoElement> {
         let p = self.voice.downloads.snapshot()?;

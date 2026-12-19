@@ -386,6 +386,7 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<()> {
             Ok(ctx)
         }))
     };
+    let mut stream = Some(stream);
     let mut audio = Vec::new();
     let mut remaining = rate;
     let mut weighted = 0.;
@@ -396,10 +397,20 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<()> {
     let max_samples = 16000 * RECORD_LIMIT.as_secs() as usize;
     while !worker.control.stop.load(Relaxed) && audio.len() < max_samples {
         worker.check()?;
-        ensure!(!lost.load(Relaxed), "Microphone disconnected or audio lost");
-        let chunk = rx
-            .recv_timeout(Duration::from_secs(2))
-            .context("Microphone stopped responding")?;
+        let chunk = if lost.load(Relaxed) {
+            // Stop the producer before draining already captured audio.
+            stream.take();
+            rx.try_recv().ok()
+        } else {
+            rx.recv_timeout(Duration::from_secs(2)).ok()
+        };
+        let Some(chunk) = chunk else {
+            ensure!(
+                !audio.is_empty(),
+                "Microphone disconnected or stopped responding"
+            );
+            break;
+        };
         for sample in chunk {
             peak = peak.max(sample.abs());
             // Average each 16 kHz interval, including fractional input frames at 44.1 kHz.
@@ -431,7 +442,10 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<()> {
     drop(stream);
     drop(preview_tx);
     worker.check()?;
-    ensure!(voiced && audio.len() >= 3200, "No speech detected");
+    ensure!(
+        (voiced || peak > 0.006) && audio.len() >= 3200,
+        "No speech detected"
+    );
     worker.emit(Event::Transcribing);
     let text = if let Some(local) = local {
         let mut ctx = local

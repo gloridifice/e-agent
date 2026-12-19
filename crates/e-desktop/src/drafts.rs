@@ -62,6 +62,10 @@ impl Draft {
         }
     }
 
+    pub(crate) fn append_dictation(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+
     fn restore(self) -> Result<Restored> {
         ensure!(
             self.files.len() <= attachments::LIMIT,

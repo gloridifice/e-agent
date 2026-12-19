@@ -81,16 +81,6 @@ impl Desktop {
         if event.keystroke.key != "space" && self.voice.space_pending() {
             self.voice_space_up(w, cx);
         }
-        if self.context_menu.is_none()
-            && event.keystroke.key == "escape"
-            && self.voice.active().is_some()
-        {
-            self.cancel_voice();
-            w.prevent_default();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         let latch = if cfg!(target_os = "macos") && event.keystroke.modifiers.platform {
             format!("cmd-{}", event.keystroke.key)
         } else {
@@ -180,6 +170,20 @@ impl Desktop {
                 self.cancel();
             }
             return escape;
+        }
+        if self.voice.active(k) && terminal.is_none() {
+            if escape {
+                if !held {
+                    self.cancel_voice(k);
+                }
+                return true;
+            }
+            if self.shortcuts.active.resolve(Scope::Global, &key) == Some(ToggleVoice) {
+                if !held {
+                    self.toggle_voice(k, false, w, cx);
+                }
+                return true;
+            }
         }
         if terminal.is_none()
             && let Some(chat) = self.chats.get(&k)

@@ -256,7 +256,7 @@ impl Desktop {
 
     fn open_devices(&mut self, w: &mut Window, cx: &mut Cx) {
         self.cancel_device_pairing();
-        self.cancel_voice();
+        self.voice.disarm_space();
         self.menu = None;
         self.context_menu = None;
         self.navigation = None;

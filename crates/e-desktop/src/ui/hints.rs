@@ -120,9 +120,9 @@ impl Desktop {
             h.cancel();
             return;
         }
-        if self.voice.active().is_some() {
+        if self.voice.active(self.current) {
             h.name = tr("语音输入", "Dictation");
-            if self.voice.recording() {
+            if self.voice.recording(self.current) {
                 h.key(key(ToggleVoice), tr("结束录音", "Finish recording"));
             }
             h.cancel();

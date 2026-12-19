@@ -795,7 +795,7 @@ fn chat_inset(width: f32) -> f32 {
 
 struct ComposerFrame {
     voice: Option<VoicePreview>,
-    voice_notice: Option<&'static str>,
+    voice_notice: Option<SharedString>,
     active: bool,
 }
 
@@ -1508,7 +1508,7 @@ fn composer(
         .composer(cx)
         .px(size.input_px())
         .py(px(TOOL_INSET))
-        .when_some(frame.voice_notice, |el, notice| {
+        .when_some(frame.voice_notice.clone(), |el, notice| {
             el.child(
                 div()
                     .mx(size.input_px())

@@ -108,7 +108,7 @@ impl VoicePreview {
                     .flex_shrink_0()
                     .child(tr("取消", "Cancel"))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(click(cx, |s, _, _| s.cancel_voice())),
+                    .on_click(click(cx, move |s, _, _| s.cancel_voice(k))),
             )
     }
 }

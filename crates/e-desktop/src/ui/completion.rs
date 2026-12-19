@@ -419,7 +419,7 @@ impl Desktop {
         if self.drag.is_some()
             || self.active_menu().is_some()
             || self.viewer.is_some()
-            || self.voice.active().is_some()
+            || self.voice.active(session.key)
             || self.current != session.key
         {
             return None;

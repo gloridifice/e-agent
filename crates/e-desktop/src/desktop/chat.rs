@@ -241,7 +241,13 @@ impl SessionState {
 }
 
 impl Composer {
-    pub(super) fn checkpoint(&self, drafts: &crate::drafts::Drafts, id: &str, cx: &App) {
+    pub(super) fn checkpoint(
+        &self,
+        drafts: &crate::drafts::Drafts,
+        id: &str,
+        dictation: Option<&str>,
+        cx: &App,
+    ) {
         let Some(editor) = &self.editor else { return };
         let field = editor.read(cx);
         if self.draft_loading && field.value().is_empty() && self.attachments.files.is_empty() {
@@ -251,11 +257,14 @@ impl Composer {
             .pending
             .as_ref()
             .is_some_and(|text| self.attachments.message(&field.value()).as_ref() == Some(text));
-        let draft = if pending {
+        let mut draft = if pending {
             crate::drafts::Draft::default()
         } else {
             crate::drafts::Draft::capture(field.content(), &self.attachments)
         };
+        if let Some(text) = dictation {
+            draft.append_dictation(text);
+        }
         drafts.save(id, draft);
     }
 

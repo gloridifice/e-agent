@@ -242,7 +242,7 @@ impl Desktop {
                 s.branches.invalidate();
             } else {
                 s.cancel();
-                s.cancel_voice();
+                s.voice.disarm_space();
                 s.voice.clear_key(w, cx);
                 s.pressed.clear();
                 s.navigation = None;
@@ -262,7 +262,12 @@ impl Desktop {
             if let Some(drafts) = s.drafts.take() {
                 for (key, chat) in &s.chats {
                     if chat.remote.is_none() && !s.deleting_temporary.contains(key) {
-                        chat.composer.checkpoint(&drafts, &chat.session.info.id, cx);
+                        chat.composer.checkpoint(
+                            &drafts,
+                            &chat.session.info.id,
+                            s.voice_at_exit(*key),
+                            cx,
+                        );
                     }
                 }
             }
@@ -865,6 +870,7 @@ impl Desktop {
             return false;
         };
         if chat.session.info.temporary
+            || self.voice.active(k)
             || !matches!(chat.session.status, Status::Idle | Status::Unread)
             || chat.session.decision.is_some()
             || chat.composer.pending.is_some()
@@ -973,6 +979,7 @@ impl Desktop {
             let idle = self.chats.iter().find_map(|(&k, c)| {
                 (c.remote.is_none()
                     && !self.is_open_chat(k)
+                    && !self.voice.active(k)
                     && c.session.connected
                     && !c.busy()
                     && !self.deleting_temporary.contains(&k)
@@ -1015,7 +1022,9 @@ impl Desktop {
                     state.marked_text_range(w, cx).is_some(),
                 )
             });
-            this.validate_voice_editor(key, &editor, w, cx);
+            if !next.1 {
+                this.insert_voice(key, w, cx);
+            }
             if next != selection {
                 if next.1 != selection.1 {
                     this.composer_activity.composition(key, next.1, cx);
@@ -1033,7 +1042,6 @@ impl Desktop {
             }
             match event {
                 InputEvent::Change => {
-                    this.cancel_voice_for_editor(key, editor);
                     if let Some(c) = this.chats.get_mut(&key) {
                         c.composer.cleared_send = false;
                         c.composer.draft_loading = false;
@@ -1041,12 +1049,10 @@ impl Desktop {
                     }
                     this.refresh_completion(key, editor, w, cx);
                 }
-                InputEvent::Blur => {
-                    this.cancel_voice_for_editor(key, editor);
-                    this.dismiss_completion(key, cx);
-                }
+                InputEvent::Blur => this.dismiss_completion(key, cx),
                 _ => return,
             }
+            this.insert_voice(key, w, cx);
             cx.notify();
         })
         .detach();
@@ -1214,9 +1220,6 @@ impl Desktop {
             }
             self.current = key;
         }
-        if self.voice.active().is_some_and(|active| active != key) {
-            self.cancel_voice();
-        }
         self.layout.open(key, destination);
         if let Some(d) = self.layout.dock(self.layout.focused())
             && let Some(i) = d.tabs.iter().position(|k| *k == key)
@@ -1240,7 +1243,11 @@ impl Desktop {
         }
     }
     fn note_chat_focus(&mut self, key: Key) {
-        if self.chats.contains_key(&key) && self.recent_chats.last() != Some(&key) {
+        if !self.chats.contains_key(&key) {
+            return;
+        }
+        self.voice.focus_chat(key);
+        if self.recent_chats.last() != Some(&key) {
             self.recent_chats.retain(|k| *k != key);
             self.recent_chats.push(key);
         }
@@ -1336,7 +1343,7 @@ impl Desktop {
         };
         let c = &self.chats[&k];
         if action == RowAction::Delete {
-            if self.voice.active() == Some(k)
+            if self.voice.active(k)
                 || (c.composer.editor.is_some() && (!c.session.connected || !c.session.controller))
                 || !c.panels.instances.is_empty()
                 || self
@@ -1359,6 +1366,10 @@ impl Desktop {
             }
             return;
         }
+        if self.voice.active(k) {
+            self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
+            return;
+        }
         let attached = c.composer.editor.is_some();
         if attached && !c.session.connected && c.session.error.is_none() {
             return;
@@ -1367,11 +1378,23 @@ impl Desktop {
             self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
             if let Some(drafts) = &self.drafts {
                 let c = &self.chats[&k];
-                c.composer.checkpoint(drafts, &c.session.info.id, cx);
+                c.composer.checkpoint(drafts, &c.session.info.id, None, cx);
             }
             if attached {
                 self.retire(k);
             }
+        }
+    }
+
+    pub(crate) fn finish_hidden_chat(&mut self, k: Key, cx: &App) {
+        if self
+            .chats
+            .get(&k)
+            .is_some_and(|c| c.session.settled == Some(Settlement::Hidden))
+            && self.drafts.is_some()
+        {
+            self.chats.get_mut(&k).unwrap().session.settled = None;
+            self.dismiss_idle_chat(k, cx);
         }
     }
 
@@ -1500,6 +1523,7 @@ impl Desktop {
         }
     }
     fn remove_tab(&mut self, k: Key) {
+        self.voice.leave_chat(k);
         if let Some(dock) = self
             .layout
             .docks()
@@ -1556,7 +1580,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.voice.active() == Some(k) || self.deleting_temporary.contains(&k) {
+        if self.voice.active(k) || self.deleting_temporary.contains(&k) {
             return;
         }
         let Some(c) = self.chats.get(&k) else { return };
@@ -2063,7 +2087,7 @@ impl Desktop {
                         if c.remote.is_none()
                             && let Some(drafts) = &self.drafts
                         {
-                            c.composer.checkpoint(drafts, &c.session.info.id, cx);
+                            c.composer.checkpoint(drafts, &c.session.info.id, None, cx);
                         }
                     }
                     TrustCanceled(_, text) => {
