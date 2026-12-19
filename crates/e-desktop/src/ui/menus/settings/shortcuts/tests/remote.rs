@@ -5,6 +5,44 @@ use e_client::{
 };
 use e_runtime::host_catalog::{Conversation, ConversationPage, Models, Workspace, WorkspaceId};
 
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn live_projects_device_entry_starts_discovery_only_in_enabled_builds(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = open_desktop(cx);
+    cx.update(|cx| {
+        app.view.update(cx, |s, cx| {
+            s.demo = false;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    let point = window.update(|_, cx| {
+        let list = app.view.read(cx).project_scroll.bounds();
+        let inset = crate::ui::action_inset(crate::theme::radius(cx));
+        let tool = e_desktop::components::action::SIDEBAR_TOOL_SIZE;
+        gpui::point(
+            list.right() - inset - tool * 1.5,
+            list.top() - px(crate::ui::PROJECT_HEADER + 15.),
+        )
+    });
+    window.simulate_mouse_move(point, None, Default::default());
+    window.simulate_click(point, Default::default());
+    let enabled = cfg!(any(debug_assertions, feature = "device-entry"));
+    assert_eq!(
+        window.update(|_, cx| app.view.read(cx).devices.open()),
+        enabled
+    );
+    assert_eq!(
+        std::iter::from_fn(|| app.rx.try_recv().ok()).any(|command| matches!(
+            command,
+            Command::Device(e_client::devices::DeviceCommand::Discover)
+        )),
+        enabled
+    );
+}
+
 #[gpui::test]
 fn remote_workspace_pastes_do_not_create_scratch_files(cx: &mut TestAppContext) {
     let app = open_desktop(cx);

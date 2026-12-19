@@ -6,7 +6,7 @@ type Pins = BTreeMap<String, Peer>;
 
 pub(super) struct Store {
     path: PathBuf,
-    writer: tokio::sync::Mutex<()>,
+    pub(super) writer: tokio::sync::Mutex<()>,
 }
 
 impl Store {
@@ -49,51 +49,34 @@ impl Store {
         .await?
     }
 
-    async fn save(&self, pins: Pins) -> Result<()> {
+    pub(super) async fn prepare(&self, pins: Pins) -> Result<NamedTempFile> {
         let path = self.path.clone();
         spawn_blocking(move || {
             let mut file = NamedTempFile::new_in(path.parent().context("invalid trust path")?)?;
             serde_json::to_writer(&mut file, &pins.into_values().collect::<Vec<_>>())?;
             file.as_file().sync_all()?;
-            file.persist(path)?;
-            Ok(())
+            Ok(file)
         })
         .await?
+    }
+
+    pub(super) fn commit(&self, file: NamedTempFile) -> Result<()> {
+        file.persist(&self.path).map_err(|e| e.error)?;
+        Ok(())
     }
 }
 
 impl Gate {
-    pub(super) async fn flush_trust(&self) -> Result<()> {
+    pub(super) async fn remove_trust(&self, pin: &str) -> Result<()> {
         let store = &self.0.trust;
         let _writer = store.writer.lock().await;
-        let pins = self.state().trusted.clone();
-        store.save(pins).await
-    }
-
-    pub(super) async fn remember(&self, consent: Consent) -> Result<()> {
-        let store = &self.0.trust;
-        let _writer = store.writer.lock().await;
-        let mut pins = {
-            let state = self.state();
-            ensure!(
-                state.attempts.contains_key(&consent.request),
-                "request closed"
-            );
-            ensure!(state.trusted.len() < MAX_TRUST, "trust store full");
-            state.trusted.clone()
-        };
-        let pin = consent.peer.fingerprint.clone();
-        pins.insert(pin.clone(), consent.peer.clone());
-        store.save(pins).await?;
-        let rollback = {
+        let (pins, connection) = {
             let mut state = self.state();
-            if state.attempts.contains_key(&consent.request) {
-                state.trusted.insert(pin, consent.peer);
-                return Ok(());
-            }
-            state.trusted.clone()
+            state.trusted.remove(pin);
+            (state.trusted.clone(), state.cut(pin))
         };
-        store.save(rollback).await?;
-        anyhow::bail!("request closed")
+        close(connection);
+        let file = store.prepare(pins).await?;
+        store.commit(file)
     }
 }

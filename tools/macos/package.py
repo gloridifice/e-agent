@@ -9,6 +9,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument('--debug', dest='variant', action='store_const', const='debug')
+    variants.add_argument('--preview', dest='variant', action='store_const', const='preview',
+                          help='Build an optimized local Preview with experimental Desktop capabilities')
     parser.add_argument('--helpers-dir')
     args = parser.parse_args()
     if sys.platform != 'darwin':

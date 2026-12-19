@@ -43,6 +43,21 @@ pub(super) fn ordinary(path: &Path) -> Result<PathBuf> {
     }
     let canonical = path.canonicalize()?;
     ensure!(local(&canonical), DENIED);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let dir = fs::File::open(&canonical)?;
+        let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: the directory stays open and fstatfs initializes info on success.
+        let flags = unsafe {
+            ensure!(
+                libc::fstatfs(dir.as_raw_fd(), info.as_mut_ptr()) == 0,
+                DENIED
+            );
+            info.assume_init().f_flags
+        };
+        ensure!(flags & libc::MNT_LOCAL as u32 != 0, DENIED);
+    }
     Ok(canonical)
 }
 

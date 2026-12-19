@@ -1,6 +1,6 @@
 use super::*;
 use e_client::{
-    devices::{DeviceCommand as Device, Devices, ProjectView},
+    devices::{DeviceCommand as Device, Devices, Pairing, ProjectView},
     directory::{ServerId, WorkspaceKey},
 };
 use e_desktop::components::{
@@ -9,8 +9,11 @@ use e_desktop::components::{
     surface::ControlSize,
     tooltip,
 };
-use e_runtime::remote::HostCommand as Host;
-use std::net::SocketAddrV4;
+use e_runtime::{lan::discovery, remote::HostCommand as Host};
+use std::{
+    net::SocketAddrV4,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use yummy_gpui::kit::component::input::InputState;
 
 mod connected;
@@ -41,11 +44,18 @@ impl Page {
 pub(crate) struct DeviceState {
     pub(crate) data: Devices,
     panel: Option<Panel>,
+    serial: u64,
+    deadline: Option<(u64, Instant)>,
 }
 
 impl DeviceState {
     pub(crate) fn open(&self) -> bool {
         self.panel.is_some()
+    }
+
+    fn request(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
     }
 
     fn count(&self) -> usize {
@@ -76,12 +86,12 @@ struct Panel {
     name: Entity<InputState>,
     listen: Entity<InputState>,
     custom: Entity<InputState>,
-    waiting_code: bool,
-    code: Option<String>,
+    issuing: Option<u64>,
+    code: Option<(u64, String)>,
     expiry: Option<Task<()>>,
     address: Entity<InputState>,
-    pin: Entity<InputState>,
-    verified: Option<(SocketAddrV4, ServerId)>,
+    target: Option<SocketAddrV4>,
+    pair_request: Option<u64>,
     password: Entity<InputState>,
     remember: bool,
     error: Option<&'static str>,
@@ -92,14 +102,8 @@ fn secret(w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
 }
 
 impl Panel {
-    fn clear_code(&mut self) {
-        self.code = None;
-        self.waiting_code = false;
-        self.expiry = None;
-    }
-
     fn reset_target(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.verified = None;
+        self.target = None;
         self.password = secret(w, cx);
         self.remember = false;
         self.error = None;
@@ -194,26 +198,64 @@ impl Desktop {
         self.device_command(Device::Host(Host::Register { paths }));
     }
 
-    pub(crate) fn update_devices(&mut self, data: Devices) {
-        if let Some(panel) = self.devices.panel.as_mut()
-            && (data.host.listening.is_none()
-                || (!data.host.challenge_active && !panel.waiting_code))
+    pub(crate) fn update_devices(&mut self, data: Devices, cx: &mut Cx) {
+        let challenge = data.host.listening.and(data.host.challenge);
+        if self.devices.deadline.map(|(id, _)| id) != challenge.map(|status| status.generation) {
+            self.devices.deadline = challenge.map(|status| {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                let remaining = Duration::from_millis(status.expires_at_ms).saturating_sub(now);
+                (
+                    status.generation,
+                    Instant::now() + remaining.min(Duration::from_secs(300)),
+                )
+            });
+            if let Some(panel) = &mut self.devices.panel {
+                panel.code = None;
+                panel.expiry = None;
+            }
+        }
+        if data.host.listening.is_none()
+            && let Some(panel) = &mut self.devices.panel
         {
-            panel.clear_code();
+            panel.issuing = None;
         }
         self.devices.data = data;
+        self.schedule_pairing_countdown(cx);
     }
 
     pub(crate) fn report_device_or_desktop_error(&mut self, msg: String) {
-        if let Some(panel) = &mut self.devices.panel
-            && panel.waiting_code
-        {
-            panel.clear_code();
+        if let Some(panel) = &mut self.devices.panel {
+            panel.issuing = None;
         }
         self.error = Some(msg);
     }
 
+    fn cancel_device_pairing(&mut self) {
+        if let Some(request) = self
+            .devices
+            .panel
+            .as_mut()
+            .and_then(|p| p.pair_request.take())
+        {
+            self.device_command(Device::CancelPair { request });
+        }
+    }
+
+    pub(crate) fn pairing_unavailable(&mut self, request: u64) {
+        if self
+            .devices
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.pair_request == Some(request))
+        {
+            self.devices.data.pairing = Some((request, Pairing::Failed));
+        }
+    }
+
     fn open_devices(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.cancel_device_pairing();
         self.cancel_voice();
         self.menu = None;
         self.context_menu = None;
@@ -248,7 +290,7 @@ impl Desktop {
                             if self.demo {
                                 "Studio-PC".into()
                             } else {
-                                std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop".into())
+                                discovery::local_name()
                             }
                         }),
                 )
@@ -256,16 +298,17 @@ impl Desktop {
             listen: listen::field(d.host.listening, self.demo, w, cx),
             custom: secret(w, cx),
             code: None,
-            waiting_code: false,
+            issuing: None,
             expiry: None,
             address: cx.new(|cx| InputState::new(w, cx)),
-            pin: cx.new(|cx| InputState::new(w, cx)),
             password: secret(w, cx),
-            verified: None,
+            target: None,
+            pair_request: None,
             remember: false,
             error: None,
         });
         self.register_local_projects();
+        self.schedule_pairing_countdown(cx);
         if self
             .devices
             .panel
@@ -277,24 +320,32 @@ impl Desktop {
     }
 
     fn close_devices(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.cancel_device_pairing();
         self.devices.panel = None;
         w.focus(&self.focus, cx);
     }
 
     fn device_page(&mut self, page: Page, w: &mut Window, cx: &mut Cx) {
-        let Some(panel) = self.devices.panel.as_mut() else {
-            return;
-        };
-        if panel.page == page {
+        if self
+            .devices
+            .panel
+            .as_ref()
+            .is_none_or(|panel| panel.page == page)
+        {
             return;
         }
+        self.cancel_device_pairing();
+        let panel = self.devices.panel.as_mut().unwrap();
         panel.page = page;
         panel.entering = false;
         panel.scroll = ScrollHandle::new();
-        panel.clear_code();
+        panel.code = None;
+        panel.issuing = None;
+        panel.expiry = None;
         panel.custom = secret(w, cx);
         panel.reset_target(w, cx);
         w.focus(&panel.focus, cx);
+        self.schedule_pairing_countdown(cx);
         if page == Page::Connect {
             self.device_command(Device::Discover);
         }

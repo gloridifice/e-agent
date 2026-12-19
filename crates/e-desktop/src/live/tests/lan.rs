@@ -68,19 +68,26 @@ async fn pair(host: &Driver, guest: &Driver) -> Result<Box<Devices>> {
     }))
     .await?;
     let started = host.devices(|d| d.host.listening.is_some()).await?.host;
-    host.send(Device::Host(Host::Issue { password: None }))
-        .await?;
+    host.send(Device::Host(Host::Issue {
+        request: 1,
+        password: None,
+    }))
+    .await?;
     let code = host
         .until(|event| match event {
-            Event::PairingCode(code) => Some(code),
+            Event::PairingIssued {
+                request: 1,
+                code: Some(code),
+                ..
+            } => Some(code),
             _ => None,
         })
         .await?;
     guest
-        .send(Device::Connect {
+        .send(Device::Pair {
+            request: 1,
             address: started.listening.unwrap(),
-            fingerprint: started.identity.unwrap().fingerprint,
-            password: Some(code),
+            secret: code,
             remember: false,
         })
         .await?;

@@ -18,6 +18,13 @@ pub struct Consent {
     pub remember: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChallengeStatus {
+    pub generation: u64,
+    pub expires_at_ms: u64,
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostStatus {
@@ -27,7 +34,7 @@ pub struct HostStatus {
     pub incoming: Vec<Peer>,
     pub trusted: Vec<Peer>,
     pub projects: Vec<(Workspace, bool)>,
-    pub challenge_active: bool,
+    pub challenge: Option<ChallengeStatus>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,6 +46,7 @@ pub enum HostCommand {
     },
     Stop,
     Issue {
+        request: u64,
         password: Option<String>,
     },
     Decide {
@@ -63,7 +71,16 @@ pub enum HostCommand {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "host", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostEvent {
-    Status { state: HostStatus },
-    Code { code: String },
+    Status {
+        state: HostStatus,
+    },
+    Issued {
+        request: u64,
+        challenge: ChallengeStatus,
+        code: Option<String>,
+    },
+    IssueFailed {
+        request: u64,
+    },
     Failed,
 }

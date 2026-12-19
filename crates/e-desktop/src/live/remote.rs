@@ -11,16 +11,49 @@ pub(super) async fn publish(
     event: fleet::Event,
     out: &Sender<Event>,
 ) -> Result<()> {
-    match event {
-        fleet::Event::Code(code) => out.send(Event::PairingCode(code)).await?,
-        fleet::Event::Failed => out.send(Event::Error(None, tr(
-            "设备操作失败，请检查地址、指纹、密码和主机授权",
-            "Device operation failed. Check address, fingerprint, password and host approval.",
-        ).into())).await?,
-        fleet::Event::Changed => (),
-    }
     if let Some(fleet) = fleet {
         out.send(Event::Devices(Box::new(fleet.view()))).await?;
+    }
+    match event {
+        fleet::Event::Issued {
+            request,
+            generation,
+            code,
+        } => {
+            out.send(Event::PairingIssued {
+                request,
+                generation,
+                code,
+            })
+            .await?
+        }
+        fleet::Event::IssueFailed(request) => out.send(Event::PairingIssueFailed(request)).await?,
+        fleet::Event::Incompatible => {
+            out.send(Event::Error(
+                None,
+                tr(
+                    "局域网协议版本不兼容。请在两台设备上使用匹配的版本。",
+                    "Incompatible LAN protocol. Use matching builds on both devices.",
+                )
+                .into(),
+            ))
+            .await?
+        }
+        fleet::Event::Failed => {
+            let message = if cfg!(target_os = "macos") {
+                tr(
+                    "设备操作失败，请检查钥匙串访问权限、地址与主机状态",
+                    "Device operation failed. Check Keychain access, address and host status.",
+                )
+            } else {
+                tr(
+                    "设备操作失败，请检查地址与主机状态",
+                    "Device operation failed. Check address and host status.",
+                )
+            };
+            out.send(Event::Error(None, message.into())).await?;
+        }
+        fleet::Event::Changed => (),
     }
     Ok(())
 }

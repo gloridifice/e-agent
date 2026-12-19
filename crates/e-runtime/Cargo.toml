@@ -10,15 +10,17 @@ autobins = false
 
 [features]
 lan = [
-    "dep:anyhow", "dep:argon2", "dep:aws-lc-rs", "dep:quinn", "dep:rustls",
-    "dep:subtle", "dep:zeroize", "windows-sys/Win32_Security_Cryptography",
+    "dep:anyhow", "dep:argon2", "dep:aws-lc-rs", "dep:opaque-ke", "dep:quinn", "dep:rand", "dep:rustls",
+    "dep:security-framework", "dep:subtle", "dep:zeroize", "windows-sys/Win32_Security_Cryptography",
 ]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"], optional = true }
 aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"], optional = true }
+opaque-ke = { version = "=4.0.1", default-features = false, features = ["argon2", "ristretto255"], optional = true }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"], optional = true }
+rand = { version = "0.8", default-features = false, features = ["getrandom"], optional = true }
 rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std"], optional = true }
 subtle = { version = "2", optional = true }
 zeroize = { version = "1", optional = true }
@@ -29,8 +31,14 @@ sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3.7", optional = true }
+
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "system"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

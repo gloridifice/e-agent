@@ -9,11 +9,14 @@ use std::net::SocketAddrV4;
 pub enum DeviceCommand {
     Host(HostCommand),
     Discover,
-    Connect {
+    Pair {
+        request: u64,
         address: SocketAddrV4,
-        fingerprint: String,
-        password: Option<String>,
+        secret: String,
         remember: bool,
+    },
+    CancelPair {
+        request: u64,
     },
     Disconnect(ServerId),
     Forget(ServerId),
@@ -42,10 +45,19 @@ pub struct ProjectView {
     pub reconnecting: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pairing {
+    Waiting,
+    Complete,
+    Failed,
+    Incompatible,
+}
+
 #[derive(Clone, Default)]
 pub struct Devices {
     pub host: HostStatus,
     pub discovering: bool,
+    pub pairing: Option<(u64, Pairing)>,
     pub discovered: Vec<(Peer, SocketAddrV4)>,
     pub outgoing: Vec<VisitorView>,
     pub projects: Vec<ProjectView>,

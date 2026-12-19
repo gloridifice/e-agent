@@ -1,33 +1,38 @@
 //! Device policy for fully handshaken LAN connections. Only the first client
 //! bidirectional stream is admission; no workspace authority is implied.
-use super::{peer_id, PairingPassword};
-use crate::remote::{Consent, Peer};
+use super::{peer_id, proof, Identity, IncompatibleAdmission};
+use crate::remote::{ChallengeStatus, Consent, Peer};
 use anyhow::{anyhow, ensure, Context, Result};
 use quinn::Connection;
 use std::{
     collections::BTreeMap,
+    net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    sync::{oneshot, Semaphore},
+    sync::{oneshot, watch, Semaphore},
     task::spawn_blocking,
     time::{timeout, Instant},
 };
 use zeroize::Zeroizing;
 
+mod pake;
 #[cfg(test)]
 mod tests;
 mod trust;
 mod wire;
 
-pub use wire::join;
+pub use wire::{join, pair};
 
 const RECOVERY: Duration = Duration::from_secs(30);
 const CONSENT: Duration = Duration::from_secs(60);
 const IO: Duration = Duration::from_secs(10);
+const INVITATION: Duration = Duration::from_secs(300);
+const GUESSES: u8 = 5;
+static CLIENT_WORKERS: Semaphore = Semaphore::const_new(2);
 const MAX_LINKS: usize = 32;
 const MAX_TRUST: usize = 128;
 
@@ -35,7 +40,7 @@ pub struct Status {
     pub pending: Vec<Consent>,
     pub trusted: Vec<Peer>,
     pub incoming: Vec<Peer>,
-    pub challenge_active: bool,
+    pub challenge: Option<ChallengeStatus>,
 }
 
 pub struct Admission {
@@ -56,7 +61,7 @@ pub struct Gate(Arc<Inner>);
 struct Inner {
     state: Mutex<State>,
     trust: trust::Store,
-    hashing: Arc<Semaphore>,
+    pairing_workers: Arc<Semaphore>,
     admissions: Semaphore,
 }
 
@@ -65,15 +70,23 @@ struct State {
     host: Option<Peer>,
     present: bool,
     generation: u64,
-    challenge: Option<PairingPassword>,
+    challenge: Option<Challenge>,
     attempts: BTreeMap<u64, Attempt>,
     trusted: BTreeMap<String, Peer>,
     links: BTreeMap<String, Link>,
 }
 
+struct Challenge {
+    file: Arc<pake::PasswordFile>,
+    status: ChallengeStatus,
+    deadline: Instant,
+    remaining: u8,
+    live: watch::Sender<()>,
+}
+
 struct Attempt {
     consent: Consent,
-    deadline: Option<Instant>,
+    deadline: Instant,
     approve: Option<oneshot::Sender<()>>,
 }
 
@@ -101,8 +114,10 @@ impl State {
         let now = Instant::now();
         self.links
             .retain(|_, link| !matches!(link.transport, Transport::Lost(end) if now >= end));
-        self.attempts
-            .retain(|_, a| a.deadline.is_none_or(|end| now < end));
+        self.attempts.retain(|_, a| now < a.deadline);
+        if self.challenge.as_ref().is_some_and(|c| now >= c.deadline) {
+            self.challenge = None;
+        }
     }
 
     fn cut(&mut self, pin: &str) -> Option<Connection> {
@@ -147,7 +162,7 @@ impl Gate {
                 ..State::default()
             }),
             trust,
-            hashing: Arc::new(Semaphore::new(1)),
+            pairing_workers: Arc::new(Semaphore::new(2)),
             admissions: Semaphore::new(16),
         })))
     }
@@ -179,56 +194,60 @@ impl Gate {
         state.invalidate();
     }
 
-    pub async fn issue(&self, password: Option<String>) -> Result<Option<String>> {
+    pub async fn issue(
+        &self,
+        password: Option<String>,
+    ) -> Result<(ChallengeStatus, Option<String>)> {
         let password = password.map(Zeroizing::new);
-        let permit = self.0.hashing.clone().try_acquire_owned()?;
+        let deadline = Instant::now() + INVITATION;
+        let expires_at_ms = (SystemTime::now() + INVITATION)
+            .duration_since(UNIX_EPOCH)?
+            .as_millis()
+            .try_into()?;
         let generation = {
             let mut state = self.state();
             ensure!(state.present, "host absent");
             state.invalidate();
             state.generation
         };
-        let (challenge, code) = timeout(
+        let permit = self.0.pairing_workers.clone().try_acquire_owned()?;
+        let (file, code) = timeout(
             IO,
             spawn_blocking(move || {
                 let _permit = permit;
-                match password {
-                    Some(password) => {
-                        Ok::<_, anyhow::Error>((PairingPassword::custom(&password)?, None))
-                    }
-                    None => {
-                        let (challenge, code) = PairingPassword::generate()?;
-                        Ok((challenge, Some(code)))
-                    }
-                }
+                pake::PasswordFile::issue(password)
             }),
         )
         .await???;
+        let status = ChallengeStatus {
+            generation,
+            expires_at_ms,
+        };
         let mut state = self.state();
-        ensure!(state.generation == generation, "challenge cancelled");
-        state.challenge = Some(challenge);
-        Ok(code.map(|code| code.to_string()))
+        ensure!(
+            state.generation == generation && Instant::now() < deadline,
+            "challenge cancelled"
+        );
+        state.challenge = Some(Challenge {
+            file: Arc::new(file),
+            status,
+            deadline,
+            remaining: GUESSES,
+            live: watch::channel(()).0,
+        });
+        Ok((status, code))
     }
 
     pub async fn decide(&self, request: u64, allow: bool) -> Result<()> {
-        let (approve, consent) = {
-            let mut state = self.state();
-            let attempt = state
-                .attempts
-                .get_mut(&request)
-                .context("expired request")?;
-            ensure!(attempt.deadline.is_some(), "not pending");
-            let approve = attempt.approve.take().context("already decided")?;
-            if !allow {
-                state.attempts.remove(&request);
-                return Ok(());
-            }
-            (approve, attempt.consent.clone())
-        };
-        if consent.remember {
-            let gate = self.clone();
-            // Complete the atomic write even if the management caller goes away.
-            tokio::spawn(async move { gate.remember(consent).await }).await??;
+        let mut state = self.state();
+        let attempt = state
+            .attempts
+            .get_mut(&request)
+            .context("expired request")?;
+        let approve = attempt.approve.take().context("already decided")?;
+        if !allow {
+            state.attempts.remove(&request);
+            return Ok(());
         }
         approve.send(()).map_err(|_| anyhow!("request closed"))
     }
@@ -239,14 +258,9 @@ impl Gate {
     }
 
     pub async fn revoke(&self, fingerprint: &str) -> Result<()> {
-        let connection = {
-            let mut state = self.state();
-            state.trusted.remove(fingerprint);
-            state.cut(fingerprint)
-        };
-        close(connection);
         let gate = self.clone();
-        tokio::spawn(async move { gate.flush_trust().await }).await?
+        let fingerprint = fingerprint.to_owned();
+        tokio::spawn(async move { gate.remove_trust(&fingerprint).await }).await?
     }
 
     pub async fn status(&self) -> Status {
@@ -255,15 +269,16 @@ impl Gate {
             pending: state
                 .attempts
                 .values()
-                .filter(|a| a.deadline.is_some() && a.approve.is_some())
+                .filter(|a| a.approve.is_some())
                 .map(|a| a.consent.clone())
                 .collect(),
             trusted: state.trusted.values().cloned().collect(),
             incoming: state.links.values().map(|link| link.peer.clone()).collect(),
-            challenge_active: state
+            challenge: state
                 .challenge
                 .as_ref()
-                .is_some_and(PairingPassword::is_active),
+                .filter(|c| c.remaining != 0)
+                .map(|c| c.status),
         }
     }
 

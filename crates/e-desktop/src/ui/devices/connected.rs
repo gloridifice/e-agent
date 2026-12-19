@@ -31,6 +31,9 @@ impl Desktop {
         let host = &data.host;
         let colors = crate::theme::colors(cx);
         let visitors = !host.incoming.is_empty() || !host.trusted.is_empty();
+        if let Some(me) = &host.identity {
+            body = body.child(sharing::identity(me, w, cx));
+        }
         if host.pending.is_empty() && data.outgoing.is_empty() && !visitors {
             return body.child(
                 column()
@@ -68,15 +71,16 @@ impl Desktop {
         for consent in &host.pending {
             let id = consent.request;
             let warning = tr(
-                "通过其他渠道核对访客指纹。允许后，访客可以阅读共享历史，并通过 Agent 在本机执行命令。共享项目不是沙箱。",
-                "Compare the visitor’s fingerprint through a separate channel. Allowing access lets them read shared history and run commands through agents on this computer. Projects are not sandboxes.",
+                "只允许你认识且刚刚提供过密码的访客。允许后，访客可以阅读共享历史，并通过 Agent 在本机执行命令。共享项目不是沙箱。",
+                "Only allow the visitor you shared the secret with. They can read shared history and run commands through agents on this computer. Projects are not sandboxes.",
             );
             body = body
                 .child(form::section(tr("连接请求", "Connection request"), cx))
-                .child(
-                    form::setting_row(device_label(&consent.peer, consent.remember, cx))
-                        .child(inline_fingerprint(&consent.peer.fingerprint, cx)),
-                )
+                .child(form::setting_row(device_label(
+                    &consent.peer,
+                    consent.remember,
+                    cx,
+                )))
                 .child(form::description(warning, cx))
                 .child(
                     controls()
@@ -95,7 +99,7 @@ impl Desktop {
                         ))
                         .child(command(
                             format!("allow-{id}"),
-                            tr("指纹一致，允许访问", "Fingerprints match · Allow"),
+                            tr("允许访问", "Allow access"),
                             Variant::Danger,
                             w,
                             cx,
@@ -109,9 +113,6 @@ impl Desktop {
                 );
         }
         if !data.outgoing.is_empty() {
-            if let Some(me) = &host.identity {
-                body = body.child(sharing::identity(me, w, cx));
-            }
             body = body.child(form::section(tr("远程主机", "Remote hosts"), cx));
         }
         for visitor in &data.outgoing {

@@ -5,6 +5,11 @@ fn device() -> Result<Identity> {
     Identity::from_der(Identity::generate()?.as_ref())
 }
 
+fn frame(version: u8, phase: u8, payload: &[u8]) -> Vec<u8> {
+    let [hi, lo] = (payload.len() as u16).to_be_bytes();
+    [&[version, phase, hi, lo][..], payload].concat()
+}
+
 struct Host {
     _root: tempfile::TempDir,
     identity: Peer,
@@ -52,13 +57,32 @@ impl Host {
         remember: bool,
         token: Option<String>,
     ) -> Result<(Admission, Welcome, Connection, Connection)> {
-        let (a, b) = self.sockets(visitor).await?;
-        let (accepted, joined) = tokio::join!(
-            self.gate.accept(&a),
-            join(&b, "Visitor".into(), password, remember, token)
-        );
+        let address = self.listener.local_addr()?;
+        let (accepted, joined) = tokio::join!(self.accept(), async {
+            if let Some(password) = password {
+                return pair(visitor, address, "Visitor".into(), password, remember).await;
+            }
+            let connection = visitor.connect(address, &self.identity.fingerprint).await?;
+            let welcome = join(&connection, "Visitor".into(), token).await?;
+            Ok((connection, welcome))
+        });
         assert_eq!(accepted.is_ok(), joined.is_ok());
-        Ok((accepted?, joined?, a, b))
+        let (accepted, a) = accepted?;
+        let (b, joined) = joined?;
+        Ok((accepted, joined, a, b))
+    }
+
+    async fn accept(&self) -> Result<(Admission, Connection)> {
+        let connection = self
+            .listener
+            .accept()
+            .await
+            .context("listener stopped")?
+            .await?;
+        let admission = self.gate.accept(&connection).await.inspect_err(|_| {
+            connection.close(1u32.into(), b"unavailable");
+        })?;
+        Ok((admission, connection))
     }
 
     async fn pending(&self) -> Result<Consent> {
@@ -78,7 +102,9 @@ impl Host {
         visitor: &Identity,
         remember: bool,
     ) -> Result<(Admission, Welcome, Connection, Connection)> {
-        let password = self.gate.issue(None).await?.context("missing code")?;
+        let password = self.gate.issue(None).await?.1.context("missing code")?;
+        assert!(password.len() == 8 && password.bytes().all(|b| b.is_ascii_digit()));
+        let password = format!("{} {}", &password[..4], &password[4..]);
         let (connected, approved) = tokio::join!(
             self.connect(visitor, Some(password), remember, None),
             async {
@@ -140,11 +166,14 @@ async fn interrupted_welcome_never_grants_access_or_strands_the_recovering_peer(
         let (server, client) = host.sockets(&visitor).await?;
         let (mut tx, mut rx) = client.open_bi().await?;
         let hello =
-            serde_json::json!({"version":4, "name":"Visitor", "remember":false, "resume":token});
-        tx.write_all(&serde_json::to_vec(&hello)?).await?;
+            serde_json::json!({"name":"Visitor", "admission":{"kind":"continue", "resume":token}});
+        tx.write_all(&frame(5, 1, &serde_json::to_vec(&hello)?))
+            .await?;
         tx.finish()?;
         let (result, lost) = tokio::join!(host.gate.accept(&server), async {
-            let reply: serde_json::Value = serde_json::from_slice(&rx.read_to_end(2048).await?)?;
+            let bytes = rx.read_to_end(2052).await?;
+            assert_eq!(&bytes[..2], &[5, 7]);
+            let reply: serde_json::Value = serde_json::from_slice(&bytes[4..])?;
             if reply_received {
                 token = reply["resume"].as_str().context("missing rotation")?.into();
             }
@@ -197,16 +226,17 @@ async fn trusted_device_still_needs_a_bounded_versioned_admission_frame() -> Res
     let visitor = device()?;
     host.pair(&visitor, true).await?;
     host.gate.disconnect(visitor.fingerprint()).await;
+    let valid = br#"{"name":"Visitor","admission":{"kind":"trusted"}}"#;
     for frame in [
-        br#"{"version":1,"name":"Visitor","remember":true}"#.to_vec(),
-        br#"{"version":2,"name":"Visitor","remember":true}"#.to_vec(),
-        br#"{"version":3,"name":"Visitor","remember":true}"#.to_vec(),
-        br#"{"version":4,"name":"Visitor","remember":true,"host":"stop"}"#.to_vec(),
-        format!(
-            r#"{{"version":4,"name":"Visitor","remember":true}}{}"#,
-            " ".repeat(4096)
-        )
-        .into_bytes(),
+        br#"{"version":4,"name":"Visitor","remember":true}"#.to_vec(),
+        frame(4, 1, valid),
+        frame(
+            5,
+            1,
+            br#"{"name":"Visitor","admission":{"kind":"trusted","remember":true}}"#,
+        ),
+        frame(5, 1, &[b' '; 2049]),
+        [frame(5, 1, valid), vec![0]].concat(),
     ] {
         let (server, client) = host.sockets(&visitor).await?;
         let (mut tx, _rx) = client.open_bi().await?;
@@ -223,16 +253,16 @@ async fn host_departure_cancels_consent_and_burns_the_challenge() -> Result<()> 
     let host = Host::start().await?;
     let visitor = device()?;
     let gate = &host.gate;
-    let password = || Some("custom password".into());
-    assert!(gate.issue(password()).await?.is_none());
+    let password = || Some("  custom password  ".into());
+    assert!(gate.issue(password()).await?.1.is_none());
     assert!(host
-        .connect(&visitor, Some("bad guess".into()), true, None)
+        .connect(&visitor, Some("custom password".into()), true, None)
         .await
         .is_err());
     let (connected, cancelled) =
         tokio::join!(host.connect(&visitor, password(), true, None), async {
             let consent = host.pending().await?;
-            assert!(!gate.status().await.challenge_active);
+            assert!(gate.status().await.challenge.is_none());
             gate.absent();
             gate.present(host.identity.clone()).await;
             assert!(gate.decide(consent.request, true).await.is_err());
@@ -245,5 +275,196 @@ async fn host_departure_cancels_consent_and_burns_the_challenge() -> Result<()> 
         .connect(&visitor, password(), true, None)
         .await
         .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn guesses_span_keys_and_abandoned_connections() -> Result<()> {
+    let host = Host::start().await?;
+    let visitor = device()?;
+    assert!(host
+        .connect(&visitor, Some("no invitation".into()), false, None)
+        .await
+        .is_err());
+    let (_, code) = host.gate.issue(None).await?;
+    let code = code.context("missing code")?;
+    let wrong = if code == "00000000" {
+        "11111111"
+    } else {
+        "00000000"
+    };
+    for _ in 0..3 {
+        assert!(host
+            .connect(&device()?, Some(wrong.into()), false, None)
+            .await
+            .is_err());
+    }
+    for _ in 0..2 {
+        let (server, client) = host.sockets(&device()?).await?;
+        let (mut tx, mut rx) = client.open_bi().await?;
+        tx.write_all(&frame(
+            5,
+            1,
+            br#"{"name":"Visitor","admission":{"kind":"pair","remember":false}}"#,
+        ))
+        .await?;
+        let (result, seen_mode) = tokio::join!(host.gate.accept(&server), async {
+            let mut mode = [0; 5];
+            rx.read_exact(&mut mode).await?;
+            assert_eq!(mode, [5, 2, 0, 1, 1]);
+            client.close(1u32.into(), b"cancelled");
+            Ok::<_, anyhow::Error>(())
+        });
+        seen_mode?;
+        assert!(result.is_err());
+    }
+    assert!(host.gate.status().await.challenge.is_none());
+    assert!(host
+        .connect(&visitor, Some(code), false, None)
+        .await
+        .is_err());
+    assert!(host.gate.status().await.pending.is_empty());
+    assert!(host.gate.status().await.incoming.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_one_concurrent_pair_can_request_consent_and_denial_burns_it() -> Result<()> {
+    let host = Host::start().await?;
+    let first = device()?;
+    let second = device()?;
+    let code = host.gate.issue(None).await?.1.context("missing code")?;
+    let (a, b, denied) = tokio::join!(
+        host.connect(&first, Some(code.clone()), true, None),
+        host.connect(&second, Some(code.clone()), true, None),
+        async {
+            let consent = host.pending().await?;
+            assert!(host.gate.status().await.incoming.is_empty());
+            assert!(host.gate.status().await.trusted.is_empty());
+            host.gate.decide(consent.request, false).await?;
+            Ok::<_, anyhow::Error>(())
+        },
+    );
+    denied?;
+    assert!(a.is_err() && b.is_err());
+    assert!(host.gate.status().await.pending.is_empty());
+    assert!(host.connect(&first, Some(code), true, None).await.is_err());
+    assert!(host.gate.status().await.trusted.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn expiry_and_reissue_retire_old_pairing_without_authority() -> Result<()> {
+    let host = Host::start().await?;
+    let visitor = device()?;
+    let gate = &host.gate;
+    let old = "old custom password";
+    let new = "new custom password";
+    gate.issue(Some(old.into())).await?;
+    gate.state().challenge.as_mut().unwrap().deadline = Instant::now();
+    assert!(host
+        .connect(&visitor, Some(old.into()), true, None)
+        .await
+        .is_err());
+    gate.issue(Some(old.into())).await?;
+    let (connected, reissued) = tokio::join!(
+        host.connect(&visitor, Some(old.into()), true, None),
+        async {
+            let proposal = host.pending().await?;
+            gate.issue(Some(new.into())).await?;
+            assert!(gate.decide(proposal.request, true).await.is_err());
+            Ok::<_, anyhow::Error>(())
+        },
+    );
+    reissued?;
+    assert!(connected.is_err());
+    assert!(gate.status().await.trusted.is_empty());
+    assert!(host
+        .connect(&visitor, Some(old.into()), false, None)
+        .await
+        .is_err());
+    let (connected, approved) = tokio::join!(
+        host.connect(&visitor, Some(new.into()), false, None),
+        async { gate.decide(host.pending().await?.request, true).await },
+    );
+    approved?;
+    let (_, welcome, _, _) = connected?;
+    assert!(!welcome.remembered);
+    gate.disconnect(visitor.fingerprint()).await;
+    assert!(host.connect(&visitor, None, false, None).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn canceled_or_timed_out_consent_cannot_remember_a_device() -> Result<()> {
+    let host = Host::start().await?;
+    let visitor = device()?;
+    for cancel in [true, false] {
+        let code = host.gate.issue(None).await?.1.context("missing code")?;
+        let (admission, checked) = tokio::join!(host.accept(), async {
+            let mut joining = Box::pin(pair(
+                &visitor,
+                host.listener.local_addr()?,
+                "Visitor".into(),
+                code,
+                true,
+            ));
+            let request = tokio::select! {
+                pending = host.pending() => pending?.request,
+                _ = &mut joining => anyhow::bail!("pairing ended before consent"),
+            };
+            if cancel {
+                drop(joining);
+                timeout(IO, async {
+                    while !host.gate.status().await.pending.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await?;
+                assert!(host.gate.decide(request, true).await.is_err());
+            } else {
+                tokio::time::pause();
+                tokio::time::advance(CONSENT + Duration::from_millis(1)).await;
+                assert!(host.gate.decide(request, true).await.is_err());
+                tokio::time::resume();
+                assert!(timeout(IO, joining).await?.is_err());
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        checked?;
+        assert!(admission.is_err());
+        assert!(host.gate.status().await.incoming.is_empty());
+        assert!(host.gate.status().await.trusted.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_context_binds_transport_roles_and_persistence() -> Result<()> {
+    let host = Host::start().await?;
+    let visitor = device()?;
+    let (server, client) = host.sockets(&visitor).await?;
+    let (_other_server, other_client) = host.sockets(&visitor).await?;
+    let host_pin = &host.identity.fingerprint;
+    let visitor_pin = visitor.fingerprint();
+    let (record, _) = pake::PasswordFile::issue(Some("custom password".to_owned().into()))?;
+    let context = pake::binding(&server, visitor_pin, host_pin, false, record.mode)?;
+    for (connection, visitor_pin, host_pin, remember, succeeds) in [
+        (&client, visitor_pin, host_pin.as_str(), false, true),
+        (&other_client, visitor_pin, host_pin.as_str(), false, false),
+        (&client, host_pin.as_str(), visitor_pin, false, false),
+        (&client, visitor_pin, host_pin.as_str(), true, false),
+    ] {
+        let client_context =
+            pake::binding(connection, visitor_pin, host_pin, remember, record.mode)?;
+        let (attempt, request) =
+            pake::ClientAttempt::start("custom password".to_owned().into(), record.mode)?;
+        let (server, response) = record.login(&request, &context)?;
+        let result = attempt.finish(&response, &client_context);
+        assert_eq!(result.is_ok(), succeeds);
+        if let Ok(finalization) = result {
+            server.verify(&finalization, &context)?;
+        }
+    }
     Ok(())
 }

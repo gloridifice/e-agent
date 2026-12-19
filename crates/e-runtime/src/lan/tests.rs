@@ -85,7 +85,7 @@ fn full_hybrid_handshake_rejects_forged_proofs_on_either_side() -> Result<()> {
         session.negotiated_cipher_suite().unwrap().suite(),
         CipherSuite::TLS13_AES_256_GCM_SHA384
     );
-    assert_eq!(session.alpn_protocol(), Some(b"e-remote/1".as_slice()));
+    assert_eq!(session.alpn_protocol(), Some(b"e-remote/5".as_slice()));
     assert_eq!(session.tls13_tickets_received(), 0);
 
     let forge = |identity: &Identity| Identity {
@@ -97,13 +97,28 @@ fn full_hybrid_handshake_rejects_forged_proofs_on_either_side() -> Result<()> {
     };
     let bad_signature = Error::InvalidCertificate(CertificateError::BadSignature);
     assert_eq!(
-        negotiate(client, forge(&host).server_tls()?).unwrap_err(),
+        negotiate(client.clone(), forge(&host).server_tls()?).unwrap_err(),
         bad_signature
     );
     assert_eq!(
-        negotiate(forge(&guest).client_tls(host.fingerprint())?, server).unwrap_err(),
+        negotiate(
+            forge(&guest).client_tls(host.fingerprint())?,
+            server.clone()
+        )
+        .unwrap_err(),
         bad_signature
     );
+    let provisional = guest.client_tls_with(Arc::new(proof::PairingHost))?;
+    assert_eq!(
+        negotiate(provisional, forge(&host).server_tls()?).unwrap_err(),
+        bad_signature
+    );
+    let mut legacy = server;
+    legacy.alpn_protocols = vec![b"e-remote/1".to_vec()];
+    assert!(matches!(
+        negotiate(client, legacy),
+        Err(Error::NoApplicationProtocol)
+    ));
     Ok(())
 }
 

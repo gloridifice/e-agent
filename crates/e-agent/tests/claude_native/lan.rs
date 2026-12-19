@@ -72,13 +72,21 @@ pub(super) async fn run(
     let host = state(&mut ipc, |s| s.listening.is_some() && s.projects.len() == 1).await?;
     let address = host.listening.unwrap();
     let pin = host.identity.unwrap().fingerprint;
-    ipc.send(&HostCommand::Issue { password: None }).await?;
-    let Some(HostEvent::Code { code }) = ipc.recv().await? else {
+    ipc.send(&HostCommand::Issue {
+        request: 1,
+        password: None,
+    })
+    .await?;
+    let Some(HostEvent::Issued {
+        request: 1,
+        code: Some(code),
+        ..
+    }) = ipc.recv().await?
+    else {
         bail!("no pairing code")
     };
-    let mut link = visitor.connect(address.into(), &pin).await?;
-    let (mut welcome, _) = tokio::try_join!(
-        admission::join(&link, "Visitor".into(), Some(code), false, None),
+    let ((mut link, mut welcome), _) = tokio::try_join!(
+        admission::pair(&visitor, address.into(), "Visitor".into(), code, false),
         async {
             let pending = state(&mut ipc, |s| !s.pending.is_empty()).await?;
             assert_eq!(pending.pending[0].peer.fingerprint, visitor.fingerprint());
@@ -166,14 +174,8 @@ pub(super) async fn run(
         (link, welcome) = timeout(WAIT, async {
             loop {
                 let next = visitor.connect(address.into(), &pin).await?;
-                if let Ok(w) = admission::join(
-                    &next,
-                    "Visitor".into(),
-                    None,
-                    false,
-                    Some(welcome.resume.clone()),
-                )
-                .await
+                if let Ok(w) =
+                    admission::join(&next, "Visitor".into(), Some(welcome.resume.clone())).await
                 {
                     return Ok::<_, anyhow::Error>((next, w));
                 }

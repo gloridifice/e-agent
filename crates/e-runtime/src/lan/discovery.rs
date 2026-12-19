@@ -22,6 +22,19 @@ struct Advertisement {
     port: u16,
 }
 
+pub fn local_name() -> String {
+    #[cfg(unix)]
+    let name = rustix::system::uname()
+        .nodename()
+        .to_str()
+        .ok()
+        .map(str::to_owned);
+    #[cfg(not(unix))]
+    let name = std::env::var("COMPUTERNAME").ok();
+    name.filter(|name| valid_name(name))
+        .unwrap_or_else(|| "Desktop".into())
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.trim().is_empty()
         && name.len() <= 128
