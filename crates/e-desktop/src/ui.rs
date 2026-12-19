@@ -1340,6 +1340,14 @@ impl Desktop {
         let radius = crate::theme::radius(cx);
         let id = d.id;
         let key = d.active;
+        let observer = self.chats.get(&key).filter(|c| c.session.observing());
+        let read_only = observer.map(|c| {
+            if c.remote.is_some() && width >= 480. {
+                tr("远程 · 只读", "Remote · Read-only")
+            } else {
+                tr("只读", "Read-only")
+            }
+        });
         let handle = self.tab_scroll.entry(id).or_default().clone();
         let reveal = w.with_global_id(("tab-reveal", id).into(), |element, w| {
             w.with_element_state(element, |previous, _| {
@@ -1347,6 +1355,7 @@ impl Desktop {
                     key,
                     width,
                     d.tabs.len(),
+                    read_only,
                     self.layout.maximized() == Some(id),
                 );
                 (previous != Some(layout), layout)
@@ -1535,6 +1544,23 @@ impl Desktop {
             );
         }
         bar = bar.child(div().flex_1());
+        if let Some(label) = read_only {
+            bar = bar.child(
+                row()
+                    .id(("read-only", key))
+                    .aria_label(label)
+                    .when(width < 320., |row| {
+                        row.tooltip(e_desktop::components::tooltip(label))
+                    })
+                    .flex_shrink_0()
+                    .gap(px(5.))
+                    .mr(px(5.))
+                    .text_size(type_size(12.))
+                    .text_color(rgb(colors.text_secondary))
+                    .child(glyph(Glyph::Eye, 14.))
+                    .when(width >= 320., |row| row.child(label)),
+            );
+        }
         if self.layout.maximized() == Some(id) {
             let restore = click(cx, move |s, _, _| s.layout.toggle_max(id));
             let label = tr("还原 Dock", "Restore dock");
@@ -1785,7 +1811,13 @@ impl Render for Desktop {
             })
         };
         self.composer_activity.sync(
-            visible,
+            |key| {
+                visible(key)
+                    && self
+                        .chats
+                        .get(&key)
+                        .is_some_and(|c| c.input_editor().is_some())
+            },
             self.menu.and_then(|(menu, _)| menu.picker_key()),
             cx,
         );

@@ -477,7 +477,7 @@ impl Desktop {
             .map(|dock| dock.active)
             && let Some(c) = self.chats.get(&key)
             && !c.panels_full()
-            && let Some(editor) = &c.composer.editor
+            && let Some(editor) = c.input_editor()
         {
             cx.focus_view(editor, w);
         } else {

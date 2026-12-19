@@ -106,6 +106,8 @@ In `--mock` or an ordinary `--fixture`, click the composer microphone to preview
 
 In Debug or Preview, click the Projects globe in `--mock`, or run `.\target\debug\e-desktop.exe --fixture .\crates\e-desktop\fixtures\devices.json` to open **Devices** directly. Compare a connected host with an offline one, add or remove a project, reconnect a host and toggle **Show fingerprints**. Choose **Connect** to browse nearby devices. All device changes are simulated in memory; the demo does not connect to a host or load remote conversations.
 
+Set `"observer": true` on a session in a copy of a fixture to open it read-only. Click **Take control** to restore its composer without contacting a server.
+
 Run `.\target\debug\e-desktop.exe --fixture .\crates\e-desktop\fixtures\approval.json` to preview a pending command review. Click Deny or Allow once to dismiss it. Neither choice runs the command. Restart the fixture to repeat. To try a longer request, edit a copy of the fixture and add lines to the command value; use Up/Down or Page Up/Page Down to review it.
 
 To compare attachment styles in the fixture, toggle rotation and badge alignment in Settings > Appearance > Attachments. Check both the editor and a sent message. Hover moves the existing texture without changing the card angle.

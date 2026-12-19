@@ -807,6 +807,7 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
         | Command::Native(_, text, ..) => Event::Rejected(key, text, reason.into()),
         Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
+        Command::TakeControl(_) => Event::TakeoverFailed(key, reason.into()),
         _ => Event::Error(Some(key), reason.into()),
     };
     let _ = out.send(event).await;
@@ -943,6 +944,7 @@ struct Request {
     key: RequestKey,
     text: Option<String>,
     recovering: bool,
+    takeover: bool,
     edit: bool,
     deciding: bool,
     permission_edit: bool,
@@ -1498,6 +1500,7 @@ impl Client {
                 .spawn(mount.stage_files(subscription, intent, uploads));
             return Ok(());
         }
+        let takeover = matches!(intent, Intent::TakeControl);
         let (key, failure) = match subscription.request(intent).await {
             Ok(key) => (key, None),
             Err(SendError::Unknown(key, error)) => (key, Some(error)),
@@ -1506,7 +1509,9 @@ impl Client {
                     "请求未发送，请检查会话状态",
                     "Request not sent. Check session state.",
                 );
-                let event = if prompt_edit.is_some() {
+                let event = if takeover {
+                    Event::TakeoverFailed(self.key, reason.into())
+                } else if prompt_edit.is_some() {
                     Event::Prompts(Err(reason.into()))
                 } else if permission_edit {
                     Event::Error(None, reason.into())
@@ -1546,6 +1551,7 @@ impl Client {
             prompt_edit,
             text,
             recovering: false,
+            takeover,
             edit,
         });
         if let Some(error) = failure {
@@ -1591,6 +1597,7 @@ impl Client {
             text: Some(text),
             deciding: false,
             recovering: false,
+            takeover: false,
             edit: false,
             permission_edit: false,
             prompt_edit: None,
@@ -1656,6 +1663,7 @@ impl Client {
                 } else if let Some(error) = error {
                     let event = match request.text {
                         Some(text) => Event::Rejected(self.key, text, error),
+                        None if request.takeover => Event::TakeoverFailed(self.key, error),
                         None => Event::Error(Some(self.key), error),
                     };
                     self.out.send(event).await?;
