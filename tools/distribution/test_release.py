@@ -1,0 +1,168 @@
+import base64
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
+
+from . import publish, release, signing
+from .build import Build, preview_number, workspace_version
+
+
+class ReleaseContract(unittest.TestCase):
+    def test_revision_and_byte_reuse_across_skipped_releases(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            previous = None
+            for number, (client, server) in enumerate([(1, 1), (2, 1), (2, 2), (3, 3)], 1):
+                version = f'1.0.{number}'
+                for name in release.FILES:
+                    (root / name).write_bytes(bytes([number]))
+                parts = release.components(root, root, version, {'client': str(client), 'server': str(server)}, previous)
+                self.assertEqual((parts['client']['revision'], parts['server']['revision']), (client, server))
+                with ZipFile(root / release.names(version)['update'], 'w') as archive:
+                    for name in release.FILES:
+                        origin = (1, 2, 2, 4) if name in release.CLIENT else (1, 1, 3, 4)
+                        self.assertEqual((root / name).read_bytes(), bytes([origin[number - 1]]))
+                        archive.write(root / name, name)
+                previous = {'version': version, 'components': parts}
+            previous['components']['server']['files']['e-server.exe']['sha256'] = '0' * 64
+            with self.assertRaisesRegex(ValueError, 'Corrupt reused component'):
+                release.components(root, root, '1.0.5', {'client': '4', 'server': '3'}, previous)
+
+    def test_prepare_checks_reused_client_with_its_original_version(self):
+        # The service advances without changing the client build inputs.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stage = root / 'stage'
+            out = root / 'out'
+            (stage / 'licenses').mkdir(parents=True)
+            out.mkdir()
+            for name in release.FILES:
+                (stage / name).write_bytes(b'new build')
+            tag, prior = '1.2.4', '1.2.3'
+            build = Build(tag, 'release', 'stable', 'v' + tag)
+            old = {'revision': 1, 'builtVersion': prior, 'inputs': 'unchanged'}
+            ipc = int(Path('crates/e-runtime/src/local_ipc.rs').read_text('utf-8')
+                      .split('pub const PROTOCOL_VERSION: u32 = ')[1].split(';')[0])
+            previous = {'version': prior, 'ipcVersion': ipc,
+                        'components': {'client': old, 'server': {'revision': 1, 'inputs': 'old'}}}
+
+            def baseline(destination, _version):
+                with ZipFile(destination / release.names(prior)['update'], 'w') as archive:
+                    for name in release.CLIENT:
+                        archive.writestr(name, reused)
+                old['files'] = {name: release.info(reused.encode()) for name in release.CLIENT}
+                return previous
+
+            def inspect(args, **_kwargs):
+                self.assertEqual(args, [stage / 'e-desktop.exe', '--build-info'])
+                return args[0].read_text('utf-8')
+
+            with (patch.object(release, 'baseline', side_effect=baseline),
+                  patch.object(release, 'inputs', return_value={'client': 'unchanged', 'server': 'new'}),
+                  patch.object(release.subprocess, 'check_output', side_effect=inspect),
+                  patch.dict(os.environ, RELEASE_TAG='v' + tag, GITHUB_REPOSITORY='test/repository')):
+                for version, variant, capabilities, channel in [(prior, 'preview', ['device-entry'], 'stable'),
+                                                                (prior, 'release', ['device-entry'], 'stable'),
+                                                                (tag, 'release', [], 'stable'),
+                                                                (prior, 'release', [], 'disabled')]:
+                    with self.subTest(version=version, variant=variant, capabilities=capabilities):
+                        reused = json.dumps({'version': version, 'variant': variant, 'capabilities': capabilities,
+                                                 'channel': channel, 'previewTag': None})
+                        with self.assertRaisesRegex(ValueError, f'Expected Desktop release {prior}'):
+                            release.prepare(stage, out, build)
+                        self.assertEqual(list(out.iterdir()), [])
+                reused = json.dumps({'version': prior, 'variant': 'release', 'capabilities': [], 'channel': 'stable', 'previewTag': None})
+                release.prepare(stage, out, build)
+                manifest = json.loads((out / 'latest.json').read_text('utf-8'))
+                self.assertEqual(manifest['version'], tag)
+                self.assertEqual(manifest['components']['client']['builtVersion'], prior)
+                with ZipFile(out / release.names(tag)['update']) as archive:
+                    self.assertEqual(archive.read('e-desktop.exe'), reused.encode())
+
+    def test_detached_signature_authenticates_exact_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = root / 'latest.json'
+            manifest.write_bytes(json.dumps({'version': '2.3.0'}).encode())
+            signing.sign([manifest], test=True)
+            with patch.dict(os.environ, UPDATE_PUBLIC_KEY=(root / 'test-public-key.txt').read_text()):
+                signing.verify(manifest)
+                manifest.write_bytes(manifest.read_bytes() + b'\n')
+                with self.assertRaises(InvalidSignature):
+                    signing.verify(manifest)
+
+    def test_publication_requires_matching_event_and_ref(self):
+        version = workspace_version()
+        tag = 'preview-20261219.1'
+        with patch.dict(os.environ, GITHUB_ACTIONS='true', RELEASE_TAG=tag, GITHUB_EVENT_NAME='workflow_dispatch',
+                        GITHUB_REF='refs/heads/dev/main'):
+            self.assertEqual(Build.select('local', 'preview').channel, 'disabled')
+            self.assertEqual(Build.select('preview').preview_tag, tag)
+            with self.assertRaises(ValueError):
+                Build.select('stable')
+            os.environ['GITHUB_REF'] = 'refs/heads/other'
+            with self.assertRaises(ValueError):
+                Build.select('preview')
+            os.environ.update(GITHUB_EVENT_NAME='push', RELEASE_TAG='v' + version, GITHUB_REF='refs/tags/v' + version)
+            self.assertEqual(Build.select('stable').channel, 'stable')
+            with self.assertRaises(ValueError):
+                Build.select('preview')
+            with self.assertRaises(ValueError):
+                Build.select('stable', 'preview')
+        self.assertLess(preview_number('preview-20261218.9999'), preview_number(tag))
+
+    def test_preview_verifies_both_platforms_and_rejects_channel_mixups(self):
+        key = Ed25519PrivateKey.generate()
+        secret = key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
+        public = base64.b64encode(key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).decode()
+        build = Build('1.2.3', 'preview', 'preview', 'preview-20261219.2')
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.dict(os.environ, GITHUB_REPOSITORY='test/repository', UPDATE_PUBLIC_KEY=public,
+                         UPDATE_PRIVATE_KEY=base64.b64encode(secret).decode(), PREVIEW_UPDATE_PUBLIC_KEY=public)):
+            root = Path(temp)
+            stage, out = root / 'app', root / 'dist'
+            (stage / 'licenses').mkdir(parents=True)
+            out.mkdir()
+            for name in release.FILES:
+                (stage / name).write_bytes(name.encode())
+            for name in ('LICENSE-MIT', 'LICENSE-APACHE', 'KaTeX-OFL.txt', 'gpu-lexer-MIT.txt',
+                         'JetBrainsMono-OFL.txt', 'LobeHub-MIT.txt', 'Inter-OFL.txt'):
+                (stage / 'licenses' / name).touch()
+            identity = {'version': '1.2.3', 'variant': 'preview', 'capabilities': ['device-entry'],
+                            'channel': 'preview', 'previewTag': build.tag}
+            with (patch.object(release, 'inputs', return_value={'client': 'one', 'server': 'two'}),
+                  patch.object(release.subprocess, 'check_output', return_value=json.dumps(identity))):
+                release.prepare(stage, out, build)
+            stem = 'e-desktop-preview-20261219.2-windows-x64-'
+            (out / (stem + 'setup.exe')).write_bytes(b'setup')
+            with ZipFile(out / (stem + 'portable.zip'), 'w') as archive:
+                for file in stage.rglob('*'):
+                    if file.is_file():
+                        archive.write(file, file.relative_to(stage))
+                archive.writestr('portable.bundle', '')
+            release.validate(out, build, finalize=True)
+            dmg = out / 'e-desktop-preview-20261219.2-macos-arm64.dmg'
+            dmg.write_bytes(b'disk image')
+            (out / 'e-preview-20261219.2-aarch64-apple-darwin.tar.gz').write_bytes(b'cli')
+            with self.assertRaisesRegex(ValueError, 'distinct'):
+                publish.distribution('sign', out, build)
+            os.environ['UPDATE_PUBLIC_KEY'] = 'stable'
+            publish.distribution('sign', out, build)
+            publish.distribution('verify', out, build)
+            self.assertEqual(json.loads((out / 'preview.json').read_bytes())['components']['client']['revision'], 202612190002)
+            dmg.write_bytes(b'other')
+            with self.assertRaisesRegex(ValueError, 'macOS metadata or digest mismatch'):
+                publish.distribution('verify', out, build)

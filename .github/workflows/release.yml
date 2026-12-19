@@ -2,102 +2,87 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    tags: ['v*.*.*']
+  workflow_call:
+    inputs:
+      preview:
+        type: boolean
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: stable-release
+  group: ${{ inputs.preview && 'preview-release' || 'stable-release' }}
   cancel-in-progress: false
 
 jobs:
   validate:
-    name: Validate release
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.preview.outputs.tag || github.ref_name }}
+      mode: ${{ inputs.preview && 'preview' || 'stable' }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Select Preview tag
+        id: preview
+        if: inputs.preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -I tools/package.py preview-tag
       - name: Check tag and package versions
+        if: ${{ !inputs.preview }}
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          node --input-type=module <<'NODE'
-          import { execFileSync } from 'node:child_process';
-          const tag = process.env.RELEASE_TAG;
-          if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag)) {
-            throw new Error(`Expected a stable vX.Y.Z tag, got ${tag}`);
-          }
-          const metadata = JSON.parse(execFileSync('cargo', [
-            'metadata', '--no-deps', '--format-version', '1', '--locked',
-          ], { encoding: 'utf8' }));
-          for (const pkg of metadata.packages.filter(pkg => metadata.workspace_members.includes(pkg.id))) {
-            if (`v${pkg.version}` !== tag) {
-              throw new Error(`${pkg.name} version ${pkg.version} does not match ${tag}`);
-            }
-          }
-          NODE
-      - name: Check generated assets and protocol
+        run: python -I tools/package.py check --mode stable
+      - name: Check generated assets, protocol and bridge
         run: |
           node tools/sync-release-assets.mjs --check
           node tools/sync-protocol-contract.mjs --check
-      - name: Test bridge
-        run: npm test --prefix bridge
+          npm test --prefix bridge
 
   build:
     name: Build ${{ matrix.target }}
     needs: validate
+    if: ${{ !inputs.preview }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            extension: ''
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            extension: '.exe'
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      RELEASE_TAG: ${{ github.ref_name }}
-      TARGET: ${{ matrix.target }}
-      EXE_EXTENSION: ${{ matrix.extension }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
-
-      - name: Build e and e-server
-        run: cargo build --release --locked --target "$TARGET" -p e-agent --bins
-      - name: Stage both executables and documentation
-        run: |
-          mkdir -p staging dist
-          cp "target/$TARGET/release/e$EXE_EXTENSION" "target/$TARGET/release/e-server$EXE_EXTENSION" staging/
-          cp crates/e-agent/README.md LICENSE-MIT LICENSE-APACHE staging/
-          cp crates/e-tui/assets/licenses/KaTeX-OFL.txt crates/e-tui/assets/licenses/gpu-lexer-MIT.txt staging/
-      - name: Package Linux archive
-        if: runner.os == 'Linux'
-        run: tar -czf "dist/e-$RELEASE_TAG-$TARGET.tar.gz" -C staging .
-      - name: Package Windows archive
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: Compress-Archive -Path staging/* -DestinationPath "dist/e-$env:RELEASE_TAG-$env:TARGET.zip"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package CLI pair
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: python -I tools/package.py cli --mode stable --target '${{ matrix.target }}'
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -109,63 +94,76 @@ jobs:
     needs: validate
     uses: ./.github/workflows/windows-desktop.yml
     with:
-      release_tag: ${{ github.ref_name }}
+      release_tag: ${{ needs.validate.outputs.tag }}
+      mode: ${{ needs.validate.outputs.mode }}
 
   macos:
     needs: validate
-    if: vars.MACOS_RELEASE_ENABLED == 'true'
     uses: ./.github/workflows/macos.yml
     with:
-      release_tag: ${{ github.ref_name }}
+      release_tag: ${{ needs.validate.outputs.tag }}
+      mode: ${{ needs.validate.outputs.mode }}
 
   sign:
-    name: Sign verified desktop manifest
-    needs: [build, desktop]
-    environment: release-signing
+    name: Sign verified desktop manifests
+    needs: [validate, desktop, macos]
+    environment: ${{ inputs.preview && 'preview-signing' || 'release-signing' }}
     runs-on: ubuntu-24.04
     env:
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      MODE: ${{ needs.validate.outputs.mode }}
       UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+      PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r tools/distribution/requirements.txt
       - uses: actions/download-artifact@v4
         with:
           name: release-desktop-windows-x64
           path: dist
-      - name: Validate component and asset hashes
-        run: python3 tools/windows/release.py verify dist
-      - name: Sign exact manifest bytes
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: dist
+      - name: Check package contents and sign exact manifest bytes
         env:
-          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
-        run: node tools/windows/sign.mjs sign dist
+          UPDATE_PRIVATE_KEY: ${{ secrets[inputs.preview && 'PREVIEW_UPDATE_PRIVATE_KEY' || 'UPDATE_PRIVATE_KEY'] }}
+        run: python -I tools/package.py sign --mode "$MODE" --artifacts-dir dist
       - uses: actions/upload-artifact@v4
         with:
-          name: release-desktop-signature
-          path: dist/latest.json.sig
+          name: release-desktop-signatures
+          path: |
+            dist/*.json.sig
+            dist/*-macos-arm64.json
           if-no-files-found: error
           retention-days: 7
 
   publish:
-    name: Publish GitHub Release
-    needs: [sign, macos]
+    needs: [validate, build, sign]
     if: >-
       ${{ !cancelled() && needs.sign.result == 'success' &&
-          (needs.macos.result == 'success' || (needs.macos.result == 'skipped' && vars.MACOS_RELEASE_ENABLED != 'true')) }}
-    runs-on: ubuntu-22.04
+          (needs.build.result == 'success' || (inputs.preview && needs.build.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      MODE: ${{ needs.validate.outputs.mode }}
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+      PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
+      MACOS_SIGNING_MODE: ${{ vars.MACOS_SIGNING_MODE || (vars.MACOS_RELEASE_ENABLED == 'true' && 'developer-id' || 'adhoc') }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Generate release notes
+      - name: Generate stable release notes
+        if: ${{ !inputs.preview }}
         uses: orhun/git-cliff-action@v4
         with:
           version: v2.14.2
@@ -182,27 +180,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify release set and generate checksums
+      - run: python -m pip install -r tools/distribution/requirements.txt
+      - name: Verify and publish draft
         env:
-          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
-          MACOS_RELEASE: ${{ needs.macos.result }}
-        run: |
-          node tools/windows/sign.mjs verify dist
-          python tools/windows/release.py verify dist
-          cd dist
-          test -s "e-$RELEASE_TAG-x86_64-pc-windows-msvc.zip"
-          test -s "e-$RELEASE_TAG-x86_64-unknown-linux-gnu.tar.gz"
-          if [[ "$MACOS_RELEASE" == success ]]; then
-            test -s "e-$RELEASE_TAG-aarch64-apple-darwin.tar.gz"
-            test -s "e-desktop-${RELEASE_TAG#v}-macos-arm64.dmg"
-          fi
-          shopt -s nullglob
-          sha256sum *.tar.gz *.dmg *.zip *.exe latest.json latest.json.sig > SHA256SUMS
-      - name: Upload and publish release
-        run: |
-          gh release create "$RELEASE_TAG" dist/* \
-            --verify-tag --draft --title "$RELEASE_TAG" --notes-file RELEASE_NOTES.md
-          gh release download "$RELEASE_TAG" --dir uploaded
-          cmp dist/SHA256SUMS uploaded/SHA256SUMS
-          (cd uploaded && sha256sum --check SHA256SUMS)
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python -I tools/package.py publish --mode "$MODE" --artifacts-dir dist

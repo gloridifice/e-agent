@@ -61,7 +61,7 @@ In the TUI, use `/resume` to search recent e conversations in the current worksp
 
 ## Apple Silicon macOS
 
-Use macOS 14 or later on arm64 with Xcode (including `metal` and `metallib`), Rust, CMake and Python 3.9 or later. Run from the repository root:
+Use macOS 14 or later on arm64 with Xcode (including `metal` and `metallib`), Rust, CMake and Python 3.12 or later. Run from the repository root:
 
 ```sh
 git submodule update --init vendor/yummy-gpui
@@ -71,11 +71,11 @@ target/debug/e-desktop --mock
 
 Run `target/debug/e pi` or `target/debug/e-desktop` for a live session. Both need the sibling `e-server`. They share an [isolated development environment](../specs/configuration-and-storage.md#macos-environment-selection), not the installed app's state. Finder launches do not source interactive shell profiles; install agents in a [discoverable location](../specs/runtime-and-adapters.md#host-discovery-and-process-ownership).
 
-Run `python3 tools/macos/package.py` to build both speech helpers, the CLI pair and Desktop. For faster local iterations add `--debug` or reuse trusted arm64 helpers from `bash tools/voice/build-macos.sh DIR` with `--helpers-dir DIR`. The script signs helpers before embedding their digests and verifies the extracted CLI and mounted DMG. Find the CLI tarball, `e Desktop.app` and DMG under the Cargo target directory's `macos-pack/release/` or `macos-pack/debug/`. Install the whole app, or extract both CLI binaries together. Use the app bundle for microphone access. Local and manual **macOS packages** builds use ad hoc signatures and are not notarized distribution builds.
+Run `python3 tools/package.py` to build both speech helpers, the CLI pair and Desktop. Add `--variant preview` for the optimized experimental build or `--variant debug` for Debug. `--helpers-dir DIR` can reuse trusted arm64 helpers locally. The packager signs helpers before embedding their digests and verifies the extracted CLI and mounted DMG. Find the CLI tarball, app and DMG under `target/packages/macos-arm64/<variant>/`. Install the whole app for microphone access, or extract both CLI binaries together. Local and manual **macOS packages** builds use ad hoc signatures, not notarization.
 
 ## Windows speech engines
 
-Use the Windows package below to test local dictation. Packaging [builds both CPU helpers](../../tools/voice/build.ps1) and pins their SHA-256 digests in Desktop. Keep the two `e-voice-*.exe` files alongside that client. No separate engine release or signing step is needed. A plain Cargo build does not bundle helpers; cloud transcription remains available. Models are downloaded on demand in Voice settings.
+Use the Windows package below to test local dictation. Packaging [builds both CPU helpers](../../tools/distribution/voice.py) and pins their SHA-256 digests in Desktop. Keep the two `e-voice-*.exe` files alongside that client. No separate engine release or signing step is needed. A plain Cargo build does not bundle helpers; cloud transcription remains available. Models are downloaded on demand in Voice settings.
 
 ## Native desktop (Windows)
 
@@ -151,18 +151,19 @@ Read the initial line with `"event":"ready"` before sending commands. It reports
 
 ### Local Windows packaging
 
-Use a Visual Studio x64 developer shell with PowerShell 7.2+, Python 3.12+ on PATH, CMake and libclang. Release Setup also needs Inno Setup 6.7.4; omit `-Compiler` if ISCC is on PATH.
+Install Python 3.12+, Visual Studio x64 C++ tools with the Windows SDK, CMake and libclang. Setup uses Inno Setup 6.7.4. Use `--compiler PATH` if ISCC is outside PATH and the default install directories, or `--portable-only` to skip Setup.
 
-```powershell
-pwsh -File tools/windows/package.ps1 -Compiler 'C:\path\to\ISCC.exe'  # defaults to -Variant Release
-pwsh -File tools/windows/package.ps1 -Variant Preview
+```text
+python tools/package.py
+python tools/package.py --variant preview
+python tools/package.py --variant debug
 ```
 
-Both build locked, release-optimized binaries and write a runnable `app/` tree and a portable ZIP in `dist/`, under the Cargo target directory's `windows-pack/release/` or `windows-pack/preview/`, respectively. Run `app/e-desktop.exe` or extract the entire ZIP before launching. The Preview ZIP ends in `-windows-x64-preview-portable.zip` and has no Setup. The Release Setup installs Desktop, `e` and the sibling server for the current user; PATH and a desktop shortcut are optional. Exit the programs before rebuilding or reinstalling. Both variants use the [same production configuration, state and compatible service](../specs/configuration-and-storage.md#windows-environment-selection) unless you set overrides or [opt into portable storage](../specs/configuration-and-storage.md#portable-windows-storage).
+Find `app/e-desktop.exe` and `dist/` under `target/packages/windows-x64/<variant>/`. Release (default) and Preview are optimized and include Setup and a portable ZIP. Debug skips Setup. The two installers use separate installation folders, shortcuts and uninstall registrations. PATH is opt-in. Exit bundled programs before rebuilding or reinstalling. Extract the entire ZIP outside the build tree before using private portable storage. Both variants use the [same production configuration, state and compatible service](../specs/configuration-and-storage.md#windows-environment-selection) unless you set overrides or [opt into portable storage](../specs/configuration-and-storage.md#portable-windows-storage).
 
-`e-desktop --build-info` emits one JSON object (`version`, `variant`, `capabilities`) on stdout and exits without loading application state. On Windows, capture stdout, for example with `.\app\e-desktop.exe --build-info | ConvertFrom-Json`. Debug assertions identify Debug; optimized builds are Release unless built with the opt-in `e-desktop/preview` feature. Preview currently aggregates `device-entry`. Add new experiments as independent Desktop features, gate their own UI at compile time, enroll them in the `preview` aggregate and include them in the build identity and Preview package validation. To promote an experiment, make its intended surface available in Release and remove the experimental capability from the aggregate, identity and validation together. A direct capability opt-in is still reported and is not accepted as a public Release.
+`e-desktop --build-info` emits one JSON object (`version`, `variant`, `capabilities`, `channel`, `previewTag`) on stdout and exits without loading application state. On Windows, capture stdout, for example with `.\app\e-desktop.exe --build-info | ConvertFrom-Json`. Debug assertions identify Debug; optimized builds are Release unless built with the opt-in `e-desktop/preview` feature. Preview currently aggregates `device-entry`. Add new experiments as independent Desktop features, gate their own UI at compile time, enroll them in the `preview` aggregate and include them in the build identity and Preview package validation. To promote an experiment, make its intended surface available in Release and remove the experimental capability from the aggregate, identity and validation together. A direct capability opt-in is still reported and is not accepted as a public Release.
 
-The speech build caches the verified Sherpa archive and Cargo outputs in `$env:TEMP/ev-desktop`; use `-VoiceTargetDir` to choose another short path for MSBuild. `-Variant` is independent of `-Mode`: `manual` and `stable` accept only Release and keep the official artifact names and locations. The packager checks the staged build identity before packaging and checks the final client after component reuse against its `builtVersion`, which can differ from the release version. Local packages are unsigned and are not GitHub updates. Do not publish them over an existing tag.
+The speech build caches the verified Sherpa archive and Cargo outputs in `%TEMP%/ev-desktop`; set `E_VOICE_TARGET_DIR` to choose another short path for MSBuild. Local builds always report `channel: disabled`. Only publication jobs select `stable` or `preview`; `previewTag` is null except for published Preview. The packager checks the final client after component reuse against its `builtVersion`, which can differ from the release version. No client checks for updates yet.
 
 ## Static desktop demo
 
@@ -243,7 +244,11 @@ Each CLI archive contains both executables, the `e` README, the project license 
 
 Use **Actions → Windows desktop packages → Run workflow** to rehearse builds without publishing. The manual artifact uses revisions 1/1 and an ephemeral Ed25519 test key. It includes the test public key, signed manifest and checksums. Do not trust this key in production. The workflow tests portable storage, Setup, reinstallation, PATH ownership and uninstall on a disposable hosted runner.
 
-To include macOS arm64 in stable releases, protect release tags and the `macos-signing` environment, then set repository variables `MACOS_RELEASE_ENABLED=true` and `MACOS_IDENTITY` (the exact Developer ID Application certificate name including Team ID). Configure environment secrets `MACOS_P12_BASE64`, `MACOS_P12_PASSWORD`, `MACOS_API_KEY_BASE64` (the `.p8` key), `MACOS_API_KEY_ID` and `MACOS_API_ISSUER`. The [macOS workflow](../../.github/workflows/macos.yml) separates helper signing and final signing from compilation and smoke tests. Both signing jobs may require approval. Publication waits for notarization, stapling, Gatekeeper checks and package verification. Without the opt-in, the Windows and Linux release set is unchanged.
+To publish a Preview, first make [Publish Preview](../../.github/workflows/preview.yml) available on the repository default branch. Protect `dev/main` and restrict the `preview-signing` environment to it. Generate a separate Ed25519 pair as below: use repository variable `PREVIEW_UPDATE_PUBLIC_KEY` and environment secret `PREVIEW_UPDATE_PRIVATE_KEY` in `preview-signing`. Run **Actions → Publish Preview → Run workflow** on `dev/main`. The workflow chooses `preview-YYYYMMDD.N` (UTC, next daily tag), builds Windows x64 and Apple Silicon at the same commit, and publishes a GitHub prerelease without moving Latest or changing Cargo versions. The signed manifests are `preview.json` and `preview-macos-arm64.json`; stable uses `latest.json` and `latest-macos-arm64.json`. Each has a detached `.sig`. The metadata authenticates the listed downloads; it is not an operating-system publisher certificate.
+
+Both channels publish unsigned Windows binaries and ad hoc signed macOS packages by default. SmartScreen or Gatekeeper may warn or block first launch. Check the source and `SHA256SUMS` before installation. No Authenticode signing is configured. To require Apple notarization, protect the release tags and the `macos-signing` environment (including `dev/main` for Preview), then set repository variables `MACOS_SIGNING_MODE=developer-id` and `MACOS_IDENTITY` (the exact Developer ID Application certificate name including Team ID). Configure environment secrets `MACOS_P12_BASE64`, `MACOS_P12_PASSWORD`, `MACOS_API_KEY_BASE64` (the `.p8` key), `MACOS_API_KEY_ID` and `MACOS_API_ISSUER`. The [macOS workflow](../../.github/workflows/macos.yml) separates helper signing and final signing from compilation and smoke tests. Both signing jobs may require approval. In this mode publication requires notarization, stapling and Gatekeeper checks. Missing credentials fail the release, not a fallback to ad hoc. The legacy `MACOS_RELEASE_ENABLED=true` still selects Developer ID if no mode is set. Use `adhoc` explicitly to switch back.
+
+Run `python -m pip install -r tools/distribution/requirements.txt` and `python -m unittest discover -s tools/distribution -t tools` for release checks. Local packaging does not need the signing library.
 
 Before the first stable desktop tag:
 

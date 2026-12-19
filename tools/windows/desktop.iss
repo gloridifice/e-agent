@@ -1,10 +1,10 @@
 [Setup]
-AppId=gloridifice.e-desktop
-AppName=e Desktop
+AppId={#ProductId}
+AppName={#ProductName}
 AppVersion={#ProductVersion}
 AppPublisher=gloridifice
-AppPublisherURL=https://github.com/gloridifice/e-agent-tui
-DefaultDirName={localappdata}\Programs\e Desktop
+AppPublisherURL=https://github.com/gloridifice/e-agent
+DefaultDirName={localappdata}\Programs\{#ProductName}
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -12,7 +12,7 @@ DisableProgramGroupPage=yes
 DisableDirPage=no
 UninstallDisplayIcon={app}\e-desktop.exe
 SetupIconFile=..\..\crates\e-desktop\assets\e.ico
-OutputBaseFilename=e-desktop-{#ProductVersion}-windows-x64-setup
+OutputBaseFilename={#OutputStem}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -37,12 +37,12 @@ Type: files; Name: "{app}\voice-bundle\latest.json.sig"
 Type: dirifempty; Name: "{app}\voice-bundle"
 
 [Icons]
-Name: "{autoprograms}\e Desktop"; Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"
-Name: "{autodesktop}\e Desktop"; Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"; Tasks: desktopicon
+Name: "{autoprograms}\{#ProductName}"; Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"
+Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"; Tasks: desktopicon
 
 [Code]
 const
-  OwnerKey = 'Software\gloridifice\e Desktop';
+  OwnerKey = 'Software\gloridifice\{#ProductName}';
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -61,7 +61,7 @@ begin
     exit;
   end;
   InstalledDir := '';
-  RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\gloridifice.e-desktop_is1', 'InstallLocation', InstalledDir);
+  RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductId}_is1', 'InstallLocation', InstalledDir);
   if (InstalledDir <> '') and (CompareText(RemoveBackslashUnlessRoot(InstalledDir), ExpandConstant('{app}')) <> 0) then begin
     Result := 'Upgrade in the existing installation folder or uninstall the previous copy first.';
     exit;

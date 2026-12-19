@@ -7,7 +7,7 @@
 
 Desktop records Rust panics before unwinding, including caught panics. Look in `logs/desktop-panic-*.log` under the active state root: normally `%LOCALAPPDATA%\e-agent`, `%LOCALAPPDATA%\e-agent-dev\state` for Cargo builds, or `data\state` for isolated portable storage. An explicit `--state-dir` takes precedence. Reports are local; review panic text and paths for sensitive information before sharing. Match the timestamp and PID with Windows Application events. Native exceptions, abrupt termination and inaccessible storage can leave no report.
 
-The report includes the panic location, thread, full captured stack and executable identity without requiring `RUST_BACKTRACE`. For unresolved Windows frames, use the matching executable and PDB archived by the local packager under `target/windows-pack/symbols/<image_sha256>/`. For return addresses inside the executable, subtract `image_base` and one byte, then pass the hexadecimal offset to `llvm-symbolizer --relative-address --obj=<path-to-e-desktop.exe>`. Never use a different build's PDB just because the version matches.
+The report includes the panic location, thread, full captured stack and executable identity without requiring `RUST_BACKTRACE`. For unresolved Windows frames, use the matching executable and PDB archived by the local packager under `target/packages/symbols/<image_sha256>/`. For return addresses inside the executable, subtract `image_base` and one byte, then pass the hexadecimal offset to `llvm-symbolizer --relative-address --obj=<path-to-e-desktop.exe>`. Never use a different build's PDB just because the version matches.
 
 ## The frontend reconnects but input remains unsettled
 

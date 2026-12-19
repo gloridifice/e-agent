@@ -1,0 +1,16 @@
+name: Publish Preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/dev/main'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      preview: true

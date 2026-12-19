@@ -55,6 +55,8 @@ fn build_info() -> anyhow::Result<()> {
             "version": env!("CARGO_PKG_VERSION"),
             "variant": variant,
             "capabilities": capabilities,
+            "channel": option_env!("E_DESKTOP_UPDATE_CHANNEL").unwrap_or("disabled"),
+            "previewTag": option_env!("E_DESKTOP_PREVIEW_TAG"),
         }),
     )?;
     writeln!(stdout)?;
