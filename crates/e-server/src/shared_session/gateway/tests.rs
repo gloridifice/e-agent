@@ -28,8 +28,11 @@ async fn enter(
     password: Option<String>,
     token: Option<String>,
 ) -> Result<(quinn::Connection, Welcome)> {
+    if let Some(password) = password {
+        return admission::pair(key, address.into(), "B".into(), password, true).await;
+    }
     let link = key.connect(address.into(), pin).await?;
-    let welcome = admission::join(&link, "B".into(), password, true, token).await?;
+    let welcome = admission::join(&link, "B".into(), token).await?;
     Ok((link, welcome))
 }
 
@@ -70,8 +73,17 @@ pub(in crate::shared_session) async fn pair() -> Result<Pair> {
     let address = started.listening.unwrap();
     let pin = started.identity.unwrap().fingerprint;
     let visitor = Identity::load_or_create(tmp.path())?;
-    ipc.send(&HostCommand::Issue { password: None }).await?;
-    let Some(HostEvent::Code { code }) = ipc.recv().await? else {
+    ipc.send(&HostCommand::Issue {
+        request: 1,
+        password: None,
+    })
+    .await?;
+    let Some(HostEvent::Issued {
+        request: 1,
+        code: Some(code),
+        ..
+    }) = ipc.recv().await?
+    else {
         anyhow::bail!("missing code")
     };
     let (connected, authorized) =
@@ -152,9 +164,15 @@ async fn management_departure_allows_only_link_continuation_then_idle_exit() -> 
     assert!(!idle.is_finished());
     let other = tempfile::tempdir()?;
     let stranger = Identity::load_or_create(other.path())?;
-    assert!(enter(&stranger, address, &pin, Some("guess".into()), None)
-        .await
-        .is_err());
+    assert!(enter(
+        &stranger,
+        address,
+        &pin,
+        Some("wrong password".into()),
+        None
+    )
+    .await
+    .is_err());
     assert!(matches!(
         streams::call(&next.0, Request::Directory).await?,
         Reply::Directory(_)

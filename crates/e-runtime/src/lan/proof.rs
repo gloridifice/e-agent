@@ -34,6 +34,9 @@ impl ResolvesServerCert for HostKey {
 pub(super) struct Host(pub(super) String);
 
 #[derive(Debug)]
+pub(super) struct PairingHost;
+
+#[derive(Debug)]
 pub(super) struct Visitor;
 
 // Both verifier traits must enforce the same CertificateVerify policy.
@@ -96,6 +99,24 @@ impl ServerCertVerifier for Host {
             return Err(Error::InvalidCertificate(
                 CertificateError::ApplicationVerificationFailure,
             ));
+        }
+        Ok(ServerCertVerified::assertion())
+    }
+}
+
+impl ServerCertVerifier for PairingHost {
+    raw_key_proof!();
+
+    fn verify_server_cert(
+        &self,
+        spki: &CertificateDer<'_>,
+        chain: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        if spki.is_empty() || !chain.is_empty() {
+            return Err(Error::InvalidCertificate(CertificateError::BadEncoding));
         }
         Ok(ServerCertVerified::assertion())
     }

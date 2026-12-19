@@ -128,10 +128,7 @@ impl Gateway {
                 || {
                     (
                         Some(Peer {
-                            name: std::env::var("COMPUTERNAME")
-                                .ok()
-                                .filter(|name| discovery::valid_name(name))
-                                .unwrap_or_else(|| "Desktop".into()),
+                            name: discovery::local_name(),
                             fingerprint: self.key.fingerprint().into(),
                         }),
                         None,
@@ -151,7 +148,7 @@ impl Gateway {
                 incoming: status.incoming,
                 trusted: status.trusted,
                 projects: projects.clone(),
-                challenge_active: status.challenge_active,
+                challenge: status.challenge,
             };
             if previous.as_ref() != Some(&state) {
                 previous = Some(state.clone());
@@ -175,7 +172,7 @@ impl Gateway {
                 projects = self.catalog.managed_workspaces().await?;
             }
             let response = match result {
-                Ok(Some(code)) => HostEvent::Code { code },
+                Ok(Some(event)) => event,
                 Ok(None) => continue,
                 Err(_) => HostEvent::Failed,
             };
@@ -187,14 +184,24 @@ impl Gateway {
         self: &Arc<Self>,
         service: &Service,
         command: HostCommand,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<HostEvent>> {
         match command {
             HostCommand::Start { address, name } => {
                 self.catalog.refresh().await?;
                 self.start(service, address, name).await?;
             }
             HostCommand::Stop => self.stop().await,
-            HostCommand::Issue { password } => return self.gate.issue(password).await,
+            HostCommand::Issue { request, password } => {
+                let event = match self.gate.issue(password).await {
+                    Ok((challenge, code)) => HostEvent::Issued {
+                        request,
+                        challenge,
+                        code,
+                    },
+                    Err(_) => HostEvent::IssueFailed { request },
+                };
+                return Ok(Some(event));
+            }
             HostCommand::Decide { request, allow } => self.gate.decide(request, allow).await?,
             HostCommand::Disconnect { fingerprint } => {
                 self.gate.disconnect(&fingerprint).await;

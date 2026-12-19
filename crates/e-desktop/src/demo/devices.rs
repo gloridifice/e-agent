@@ -1,8 +1,8 @@
 use super::*;
-use e_client::devices::{DeviceCommand, VisitorView};
+use e_client::devices::{DeviceCommand, Pairing, VisitorView};
 use e_runtime::{
     host_catalog::{Workspace, WorkspaceId},
-    remote::{HostCommand, Peer},
+    remote::{ChallengeStatus, HostCommand, Peer},
 };
 
 impl Demo {
@@ -35,6 +35,7 @@ impl Demo {
                 }
             }
         }
+        let mut issued = None;
         match command {
             DeviceCommand::Discover => {
                 data.discovered = [("Design-PC", 21), ("Dev-Laptop", 36)]
@@ -61,12 +62,26 @@ impl Demo {
             }
             DeviceCommand::Host(HostCommand::Stop) => {
                 host.listening = None;
-                host.challenge_active = false;
+                host.challenge = None;
             }
-            DeviceCommand::Host(HostCommand::Issue { password }) => {
-                host.challenge_active = true;
-                if password.is_none() {
-                    batch.push(Event::PairingCode("DEMO-0000".into()));
+            DeviceCommand::Host(HostCommand::Issue { request, password }) => {
+                if host.listening.is_some() {
+                    let expires_at_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64
+                        + 300_000;
+                    host.challenge = Some(ChallengeStatus {
+                        generation: request,
+                        expires_at_ms,
+                    });
+                    issued = Some(Event::PairingIssued {
+                        request,
+                        generation: request,
+                        code: password.is_none().then(|| "00001234".into()),
+                    });
+                } else {
+                    issued = Some(Event::PairingIssueFailed(request));
                 }
             }
             DeviceCommand::Host(HostCommand::Share { workspace, enabled }) => {
@@ -75,21 +90,20 @@ impl Demo {
                     *shared = enabled;
                 }
             }
-            DeviceCommand::Connect {
+            DeviceCommand::Pair {
+                request,
                 address,
-                fingerprint,
                 remember,
                 ..
             } => {
-                let Ok(server) = fingerprint.parse() else {
-                    return;
-                };
-                let name = data
+                let (name, pin) = data
                     .discovered
                     .iter()
                     .find(|(_, addr)| *addr == address)
-                    .map(|(p, _)| p.name.clone())
-                    .unwrap_or_else(|| "Demo-PC".into());
+                    .map(|(p, _)| (p.name.clone(), p.fingerprint.clone()))
+                    .unwrap_or_else(|| ("Demo-PC".into(), "ab".repeat(32)));
+                let Ok(server) = pin.parse() else { return };
+                data.pairing = Some((request, Pairing::Complete));
                 data.outgoing.retain(|v| v.server != server);
                 data.outgoing.push(VisitorView {
                     server,
@@ -100,6 +114,11 @@ impl Demo {
                     trusted: remember,
                     available: vec![],
                 });
+            }
+            DeviceCommand::CancelPair { request } => {
+                if data.pairing.is_some_and(|(id, _)| id == request) {
+                    data.pairing = None;
+                }
             }
             DeviceCommand::Forget(id) => data.outgoing.retain(|v| v.server != id),
             DeviceCommand::Disconnect(id) => {
@@ -115,5 +134,6 @@ impl Demo {
             _ => return,
         }
         batch.push(Event::Devices(Box::new(data.clone())));
+        batch.extend(issued);
     }
 }

@@ -46,7 +46,8 @@ impl Desktop {
             return;
         };
         if self.devices.data.host.listening.is_some() {
-            panel.clear_code();
+            panel.code = None;
+            panel.issuing = None;
             self.device_command(Device::Host(Host::Stop));
             return;
         }
@@ -66,36 +67,110 @@ impl Desktop {
     }
 
     fn issue(&mut self, custom: bool, w: &mut Window, cx: &mut Cx) {
+        if self.devices.data.host.listening.is_none() {
+            return;
+        }
+        let request = self.devices.request();
         let Some(panel) = self.devices.panel.as_mut() else {
             return;
         };
+        if panel.issuing.is_some() {
+            return;
+        }
         let password = custom.then(|| panel.custom.read(cx).value().to_string());
         if password.as_ref().is_some_and(String::is_empty) {
             panel.error = Some(tr("请输入自定义密码。", "Enter a custom password."));
             return;
         }
         panel.custom = secret(w, cx);
-        panel.clear_code();
-        panel.waiting_code = true;
-        self.device_command(Device::Host(Host::Issue { password }));
+        panel.code = None;
+        panel.issuing = Some(request);
+        panel.error = None;
+        if !self.dispatch(Command::Device(Device::Host(Host::Issue {
+            request,
+            password,
+        }))) {
+            self.pairing_issue_failed(request);
+        }
     }
 
-    pub(crate) fn show_pairing_code(&mut self, code: String, cx: &mut Cx) {
-        let Some(panel) = self.devices.panel.as_mut().filter(|p| p.waiting_code) else {
+    pub(crate) fn pairing_issued(&mut self, request: u64, expected: u64, code: Option<String>) {
+        let Some(panel) = self
+            .devices
+            .panel
+            .as_mut()
+            .filter(|p| p.issuing == Some(request))
+        else {
             return;
         };
-        panel.waiting_code = false;
-        panel.code = Some(code);
+        panel.issuing = None;
+        if let Some((generation, deadline)) = self.devices.deadline
+            && generation == expected
+            && deadline > Instant::now()
+        {
+            panel.code = code
+                .filter(|code| code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit()))
+                .map(|code| (generation, code));
+        }
+    }
+
+    pub(crate) fn pairing_issue_failed(&mut self, request: u64) {
+        if let Some(panel) = self
+            .devices
+            .panel
+            .as_mut()
+            .filter(|p| p.issuing == Some(request))
+        {
+            panel.issuing = None;
+            panel.error = Some(tr(
+                "无法开启配对。自定义密码需要 8 至 128 个 UTF-8 字节。",
+                "Could not open pairing. A custom password needs 8–128 UTF-8 bytes.",
+            ));
+        }
+    }
+
+    pub(super) fn schedule_pairing_countdown(&mut self, cx: &mut Cx) {
+        let Some((generation, end)) = self.devices.deadline else {
+            return;
+        };
+        let Some(panel) = self
+            .devices
+            .panel
+            .as_mut()
+            .filter(|p| p.page == Page::Share && p.expiry.is_none())
+        else {
+            return;
+        };
+        if end <= Instant::now() {
+            return;
+        }
         panel.expiry = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(60))
-                .await;
-            let _ = view.update(cx, |s, cx| {
-                if let Some(panel) = &mut s.devices.panel {
-                    panel.code = None;
-                    cx.notify();
+            loop {
+                cx.background_executor()
+                    .timer(
+                        end.saturating_duration_since(Instant::now())
+                            .min(Duration::from_secs(1)),
+                    )
+                    .await;
+                let alive = view
+                    .update(cx, |s, cx| {
+                        let Some(p) = s.devices.panel.as_mut().filter(|p| {
+                            p.page == Page::Share && s.devices.deadline == Some((generation, end))
+                        }) else {
+                            return false;
+                        };
+                        let alive = Instant::now() < end;
+                        if !alive {
+                            p.code = None;
+                        }
+                        cx.notify();
+                        alive
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
                 }
-            });
+            }
         }));
     }
 
@@ -137,59 +212,90 @@ impl Desktop {
                         cx,
                     )),
             );
-            if let Some(me) = &host.identity {
-                body = body.child(identity(me, w, cx));
-            }
+            let active = self
+                .devices
+                .deadline
+                .filter(|(_, end)| *end > Instant::now());
             body = body.child(
-                form::setting_row(form::description(tr("配对密码", "Pairing password"), cx)).child(
-                    action(
+                form::setting_row(form::description(tr("一次性配对", "One-time pairing"), cx))
+                    .child(action(
                         "device-generate",
-                        tr("生成一次性密码", "Generate one-time password"),
+                        if active.is_some() {
+                            tr("重新生成配对码", "Regenerate code")
+                        } else {
+                            tr("生成配对码", "Generate code")
+                        },
                         Variant::Primary,
                         w,
                         cx,
                         |s, w, cx| s.issue(false, w, cx),
-                    ),
-                ),
+                    )),
             );
-            let active = form::description(
-                tr(
-                    "密码有效，请私下告知访客。",
-                    "Password active. Share it privately.",
-                ),
-                cx,
-            );
-            if let Some(code) = &p.code {
-                body = body.child(
-                    controls()
-                        .child(div().font(mono_font(cx)).child(code.clone()))
-                        .child(active)
-                        .child(
-                            controls()
-                                .ml_auto()
-                                .child(copy(
-                                    "device-copy-code",
-                                    tr("复制密码", "Copy password"),
-                                    code.clone(),
-                                    w,
-                                    cx,
-                                ))
-                                .child(action(
-                                    "device-hide",
-                                    tr("隐藏", "Hide"),
-                                    Variant::Default,
-                                    w,
-                                    cx,
-                                    |s, _, _| {
-                                        if let Some(p) = &mut s.devices.panel {
-                                            p.clear_code()
-                                        }
-                                    },
-                                )),
-                        ),
+            if p.issuing.is_some() {
+                body = body.child(form::description(
+                    tr("正在开启配对…", "Opening pairing…"),
+                    cx,
+                ));
+            } else if let Some((generation, end)) = active {
+                let remaining = end.saturating_duration_since(Instant::now());
+                let left = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+                let countdown = format!(
+                    "{} · {}:{:02}",
+                    tr("请私下分享", "Share privately"),
+                    left / 60,
+                    left % 60
                 );
-            } else if host.challenge_active {
-                body = body.child(active);
+                let mut line = controls().child(form::description(countdown, cx));
+                if let Some((_, code)) = p.code.as_ref().filter(|(id, _)| *id == generation) {
+                    let copy_label = tr("复制配对码", "Copy code");
+                    line = controls()
+                        .child(div().font(mono_font(cx)).child(format!(
+                            "{} {}",
+                            &code[..4],
+                            &code[4..]
+                        )))
+                        .child(line.flex_1())
+                        .child(
+                            ghost_button(w, cx, "device-copy-code")
+                                .tab_index(0)
+                                .aria_label(copy_label)
+                                .tooltip(tooltip(copy_label))
+                                .child(glyph(Glyph::Copy, 14.))
+                                .on_click(click(cx, move |s, _, cx| {
+                                    if s.devices.deadline.is_some_and(|(id, end)| {
+                                        id == generation && end > Instant::now()
+                                    }) && let Some((_, code)) = s
+                                        .devices
+                                        .panel
+                                        .as_ref()
+                                        .and_then(|p| p.code.as_ref())
+                                        .filter(|(id, _)| *id == generation)
+                                    {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            code.clone(),
+                                        ));
+                                    }
+                                })),
+                        )
+                        .child(action(
+                            "device-hide",
+                            tr("隐藏", "Hide"),
+                            Variant::Default,
+                            w,
+                            cx,
+                            |s, _, _| {
+                                if let Some(p) = &mut s.devices.panel {
+                                    p.code = None;
+                                }
+                            },
+                        ));
+                }
+                body = body.child(line);
+            } else {
+                body = body.child(form::description(
+                    tr("未开启新设备配对。", "Not accepting new pairings."),
+                    cx,
+                ));
             }
             body = body.child(
                 controls()

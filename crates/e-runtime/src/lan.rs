@@ -21,7 +21,6 @@ pub mod admission;
 pub mod discovery;
 #[cfg(target_os = "macos")]
 mod keychain;
-mod password;
 mod proof;
 #[cfg(windows)]
 mod storage;
@@ -29,10 +28,20 @@ pub mod streams;
 #[cfg(test)]
 mod tests;
 
-pub use password::PairingPassword;
 pub use quinn;
 
-const ALPN: &[u8] = b"e-remote/1";
+const ALPN: &[u8] = b"e-remote/5";
+
+#[derive(Debug)]
+pub struct IncompatibleAdmission;
+
+impl std::fmt::Display for IncompatibleAdmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("incompatible LAN admission version; both devices need matching builds")
+    }
+}
+
+impl std::error::Error for IncompatibleAdmission {}
 
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(CryptoProvider {
@@ -161,12 +170,17 @@ impl Identity {
             expected_pin.len() == 64 && expected_pin.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid host fingerprint"
         );
+        self.client_tls_with(Arc::new(proof::Host(expected_pin.to_ascii_lowercase())))
+    }
+
+    fn client_tls_with(
+        &self,
+        verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
+    ) -> Result<rustls::ClientConfig> {
         let mut tls = rustls::ClientConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(proof::Host(
-                expected_pin.to_ascii_lowercase(),
-            )))
+            .with_custom_certificate_verifier(verifier)
             .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
                 self.key.clone(),
             )));
@@ -176,11 +190,15 @@ impl Identity {
         Ok(tls)
     }
 
-    /// Use an independently confirmed host fingerprint, never a discovery hint.
+    /// Returning links require the stored key, never a discovery hint.
     pub async fn connect(&self, addr: SocketAddr, expected_pin: &str) -> Result<quinn::Connection> {
+        self.dial(addr, self.client_tls(expected_pin)?).await
+    }
+
+    async fn dial(&self, addr: SocketAddr, tls: rustls::ClientConfig) -> Result<quinn::Connection> {
         Self::check_address(addr)?;
         ensure!(addr.port() != 0, "missing host port");
-        let crypto = QuicClientConfig::try_from(self.client_tls(expected_pin)?)?;
+        let crypto = QuicClientConfig::try_from(tls)?;
         let mut config = quinn::ClientConfig::new(Arc::new(crypto));
         config.transport_config(transport());
         let bind = match (addr.is_ipv4(), addr.ip().is_loopback()) {
@@ -191,7 +209,14 @@ impl Identity {
         };
         let endpoint = quinn::Endpoint::client(bind.parse()?)?;
         let connecting = endpoint.connect_with(config, addr, "e-remote.invalid")?;
-        Ok(tokio::time::timeout(Duration::from_secs(10), connecting).await??)
+        match tokio::time::timeout(Duration::from_secs(10), connecting).await? {
+            Err(quinn::ConnectionError::TransportError(e))
+                if e.code == quinn::TransportErrorCode::crypto(120) =>
+            {
+                Err(IncompatibleAdmission.into())
+            }
+            result => Ok(result?),
+        }
     }
 }
 

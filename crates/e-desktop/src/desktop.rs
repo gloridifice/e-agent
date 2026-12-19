@@ -1667,7 +1667,7 @@ impl Desktop {
             SetupScanFailed(token) => self.setup_scan(token, None, None),
             SetupSaved(result) => self.setup_saved(result, w, cx),
             Devices(state) => {
-                self.update_devices(*state);
+                self.update_devices(*state, cx);
                 self.reconcile_remote(w, cx);
                 self.search_remote(cx);
             }
@@ -1690,7 +1690,13 @@ impl Desktop {
                     chat.media = Some(media);
                 }
             }
-            PairingCode(code) => self.show_pairing_code(code, cx),
+            PairingIssued {
+                request,
+                generation,
+                code,
+            } => self.pairing_issued(request, generation, code),
+            PairingIssueFailed(request) => self.pairing_issue_failed(request),
+            PairingUnavailable(request) => self.pairing_unavailable(request),
             Sessions(rows) => {
                 self.list(rows, w, cx);
                 if self.devices.open() || self.devices.data.host.listening.is_some() {

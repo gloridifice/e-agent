@@ -509,6 +509,12 @@ async fn run(
                 continue;
             }
             Command::Device(command) => {
+                if fleet.is_none()
+                    && let e_client::devices::DeviceCommand::Pair { request, .. } = &command
+                {
+                    out.send(Event::PairingUnavailable(*request)).await?;
+                    continue;
+                }
                 let event = if fleet.as_mut().is_some_and(|f| f.command(command).is_ok()) {
                     fleet::Event::Changed
                 } else {

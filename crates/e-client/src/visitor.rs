@@ -50,7 +50,11 @@ impl Visitor {
     }
 
     pub async fn directory(&self) -> Result<Vec<Listing>> {
-        let Reply::Directory(items) = call(&self.connection, Request::Directory).await? else {
+        Self::read_directory(&self.connection).await
+    }
+
+    pub(crate) async fn read_directory(connection: &Connection) -> Result<Vec<Listing>> {
+        let Reply::Directory(items) = call(connection, Request::Directory).await? else {
             bail!("directory unavailable")
         };
         Ok(items)

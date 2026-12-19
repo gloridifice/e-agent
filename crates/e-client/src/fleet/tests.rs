@@ -64,12 +64,14 @@ async fn interrupted_mounts_reconcile_without_losing_another_workspace() -> Resu
             |_| Ok(vec![]),
         ))
         .await?;
-        fleet.command(DeviceCommand::Connect {
+        fleet.command(DeviceCommand::Pair {
+            request: 1,
             address: listener.local_addr()?.to_string().parse()?,
-            fingerprint: host.fingerprint().into(),
-            password: gate.issue(None).await?,
+            secret: gate.issue(None).await?.1.context("missing code")?,
             remember: false,
         })?;
+        assert!(fleet.view().outgoing.is_empty());
+        assert!(fleet.directory.bookmarks().devices().is_empty());
         let (first, link) = tokio::try_join!(accept(&listener, &gate, false), async {
             loop {
                 if let Some(consent) = gate.status().await.pending.pop() {

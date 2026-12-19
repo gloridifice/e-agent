@@ -1,17 +1,18 @@
 //! Single owner of device links, approved mounts and private bookmark writes.
 use crate::{
-    devices::{DeviceCommand, Devices, ProjectView, VisitorView},
+    devices::{DeviceCommand, Devices, Pairing, ProjectView, VisitorView},
     directory::{Device, Directory, Link, RetryWindow, ServerId, WorkspaceKey},
     visitor::{RemoteWorkspace, Visitor},
     LocalHost,
 };
 use anyhow::{anyhow, ensure, Context, Result};
 use e_runtime::{
-    lan::{admission, discovery, streams::Listing, Identity},
+    lan::{admission, discovery, quinn, streams::Listing, Identity, IncompatibleAdmission},
     remote::{HostCommand, HostEvent, Peer},
 };
 use std::{
     collections::HashMap,
+    net::SocketAddrV4,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -24,12 +25,20 @@ use tokio::{
 #[cfg(all(test, windows))]
 mod tests;
 
+use zeroize::Zeroizing;
+
 /// The sender survives only authenticated continuation. Forgetting or removing
 /// the mount closes it even if the same workspace is immediately added back.
 pub type WorkspaceUpdates = watch::Receiver<Option<RemoteWorkspace>>;
 pub enum Event {
     Changed,
-    Code(String),
+    Issued {
+        request: u64,
+        generation: u64,
+        code: Option<String>,
+    },
+    IssueFailed(u64),
+    Incompatible,
     Failed,
 }
 
@@ -59,7 +68,14 @@ struct Joined {
     welcome: admission::Welcome,
 }
 
+struct Paired {
+    connection: quinn::Connection,
+    welcome: admission::Welcome,
+    available: Vec<Listing>,
+}
+
 enum Done {
+    Paired(u64, SocketAddrV4, Result<Paired>),
     Joined(Link, Result<Joined>),
     Lost(Link, bool),
     Mount(Link, WorkspaceKey, Option<u64>, Result<u64>),
@@ -76,6 +92,7 @@ pub struct Fleet {
     directory: Directory,
     nodes: HashMap<ServerId, Node>,
     host: Option<mpsc::Sender<HostCommand>>,
+    pairing: Option<(u64, tokio::task::AbortHandle)>,
     devices: Devices,
     tasks: JoinSet<Done>,
     updates: mpsc::Sender<Done>,
@@ -96,6 +113,7 @@ impl Fleet {
             directory,
             nodes: HashMap::new(),
             host: None,
+            pairing: None,
             devices: Devices::default(),
             tasks: JoinSet::new(),
             updates,
@@ -112,7 +130,7 @@ impl Fleet {
             .cloned()
             .collect();
         for device in automatic {
-            fleet.begin(device, None)?;
+            fleet.begin(device)?;
         }
         Ok(fleet)
     }
@@ -206,7 +224,7 @@ impl Fleet {
             .spawn_blocking(move || Done::Saved(bookmarks.save(&state).is_ok()));
     }
 
-    fn begin(&mut self, device: Device, password: Option<String>) -> Result<()> {
+    fn reserve(&mut self, device: Device) -> Result<Link> {
         ensure!(
             self.nodes.len() < 32 && !self.nodes.contains_key(&device.server),
             "device busy"
@@ -217,7 +235,7 @@ impl Fleet {
             server.clone(),
             Node {
                 device,
-                link,
+                link: link.clone(),
                 retry: None,
                 token: None,
                 visitor: None,
@@ -228,11 +246,16 @@ impl Fleet {
                 pending: HashMap::new(),
             },
         );
-        self.connect(&server, password, Duration::ZERO);
+        Ok(link)
+    }
+
+    fn begin(&mut self, device: Device) -> Result<()> {
+        let link = self.reserve(device)?;
+        self.connect(link.server(), Duration::ZERO);
         Ok(())
     }
 
-    fn connect(&mut self, server: &ServerId, password: Option<String>, delay: Duration) {
+    fn connect(&mut self, server: &ServerId, delay: Duration) {
         let node = self.nodes.get_mut(server).unwrap();
         let link = node.link.clone();
         let token = node.token.clone();
@@ -243,7 +266,7 @@ impl Fleet {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            let attempt = connect(root, device, password, token, link.clone());
+            let attempt = connect(root, device, token, link.clone());
             let joined = match deadline {
                 Some(end) => tokio::time::timeout_at(end.into(), attempt)
                     .await
@@ -252,6 +275,17 @@ impl Fleet {
             };
             Done::Joined(link, joined)
         }));
+    }
+
+    fn cancel_pair(&mut self, request: u64) {
+        if self.pairing.as_ref().is_some_and(|(id, _)| *id == request) {
+            if let Some((_, task)) = self.pairing.take() {
+                task.abort();
+            }
+        }
+        if self.devices.pairing.is_some_and(|(id, _)| id == request) {
+            self.devices.pairing = None;
+        }
     }
 
     fn disconnect(&mut self, server: &ServerId) {
@@ -284,7 +318,7 @@ impl Fleet {
             .and_then(|retry| retry.next_attempt(now));
         if let Some(next) = next {
             node.link = self.directory.begin(server.clone());
-            self.connect(server, None, next.saturating_duration_since(now));
+            self.connect(server, next.saturating_duration_since(now));
             Event::Changed
         } else {
             self.nodes.remove(server);
@@ -318,23 +352,44 @@ impl Fleet {
                         .spawn(async { Done::Discovery(discovery::discover().await) });
                 }
             }
-            DeviceCommand::Connect {
+            DeviceCommand::Pair {
+                request,
                 address,
-                fingerprint,
-                password,
+                secret,
                 remember,
             } => {
-                let server = fingerprint.parse().map_err(anyhow::Error::msg)?;
-                self.begin(
-                    Device {
-                        server,
-                        name: address.to_string(),
-                        address,
-                        trusted: remember,
-                    },
-                    password,
-                )?;
+                let secret = Zeroizing::new(secret);
+                if let Some((old, _)) = self.pairing.as_ref() {
+                    self.cancel_pair(*old);
+                }
+                self.devices.pairing = Some((request, Pairing::Waiting));
+                let root = self.local.state_dir().to_owned();
+                let name = self
+                    .devices
+                    .host
+                    .identity
+                    .as_ref()
+                    .map_or_else(discovery::local_name, |peer| peer.name.clone());
+                let task = self.tasks.spawn(async move {
+                    let result = async {
+                        let key =
+                            tokio::task::spawn_blocking(move || Identity::load_or_create(&root))
+                                .await??;
+                        let (connection, welcome) =
+                            admission::pair(&key, address.into(), name, secret, remember).await?;
+                        let available = Visitor::read_directory(&connection).await?;
+                        Ok(Paired {
+                            connection,
+                            welcome,
+                            available,
+                        })
+                    }
+                    .await;
+                    Done::Paired(request, address, result)
+                });
+                self.pairing = Some((request, task));
             }
+            DeviceCommand::CancelPair { request } => self.cancel_pair(request),
             DeviceCommand::Retry(server) => {
                 let device = self
                     .directory
@@ -344,7 +399,7 @@ impl Fleet {
                     .find(|d| d.server == server && d.trusted)
                     .context("pairing required")?
                     .clone();
-                self.begin(device, None)?;
+                self.begin(device)?;
             }
             DeviceCommand::Disconnect(server) => self.disconnect(&server),
             DeviceCommand::Forget(server) => {
@@ -425,6 +480,9 @@ impl Fleet {
 
     pub async fn shutdown(mut self) {
         self.host.take();
+        if let Some((request, _)) = self.pairing.as_ref() {
+            self.cancel_pair(*request);
+        }
         for server in self.nodes.keys().cloned().collect::<Vec<_>>() {
             self.disconnect(&server);
         }
@@ -487,12 +545,75 @@ impl Fleet {
             }
             Done::Host(event) => match *event {
                 HostEvent::Status { state } => self.devices.host = state,
-                HostEvent::Code { code } => return Ok(Some(Event::Code(code))),
+                HostEvent::Issued {
+                    request,
+                    challenge,
+                    code,
+                } => {
+                    self.devices.host.challenge = Some(challenge);
+                    return Ok(Some(Event::Issued {
+                        request,
+                        generation: challenge.generation,
+                        code,
+                    }));
+                }
+                HostEvent::IssueFailed { request } => return Ok(Some(Event::IssueFailed(request))),
                 HostEvent::Failed => return Ok(Some(Event::Failed)),
             },
             Done::Discovery(hints) => {
                 self.devices.discovering = false;
                 self.devices.discovered = hints?;
+            }
+            Done::Paired(request, address, result) => {
+                if self
+                    .pairing
+                    .as_ref()
+                    .is_none_or(|(current, _)| *current != request)
+                {
+                    return Ok(None);
+                }
+                self.pairing = None;
+                self.devices.pairing = Some((request, Pairing::Failed));
+                match result {
+                    Ok(Paired {
+                        connection,
+                        welcome,
+                        available,
+                    }) => {
+                        let server = welcome
+                            .peer
+                            .fingerprint
+                            .parse()
+                            .map_err(anyhow::Error::msg)?;
+                        let link = self.reserve(Device {
+                            server,
+                            address,
+                            name: welcome.peer.name.clone(),
+                            trusted: welcome.remembered,
+                        })?;
+                        let visitor = Visitor::admitted(link.clone(), connection)?;
+                        let updated = self.apply(Done::Joined(
+                            link.clone(),
+                            Ok(Joined {
+                                visitor,
+                                available: Ok(available),
+                                welcome,
+                            }),
+                        ))?;
+                        if self
+                            .nodes
+                            .get(link.server())
+                            .is_some_and(|node| node.visitor.is_some())
+                        {
+                            self.devices.pairing = Some((request, Pairing::Complete));
+                        }
+                        return Ok(updated);
+                    }
+                    Err(error) if error.is::<IncompatibleAdmission>() => {
+                        self.devices.pairing = Some((request, Pairing::Incompatible));
+                    }
+                    Err(_) => (),
+                }
             }
             Done::Joined(link, _)
             | Done::Lost(link, _)
@@ -503,8 +624,13 @@ impl Fleet {
                 return Ok(None)
             }
             Done::Joined(link, result) => {
-                let Ok(joined) = result else {
-                    return Ok(Some(self.retry(link)));
+                let joined = match result {
+                    Ok(joined) => joined,
+                    Err(error) if error.is::<IncompatibleAdmission>() => {
+                        self.disconnect(link.server());
+                        return Ok(Some(Event::Incompatible));
+                    }
+                    Err(_) => return Ok(Some(self.retry(link))),
                 };
                 let node = self.nodes.get_mut(link.server()).unwrap();
                 node.joining = None;
@@ -655,7 +781,6 @@ fn labels(rows: &[Listing]) -> Vec<(String, String)> {
 async fn connect(
     root: PathBuf,
     device: Device,
-    password: Option<String>,
     token: Option<String>,
     link: Link,
 ) -> Result<Joined> {
@@ -667,11 +792,7 @@ async fn connect(
     let connection = key
         .connect(device.address.into(), device.server.fingerprint())
         .await?;
-    let name = std::env::var("COMPUTERNAME")
-        .ok()
-        .filter(|s| discovery::valid_name(s))
-        .unwrap_or_else(|| "Desktop".into());
-    let welcome = admission::join(&connection, name, password, device.trusted, token).await?;
+    let welcome = admission::join(&connection, discovery::local_name(), token).await?;
     let visitor = Visitor::admitted(link, connection)?;
     // Admission already rotated the single-use token, even if the directory is lost.
     let available = visitor.directory().await;

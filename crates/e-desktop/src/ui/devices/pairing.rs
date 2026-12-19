@@ -61,6 +61,7 @@ pub(super) fn inline_fingerprint(pin: &str, cx: &App) -> Div {
 
 impl Desktop {
     fn enter_target(&mut self, addr: Option<SocketAddrV4>, w: &mut Window, cx: &mut Cx) {
+        self.cancel_device_pairing();
         let Some(p) = self.devices.panel.as_mut() else {
             return;
         };
@@ -73,26 +74,13 @@ impl Desktop {
                 field.focus(w, cx);
             }
         });
-        let mut example = String::new();
-        if self.demo
-            && let Some((peer, _)) = self
-                .devices
-                .data
-                .discovered
-                .iter()
-                .find(|(_, a)| Some(*a) == addr)
-        {
-            example = peer.fingerprint.clone();
+        p.target = addr;
+        if addr.is_some() {
+            p.password.update(cx, |field, cx| field.focus(w, cx));
         }
-        p.pin.update(cx, |field, cx| {
-            field.set_value(example, w, cx);
-            if addr.is_some() {
-                field.focus(w, cx);
-            }
-        });
     }
 
-    fn verify_target(&mut self, w: &mut Window, cx: &mut Cx) {
+    fn choose_address(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(panel) = self.devices.panel.as_mut() else {
             return;
         };
@@ -103,49 +91,43 @@ impl Desktop {
             ));
             return;
         };
-        let pin = panel.pin.read(cx).value();
-        let Ok(id) = pin
-            .split_ascii_whitespace()
-            .collect::<String>()
-            .parse::<ServerId>()
-        else {
-            panel.error = Some(tr(
-                "请从主机独立获取完整的 64 位十六进制指纹。",
-                "Get the full 64-digit hex fingerprint independently from the host.",
-            ));
-            return;
-        };
         panel.error = None;
-        panel.verified = Some((addr, id));
+        panel.target = Some(addr);
         panel.scroll = ScrollHandle::new();
         panel.password.update(cx, |field, cx| field.focus(w, cx));
     }
 
     fn connect_device(&mut self, w: &mut Window, cx: &mut Cx) {
+        let request = self.devices.request();
         let Some(panel) = self.devices.panel.as_mut() else {
             return;
         };
-        let Some((address, id)) = &panel.verified else {
+        let Some(address) = panel.target else {
             return;
         };
         let password = panel.password.read(cx).value().to_string();
         if password.is_empty() {
             panel.error = Some(tr(
-                "请输入主机提供的密码。",
-                "Enter the password from the host.",
+                "请输入主机提供的配对码或密码。",
+                "Enter the code or password from the host.",
             ));
             return;
         }
-        let command = Device::Connect {
-            address: *address,
-            fingerprint: id.fingerprint().into(),
-            password: Some(password),
+        let command = Device::Pair {
+            request,
+            address,
+            secret: password,
             remember: panel.remember,
         };
         panel.password = secret(w, cx);
         panel.error = None;
-        if self.dispatch(Command::Device(command)) {
-            self.device_page(Page::Manage, w, cx);
+        panel.pair_request = Some(request);
+        w.focus(&panel.focus, cx);
+        if !self.dispatch(Command::Device(command))
+            && let Some(panel) = &mut self.devices.panel
+        {
+            panel.pair_request = None;
+            panel.error = Some(tr("无法开始配对。", "Could not start pairing."));
         }
     }
 
@@ -209,73 +191,126 @@ impl Desktop {
         let back = button(w, cx, "device-back")
             .tab_index(0)
             .child(glyph(Glyph::ArrowLeft, 14.))
-            .child(if p.verified.is_some() {
-                tr("更改目标", "Change target")
-            } else {
-                tr("返回设备列表", "Back to devices")
-            })
+            .child(tr("返回设备列表", "Back to devices"))
             .on_click(click(cx, |s, w, cx| {
+                s.cancel_device_pairing();
                 if let Some(p) = &mut s.devices.panel {
-                    p.entering = p.verified.is_some();
+                    p.entering = false;
                     p.reset_target(w, cx);
                     p.scroll = ScrollHandle::new();
                     w.focus(&p.focus, cx);
                 }
             }));
-        if let Some((addr, id)) = &p.verified {
-            body.child(form::setting_row(addr.to_string()).child(back))
-                .child(fingerprint(id.fingerprint(), cx))
-                .child(input(
-                    &p.password,
-                    tr("配对密码", "Pairing password"),
-                    if self.demo {
-                        tr("仅输入模拟密码", "Use a dummy password only")
-                    } else {
-                        tr("输入主机提供的密码", "Password from the host")
-                    },
-                    cx,
-                ))
-                .child(
-                    Toggle::new(
-                        "device-remember",
+        if let Some(addr) = p.target {
+            let status = p.pair_request.map(|request| {
+                data.pairing
+                    .filter(|(id, _)| *id == request)
+                    .map_or(Pairing::Waiting, |(_, status)| status)
+            });
+            body = body.child(form::setting_row(addr.to_string()).child(back));
+            match status {
+                Some(Pairing::Waiting) => {
+                    return body
+                        .child(form::description(
+                            tr(
+                                "正在配对，等待主机批准…",
+                                "Pairing and waiting for host approval…",
+                            ),
+                            cx,
+                        ))
+                        .child(controls().child(action(
+                            "pair-cancel",
+                            tr("取消配对", "Cancel pairing"),
+                            Variant::Default,
+                            w,
+                            cx,
+                            |s, w, cx| {
+                                s.cancel_device_pairing();
+                                if let Some(panel) = &s.devices.panel {
+                                    panel.password.update(cx, |field, cx| field.focus(w, cx));
+                                }
+                            },
+                        )));
+                }
+                Some(Pairing::Complete) => {
+                    return body
+                        .child(form::description(
+                            tr(
+                                "已连接。可在设备管理中添加项目。",
+                                "Connected. Add a workspace in Devices.",
+                            ),
+                            cx,
+                        ))
+                        .child(controls().child(action(
+                            "pair-devices",
+                            tr("设备管理", "Devices"),
+                            Variant::Primary,
+                            w,
+                            cx,
+                            |s, w, cx| s.device_page(Page::Manage, w, cx),
+                        )));
+                }
+                Some(Pairing::Failed | Pairing::Incompatible) => {
+                    let message = if status == Some(Pairing::Incompatible) {
                         tr(
-                            "记住此设备（关闭则临时连接）",
-                            "Remember device (off for temporary access)",
-                        ),
-                        p.remember,
-                    )
-                    .on_toggle(
-                        w,
-                        cx,
-                        click(cx, |s, _, _| {
-                            if let Some(p) = &mut s.devices.panel {
-                                p.remember = !p.remember;
-                            }
-                        }),
-                    )
-                    .tab_index(0)
-                    .focus_visible(move |b| b.bg(rgb(c.hover))),
+                            "局域网协议版本不兼容。请在两台设备上使用匹配的版本。",
+                            "Incompatible LAN protocol. Use matching builds on both devices.",
+                        )
+                    } else if cfg!(target_os = "macos") {
+                        tr(
+                            "配对未完成。请检查地址、密码、主机批准和钥匙串访问，然后重试。",
+                            "Pairing did not complete. Check the address, secret, host approval and Keychain access before retrying.",
+                        )
+                    } else {
+                        tr(
+                            "配对未完成。请检查地址、密码和主机批准，然后重试。",
+                            "Pairing did not complete. Check the address, secret and host approval before retrying.",
+                        )
+                    };
+                    body = body.child(form::description(message, cx).text_color(rgb(c.error)));
+                }
+                None => (),
+            }
+            body.child(input(
+                &p.password,
+                tr("配对码或密码", "Code or password"),
+                if self.demo {
+                    tr("仅输入模拟密码", "Use a dummy secret only")
+                } else {
+                    tr("由主机私下提供", "Shared privately by the host")
+                },
+                cx,
+            ))
+            .child(
+                Toggle::new(
+                    "device-remember",
+                    tr(
+                        "记住此设备（关闭则临时连接）",
+                        "Remember device (off for temporary access)",
+                    ),
+                    p.remember,
                 )
-                .child(controls().child(action(
-                    "device-connect",
-                    tr("连接", "Connect"),
-                    Variant::Primary,
+                .on_toggle(
                     w,
                     cx,
-                    Self::connect_device,
-                )))
+                    click(cx, |s, _, _| {
+                        if let Some(p) = &mut s.devices.panel {
+                            p.remember = !p.remember;
+                        }
+                    }),
+                )
+                .tab_index(0)
+                .focus_visible(move |b| b.bg(rgb(c.hover))),
+            )
+            .child(controls().child(action(
+                "device-connect",
+                tr("连接", "Connect"),
+                Variant::Primary,
+                w,
+                cx,
+                Self::connect_device,
+            )))
         } else {
-            let warning = if self.demo {
-                tr(
-                    "此处使用模拟指纹和密码，不会连接真实设备。",
-                    "Use a dummy fingerprint and password. No real connection is made.",
-                )
-            } else {
-                tr(
-                    "发现结果未经验证。请通过其他渠道向主机本人核对指纹，再输入密码。",
-                    "Discovery is unverified. Check the fingerprint directly with the host over another channel before entering a password.",
-                )
-            };
             body.child(controls().child(back))
                 .child(input(
                     &p.address,
@@ -283,28 +318,13 @@ impl Desktop {
                     "192.168.1.5:8443",
                     cx,
                 ))
-                .child(
-                    form::field(form::description(tr("主机指纹", "Host fingerprint"), cx)).child(
-                        text_input(
-                            &p.pin,
-                            tr(
-                                "粘贴完整的 64 位指纹",
-                                "Paste the full 64-digit fingerprint",
-                            ),
-                            InputSize::Medium,
-                            cx,
-                            |i| i.tab_index(0),
-                        ),
-                    ),
-                )
-                .child(form::description(warning, cx))
                 .child(controls().child(action(
-                    "device-verify",
-                    tr("已独立核对指纹", "I verified the fingerprint"),
+                    "device-address-next",
+                    tr("继续", "Continue"),
                     Variant::Primary,
                     w,
                     cx,
-                    Self::verify_target,
+                    Self::choose_address,
                 )))
         }
     }
