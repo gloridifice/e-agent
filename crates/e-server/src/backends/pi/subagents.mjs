@@ -127,10 +127,10 @@ function registerApplicationDelegation(pi) {
       }
     },
   });
-  tool("e_capabilities", "capabilities", "Report available application delegation targets, their limits, and active task capacity.", {});
+  tool("e_capabilities", "capabilities", "Report delegation targets, optional execution limits and task capacity. Limits are not the target's current permissions.", {});
   tool("e_delegate", "delegate", "Start a fresh native agent session with a self-contained brief. Returns immediately; completion arrives as a follow-up.", {
     agent: { type: "string", enum: JSON.parse(bridgeTargets) },
-    execution: { type: "string", enum: ["read_only", "workspace_write"], description: "Optional execution limit for this task. See e_capabilities for each target's supported values. Omit for native behavior." },
+    execution: { type: "string", enum: ["read_only", "workspace_write"], description: "Omit for normal tasks, including code edits. To restrict native permissions, choose from the target's optional_execution_limits in e_capabilities. workspace_write is a restriction, not a prerequisite for editing." },
     prompt: { type: "string", minLength: 1, maxLength: 16384 },
     label: { type: "string", minLength: 1, maxLength: 20, description: "Choose a short task name for the status strip (letters or digits only)." },
     worktree: { type: "string", description: "Existing worktree of the parent's Git project, by exact directory name or absolute path. Omit to inherit the parent's execution directory. Does not create a worktree." },

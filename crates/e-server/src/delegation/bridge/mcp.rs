@@ -175,7 +175,7 @@ fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
     let task = json!({"task_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}});
     let delegate_properties = json!({
             "agent": {"type": "string", "enum": targets.names()},
-            "execution": {"type":"string", "enum":super::LIMITS.map(|(key, _)| key), "description":"Optional execution limit for this task. See e_capabilities for each target's supported values. Omit for native behavior."},
+            "execution": {"type":"string", "enum":super::LIMITS.map(|(key, _)| key), "description":"Omit for normal tasks, including code edits. To restrict native permissions, choose from the target's optional_execution_limits in e_capabilities. workspace_write is a restriction, not a prerequisite for editing."},
             "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_BYTES},
             "label": {"type": "string", "minLength": 1, "maxLength": 20, "description": "Choose a short task name for the status strip (letters or digits only)."},
             "worktree": {"type": "string", "description": "Existing worktree of the parent's Git project, by exact directory name or absolute path. Omit to inherit the parent's execution directory. Does not create a worktree."},
@@ -184,7 +184,7 @@ fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
             "reasoning_effort": {"type": "string", "description": "Native reasoning effort for the specified model, where supported."}
     });
     let mut tools=vec![
-        tool("e_capabilities", "Report available application delegation targets, their limits, and active task capacity.", json!({}), &[]),
+        tool("e_capabilities", "Report delegation targets, optional execution limits and task capacity. Limits are not the target's current permissions.", json!({}), &[]),
         tool("e_delegate", "Start a fresh native agent session with a self-contained brief. Returns immediately; completion arrives as a follow-up.", delegate_properties, &["agent", "prompt"]),
         tool("e_task_status", "Inspect an application task by ID without consuming its result. Do not poll.", task.clone(), &["task_id"]),
         tool("e_task_cancel", "Request interruption of an application task by ID. The settled outcome arrives as a follow-up.", task.clone(), &["task_id"]),

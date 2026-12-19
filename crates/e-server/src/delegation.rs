@@ -31,7 +31,7 @@ use crate::storage::{
 use anyhow::{ensure, Context};
 use e_runtime::{
     agent::InteractionEvent,
-    delegation_guidance::{CANCELLING_TASK_NEXT, RUNNING_TASK_NEXT},
+    delegation_guidance::{CANCELLING_TASK_NEXT, EXECUTION_GUIDANCE, RUNNING_TASK_NEXT},
     session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
     AgentRequest, BackendId, Binding,
 };
@@ -745,12 +745,12 @@ impl Targets {
                     Ok(false) => Some(missing_executable(backend).to_owned()),
                     Err(error) => Some(error.to_string()),
                 };
-                let execution: Vec<_> = bridge::LIMITS
+                let limits: Vec<_> = bridge::LIMITS
                     .into_iter()
                     .filter_map(|(key, limit)| limit.enforcement(backend).map(|_| key))
                     .collect();
                 let mut target = json!({"agent":backend.name(), "available":reason.is_none(),
-                "mode":"native", "execution":execution, "max_prompt_bytes":MAX_SUMMARY_BYTES});
+                "optional_execution_limits":limits, "max_prompt_bytes":MAX_SUMMARY_BYTES});
                 if let Some(reason) = reason {
                     target["reason"] = json!(reason);
                 }
@@ -763,6 +763,7 @@ impl Targets {
             vec![json!({"agent":"dsh", "available":false, "reason":DSH_UNAVAILABLE})]
         };
         json!({"parent_agent":parent.name(), "max_active_tasks":ACTIVE_TASK_LIMIT,
+            "default_execution":"native", "execution_guidance":EXECUTION_GUIDANCE,
             "active_tasks":active, "targets":targets, "unavailable_agents":unavailable})
     }
 }
