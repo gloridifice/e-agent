@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-19T15:22:54Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-19T15:22:54Z completed-at=2026-12-19T16:07:02Z archived-at=- -->
 # Remote inspection
 
 ## Purpose
@@ -13,4 +13,4 @@ A visitor can follow a shared conversation but cannot inspect most tool calls or
 
 ## Result
 
-Pending — not completed.
+Delivered authorized, on-demand tool details and copy for live and historical calls, host Git status and the folder badge. After integrating observer controls, the independent Windows loopback and GPUI checks passed, including applied diff deduplication, stale access, paging and disconnect. Hidden fixture captures confirmed title alignment and matching Git labels. Physical LAN, macOS and live-provider checks were not run.
