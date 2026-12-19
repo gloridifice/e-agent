@@ -11,16 +11,22 @@ impl Desktop {
         let key = tr("新的 DeepSeek API 密钥", "New DeepSeek API key");
         let busy = self.voice.correction_busy;
         let shown = self.voice.correction_worker.is_some();
-        let mut body = column()
+        let label = tr("校正适配器", "Correction adapter");
+        let picker =
+            e_desktop::components::input::select(&self.voice.correction_adapter, label, w, cx)
+                .disabled(!shown);
+        let body = column()
             .flex_none()
             .gap(px(10.))
             .child(section(tr("识别后校正", "Dictation correction"), cx))
-            .child(Toggle::new("voice-correction", tr("使用 DeepSeek Flash 校正", "Correct with DeepSeek Flash"), config.enabled)
-                    .disabled(!shown)
-                    .on_toggle(w, cx, click(cx, |s, _, _| s.voice.config.correction.enabled = !s.voice.config.correction.enabled)))
+            .child(setting_row(label).child(div().w(rems(12.)).max_w_full().child(picker)));
+        if !config.enabled {
+            return body;
+        }
+        let mut body = body
             .child(description(tr(
-                "开启后，即使使用离线识别，也会将识别文本、词典和自定义规则发送到 DeepSeek 官方 API。不发送音频或附件，不需要 Agent。远程会话仅插入识别原文。",
-                "When enabled, recognized text, vocabulary and custom rules go to the official DeepSeek API, even with offline recognition. No audio, attachments or agent access. Remote chats use recognition only.",
+                "即使使用离线识别，也会将识别文本、词典和自定义规则发送到 DeepSeek 官方 API，由 Flash 模型校正。不发送音频或附件，不需要 Agent。远程会话仅插入识别原文。",
+                "DeepSeek Flash receives recognized text, vocabulary and custom rules via the official API, even with offline recognition. No audio, attachments or agent access. Remote chats use recognition only.",
             ), cx))
             .child(field(Toggle::new("voice-correction-context", tr("使用近期对话和草稿", "Include recent dialogue and draft"), config.use_context)
                     .on_toggle(w, cx, click(cx, |s, _, _| s.voice.config.correction.use_context = !s.voice.config.correction.use_context)))
@@ -28,8 +34,8 @@ impl Desktop {
                         "校正时，将发送当前会话最近三轮内已完成的对话，以及光标附近的草稿，作为只读参考。不发送摘要、工具结果或推理。",
                         "While correcting, send finalized dialogue from the last three turns and draft text near the cursor as read-only reference. No summaries, tool output or reasoning.",
                     ), cx)))
-            .when(config.enabled, |el| el.child(field(rules).child(div().raised(cx).child(embedded_textarea(&self.voice.rules).aria_label(rules)
-                    .context_menu(text_context(cx, self.voice.rules.clone()))))));
+            .child(field(rules).child(div().raised(cx).child(embedded_textarea(&self.voice.rules).aria_label(rules)
+                    .context_menu(text_context(cx, self.voice.rules.clone())))));
         if !self.demo {
             body = body.child(field(key)
                 .child(input(&self.voice.correction_key, cx).aria_label(key))

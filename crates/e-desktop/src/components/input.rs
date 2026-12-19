@@ -3,7 +3,7 @@ use yummy_gpui::kit::{
     component::{
         Sizable, Size as InputSize, StyleSized,
         input::{Input, InputState, Textarea, TextareaState},
-        select::{SearchableVec, Select, SelectState},
+        select::{SearchableVec, Select, SelectDelegate, SelectState},
     },
     prelude::FluentBuilder,
     *,
@@ -25,6 +25,17 @@ pub fn searchable_select(
     w: &Window,
     cx: &App,
 ) -> Select<SearchableVec<String>> {
+    select(state, label, w, cx)
+        .search_placeholder(search)
+        .highlight_matches(true)
+}
+
+pub fn select<D: SelectDelegate>(
+    state: &Entity<SelectState<D>>,
+    label: &'static str,
+    w: &Window,
+    cx: &App,
+) -> Select<D> {
     let select = Select::new(state)
         .with_size(InputSize::default())
         .menu_max_h(rems(17.5))
@@ -32,9 +43,7 @@ pub fn searchable_select(
         .border_0()
         .rounded(ControlSize::Default.radius(cx))
         .bg(control_fill(cx, 0.))
-        .accessibility_label(label)
-        .search_placeholder(search)
-        .highlight_matches(true);
+        .accessibility_label(label);
     if state.focus_handle(cx).contains_focused(w, cx) {
         select.shadow(vec![inset(rgb(theme::colors(cx).accent).opacity(0.65))])
     } else {

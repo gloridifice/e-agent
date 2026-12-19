@@ -768,6 +768,10 @@ impl Desktop {
             {
                 return;
             }
+            if self.menu_index == 4 && self.voice.correction_adapter.focus_handle(cx).is_focused(w)
+            {
+                return;
+            }
             if self.menu_index == 4
                 && key != "escape"
                 && self

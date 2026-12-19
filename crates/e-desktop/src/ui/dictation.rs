@@ -13,7 +13,11 @@ use std::{
     pin::pin,
     task::Poll,
 };
-use yummy_gpui::kit::component::input::{InputState, TextareaState};
+use yummy_gpui::kit::component::{
+    IndexPath,
+    input::{InputState, TextareaState},
+    select::{SelectEvent, SelectItem, SelectState},
+};
 
 pub(super) async fn correction_reply<T>(
     reply: async_channel::Receiver<Result<T, CorrectionError>>,
@@ -106,8 +110,31 @@ impl Progress {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum CorrectionAdapter {
+    None,
+    DeepSeek,
+}
+
+impl SelectItem for CorrectionAdapter {
+    type Value = Self;
+
+    fn title(&self) -> SharedString {
+        match self {
+            Self::None => tr("无", "None"),
+            Self::DeepSeek => "DeepSeek",
+        }
+        .into()
+    }
+
+    fn value(&self) -> &Self {
+        self
+    }
+}
+
 pub(crate) struct Dictation {
     pub config: Config,
+    pub(super) correction_adapter: Entity<SelectState<Vec<CorrectionAdapter>>>,
     pub fields: [Entity<InputState>; 5],
     pub rules: Entity<TextareaState>,
     pub correction_key: Entity<InputState>,
@@ -171,7 +198,37 @@ impl Dictation {
             &config.mirror,
         ]
         .map(|value| cx.new(|cx| InputState::new(w, cx).default_value(value.clone())));
+        let correction_adapter = cx.new(|cx| {
+            SelectState::new(
+                vec![CorrectionAdapter::None, CorrectionAdapter::DeepSeek],
+                Some(IndexPath::new(usize::from(config.correction.enabled))),
+                w,
+                cx,
+            )
+        });
+        cx.subscribe_in(&correction_adapter, w, |s, _, event, w, cx| {
+            let SelectEvent::Confirm(adapter) = event;
+            let enabled = matches!(adapter, Some(CorrectionAdapter::DeepSeek));
+            s.voice.config.correction.enabled = enabled;
+            if !enabled {
+                s.voice.clear_key(w, cx);
+                s.voice.correction_status = None;
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(
+            &correction_adapter,
+            w,
+            |s, picker, _: &DismissEvent, w, cx| {
+                if picker.focus_handle(cx).is_focused(w) {
+                    w.focus(&s.focus, cx);
+                }
+            },
+        )
+        .detach();
         Self {
+            correction_adapter,
             rules: cx.new(|cx| {
                 TextareaState::new(w, cx)
                     .auto_grow(1, 4)
