@@ -96,6 +96,8 @@ cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop
 
 In `--mock` or an ordinary `--fixture`, click the composer microphone to preview dictation with simulated levels and partial text. Click again to see the transcription state for two seconds, or press Escape to cancel. This preview never opens the microphone, calls a recognizer or changes the draft. Use the dedicated correction fixture below to exercise insertion.
 
+In Debug or Preview, click the Projects globe in `--mock`, or run `.\target\debug\e-desktop.exe --fixture .\crates\e-desktop\fixtures\devices.json` to open **Devices** directly. Compare a connected host with an offline one, add or remove a project, reconnect a host and toggle **Show fingerprints**. Choose **Connect** to browse nearby devices. All device changes are simulated in memory; the demo does not connect to a host or load remote conversations.
+
 Run `.\target\debug\e-desktop.exe --fixture .\crates\e-desktop\fixtures\approval.json` to preview a pending command review. Click Deny or Allow once to dismiss it. Neither choice runs the command. Restart the fixture to repeat. To try a longer request, edit a copy of the fixture and add lines to the command value; use Up/Down or Page Up/Page Down to review it.
 
 To compare attachment styles in the fixture, toggle rotation and badge alignment in Settings > Appearance > Attachments. Check both the editor and a sent message. Hover moves the existing texture without changing the card angle.

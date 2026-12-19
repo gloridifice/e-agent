@@ -85,7 +85,7 @@ fn main() -> anyhow::Result<()> {
             Some("--hidden") => hidden = true,
             Some("--mock") => {
                 sources += 1;
-                source = Some(include_str!("demo.json").to_owned());
+                source = None;
             }
             Some("--fixture") => {
                 sources += 1;
@@ -113,7 +113,7 @@ fn main() -> anyhow::Result<()> {
             _ => bail!("unknown argument: {}", arg.to_string_lossy()),
         }
     }
-    let demo = source.is_some();
+    let demo = sources != 0;
     anyhow::ensure!(!hidden || cfg!(windows), "--hidden requires Windows");
     anyhow::ensure!(
         !hidden || sources == 1,
@@ -132,6 +132,8 @@ fn main() -> anyhow::Result<()> {
     let drafts = (!demo).then(|| drafts::Drafts::start(state.clone()));
     let (commands, events, statuses) = if let Some(source) = source {
         demo::start(&source)?
+    } else if demo {
+        demo::bundled()?
     } else {
         let (tx, rx) = live::start(state, first_run);
         (tx, rx, Default::default())

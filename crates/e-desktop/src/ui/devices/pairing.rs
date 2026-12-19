@@ -1,4 +1,15 @@
 use super::*;
+use e_runtime::remote::Peer;
+
+fn nearby(data: &Devices) -> impl Iterator<Item = &(Peer, SocketAddrV4)> {
+    let mut seen: std::collections::HashSet<_> =
+        data.outgoing.iter().map(|v| v.server.clone()).collect();
+    data.discovered.iter().filter(move |(peer, _)| {
+        peer.fingerprint
+            .parse::<ServerId>()
+            .is_ok_and(|id| seen.insert(id))
+    })
+}
 
 pub(super) fn address(input: &Entity<InputState>, cx: &App) -> Option<SocketAddrV4> {
     input
@@ -164,26 +175,33 @@ impl Desktop {
                             .child(refresh),
                     ),
             );
-            if data.discovered.is_empty() {
+            let mut hosts = nearby(data).peekable();
+            if hosts.peek().is_none() {
                 body = body.child(column().flex_1().min_h(px(100.)).items_center().justify_center().gap(px(8.))
                     .text_color(rgb(c.text_secondary)).child(glyph(Glyph::Radar, 26.))
-                    .child(if data.discovering { tr("正在查找附近的设备…", "Looking for devices…") } else { tr("未发现设备", "No devices found") })
+                    .child(if data.discovering { tr("正在查找附近的设备…", "Looking for devices…") } else { tr("未发现新的设备", "No new devices found") })
                     .child(form::description(tr("请确认对方已在同一局域网开启共享。", "Check that sharing is on and both devices are on the same network."), cx).text_center()));
             }
-            for (i, (peer, addr)) in data.discovered.iter().enumerate() {
+            for (peer, addr) in hosts {
                 let addr = *addr;
                 body = body.child(
-                    device_card(("device-use", i), &peer.name, addr.to_string(), w, cx)
-                        .child(
-                            row()
-                                .flex_none()
-                                .gap(px(4.))
-                                .text_size(type_size(13.))
-                                .text_color(rgb(c.accent))
-                                .child(tr("连接", "Connect"))
-                                .child(glyph(Glyph::ChevronRight, 14.)),
-                        )
-                        .on_click(click(cx, move |s, w, cx| s.enter_target(Some(addr), w, cx))),
+                    device_card(
+                        format!("device-use-{}", peer.fingerprint.to_ascii_lowercase()),
+                        &peer.name,
+                        addr.to_string(),
+                        w,
+                        cx,
+                    )
+                    .child(
+                        row()
+                            .flex_none()
+                            .gap(px(4.))
+                            .text_size(type_size(13.))
+                            .text_color(rgb(c.accent))
+                            .child(tr("连接", "Connect"))
+                            .child(glyph(Glyph::ChevronRight, 14.)),
+                    )
+                    .on_click(click(cx, move |s, w, cx| s.enter_target(Some(addr), w, cx))),
                 );
             }
             return body;
@@ -327,5 +345,51 @@ impl Desktop {
                     Self::choose_address,
                 )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Devices, Peer, SocketAddrV4, nearby};
+    use e_client::devices::VisitorView;
+
+    #[test]
+    fn nearby_tracks_outgoing_identities_across_refresh_and_removal() {
+        let hint = |hex: &str, n| {
+            let peer = Peer {
+                name: "Studio".into(),
+                fingerprint: hex.repeat(32),
+            };
+            (peer, SocketAddrV4::new([192, 168, 1, n].into(), 8443))
+        };
+        let host = |hex, trusted: bool| VisitorView {
+            server: hint(hex, 1).0.fingerprint.parse().unwrap(),
+            name: "Studio".into(),
+            address: hint(hex, 4).1,
+            connected: !trusted,
+            reconnecting: false,
+            trusted,
+            available: vec![],
+        };
+        let mut data = Devices {
+            discovered: vec![hint("AA", 2), hint("bb", 3), hint("cc", 4), hint("CC", 5)],
+            outgoing: vec![host("aa", true), host("bb", false)],
+            ..Default::default()
+        };
+        data.host.trusted.push(hint("cc", 4).0);
+        let visible = |data: &Devices| {
+            nearby(data)
+                .map(|(p, _)| p.fingerprint.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(visible(&data), ["cc".repeat(32)]);
+        data.outgoing[0].reconnecting = true;
+        data.discovered[0] = hint("aa", 7);
+        data.outgoing.push(host("cc", true));
+        assert!(visible(&data).is_empty());
+        data.outgoing.remove(1);
+        assert_eq!(visible(&data), ["bb".repeat(32)]);
+        data.outgoing.remove(0);
+        assert_eq!(visible(&data), ["aa".repeat(32), "bb".repeat(32)]);
     }
 }
