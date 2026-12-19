@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-19T10:24:21Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-19T10:24:21Z completed-at=2026-12-19T11:25:18Z archived-at=- -->
 # dictation-correction
 
 ## Purpose
@@ -12,4 +12,4 @@ Desktop currently needs a supported live agent to clean up dictation, and that a
 - Verify the real provider with synthetic data and exercise Desktop success, fallback and cancellation. No new recognition engines, terminal dictation, other correction providers, remote history export, or new agent tools.
 
 ## Result
-Desktop correction now uses the direct DeepSeek adapter, with an independent opt-in and guarded insertion after recognition. Local context selection shares the handoff projection without opening a lease. Agent-generated titles remain; local session IPC version 47 removes the old refinement exchange. Windows fixture and credential-free regression checks passed. Official API acceptance is pending an authorized temporary key.
+Desktop correction now uses the direct DeepSeek adapter, with an independent opt-in and guarded insertion after recognition. Local context selection shares the handoff projection without opening a lease. Agent-generated titles remain; local session IPC version 47 removes the old refinement exchange. Windows fixture and regression checks passed. The live DeepSeek test recovered a project name from synthetic dialogue and preserved timing and negation within the five-second deadline.
