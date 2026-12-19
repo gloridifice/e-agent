@@ -4,6 +4,8 @@ use e_frontend::composer::HistoryNavigation;
 use std::{collections::VecDeque, ops::Range};
 use yummy_gpui::kit::component::input::{InputContent, TextareaState};
 
+pub(crate) mod activity;
+
 #[derive(Clone)]
 pub(super) struct Snapshot {
     pub content: InputContent,

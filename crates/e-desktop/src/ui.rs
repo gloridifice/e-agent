@@ -34,9 +34,9 @@ mod imports;
 pub(crate) use branches::Branches;
 pub(crate) use images::{Gallery, ReplyImages, Viewer};
 mod completion;
-mod composer;
+pub(crate) mod composer;
 pub(crate) use completion::Completion;
-pub(crate) use composer::InputHistory;
+pub(crate) use composer::{InputHistory, activity::ComposerActivity};
 mod commands;
 mod conversation;
 mod dictation;
@@ -1523,14 +1523,20 @@ impl Render for Desktop {
             }
         }
         self.repair_terminal_focus(w, cx);
+        let visible = |key| {
+            geo.docks.iter().any(|(id, _)| {
+                self.layout
+                    .dock(*id)
+                    .is_some_and(|dock| dock.active == key && dock.folded.is_none())
+            })
+        };
+        self.composer_activity.sync(
+            visible,
+            self.menu.and_then(|(menu, _)| menu.picker_key()),
+            cx,
+        );
         for (&key, chat) in &mut self.chats {
-            if (chat.motion.width.is_some() || chat.motion.flight.is_some())
-                && !geo.docks.iter().any(|(id, _)| {
-                    self.layout
-                        .dock(*id)
-                        .is_some_and(|dock| dock.active == key && dock.folded.is_none())
-                })
-            {
+            if (chat.motion.width.is_some() || chat.motion.flight.is_some()) && !visible(key) {
                 chat.motion.flight = None;
                 chat.motion.width = None;
             }
@@ -1539,11 +1545,7 @@ impl Render for Desktop {
             .retain(|id, _| self.layout.dock(*id).is_some());
         self.bounds
             .retain(|id, _| geo.docks.iter().any(|(i, _)| i == id));
-        if !geo.docks.iter().any(|(id, _)| {
-            self.layout
-                .dock(*id)
-                .is_some_and(|d| d.active == 0 && d.folded.is_none())
-        }) {
+        if !visible(0) {
             self.branches.invalidate();
         }
         let mut corners = Vec::with_capacity(geo.docks.len());

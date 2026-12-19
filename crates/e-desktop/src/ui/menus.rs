@@ -58,7 +58,7 @@ pub enum Menu {
     Rename(Key),
 }
 impl Menu {
-    fn picker_key(self) -> Option<Key> {
+    pub(super) fn picker_key(self) -> Option<Key> {
         match self {
             Self::Models(k) | Self::Effort(k) | Self::Permissions(k) => Some(k),
             _ => None,

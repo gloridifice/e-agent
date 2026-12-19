@@ -63,6 +63,7 @@ pub struct Desktop {
     pub usage: crate::ui::Usage,
     pub picker: crate::ui::ModelPicker,
     pub picker_buttons: Vec<(Menu, Bounds<Pixels>)>,
+    pub(crate) composer_activity: crate::ui::ComposerActivity,
     pub startup: Option<Route>,
     pub marks: Vec<(char, Route)>,
     pub language: Language,
@@ -316,6 +317,7 @@ impl Desktop {
             usage: Default::default(),
             picker: Default::default(),
             picker_buttons: Vec::new(),
+            composer_activity: Default::default(),
             startup: None,
             marks: vec![],
             shell: crate::shell::Editor::new(
@@ -968,6 +970,9 @@ impl Desktop {
                 )
             });
             if next != selection {
+                if next.1 != selection.1 {
+                    this.composer_activity.composition(key, next.1, cx);
+                }
                 selection = next;
                 this.refresh_completion(key, &editor, w, cx);
             }
@@ -984,6 +989,7 @@ impl Desktop {
                     if let Some(c) = this.chats.get_mut(&key) {
                         c.composer.cleared_send = false;
                         c.composer.draft_loading = false;
+                        this.composer_activity.edited(key, cx);
                     }
                     this.refresh_completion(key, editor, w, cx);
                 }

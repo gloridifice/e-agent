@@ -129,7 +129,11 @@ impl Desktop {
             };
             let frame = transcript_frame(k, c, self.message_clock.clone(), w, cx);
             let held = matches!(&self.drag, Some(Drag::Thumb(d)) if d.key == k);
-            let transcript = chat(frame, c, chat_width, deck, self.voice.preview(k), w, cx);
+            let composer = ComposerFrame {
+                voice: self.voice.preview(k),
+                active: self.composer_activity.is_active(k),
+            };
+            let transcript = chat(frame, c, chat_width, deck, composer, w, cx);
             let bar = scrollbar::overlay(k, c, held, w, cx);
             let ty = typography::current(cx);
             let pane = div()
@@ -334,14 +338,14 @@ fn chat(
     c: &mut Chat,
     width: f32,
     deck: Deck,
-    voice: Option<VoicePreview>,
+    composer: ComposerFrame,
     w: &mut Window,
     cx: &mut Cx,
 ) -> impl IntoElement + use<> {
     let k = transcript.reveal.key;
     let button = return_button(k, c, w, cx);
     let frame = ChatFrame {
-        voice,
+        composer,
         k,
         width,
         deck,
@@ -788,8 +792,13 @@ fn chat_inset(width: f32) -> f32 {
     (width * 0.05).clamp(14., 42.)
 }
 
-struct ChatFrame {
+struct ComposerFrame {
     voice: Option<VoicePreview>,
+    active: bool,
+}
+
+struct ChatFrame {
+    composer: ComposerFrame,
     transcript: content::TranscriptFrame,
     k: Key,
     width: f32,
@@ -1015,7 +1024,7 @@ impl ChatFrame {
                 .gap(px(6.))
                 .children(queue::strip(k, c, w, cx))
                 .children(child_rows(k, c, w, cx))
-                .child(composer(k, c, deck, self.voice.as_ref(), w, cx))
+                .child(composer(k, c, deck, &self.composer, w, cx))
                 .when(self.reading_history, |footer| {
                     // A focused composer re-entering after resize asks to reveal its caret.
                     // Retrying list prepaint would register the same accessibility nodes twice.
@@ -1224,14 +1233,36 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     Some(rows)
 }
 
+fn toolbar_reveal(k: Key, shown: bool, w: &mut Window, cx: &App) -> f32 {
+    w.with_global_id(("composer-reveal", k).into(), |id, w| {
+        w.with_element_state(id, |state: Option<(bool, f32, Instant)>, w| {
+            let now = Instant::now();
+            let target = f32::from(shown);
+            let (opening, phase, last) = state.unwrap_or((shown, target, now));
+            let phase = if cx.reduce_motion() {
+                target
+            } else {
+                let duration = if opening { 0.2 } else { -0.15 };
+                (phase + (now - last).as_secs_f32() / duration).clamp(0., 1.)
+            };
+            if phase != target {
+                w.request_animation_frame();
+            }
+            // Running the same curve backwards gives an ease-in exit without a jump on reversal.
+            (1. - (1. - phase).powi(2), (shown, phase, now))
+        })
+    })
+}
+
 fn composer(
     k: Key,
     c: &Chat,
     deck: &Deck,
-    voice: Option<&VoicePreview>,
+    frame: &ComposerFrame,
     w: &mut Window,
     cx: &mut Cx,
 ) -> Div {
+    let voice = frame.voice.as_ref();
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
     let width = deck.width;
@@ -1277,11 +1308,19 @@ fn composer(
     );
     let attach_label = tr("添加附件", "Attach files");
     let size = InputSize::default();
-    let (tools, toolbar_hover) = interactive(("composer-tools", k), w, cx);
-    let mut tools = tools
-        .mx(px(TOOL_INSET) - size.input_px())
+    let reveal = toolbar_reveal(k, frame.active, w, cx);
+    let secondary = |group: Div| {
+        group
+            .opacity(reveal)
+            .when(!frame.active && reveal == 0., |group| group.invisible())
+            .when(reveal > 0., |group| {
+                group.relative().top(px(8. * (1. - reveal)))
+            })
+    };
+    let mut controls = row()
+        .min_w_0()
         .gap(px(4.))
-        .text_color(rgb(colors.text_secondary))
+        .map(secondary)
         .child(
             icon_button(w, cx, ("attach", k))
                 .aria_label(attach_label)
@@ -1315,7 +1354,7 @@ fn composer(
             .clone()
             .unwrap_or_else(|| tr("默认", "Default").into());
         let t = effects::changed(("composer-effort", k), effort.clone(), 150., w, cx);
-        tools = tools.child(
+        controls = controls.child(
             menus::picker_button(w, cx, ("effort", k), Menu::Effort(k))
                 .child(div().opacity(0.55 + 0.45 * t).child(effort))
                 .child(glyph(Glyph::ChevronDown, 11.)),
@@ -1334,7 +1373,7 @@ fn composer(
             tr("会话权限", "Session permissions")
         };
         let hint = format!("{title}: {label}");
-        tools = tools.child(
+        controls = controls.child(
             menus::picker_button(w, cx, ("permissions", k), Menu::Permissions(k))
                 .aria_label(hint.clone())
                 .tooltip(e_desktop::components::tooltip(hint))
@@ -1362,63 +1401,60 @@ fn composer(
             .opacity(opacity)
             .child(glyph(g, 18.))
     };
-    tools = tools
-        .when_some(c.session.context.clone(), |tools, label| {
-            tools.child(
-                div()
-                    .flex_shrink_0()
-                    .ml(px(6.))
-                    .text_size(type_size(12.))
-                    .child(label),
-            )
-        })
+    let send_color = mix(colors.activity_detail, colors.accent, reveal)
+        .blend(mix(colors.accent, colors.error, 0.35).opacity(t));
+    let tools = row()
+        .mx(px(TOOL_INSET) - size.input_px())
+        .gap(px(4.))
+        .text_color(rgb(colors.text_secondary))
+        .child(
+            controls.when_some(c.session.context.clone(), |group, label| {
+                group.child(
+                    div()
+                        .flex_shrink_0()
+                        .ml(px(6.))
+                        .text_size(type_size(12.))
+                        .child(label),
+                )
+            }),
+        )
         .child(div().flex_1())
         .child(
             div()
                 .size(px(TOOL_HEIGHT))
                 .flex_shrink_0()
-                .opacity(toolbar_hover)
-                .when(toolbar_hover > 0., |slot| {
-                    let label = workspace_label();
-                    slot.child(
-                        icon_button(w, cx, ("composer-folder", k))
-                            .aria_label(label)
-                            .tooltip(e_desktop::components::tooltip(label))
-                            .child(glyph(Glyph::FolderOpen, 16.))
-                            .on_click(click(cx, move |s, _, cx| {
-                                open_workspace(&s.chats[&k].session.info.cwd, cx)
-                            })),
-                    )
-                }),
-        )
-        .child(
-            icon_button(w, cx, ("dictate", k))
-                .aria_label(mic_label.clone())
-                .tooltip(e_desktop::components::tooltip(mic_label))
+                .when(voice.is_none(), secondary)
                 .child(
-                    svg()
-                        .path(mic.path())
-                        .size(px(16.))
-                        .text_color(rgb(if voice.is_some() {
-                            colors.link_hover
-                        } else {
-                            colors.text_secondary
-                        }))
-                        .when(processing && !cx.reduce_motion(), |icon| {
-                            icon.with_timed_transformation(TimedTransformation::rotation(
-                                Duration::from_millis(1200),
-                                Transformation::default(),
-                            ))
+                    icon_button(w, cx, ("dictate", k))
+                        .aria_label(mic_label.clone())
+                        .tooltip(e_desktop::components::tooltip(mic_label))
+                        .child(
+                            svg()
+                                .path(mic.path())
+                                .size(px(16.))
+                                .text_color(rgb(if voice.is_some() {
+                                    colors.link_hover
+                                } else {
+                                    colors.text_secondary
+                                }))
+                                .when(processing && !cx.reduce_motion(), |icon| {
+                                    icon.with_timed_transformation(TimedTransformation::rotation(
+                                        Duration::from_millis(1200),
+                                        Transformation::default(),
+                                    ))
+                                }),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .when(processing, |button| button.cursor_default())
+                        .when(!processing, |button| {
+                            button.on_click(click(cx, move |s, w, cx| {
+                                s.toggle_voice(k, false, w, cx)
+                            }))
                         }),
-                )
-                .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                    w.prevent_default();
-                    cx.stop_propagation();
-                })
-                .when(processing, |button| button.cursor_default())
-                .when(!processing, |button| {
-                    button.on_click(click(cx, move |s, w, cx| s.toggle_voice(k, false, w, cx)))
-                }),
+                ),
         )
         .child(
             send.relative()
@@ -1429,8 +1465,7 @@ fn composer(
                 .size(px(32.))
                 .rounded_full()
                 .justify_center()
-                .bg(mix(colors.accent, colors.error, t * 0.35)
-                    .blend(rgb(colors.text).opacity(over * enabled * 0.22)))
+                .bg(send_color.blend(rgb(colors.text).opacity(over * enabled * 0.22)))
                 .text_color(rgb(colors.background))
                 .opacity(0.5 + 0.5 * enabled)
                 .when(t < 1., |el| el.child(icon(Glyph::ArrowUp, 1. - t)))
@@ -1446,6 +1481,11 @@ fn composer(
                 }),
         );
     let field = column()
+        .id(("composer-field", k))
+        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+        .on_hover(cx.listener(move |s, over: &bool, _, cx| {
+            s.composer_activity.hover(k, *over, cx);
+        }))
         .on_mouse_up(
             MouseButton::Right,
             cx.listener(move |_, _, w, cx| {

@@ -803,6 +803,56 @@ fn temporary_new_preserves_source_and_idle_close_deletes_once(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn composer_activation_edges_follow_the_last_trigger(cx: &mut TestAppContext) {
+    use crate::ui::composer::activity::ComposerActivationChanged;
+    use std::time::Duration;
+
+    let app = open_desktop(cx);
+    let key = app.k;
+    cx.update_window(app.handle, |_, w, cx| {
+        let editor = app.view.read(cx).chats[&key]
+            .composer
+            .editor
+            .clone()
+            .unwrap();
+        editor.update(cx, |field, cx| field.focus(w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let mut edges = cx.events::<ComposerActivationChanged, _>(&app.view);
+    let active = |cx: &mut TestAppContext| {
+        cx.update(|cx| app.view.read(cx).composer_activity.is_active(key))
+    };
+    let advance = |cx: &mut TestAppContext, ms| {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    assert!(!active(cx));
+    cx.simulate_input(app.handle, "a");
+    assert!(active(cx));
+    assert_eq!(
+        edges.try_recv().unwrap(),
+        ComposerActivationChanged { key, active: true }
+    );
+    advance(cx, 1000);
+    cx.simulate_input(app.handle, "b");
+    advance(cx, 600);
+    assert!(active(cx));
+    press(app.handle, cx, "ctrl-l", false);
+    advance(cx, 1000);
+    assert!(active(cx));
+    assert!(edges.try_recv().is_err());
+    press(app.handle, cx, "escape", false);
+    assert!(!active(cx));
+    assert_eq!(
+        edges.try_recv().unwrap(),
+        ComposerActivationChanged { key, active: false }
+    );
+    assert!(edges.try_recv().is_err());
+}
+
+#[gpui::test]
 fn picker_returns_focus_only_to_the_initiating_composer(cx: &mut TestAppContext) {
     use gpui::Focusable;
     let OpenDesktop {
