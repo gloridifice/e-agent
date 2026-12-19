@@ -44,7 +44,7 @@ pub(crate) use images::deck::CardImages;
 mod images;
 mod imports;
 pub(crate) use branches::Branches;
-pub(crate) use images::{Gallery, ReplyImages, Viewer, remote_thumbnail};
+pub(crate) use images::{Gallery, ReplyImages, Viewer, activity_gallery};
 mod completion;
 pub(crate) mod composer;
 pub(crate) use completion::Completion;
@@ -92,8 +92,30 @@ fn agent_group_height(extent: f32, row_height: f32, child_height: f32) -> f32 {
     extent * child_height + bottom * extent.min(1.)
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ProjectKey {
+    Local(std::path::PathBuf),
+    Remote(e_client::directory::WorkspaceKey),
+}
+
+impl ProjectKey {
+    fn temporary(&self) -> bool {
+        matches!(self, Self::Local(path) if path.as_os_str().is_empty())
+    }
+
+    fn scope(&self) -> ElementId {
+        match self {
+            Self::Local(path) => std::sync::Arc::<std::path::Path>::from(path.as_path()).into(),
+            Self::Remote(ws) => {
+                format!("remote-{}-{}", ws.server.fingerprint(), ws.workspace).into()
+            }
+        }
+    }
+}
+
 struct ProjectFrame {
-    project: effects::SlotFrame<std::path::PathBuf, usize>,
+    project: effects::SlotFrame<ProjectKey, usize>,
+    footer: bool,
     sessions: Vec<effects::SlotFrame<TreeRow, f32>>,
     top: f32,
     branch_top: f32,
@@ -427,8 +449,23 @@ impl Desktop {
             .px(px(12.))
             .pb(px(16.));
         let mut grouped = self.session_groups(&q);
-        let remote_rows = self.remote_rows(&q, w, cx);
-        let has_matches = !grouped.is_empty() || !remote_rows.is_empty();
+        let mut remote = std::collections::HashMap::new();
+        let remote_projects: Vec<_> = self
+            .devices
+            .data
+            .projects
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let keys = self.remote_keys(p, &q);
+                if !q.is_empty() && keys.is_empty() {
+                    return None;
+                }
+                remote.insert(p.key.clone(), keys);
+                Some((ProjectKey::Remote(p.key.clone()), i))
+            })
+            .collect();
+        let has_matches = !grouped.is_empty() || !remote_projects.is_empty();
         let candidate = self
             .navigation
             .as_ref()
@@ -455,6 +492,9 @@ impl Desktop {
             })
             .map(|(i, path)| (path.clone(), i));
         let projects = std::iter::once((std::path::PathBuf::new(), usize::MAX)).chain(projects);
+        let projects = projects
+            .map(|(path, i)| (ProjectKey::Local(path), i))
+            .chain(remote_projects);
         let projects = effects::slots("project-motion", projects, q.is_empty(), w, cx);
         let mut frames = Vec::with_capacity(projects.len());
         let row_height = effects::row_height(w);
@@ -462,18 +502,44 @@ impl Desktop {
         let mut gap = 0.;
         let mut target_top = None;
         for project in projects {
-            let path = &project.key;
-            let expanded = !self.collapsed.contains(path) || !q.is_empty();
+            let (expanded, keys, footer) = match &project.key {
+                ProjectKey::Local(path) => (
+                    !self.collapsed.contains(path) || !q.is_empty(),
+                    grouped.remove(path).unwrap_or_default(),
+                    false,
+                ),
+                ProjectKey::Remote(ws) => {
+                    if !project.active {
+                        continue;
+                    }
+                    let keys = remote.remove(ws).unwrap_or_default();
+                    let page = self
+                        .remote
+                        .get(ws)
+                        .filter(|_| self.online(&self.devices.data.projects[project.data]));
+                    let expanded = page.is_some_and(|p| p.expanded || !q.is_empty());
+                    let footer = q.is_empty()
+                        && expanded
+                        && page.is_some_and(|p| {
+                            keys.is_empty()
+                                || p.loading.is_some()
+                                || p.error.is_some()
+                                || p.next.is_some()
+                        });
+                    (expanded, keys, footer)
+                }
+            };
             let target = f32::from(expanded);
             let reveal = self
                 .heights
-                .entry(path.clone())
+                .entry(project.key.clone())
                 .or_insert_with(|| Transition::new(target))
                 .sample(target, 150., !cx.reduce_motion() && q.is_empty(), w);
-            let sessions = if project.active && reveal > 0. {
-                let scope: std::sync::Arc<std::path::Path> = path.as_path().into();
-                let keys = grouped.remove(path).unwrap_or_default();
-                w.with_element_namespace(scope, |w| {
+            let sessions = if project.active
+                && reveal > 0.
+                && !matches!(&project.key, ProjectKey::Remote(ws) if !self.remote_online(ws))
+            {
+                w.with_element_namespace(project.key.scope(), |w| {
                     effects::slots(
                         "session-motion",
                         keys.into_iter().flat_map(|key| {
@@ -494,7 +560,7 @@ impl Desktop {
                 Vec::new()
             };
             let top = total + gap;
-            let branch_top = if path.as_os_str().is_empty() {
+            let branch_top = if project.key.temporary() {
                 top
             } else {
                 top + PROJECT_HEADER * project.extent
@@ -515,6 +581,9 @@ impl Desktop {
                 }
                 height += agent_group_height(children, row_height, child_height);
             }
+            if footer {
+                height += row_height;
+            }
             height *= reveal;
             total = branch_top + height;
             gap = if project.active {
@@ -524,6 +593,7 @@ impl Desktop {
             };
             frames.push(ProjectFrame {
                 project,
+                footer,
                 sessions,
                 top,
                 branch_top,
@@ -587,17 +657,14 @@ impl Desktop {
             .child(input)
             .child(head)
             .child(column().flex_shrink_0().px(px(12.)).child(pinned))
-            .child(list.child(tree).children(remote_rows).when(
-                !has_matches && !q.is_empty(),
-                |l| {
-                    l.child(
-                        div()
-                            .p(px(12.))
-                            .text_color(rgb(colors.text_muted))
-                            .child(tr("没有匹配的会话", "No matching conversations")),
-                    )
-                },
-            ))
+            .child(list.child(tree).when(!has_matches && !q.is_empty(), |l| {
+                l.child(
+                    div()
+                        .p(px(12.))
+                        .text_color(rgb(colors.text_muted))
+                        .child(tr("没有匹配的会话", "No matching conversations")),
+                )
+            }))
             .children(self.usage.footer(width, w, cx))
     }
     fn project_header(
@@ -608,21 +675,27 @@ impl Desktop {
         cx: &Cx,
     ) -> AnyElement {
         let colors = crate::theme::colors(cx);
-        let path = &frame.project.key;
+        let project = &frame.project.key;
         let i = frame.project.data;
         let expanded = frame.expanded;
-        let p = path.clone();
-        let dir = path.clone();
-        let temporary = path.as_os_str().is_empty();
+        let temporary = project.temporary();
+        let remote = match project {
+            ProjectKey::Remote(ws) => self.devices.data.projects.get(i).filter(|p| &p.key == ws),
+            ProjectKey::Local(_) => None,
+        };
+        let local = matches!(project, ProjectKey::Local(_));
+        let online = local || remote.is_some_and(|p| self.online(p));
+        let context_project = project.clone();
         let project_icon =
             glyph(Glyph::Folder, 15.).when(temporary, |icon| icon.path("temporary-session.svg"));
-        let name = if temporary {
-            tr("临时会话", "Temporary sessions").to_owned()
-        } else {
-            path.file_name()
+        let name = match project {
+            ProjectKey::Local(_) if temporary => tr("临时会话", "Temporary sessions").to_owned(),
+            ProjectKey::Local(path) => path
+                .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
-                .to_string()
+                .to_string(),
+            ProjectKey::Remote(_) => remote.map(|p| p.label.clone()).unwrap_or_default(),
         };
         if !frame.project.active {
             return div()
@@ -639,7 +712,7 @@ impl Desktop {
                 )
                 .into_any_element();
         }
-        let scope: std::sync::Arc<std::path::Path> = path.as_path().into();
+        let scope = project.scope();
         let (header, over) = interactive(scope.clone(), w, cx);
         let angle = w.with_element_namespace(scope, |w| {
             effects::fade("project-chevron", expanded, 150., w, cx)
@@ -649,8 +722,10 @@ impl Desktop {
                 MouseButton::Right,
                 cx.listener(move |s, _, w, cx| {
                     cx.stop_propagation();
-                    if !temporary {
-                        s.project_context(i, w, cx);
+                    match &context_project {
+                        ProjectKey::Local(_) if !temporary => s.project_context(i, w, cx),
+                        ProjectKey::Remote(ws) => s.remote_project_context(ws, w, cx),
+                        _ => {}
                     }
                     cx.notify();
                 }),
@@ -662,7 +737,7 @@ impl Desktop {
             .px(PROJECT_INSET)
             .child(
                 row()
-                    .id(("project", i))
+                    .id((if local { "project" } else { "remote-project" }, i))
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -674,18 +749,42 @@ impl Desktop {
                             .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
                     )
                     .child(project_icon)
+                    .when(!local, |row| row.child(glyph(Glyph::Globe, 10.)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(rgb(colors.text))
+                            .text_color(rgb(if online {
+                                colors.text
+                            } else {
+                                colors.text_muted
+                            }))
                             .child(name),
                     )
-                    .when(!temporary, |row| {
-                        row.child(self.branches.label(path, over, cx))
-                    })
-                    .map(|row| Source::Project(p).bind(row, !temporary && !filtered, cx)),
+                    .map(|row| match project {
+                        ProjectKey::Local(path) => {
+                            let row = row.when(!temporary, |row| {
+                                row.child(self.branches.label(path, over, cx))
+                            });
+                            Source::Project(path.clone()).bind(row, !temporary && !filtered, cx)
+                        }
+                        ProjectKey::Remote(ws) => {
+                            let ws = ws.clone();
+                            row.when_some(remote, |r, p| {
+                                r.tooltip(e_desktop::components::tooltip(
+                                    self.remote_project_tip(p),
+                                ))
+                            })
+                            .when(online, |r| {
+                                r.tab_index(0)
+                                    .focus_visible(move |b| b.bg(rgb(colors.hover)))
+                                    .on_click(click(cx, move |s, _, cx| {
+                                        s.open_remote_project(ws.clone(), cx)
+                                    }))
+                            })
+                        }
+                    }),
             )
             .child(
                 row()
@@ -695,10 +794,16 @@ impl Desktop {
                     .justify_end()
                     .opacity(over)
                     .when(over > 0., |action| {
-                        let folder = path.clone();
+                        let action = action
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                        let action = action
+                            .when_some(remote, |a, p| self.remote_project_actions(a, p, w, cx));
+                        let target = project.clone();
                         action
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .when(!temporary, |action| {
+                            .when(local && !temporary, |action| {
+                                let ProjectKey::Local(folder) = project.clone() else {
+                                    return action;
+                                };
                                 let copy_path = folder.clone();
                                 action
                                     .child(
@@ -734,18 +839,28 @@ impl Desktop {
                                         })),
                                     )
                             })
-                            .child(
-                                sidebar_tool(
-                                    w,
-                                    cx,
-                                    ("new", i),
-                                    Glyph::Plus,
-                                    tr("新建会话", "New conversation"),
+                            .when(online, |action| {
+                                action.child(
+                                    sidebar_tool(
+                                        w,
+                                        cx,
+                                        (if local { "new" } else { "remote-new" }, i),
+                                        Glyph::Plus,
+                                        tr("新建会话", "New conversation"),
+                                    )
+                                    .on_click(click(
+                                        cx,
+                                        move |s, w, cx| match &target {
+                                            ProjectKey::Local(dir) => {
+                                                s.create(dir.clone(), None, w, cx)
+                                            }
+                                            ProjectKey::Remote(ws) => {
+                                                s.start_remote_project(ws, w, cx)
+                                            }
+                                        },
+                                    )),
                                 )
-                                .on_click(click(cx, move |s, w, cx| {
-                                    s.create(dir.clone(), None, w, cx)
-                                })),
-                            )
+                            })
                     }),
             )
             .into_any_element()
@@ -854,7 +969,7 @@ impl Desktop {
         let mut visible = Vec::new();
         let filtered = !self.search.read(cx).value().is_empty();
         for frame in frames {
-            let temporary = frame.project.key.as_os_str().is_empty();
+            let temporary = frame.project.key.temporary();
             let top = frame.top;
             let branch_top = frame.branch_top;
             if branch_top + frame.height <= viewport.start || top >= viewport.end {
@@ -868,8 +983,10 @@ impl Desktop {
             if !temporary {
                 if branch_top > viewport.start {
                     group = group.child(self.project_header(&frame, filtered, w, cx));
-                    if frame.project.active {
-                        visible.push(frame.project.key.clone());
+                    if frame.project.active
+                        && let ProjectKey::Local(path) = &frame.project.key
+                    {
+                        visible.push(path.clone());
                     }
                 } else {
                     group = group.top(px(branch_top));
@@ -885,7 +1002,7 @@ impl Desktop {
             } = frame;
             let mut rows = column().relative().flex_1().h_full().opacity(reveal);
             if height > 0. && branch_top < viewport.end {
-                let scope: std::sync::Arc<std::path::Path> = project.key.as_path().into();
+                let scope = project.key.scope();
                 let mut selected = None;
                 let mut y = 0.;
                 let mut group_end = 0.;
@@ -1150,6 +1267,22 @@ impl Desktop {
                             )
                             .map(|row| Source::Session(key).bind(row, !filtered, cx)),
                     );
+                }
+                if frame.footer
+                    && expanded
+                    && let ProjectKey::Remote(_) = &project.key
+                {
+                    let top = height / reveal - row_height;
+                    if branch_top + top < viewport.end
+                        && branch_top + top + row_height > viewport.start
+                    {
+                        rows = rows.child(
+                            self.remote_footer(&self.devices.data.projects[project.data], w, cx)
+                                .absolute()
+                                .top(px(top))
+                                .w_full(),
+                        );
+                    }
                 }
                 rows = w.with_element_namespace(scope, |w| {
                     marker(rows, 0, selected.filter(|_| expanded), w, cx)

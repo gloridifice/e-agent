@@ -4,14 +4,14 @@ use markdown::mdast::Node;
 use std::{path::Path, sync::LazyLock};
 
 pub(crate) struct MarkdownWorkspace {
-    cwd: Arc<Path>,
+    pub(super) cwd: Option<Arc<Path>>,
     extensions: MarkdownExtensions,
     no_links: MarkdownExtensions,
 }
 
 impl MarkdownWorkspace {
-    pub(crate) fn new(cwd: &Path) -> Self {
-        let cwd = Arc::<Path>::from(cwd);
+    pub(crate) fn new(local_root: Option<&Path>) -> Self {
+        let cwd = local_root.map(Arc::<Path>::from);
         let extensions = inner_extensions()
             .plugin(Table(cwd.clone(), None))
             .raw_html(false);
@@ -211,7 +211,7 @@ pub(super) fn delimiters(body: &str) -> String {
 
 // TextView's table_actions hook only supports a footer. Keep its native
 // table layout in a nested view, without reapplying the table wrapper.
-struct Table(Arc<Path>, Option<crate::ui::ReplyImages>);
+struct Table(Option<Arc<Path>>, Option<crate::ui::ReplyImages>);
 impl MarkdownPlugin for Table {
     fn name(&self) -> &str {
         "desktop-table"
@@ -236,8 +236,14 @@ impl MarkdownPlugin for Table {
             Some((text, images)) => (text, inner_extensions().plugin(images)),
             None => (raw.clone(), inner_extensions()),
         };
-        let (display, icons) =
-            links::icons::decorate(display, &self.0, true, ("table-links", offset), window, cx);
+        let (display, icons) = links::icons::decorate(
+            display,
+            self.0.as_deref(),
+            true,
+            ("table-links", offset),
+            window,
+            cx,
+        );
         let table = markdown(
             base::TextView::markdown(("table", offset), display).table_actions(|_, window, cx| {
                 // gpui-base 0.11 keys the handle by source start. This nested view

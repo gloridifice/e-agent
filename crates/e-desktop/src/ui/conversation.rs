@@ -183,7 +183,7 @@ impl Desktop {
                     .child(panels::strip(k, c, &self.panels, width, full, w, cx)),
             );
         }
-        if !full && c.remote.is_none() {
+        if !full {
             let held = matches!(self.drag, Some(Drag::Detail { key, .. }) if key == k);
             let hit = div()
                 .absolute()
@@ -1693,7 +1693,13 @@ fn detail(k: Key, c: &Chat, full: bool, mask_sensitive: bool, w: &mut Window, cx
                     cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))
                 })),
         );
-    } else if item.is_some() {
+    } else if let Some(i) = displayed
+        && (c.remote.is_none()
+            || !matches!(item, Some(crate::port::Item::Tool { .. }))
+            || frame.remote_copy.is_some())
+    {
+        let source = c.transcript.index.source(i);
+        let remote = frame.remote_copy.clone();
         head = head.child(
             tool(
                 w,
@@ -1703,9 +1709,8 @@ fn detail(k: Key, c: &Chat, full: bool, mask_sensitive: bool, w: &mut Window, cx
                 tr("复制原文", "Copy original text"),
             )
             .on_click(click(cx, move |s, _, cx| {
-                let c = &s.chats[&k];
-                if let Some(i) = displayed.and_then(|i| c.transcript.items.get(i)) {
-                    content::copy(i, cx);
+                if let Some(c) = s.chats.get(&k) {
+                    content::copy(c, source, remote.as_ref(), cx);
                 }
             })),
         );
@@ -1713,10 +1718,11 @@ fn detail(k: Key, c: &Chat, full: bool, mask_sensitive: bool, w: &mut Window, cx
     let preview_menu = || {
         let source = displayed.map(|i| c.transcript.index.source(i));
         let path = path.cloned();
+        let remote = frame.remote_copy.clone();
         cx.listener(move |s, _: &MouseUpEvent, w, cx| {
             cx.stop_propagation();
             if let Some(source) = source {
-                s.preview_context(k, source, path.clone(), w, cx);
+                s.preview_context(k, source, path.clone(), remote.clone(), w, cx);
             }
         })
     };

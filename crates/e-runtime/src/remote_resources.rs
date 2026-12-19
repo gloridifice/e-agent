@@ -5,6 +5,29 @@ pub const MAX_RESOURCE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 pub const MAX_UPLOADS: usize = 32;
 
+pub fn public_preview_text(text: &str) -> bool {
+    use crate::tool_observation::{sensitive, PROTECTED_DETAIL};
+    text.len() <= 4096
+        && !text.contains(PROTECTED_DETAIL)
+        && !sensitive(text)
+        && crate::tool_data::literal_tool_text(text, 4096, false).is_some()
+}
+
+pub fn public_preview(preview: &crate::tool_data::ToolPreview) -> bool {
+    use crate::tool_data::ToolPreviewPrimary::*;
+    let safe = public_preview_text;
+    preview.secondary.is_none()
+        && safe(&preview.name)
+        && match &preview.primary {
+            Location { path, .. } => safe(path),
+            Locations { paths, .. } => paths.len() <= 16 && paths.iter().all(|s| safe(s)),
+            Named { tool, server } => safe(tool) && server.as_deref().is_none_or(safe),
+            Search { query, path } => safe(query) && path.as_deref().is_none_or(safe),
+            Command { command, .. } => safe(command),
+            Json { .. } => false,
+        }
+}
+
 /// Visitor-side input only. The wire carries a descriptor and bytes, never a path.
 #[cfg(feature = "lan")]
 pub enum UploadSource {

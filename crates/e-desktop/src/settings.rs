@@ -57,6 +57,9 @@ impl Default for AttachmentStyle {
     }
 }
 
+mod visibility;
+pub(crate) use visibility::Visibility;
+
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
     pub layout: Layout,
@@ -71,6 +74,8 @@ pub struct Saved {
     pub attachment_receipts: crate::attachments::Receipts,
     #[serde(default)]
     pub settled: HashMap<String, Settlement>,
+    #[serde(default, skip_serializing_if = "Visibility::is_empty")]
+    pub remote_visibility: Visibility,
     pub projects: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub session_order: HashMap<PathBuf, Vec<String>>,

@@ -312,7 +312,7 @@ impl Desktop {
             h.key(primary_key!("C"), tr("复制", "Copy"));
         }
         self.page_hints(h);
-        if c.remote.is_none() && !blocked && !child {
+        if !blocked && !child {
             h.key(key(TogglePreview), action_name(TogglePreview));
         }
     }

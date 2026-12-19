@@ -174,15 +174,17 @@ pub fn rows(items: &[Item], expanded: &HashMap<usize, bool>, compact: bool) -> V
         let Some(kind) = MessageKind::classify(item) else {
             continue;
         };
-        let pictures = !item.read_images().is_empty();
+        let has_images =
+            |item: &Item| !item.read_images().is_empty() || item.remote_image().is_some();
+        let pictures = has_images(item);
         if pictures || groups_with_files(item) {
             // Bound the work per virtualized row even for a long series of reads.
             while i - first < 32
                 && items.get(i).is_some_and(|next| {
                     if pictures {
-                        !next.read_images().is_empty()
+                        has_images(next)
                     } else {
-                        next.read_images().is_empty() && groups_with_files(next)
+                        !has_images(next) && groups_with_files(next)
                     }
                 })
             {

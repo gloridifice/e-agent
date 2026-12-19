@@ -53,6 +53,7 @@ pub(crate) enum RowAction {
 
 pub struct Desktop {
     pub(crate) remote: HashMap<e_client::directory::WorkspaceKey, remote::RemoteProject>,
+    remote_visibility: crate::settings::Visibility,
     pub(crate) devices: crate::ui::DeviceState,
     pub drafts: Option<crate::drafts::Drafts>,
     pub voice: crate::ui::Dictation,
@@ -124,7 +125,7 @@ pub struct Desktop {
     pub completion: crate::ui::Completion,
     pub spacing: HashMap<Key, Transition<f32>>,
     pub hint: Option<Transition<Rect>>,
-    pub heights: HashMap<PathBuf, Transition<f32>>,
+    pub heights: HashMap<crate::ui::ProjectKey, Transition<f32>>,
     pub tab_scroll: HashMap<Id, ScrollHandle>,
     pub project_scroll: ScrollHandle,
     pub viewport: Rect,
@@ -226,7 +227,7 @@ impl Desktop {
                 let q = this.search.read(cx).value();
                 let key = this.chats.keys().copied().find(|k| this.matches(*k, &q));
                 if let Some(k) = key {
-                    this.activate(k, None, w, cx);
+                    this.open_sidebar_session(k, w, cx);
                 }
             }
             _ => {}
@@ -324,6 +325,7 @@ impl Desktop {
         let mut this = Self {
             drafts: None,
             remote: Default::default(),
+            remote_visibility: Default::default(),
             devices: Default::default(),
             demo,
             commands,
@@ -529,6 +531,7 @@ impl Desktop {
             layout,
             tabs,
             settled,
+            remote_visibility: self.remote_visibility.clone(),
             preview,
             projects: self.projects.clone(),
             session_order: ordered
@@ -608,7 +611,10 @@ impl Desktop {
                 return false;
             };
             if q.trim().is_empty() {
-                return self.remote.get(ws).is_some_and(|p| p.expanded);
+                return self
+                    .remote
+                    .get(ws)
+                    .is_some_and(|p| p.expanded && !p.hidden.contains(&key));
             }
             format!(
                 "{} {} {} {}",
@@ -658,6 +664,7 @@ impl Desktop {
             self.aliases = s.aliases.clone();
             self.projects = s.projects.clone();
             self.hidden_projects = s.hidden_projects.clone();
+            self.remote_visibility = s.remote_visibility.clone();
         }
         if first
             && saved.is_none()
@@ -891,6 +898,7 @@ impl Desktop {
         self.layout.replace_tab(k, next);
         self.spacing.remove(&k);
         self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
+        self.publish_visibility();
         self.retire(k);
         self.activate(next, Some(dock), w, cx);
         true
@@ -979,10 +987,13 @@ impl Desktop {
             >= crate::port::MAX_OPEN_SESSIONS
         {
             let idle = self.chats.iter().find_map(|(&k, c)| {
-                (c.remote.is_none()
-                    && !self.is_open_chat(k)
+                (!self.is_open_chat(k)
                     && !self.voice.active(k)
                     && c.session.connected
+                    && (c.remote.is_none()
+                        || (!c.session.stopping
+                            && c.composer.queue_edit.is_none()
+                            && c.composer.delivery_warning.is_none()))
                     && !c.busy()
                     && !self.deleting_temporary.contains(&k)
                     && !c.session.info.id.is_empty()
@@ -1163,6 +1174,20 @@ impl Desktop {
             );
         }
     }
+    pub(crate) fn open_sidebar_session(
+        &mut self,
+        key: Key,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(key, None, w, cx);
+        if self.current == key
+            && self.remote_workspace(key).is_some()
+            && !self.search.read(cx).value().trim().is_empty()
+        {
+            self.restore_remote_result(key);
+        }
+    }
     pub fn activate(&mut self, key: Key, dock: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
         zone!("Session.Activate");
         if self.deleting_temporary.contains(&key)
@@ -1258,6 +1283,7 @@ impl Desktop {
         let c = self.chats.get_mut(&k).unwrap();
         c.session.settled = None;
         self.collapsed.remove(c.session.info.group());
+        self.publish_visibility();
     }
     fn editing_queue(&mut self, k: Key) -> bool {
         if self
@@ -1278,8 +1304,20 @@ impl Desktop {
     }
     pub(crate) fn row_action(&self, k: Key) -> Option<RowAction> {
         let c = self.chats.get(&k)?;
-        if c.remote.is_some() || c.session.settled.is_some() || self.deleting_temporary.contains(&k)
-        {
+        if let Some(ws) = &c.remote {
+            let page = self.remote.get(ws)?;
+            if !self.remote_online(ws) || page.unverified.contains(&k) {
+                return None;
+            }
+            if c.busy() || c.session.stopping {
+                return (c.session.connected && c.session.controller).then_some(RowAction::Stop);
+            }
+            return (!c.session.info.id.is_empty()
+                && !page.hidden.contains(&k)
+                && (c.composer.editor.is_none() || c.session.connected))
+                .then_some(RowAction::Hide);
+        }
+        if c.session.settled.is_some() || self.deleting_temporary.contains(&k) {
             return None;
         }
         Some(if c.busy() || c.session.stopping {
@@ -1347,6 +1385,10 @@ impl Desktop {
             return;
         };
         let c = &self.chats[&k];
+        if c.remote.is_some() {
+            self.hide_remote(k);
+            return;
+        }
         if action == RowAction::Delete {
             if (c.composer.editor.is_some() && (!c.session.connected || !c.session.controller))
                 || !c.panels.instances.is_empty()
@@ -1372,6 +1414,7 @@ impl Desktop {
         }
         if self.voice.active(k) {
             self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
+            self.publish_visibility();
             return;
         }
         let attached = c.composer.editor.is_some();
@@ -1380,6 +1423,7 @@ impl Desktop {
         }
         if !attached || self.dispatch(Command::Detach(k)) {
             self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
+            self.publish_visibility();
             if let Some(drafts) = &self.drafts {
                 let c = &self.chats[&k];
                 c.composer.checkpoint(drafts, &c.session.info.id, None, cx);
@@ -1563,6 +1607,18 @@ impl Desktop {
             if !c.session.info.id.is_empty() {
                 let next = self.alloc();
                 let order = c.session.row_order.unwrap_or(k);
+                if let Some(page) = c.remote.as_ref().and_then(|ws| self.remote.get_mut(ws)) {
+                    if let Some(slot) = page.keys.iter_mut().find(|slot| **slot == k) {
+                        *slot = next;
+                    }
+                    if page.hidden.remove(&k) {
+                        page.hidden.insert(next);
+                    }
+                    if page.unverified.remove(&k) {
+                        page.unverified.insert(next);
+                    }
+                    page.refresh_attached.remove(&k);
+                }
                 let mut retired = c.retired();
                 retired.session.row_order = Some(order);
                 self.chats.insert(next, retired);
@@ -1647,6 +1703,17 @@ impl Desktop {
             }
             return;
         }
+        if let Some(ws) = &c.remote
+            && self
+                .remote
+                .get(ws)
+                .and_then(remote::RemoteProject::route)
+                .is_none()
+        {
+            c.session.error =
+                Some(tr("主机没有可用的 Agent", "No agents available on host").into());
+            return;
+        }
         let command = if btw {
             if text.split_whitespace().nth(1).is_none() {
                 c.session.error = Some(tr("用法：/btw <问题>", "Usage: /btw <question>").into());
@@ -1720,7 +1787,7 @@ impl Desktop {
                 request,
                 result,
             } => {
-                self.remote_list(workspace, request, result);
+                self.remote_list(workspace, request, result, w, cx);
                 self.search_remote(cx);
             }
             DeliveryUnknown(k, warning) => {
@@ -1743,6 +1810,7 @@ impl Desktop {
             PairingUnavailable(request) => self.pairing_unavailable(request),
             Sessions(rows) => {
                 self.list(rows, w, cx);
+                self.publish_visibility();
                 if self.devices.open() || self.devices.data.host.listening.is_some() {
                     self.register_local_projects();
                 }
@@ -1993,6 +2061,8 @@ impl Desktop {
                         if c.transcript.timing_tools && !timing {
                             self.elapsed_tick = None;
                         }
+                        c.preview
+                            .reconcile(&c.transcript, initial, origin, &inserted);
                         if c.remote.is_some() {
                             c.update_rows(
                                 first,
@@ -2003,8 +2073,6 @@ impl Desktop {
                             );
                             return;
                         }
-                        c.preview
-                            .reconcile(&c.transcript, initial, origin, &inserted);
                         if reset || first == 0 {
                             let visible: HashSet<_> = c
                                 .transcript

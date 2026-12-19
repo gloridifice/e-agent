@@ -176,7 +176,15 @@ impl Desktop {
         if let Some(panel) = &mut self.devices.panel {
             panel.error = None;
         }
-        self.dispatch(Command::Device(cmd));
+        let forgotten = match &cmd {
+            Device::Forget(id) => Some(id.clone()),
+            _ => None,
+        };
+        if self.dispatch(Command::Device(cmd))
+            && let Some(id) = forgotten
+        {
+            self.forget_visibility(&id);
+        }
     }
 
     pub(crate) fn register_local_projects(&mut self) {

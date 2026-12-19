@@ -177,6 +177,9 @@ pub(super) fn strip(
                 .on_click(click(cx, move |s, w, cx| s.request_close(key, w, cx))),
             );
     }
+    if c.remote.is_some() {
+        return bar;
+    }
     bar.child(
         tool(
             w,

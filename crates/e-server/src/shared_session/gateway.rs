@@ -7,7 +7,7 @@ use e_runtime::{
     remote::{HostCommand, HostEvent, HostStatus, Peer},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     net::{SocketAddr, SocketAddrV4},
     sync::{Arc, Mutex},
@@ -119,6 +119,7 @@ impl Gateway {
         let _presence = Presence(self);
         let (mut reader, mut writer) = connection.split();
         let mut previous = None;
+        let mut hidden = HashSet::new();
         let mut projects = self.catalog.managed_workspaces().await?;
         let mut ticks = interval(Duration::from_millis(400));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -167,7 +168,7 @@ impl Gateway {
                     | HostCommand::Share { .. }
                     | HostCommand::Start { .. }
             );
-            let result = self.command(service, command).await;
+            let result = self.command(service, command, &mut hidden).await;
             if refresh {
                 projects = self.catalog.managed_workspaces().await?;
             }
@@ -184,6 +185,7 @@ impl Gateway {
         self: &Arc<Self>,
         service: &Service,
         command: HostCommand,
+        pending: &mut HashSet<storage::ConversationId>,
     ) -> Result<Option<HostEvent>> {
         match command {
             HostCommand::Start { address, name } => {
@@ -211,6 +213,19 @@ impl Gateway {
                 let revoked = self.gate.revoke(&fingerprint).await;
                 self.retire().await;
                 revoked?;
+            }
+            HostCommand::Visibility { hidden, more } => {
+                ensure!(
+                    hidden.len() <= e_runtime::remote::VISIBILITY_BATCH
+                        && pending.len() + hidden.len() <= 1_000_000,
+                    "oversized visibility update"
+                );
+                for id in hidden {
+                    pending.insert(storage::ConversationId::parse(&id)?);
+                }
+                if !more {
+                    self.catalog.replace_hidden(std::mem::take(pending));
+                }
             }
             HostCommand::Register { paths } => {
                 ensure!(paths.len() <= 512, "too many registrations");

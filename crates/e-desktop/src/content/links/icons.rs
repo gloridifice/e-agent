@@ -118,7 +118,7 @@ impl base::MarkdownPlugin for Icons {
 
 struct Display {
     source: SharedString,
-    cwd: PathBuf,
+    cwd: Option<PathBuf>,
     decorated: SharedString,
     icons: Icons,
     _task: Task<()>,
@@ -126,7 +126,7 @@ struct Display {
 
 pub(in crate::content) fn decorate(
     body: SharedString,
-    cwd: &Path,
+    cwd: Option<&Path>,
     table: bool,
     id: impl Into<ElementId>,
     window: &mut Window,
@@ -139,13 +139,13 @@ pub(in crate::content) fn decorate(
     if state
         .read(cx)
         .as_ref()
-        .is_none_or(|d| d.source != body || d.cwd != cwd)
+        .is_none_or(|d| d.source != body || d.cwd.as_deref() != cwd)
     {
         state.update(cx, |state, cx| {
             let (decorated, icons) = state
                 .as_ref()
                 .and_then(|previous| {
-                    if previous.cwd != cwd || previous.source == previous.decorated {
+                    if previous.cwd.as_deref() != cwd || previous.source == previous.decorated {
                         return None;
                     }
                     let suffix = body.strip_prefix(previous.source.as_str())?;
@@ -156,11 +156,11 @@ pub(in crate::content) fn decorate(
                 })
                 .unwrap_or_else(|| (body.clone(), Icons::default()));
             let input = body.clone();
-            let root = cwd.to_owned();
+            let root = cwd.map(Path::to_owned);
             let task = cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { insert_icons(&input, &root, table) })
+                    .spawn(async move { insert_icons(&input, root.as_deref(), table) })
                     .await;
                 let _ = this.update(cx, |state, cx| {
                     if let Some(display) = state {
@@ -176,7 +176,7 @@ pub(in crate::content) fn decorate(
             });
             *state = Some(Display {
                 source: body,
-                cwd: cwd.to_owned(),
+                cwd: cwd.map(Path::to_owned),
                 decorated,
                 icons,
                 _task: task,
@@ -189,7 +189,7 @@ pub(in crate::content) fn decorate(
 
 // Keep native link marks and click handling. Inline objects are atomic, so
 // break labels at word boundaries and bound long unbroken runs.
-fn insert_icons(body: &str, cwd: &Path, table: bool) -> Option<(SharedString, Icons)> {
+fn insert_icons(body: &str, cwd: Option<&Path>, table: bool) -> Option<(SharedString, Icons)> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_flow = true;
     options.constructs.math_text = true;

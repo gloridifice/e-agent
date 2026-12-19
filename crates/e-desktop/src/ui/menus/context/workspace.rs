@@ -87,44 +87,47 @@ impl Desktop {
         let Some(chat) = self.chats.get(&key) else {
             return;
         };
-        if chat.remote.is_some() {
-            return;
-        }
+        let local = chat.remote.is_none();
         let info = &chat.session.info;
         let path = info.cwd.clone();
-        let mut rows = vec![
-            Entry::new(tr("打开会话", "Open conversation"), move |s, w, cx| {
+        let mut rows = vec![Entry::new(
+            tr("打开会话", "Open conversation"),
+            move |s, w, cx| {
                 if s.chats.contains_key(&key) {
-                    s.activate(key, None, w, cx);
+                    s.open_sidebar_session(key, w, cx);
                 }
-            }),
-            Entry::command(
+            },
+        )];
+        if local {
+            rows.push(Entry::command(
                 tr("重命名会话…", "Rename conversation…"),
                 Op::Rename(key),
                 self,
-            ),
-            Entry::copy(
-                tr("复制会话标题", "Copy conversation title"),
-                self.title(key),
-            ),
-        ];
+            ));
+        }
+        rows.push(Entry::copy(
+            tr("复制会话标题", "Copy conversation title"),
+            self.title(key),
+        ));
         if !info.id.is_empty() {
             rows.push(Entry::copy(
                 tr("复制会话 ID", "Copy conversation ID"),
                 info.id.clone(),
             ));
         }
-        rows.push(
-            Entry::copy(
-                tr("复制工作目录路径", "Copy working directory"),
-                path.to_string_lossy().into_owned(),
-            )
-            .icon(Glyph::Link),
-        );
-        rows.push(
-            Entry::new(workspace_label(), move |_, _, cx| open_workspace(&path, cx))
-                .icon(Glyph::FolderOpen),
-        );
+        if local {
+            rows.push(
+                Entry::copy(
+                    tr("复制工作目录路径", "Copy working directory"),
+                    path.to_string_lossy().into_owned(),
+                )
+                .icon(Glyph::Link),
+            );
+            rows.push(
+                Entry::new(workspace_label(), move |_, _, cx| open_workspace(&path, cx))
+                    .icon(Glyph::FolderOpen),
+            );
+        }
         if self.is_open_chat(key) {
             rows.push(Entry::close(key, self));
         }

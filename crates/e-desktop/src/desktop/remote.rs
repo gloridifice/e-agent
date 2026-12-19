@@ -11,6 +11,10 @@ pub(crate) struct RemoteProject {
     pub error: Option<String>,
     pub keys: Vec<Key>,
     pub(super) unverified: HashSet<Key>,
+    pub(super) hidden: HashSet<Key>,
+    refresh_pending: bool,
+    create_pending: bool,
+    pub(super) refresh_attached: HashSet<Key>,
     held: Vec<(Key, Chat)>,
 }
 
@@ -40,7 +44,64 @@ impl Desktop {
         })
     }
 
-    fn remote_online(&self, workspace: &WorkspaceKey) -> bool {
+    pub(super) fn publish_visibility(&mut self) {
+        if self.demo || !self.loaded {
+            return;
+        }
+        let hidden = self
+            .chats
+            .values()
+            .filter(|c| {
+                c.remote.is_none()
+                    && !c.session.info.temporary
+                    && c.session.settled.is_some()
+                    && !c.session.info.id.is_empty()
+            })
+            .map(|c| c.session.info.id.clone())
+            .collect();
+        self.dispatch(Command::Device(
+            e_client::devices::DeviceCommand::Visibility(hidden),
+        ));
+    }
+
+    pub(crate) fn forget_visibility(&mut self, server: &e_client::directory::ServerId) {
+        self.remote_visibility.forget(server);
+        if let Some(saved) = &mut self.initial {
+            saved.remote_visibility.forget(server);
+        }
+    }
+
+    pub(super) fn restore_remote_result(&mut self, key: Key) {
+        let chat = &self.chats[&key];
+        let Some(ws) = &chat.remote else {
+            return;
+        };
+        let Some(page) = self.remote.get_mut(ws) else {
+            return;
+        };
+        page.expanded = true;
+        if page.hidden.remove(&key) {
+            self.remote_visibility.set(ws, &chat.session.info.id, false);
+        }
+    }
+
+    pub(super) fn hide_remote(&mut self, key: Key) {
+        let chat = &self.chats[&key];
+        let Some(ws) = chat.remote.clone() else {
+            return;
+        };
+        let Some(page) = self.remote.get_mut(&ws) else {
+            return;
+        };
+        self.remote_visibility.set(&ws, &chat.session.info.id, true);
+        page.hidden.insert(key);
+        if page.expanded && page.next.is_some() && page.keys.iter().all(|k| page.hidden.contains(k))
+        {
+            self.load_remote(ws, true);
+        }
+    }
+
+    pub(crate) fn remote_online(&self, workspace: &WorkspaceKey) -> bool {
         self.devices
             .data
             .projects
@@ -56,8 +117,23 @@ impl Desktop {
         page.expanded = !page.expanded;
         if page.expanded {
             self.load_remote(workspace, false);
+        } else {
+            page.create_pending = false;
         }
         cx.notify();
+    }
+
+    pub(crate) fn refresh_remote(&mut self, cx: &App) {
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        let targets: Vec<_> = self
+            .remote
+            .iter()
+            .filter(|(_, p)| p.expanded || searching)
+            .map(|(ws, _)| ws.clone())
+            .collect();
+        for ws in targets {
+            self.load_remote(ws, false);
+        }
     }
 
     pub(super) fn search_remote(&mut self, cx: &App) {
@@ -94,10 +170,14 @@ impl Desktop {
         if !self.remote_online(&workspace) {
             return;
         }
-        let Some(page) = self.remote.get(&workspace) else {
+        let Some(page) = self.remote.get_mut(&workspace) else {
             return;
         };
-        if page.loading.is_some() || (append && page.next.is_none()) {
+        if page.loading.is_some() {
+            page.refresh_pending |= !append;
+            return;
+        }
+        if append && page.next.is_none() {
             return;
         }
         let cursor = if append { page.next.clone() } else { None };
@@ -114,6 +194,8 @@ impl Desktop {
         workspace: WorkspaceKey,
         request: u64,
         result: Result<(ConversationPage, Models), String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         if !self.remote_online(&workspace) {
             return;
@@ -128,6 +210,11 @@ impl Desktop {
             return;
         }
         page.loading = None;
+        if std::mem::take(&mut page.refresh_pending) {
+            self.load_remote(workspace, false);
+            return;
+        }
+        let create = std::mem::take(&mut page.create_pending);
         let (rows, models) = match result {
             Ok(data) => data,
             Err(error) => {
@@ -136,10 +223,12 @@ impl Desktop {
             }
         };
         page.models = Some(models);
-        let Some(route) = page.route().cloned() else {
-            page.error = Some(tr("主机没有可用的 Agent", "No agents available on host").into());
-            return;
-        };
+        // Session needs a display route before attachment. Observe sends only the
+        // conversation ID; Attached replaces this value with the host's route.
+        let route = page.route().cloned().unwrap_or(Route {
+            backend: e_runtime::BackendId::Pi,
+            model: None,
+        });
         if append
             && let (Some(before), Some(next)) = (&page.next, &rows.next)
             && (next.activity_unix_ms, &next.id) >= (before.activity_unix_ms, &before.id)
@@ -149,11 +238,19 @@ impl Desktop {
         }
         page.next = rows.next;
         if !append {
+            let listed: HashSet<_> = rows.conversations.iter().map(|row| &row.id).collect();
+            page.refresh_attached.clear();
             page.keys.retain(|key| {
-                if self.chats[key].composer.editor.is_some() {
+                let chat = &self.chats[key];
+                if chat.composer.editor.is_some() && !chat.session.info.id.is_empty() {
+                    page.refresh_attached.insert(*key);
+                }
+                if chat.composer.editor.is_some() || listed.contains(&chat.session.info.id) {
                     return true;
                 }
                 self.chats.remove(key);
+                page.hidden.remove(key);
+                page.unverified.remove(key);
                 false
             });
         }
@@ -162,21 +259,41 @@ impl Desktop {
             .iter()
             .map(|&k| (self.chats[&k].session.info.id.clone(), k))
             .collect();
+        let mut any_visible = false;
         for row in rows.conversations {
             if row.id.len() != 32 || !row.id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 continue;
             }
-            if let Some(&key) = known.get(&row.id) {
-                self.remote
-                    .get_mut(&workspace)
-                    .unwrap()
-                    .unverified
-                    .remove(&key);
+            let hidden = self
+                .remote_visibility
+                .hidden(&workspace, &row.id, row.hidden);
+            let key = if let Some(&key) = known.get(&row.id) {
                 self.chats.get_mut(&key).unwrap().session.info.title = row.title;
+                key
             } else {
                 let key = self.remote_chat(&workspace, row.id.clone(), row.title, route.clone());
                 known.insert(row.id, key);
+                key
+            };
+            let page = self.remote.get_mut(&workspace).unwrap();
+            page.unverified.remove(&key);
+            page.refresh_attached.remove(&key);
+            if hidden {
+                page.hidden.insert(key);
+            } else {
+                page.hidden.remove(&key);
+                any_visible = true;
             }
+        }
+        let page = &self.remote[&workspace];
+        if page.expanded
+            && page.next.is_some()
+            && (!any_visible || !page.refresh_attached.is_empty())
+        {
+            self.load_remote(workspace.clone(), true);
+        }
+        if create {
+            self.new_remote(&workspace, None, w, cx);
         }
     }
 
@@ -206,6 +323,27 @@ impl Desktop {
         key
     }
 
+    pub(crate) fn start_remote_project(
+        &mut self,
+        workspace: &WorkspaceKey,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.loaded || !self.remote_online(workspace) {
+            return;
+        }
+        let page = self.remote.entry(workspace.clone()).or_default();
+        if page.models.is_some() {
+            self.new_remote(workspace, None, w, cx);
+        } else {
+            page.expanded = true;
+            page.create_pending = true;
+            if page.loading.is_none() {
+                self.load_remote(workspace.clone(), false);
+            }
+        }
+    }
+
     pub(crate) fn new_remote(
         &mut self,
         workspace: &WorkspaceKey,
@@ -213,7 +351,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.remote_online(workspace) || !self.can_open(cx) {
+        if !self.remote_online(workspace) {
             return false;
         }
         let Some(route) = self
@@ -222,8 +360,13 @@ impl Desktop {
             .and_then(RemoteProject::route)
             .cloned()
         else {
+            self.error = Some(tr("主机没有可用的 Agent", "No agents available on host").into());
             return false;
         };
+        if !self.can_open(cx) {
+            return false;
+        }
+        self.remote.get_mut(workspace).unwrap().expanded = true;
         let key = self.remote_chat(workspace, String::new(), String::new(), route);
         self.activate(key, dock, w, cx);
         true
@@ -247,6 +390,8 @@ impl Desktop {
                 }
                 continue;
             }
+            self.heights
+                .remove(&crate::ui::ProjectKey::Remote(workspace.clone()));
             let mut page = self.remote.remove(&workspace).unwrap();
             let reconnecting = self
                 .devices
@@ -285,6 +430,11 @@ impl Desktop {
                     workspace,
                     RemoteProject {
                         expanded: page.expanded,
+                        hidden: page
+                            .held
+                            .iter()
+                            .filter_map(|(k, _)| page.hidden.contains(k).then_some(*k))
+                            .collect(),
                         keys: page.held.iter().map(|(k, _)| *k).collect(),
                         unverified: page
                             .held

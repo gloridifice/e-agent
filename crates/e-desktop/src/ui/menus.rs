@@ -615,6 +615,7 @@ impl Desktop {
             }
             Op::Refresh => {
                 self.dispatch(Command::List);
+                self.refresh_remote(cx);
             }
             Op::Rename(k) => {
                 if !self.chats.contains_key(&k) {
@@ -915,7 +916,7 @@ impl Desktop {
             }
             Menu::View => {
                 add(tr("项目栏", "Projects"), Op::Side);
-                if self.chats.get(&k).is_some_and(|c| c.remote.is_none()) {
+                if self.chats.contains_key(&k) {
                     add(tr("切换预览", "Toggle preview"), Op::Preview(k));
                 }
                 add(tr("恢复默认布局", "Reset layout"), Op::Reset);

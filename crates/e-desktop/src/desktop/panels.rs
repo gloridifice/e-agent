@@ -407,8 +407,7 @@ impl Desktop {
     ) {
         if let Some(c) = self.chats.get_mut(&chat)
             && let Some(index) = c.transcript.index.resolve(token)
-            && (c.remote.is_none()
-                || matches!(&c.transcript.items[index], crate::port::Item::Tool { detail, .. } if detail.remote.is_some()))
+            && (c.remote.is_none() || crate::content::previewable(&c.transcript.items[index]))
         {
             c.panels.select(PanelTab::Preview);
             c.select(index, reveal);
@@ -425,9 +424,6 @@ impl Desktop {
         let Some(c) = self.chats.get_mut(&chat) else {
             return;
         };
-        if c.remote.is_some() && !c.preview.manual_preview {
-            return;
-        }
         c.toggle();
         if c.panels_collapsed() {
             self.preview_focus = None;

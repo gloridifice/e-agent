@@ -47,7 +47,7 @@ fn track_gestures(window: &mut Window) {
 pub(super) fn click(
     url: &SharedString,
     event: &ClickEvent,
-    cwd: &Path,
+    cwd: Option<&Path>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -86,11 +86,11 @@ pub(super) fn click(
     cx.default_global::<Hover>().copy_reset = None;
     window.refresh();
     let url = url.clone();
-    let cwd = cwd.to_owned();
+    let cwd = cwd.map(Path::to_owned);
     cx.spawn(async move |cx| {
         let target = cx
             .background_executor()
-            .spawn(async move { resolve(&url, &cwd) })
+            .spawn(async move { resolve(&url, cwd.as_deref()) })
             .await;
         cx.update(|cx| match target {
             Some(Target::Web(url)) => cx.open_url(url.as_str()),
