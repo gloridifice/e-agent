@@ -30,18 +30,48 @@ mod voice;
 use anyhow::{Context as _, bail};
 use desktop::{Desktop, Startup};
 use settings::Saved;
-use std::path::PathBuf;
+use std::{io::Write as _, path::PathBuf};
 use yummy_gpui::kit::{self, component::TitleBar, *};
 
 use e_desktop::{DesktopAssets, theme, typography};
 
+fn build_info() -> anyhow::Result<()> {
+    let variant = if cfg!(debug_assertions) {
+        "debug"
+    } else if cfg!(feature = "preview") {
+        "preview"
+    } else {
+        "release"
+    };
+    let capabilities: &[&str] = if cfg!(any(debug_assertions, feature = "device-entry")) {
+        &["device-entry"]
+    } else {
+        &[]
+    };
+    let mut stdout = std::io::stdout().lock();
+    serde_json::to_writer(
+        &mut stdout,
+        &serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "variant": variant,
+            "capabilities": capabilities,
+        }),
+    )?;
+    writeln!(stdout)?;
+    stdout.flush()?;
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--build-info") {
+        return build_info();
+    }
     let _diagnostics =
         e_runtime::session_diagnostics::start(e_runtime::session_diagnostics::Process::Desktop);
     #[cfg(feature = "tracy")]
     let _tracy =
         (std::env::var("EAGENT_TRACY").as_deref() == Ok("1")).then(tracy_client::Client::start);
-    let mut args = std::env::args_os().skip(1);
     let mut source = None;
     let mut sources = 0;
     let mut state = None;
@@ -73,7 +103,7 @@ fn main() -> anyhow::Result<()> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "e-desktop [--cwd DIR] [--state-dir DIR] [--mock | --fixture FILE] [--hidden]\nDefault: local e-server. --mock and --fixture never connect to the server.\n--hidden: Windows fixture testing over stdin/stdout (JSONL). Requires --mock or --fixture."
+                    "e-desktop [--cwd DIR] [--state-dir DIR] [--mock | --fixture FILE] [--hidden]\ne-desktop --build-info  Print build identity as JSON and exit.\nDefault: local e-server. --mock and --fixture never connect to the server.\n--hidden: Windows fixture testing over stdin/stdout (JSONL). Requires --mock or --fixture."
                 );
                 return Ok(());
             }

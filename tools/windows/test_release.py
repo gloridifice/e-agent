@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import release
@@ -29,6 +30,54 @@ class ReleaseContract(unittest.TestCase):
             previous['components']['server']['files']['e-server.exe']['sha256'] = '0' * 64
             with self.assertRaisesRegex(ValueError, 'Corrupt reused component'):
                 release.components(root, root, '1.0.5', {'client': '4', 'server': '3'}, previous)
+
+    def test_prepare_checks_reused_client_with_its_original_version(self):
+        # The service advances without changing the client build inputs.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stage = root / 'stage'
+            out = root / 'out'
+            (stage / 'licenses').mkdir(parents=True)
+            out.mkdir()
+            for name in release.FILES:
+                (stage / name).write_bytes(b'new build')
+            tag, prior = '1.2.4', '1.2.3'
+            old = {'revision': 1, 'builtVersion': prior, 'inputs': 'unchanged'}
+            ipc = int(Path('crates/e-runtime/src/local_ipc.rs').read_text('utf-8')
+                      .split('pub const PROTOCOL_VERSION: u32 = ')[1].split(';')[0])
+            previous = {'version': prior, 'ipcVersion': ipc,
+                        'components': {'client': old, 'server': {'revision': 1, 'inputs': 'old'}}}
+
+            def baseline(destination, _version):
+                with ZipFile(destination / release.names(prior)['update'], 'w') as archive:
+                    for name in release.CLIENT:
+                        archive.writestr(name, reused)
+                old['files'] = {name: release.info(reused.encode()) for name in release.CLIENT}
+                return previous
+
+            def inspect(args, **_kwargs):
+                self.assertEqual(args, [stage / 'e-desktop.exe', '--build-info'])
+                return args[0].read_text('utf-8')
+
+            with (patch.object(release, 'baseline', side_effect=baseline),
+                  patch.object(release, 'inputs', return_value={'client': 'unchanged', 'server': 'new'}),
+                  patch.object(release.subprocess, 'check_output', side_effect=inspect),
+                  patch.dict(os.environ, RELEASE_TAG='v' + tag, GITHUB_REPOSITORY='test/repository')):
+                for version, variant, capabilities in [(prior, 'preview', ['device-entry']),
+                                                       (prior, 'release', ['device-entry']),
+                                                       (tag, 'release', [])]:
+                    with self.subTest(version=version, variant=variant, capabilities=capabilities):
+                        reused = json.dumps(dict(version=version, variant=variant, capabilities=capabilities))
+                        with self.assertRaisesRegex(ValueError, f'Expected Desktop release {prior}'):
+                            release.prepare(stage, out, tag, 'stable')
+                        self.assertEqual(list(out.iterdir()), [])
+                reused = json.dumps(dict(version=prior, variant='release', capabilities=[]))
+                release.prepare(stage, out, tag, 'stable')
+                manifest = json.loads((out / 'latest.json').read_text('utf-8'))
+                self.assertEqual(manifest['version'], tag)
+                self.assertEqual(manifest['components']['client']['builtVersion'], prior)
+                with ZipFile(out / release.names(tag)['update']) as archive:
+                    self.assertEqual(archive.read('e-desktop.exe'), reused.encode())
 
     def test_detached_signature_authenticates_exact_bytes(self):
         with tempfile.TemporaryDirectory() as temp:

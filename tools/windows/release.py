@@ -36,6 +36,20 @@ def semver(version):
     return tuple(map(int, version.split('.')))
 
 
+def check_build(stage, variant, version):
+    expected = {'preview': ['device-entry'], 'release': []}
+    require(variant in expected, 'Unknown packaging variant')
+    semver(version)
+    exe = stage / 'e-desktop.exe'
+    try:
+        build = json.loads(subprocess.check_output([exe.resolve(), '--build-info'], encoding='utf-8', timeout=15))
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise ValueError(f'Cannot read Desktop build identity from {exe}: {error}') from error
+    require(isinstance(build, dict) and build.get('version') == version and build.get('variant') == variant
+            and build.get('capabilities') == expected[variant],
+            f'Expected Desktop {variant} {version} with capabilities {expected[variant]}, got {build!r}')
+
+
 def names(version):
     semver(version)
     stem = f'e-desktop-{version}-{TARGET}-'
@@ -128,6 +142,7 @@ def prepare(stage, out, version, mode):
     with tempfile.TemporaryDirectory() as temp:
         previous = baseline(Path(temp), version) if mode == 'stable' else None
         parts = components(stage, Path(temp), version, inputs(stage, version), previous)
+        check_build(stage, 'release', parts['client']['builtVersion'])
         if previous and ipc != previous['ipcVersion']:
             require(all(parts[k]['revision'] > previous['components'][k]['revision'] for k in parts),
                     'IPC change requires both components')
@@ -175,6 +190,8 @@ if __name__ == '__main__':
     command, folder, *args = sys.argv[1:]
     if command == 'prepare':
         prepare(Path(folder), Path(args[0]), *args[1:])
+    elif command == 'check-build':
+        check_build(Path(folder), *args)
     else:
         require(command in ('finalize', 'verify'), 'Unknown command')
         validate(Path(folder), command == 'finalize')

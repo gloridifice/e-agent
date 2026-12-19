@@ -9,6 +9,8 @@ publish = false
 disallowed_types = "deny"
 
 [features]
+preview = ["device-entry"]
+device-entry = []
 tracy = ["dep:tracy-client"]
 
 [dependencies]

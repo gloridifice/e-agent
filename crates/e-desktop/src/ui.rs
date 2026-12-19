@@ -404,20 +404,21 @@ impl Desktop {
                     .min_w_0()
                     .truncate()
                     .child(tr("项目", "Projects")),
-            )
-            .when(cfg!(windows) || self.demo, |row| {
-                row.child(self.device_globe(w, cx))
-            })
-            .child(
-                sidebar_tool(
-                    w,
-                    cx,
-                    "add-project",
-                    Glyph::Folder,
-                    tr("添加项目文件夹", "Add project folder"),
-                )
-                .on_click(click(cx, |s, w, cx| s.choose(None, w, cx))),
             );
+        #[cfg(any(debug_assertions, feature = "device-entry"))]
+        let head = head.when(cfg!(windows) || self.demo, |row| {
+            row.child(self.device_globe(w, cx))
+        });
+        let head = head.child(
+            sidebar_tool(
+                w,
+                cx,
+                "add-project",
+                Glyph::Folder,
+                tr("添加项目文件夹", "Add project folder"),
+            )
+            .on_click(click(cx, |s, w, cx| s.choose(None, w, cx))),
+        );
         let list = column()
             .flex_1()
             .id("projects")

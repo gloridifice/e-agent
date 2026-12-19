@@ -108,7 +108,7 @@ For local conversations, the composer’s `+` picker, file drops and clipboard i
 
 ### LAN workspaces on Windows
 
-Use matching live Desktop and `e-server` builds on two Windows devices. Use separate test state directories and disposable projects. The globe beside Projects opens device management. On the execution host, open **Share this PC**. Review **Shared projects**, check the suggested private IPv4 address and choose a free UDP port before turning on **Allow LAN connections**. If the host has multiple interfaces, enter the address on the intended network. Shared agents can execute commands with the host user's permissions. Only share with devices you trust.
+Use matching live Debug or Preview Desktop and `e-server` builds on two Windows devices. Use separate test state directories and disposable projects. The globe beside Projects opens device management. On the execution host, open **Share this PC**. Review **Shared projects**, check the suggested private IPv4 address and choose a free UDP port before turning on **Allow LAN connections**. If the host has multiple interfaces, enter the address on the intended network. Shared agents can execute commands with the host user's permissions. Only share with devices you trust.
 
 Generate a one-time password or set a custom password. On the visiting desktop, open **Connect** and select a discovered host or enter its address manually. Compare the complete fingerprint independently before entering the password. On the host, compare the visitor fingerprint before allowing access. On the visitor, expand the host under **Devices** to add a project. See [remote workspaces](../specs/interaction-and-sessions.md#remote-workspaces-windows) for control and disconnect behavior.
 
@@ -151,9 +151,18 @@ Read the initial line with `"event":"ready"` before sending commands. It reports
 
 ### Local Windows packaging
 
-From a Visual Studio x64 developer shell with PowerShell 7.2+, Python 3.12+ on PATH, CMake, libclang and Inno Setup 6.7.4, run `pwsh -File tools/windows/package.ps1 -Compiler 'C:\path\to\ISCC.exe'` (omit `-Compiler` if ISCC is on PATH). The script builds the locked release binaries and writes a per-user Setup and portable ZIP under the Cargo target directory in `windows-pack/dist/`. The speech build caches the verified Sherpa archive and Cargo outputs in `$env:TEMP/ev-desktop`; use `-VoiceTargetDir` to choose another short path for MSBuild. These are unsigned local packages, not GitHub updates. Do not publish them over an existing tag.
+Use a Visual Studio x64 developer shell with PowerShell 7.2+, Python 3.12+ on PATH, CMake and libclang. Release Setup also needs Inno Setup 6.7.4; omit `-Compiler` if ISCC is on PATH.
 
-Setup installs Desktop, `e` and the sibling server for the current user. PATH and a desktop shortcut are optional. Exit the programs before reinstalling. Extract the portable archive into a separate directory; see [portable storage](../specs/configuration-and-storage.md#portable-windows-storage).
+```powershell
+pwsh -File tools/windows/package.ps1 -Compiler 'C:\path\to\ISCC.exe'  # defaults to -Variant Release
+pwsh -File tools/windows/package.ps1 -Variant Preview
+```
+
+Both build locked, release-optimized binaries and write a runnable `app/` tree and a portable ZIP in `dist/`, under the Cargo target directory's `windows-pack/release/` or `windows-pack/preview/`, respectively. Run `app/e-desktop.exe` or extract the entire ZIP before launching. The Preview ZIP ends in `-windows-x64-preview-portable.zip` and has no Setup. The Release Setup installs Desktop, `e` and the sibling server for the current user; PATH and a desktop shortcut are optional. Exit the programs before rebuilding or reinstalling. Both variants use the [same production configuration, state and compatible service](../specs/configuration-and-storage.md#windows-environment-selection) unless you set overrides or [opt into portable storage](../specs/configuration-and-storage.md#portable-windows-storage).
+
+`e-desktop --build-info` emits one JSON object (`version`, `variant`, `capabilities`) on stdout and exits without loading application state. On Windows, capture stdout, for example with `.\app\e-desktop.exe --build-info | ConvertFrom-Json`. Debug assertions identify Debug; optimized builds are Release unless built with the opt-in `e-desktop/preview` feature. Preview currently aggregates `device-entry`. Add new experiments as independent Desktop features, gate their own UI at compile time, enroll them in the `preview` aggregate and include them in the build identity and Preview package validation. To promote an experiment, make its intended surface available in Release and remove the experimental capability from the aggregate, identity and validation together. A direct capability opt-in is still reported and is not accepted as a public Release.
+
+The speech build caches the verified Sherpa archive and Cargo outputs in `$env:TEMP/ev-desktop`; use `-VoiceTargetDir` to choose another short path for MSBuild. `-Variant` is independent of `-Mode`: `manual` and `stable` accept only Release and keep the official artifact names and locations. The packager checks the staged build identity before packaging and checks the final client after component reuse against its `builtVersion`, which can differ from the release version. Local packages are unsigned and are not GitHub updates. Do not publish them over an existing tag.
 
 ## Static desktop demo
 

@@ -34,11 +34,12 @@ if ((Test-Path $production) -or (Test-Path $dev) -or (Test-Path "$env:APPDATA/e"
 New-Item -ItemType Directory "$env:APPDATA/e/themes" -Force | Out-Null
 Set-Content "$env:APPDATA/e/themes/example.toml" '# original'
 Set-Content "$env:APPDATA/e/desktop-v1.json" '{}'
-Assert-HistoryRoot ./target/release/e.exe "$dev/state"
+$cargoCli = './target/windows-pack/cargo/release/e.exe'
+Assert-HistoryRoot $cargoCli "$dev/state"
 if (Test-Path $production) { throw 'Cargo build touched production storage' }
 if ((Test-Path "$dev/config/desktop-v1.json") -or (Get-Content "$dev/config/themes/example.toml") -ne '# original') { throw 'Unexpected development seed' }
 Set-Content "$dev/config/themes/example.toml" '# local'
-& ./target/release/e.exe history list
+& $cargoCli history list
 if ($LASTEXITCODE -or (Get-Content "$dev/config/themes/example.toml") -ne '# local' -or (Get-Content "$env:APPDATA/e/themes/example.toml") -ne '# original') { throw 'Configuration isolation failed' }
 Assert-HistoryRoot "$portable/e.exe" $production
 if (Test-Path "$portable/data") { throw 'Default ZIP created private data' }

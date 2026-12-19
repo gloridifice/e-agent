@@ -286,6 +286,7 @@ impl Desktop {
         body
     }
 
+    #[cfg(any(debug_assertions, feature = "device-entry"))]
     pub(in crate::ui) fn device_globe(&self, w: &mut Window, cx: &Cx) -> Div {
         let count = self.devices.count();
         let pending = !self.devices.data.host.pending.is_empty();

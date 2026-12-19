@@ -18,7 +18,7 @@ nodeRepl.write(desk.ready)
 await nodeRepl.emitImage(await desk.shot(300))
 ```
 
-For a custom fixture, use `await launch({ fixture: 'path/to/scenario.json' })`. This runs `e-desktop.exe --hidden --fixture FILE`. Start from [demo.json](../../../crates/e-desktop/src/demo.json) and give each session a unique ID. Set `exe` to select a different build. Relative paths resolve from the repository root.
+For a custom fixture, use `await launch({ fixture: 'path/to/scenario.json' })`. This runs `e-desktop.exe --hidden --fixture FILE`. Start from [demo.json](../../../crates/e-desktop/src/demo.json) and give each session a unique ID. Set `exe` to select a different build. Set `stateDir` and `cwd` to use explicit disposable layout and workspace directories; set an absolute `EAGENT_CONFIG_DIR` in the launcher process to isolate shared configuration. Relative paths resolve from the repository root.
 
 Inspect the first PNG. Send one command at a time. Use pixel coordinates in the **original PNG**, measured from the top left. If the viewer scaled the image, map coordinates back to its full size. The desktop handles DPI conversion. After a resize, use the returned dimensions and take a new screenshot.
 

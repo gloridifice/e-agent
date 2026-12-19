@@ -28,9 +28,11 @@ export function preview(png, { crop, width } = {}) {
   ], { input: png, windowsHide: true, maxBuffer: 80 * 1024 * 1024, timeout: 15000 })
 }
 
-export async function launch({ fixture, exe = 'target/debug/e-desktop.exe' } = {}) {
-  const source = fixture === undefined ? ['--mock'] : ['--fixture', resolve(root, fixture)]
-  const child = spawn(resolve(root, exe), ['--hidden', ...source], {
+export async function launch({ fixture, exe = 'target/debug/e-desktop.exe', stateDir, cwd } = {}) {
+  const args = fixture === undefined ? ['--mock'] : ['--fixture', resolve(root, fixture)]
+  if (stateDir !== undefined) args.push('--state-dir', resolve(root, stateDir))
+  if (cwd !== undefined) args.push('--cwd', resolve(root, cwd))
+  const child = spawn(resolve(root, exe), ['--hidden', ...args], {
     cwd: root,
     windowsHide: true,
     stdio: 'pipe',
