@@ -88,5 +88,6 @@ define_icons!(
     Trash,
     TriangleAlert,
     Undo2,
+    Unplug,
     Workflow,
 );

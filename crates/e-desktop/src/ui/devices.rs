@@ -16,6 +16,7 @@ use std::{
 };
 use yummy_gpui::kit::component::input::InputState;
 
+mod cards;
 mod connected;
 mod listen;
 mod pairing;
@@ -81,6 +82,7 @@ struct Panel {
     opened: Instant,
     page: Page,
     entering: bool,
+    fingerprints: bool,
     collapsed: std::collections::HashSet<ServerId>,
     scroll: ScrollHandle,
     name: Entity<InputState>,
@@ -138,7 +140,8 @@ fn device_card(
         .py(px(9.))
         .gap(px(10.))
         .child(glyph(Glyph::Monitor, 17.))
-        .child(inline_details(name, detail, cx).flex_1())
+        .tooltip(cards::detail_tip(format!("{name} · {detail}")))
+        .child(cards::identity(name, detail, cx))
 }
 
 fn action(
@@ -254,7 +257,7 @@ impl Desktop {
         }
     }
 
-    fn open_devices(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn open_devices(&mut self, w: &mut Window, cx: &mut Cx) {
         self.cancel_device_pairing();
         self.cancel_voice();
         self.menu = None;
@@ -278,6 +281,7 @@ impl Desktop {
                 Page::Connect
             },
             entering: false,
+            fingerprints: false,
             collapsed: Default::default(),
             scroll: ScrollHandle::new(),
             name: cx.new(|cx| {
@@ -442,6 +446,37 @@ impl Desktop {
                     .text_size(type_size(18.))
                     .child(p.page.item().1),
             )
+            .when(
+                p.page == Page::Manage
+                    && (self.devices.data.host.identity.is_some()
+                        || !self.devices.data.outgoing.is_empty()
+                        || !self.devices.data.host.incoming.is_empty()
+                        || !self.devices.data.host.trusted.is_empty()),
+                |r| {
+                    r.child(
+                        ghost_button(w, cx, "device-fingerprints")
+                            .tab_index(0)
+                            .child(glyph(
+                                if p.fingerprints {
+                                    Glyph::EyeOff
+                                } else {
+                                    Glyph::Info
+                                },
+                                14.,
+                            ))
+                            .child(if p.fingerprints {
+                                tr("隐藏指纹", "Hide fingerprints")
+                            } else {
+                                tr("显示指纹", "Show fingerprints")
+                            })
+                            .on_click(click(cx, |s, _, _| {
+                                if let Some(panel) = &mut s.devices.panel {
+                                    panel.fingerprints = !panel.fingerprints;
+                                }
+                            })),
+                    )
+                },
+            )
             .when(pending > 0 && p.page != Page::Manage, |r| {
                 r.child(action(
                     "device-pending",
@@ -477,7 +512,7 @@ impl Desktop {
         body = match p.page {
             Page::Connect => self.pairing_panel(body, p, w, cx),
             Page::Share => self.sharing_panel(body, p, w, cx),
-            Page::Manage => self.connected_panel(body, w, cx),
+            Page::Manage => self.connected_panel(body, p, w, cx),
         };
         let mut panel = column()
             .flex_1()

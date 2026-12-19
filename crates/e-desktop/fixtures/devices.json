@@ -1,0 +1,14 @@
+{
+  "devices": "manage",
+  "sessions": [
+    {
+      "id": "demo-device-review",
+      "cwd": "D:/Projects/Studio",
+      "title": "设备管理",
+      "route": {"backend": "codex", "model": null},
+      "items": [
+        {"Answer": "点击侧边栏的地球图标，查看已添加的设备。选择「连接设备」可查看附近的模拟设备。"}
+      ]
+    }
+  ]
+}

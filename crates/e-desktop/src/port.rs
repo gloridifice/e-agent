@@ -604,6 +604,7 @@ pub enum Event {
     Title(Key, String),
     WorktreeCount(Key, u32),
     DictationFixture(crate::correction::Fixture),
+    ManageDevicesFixture,
     RefreshSessions,
     Sessions(Vec<Session>),
     ProjectDeleted(PathBuf, Result<(), String>),

@@ -187,23 +187,52 @@ struct Demo {
     pending: HashMap<usize, usize>,
 }
 
-pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, Status>)> {
+type Driver = (Commands, Events, HashMap<String, Status>);
+
+pub fn bundled() -> anyhow::Result<Driver> {
+    run(
+        serde_json::from_str(include_str!("demo.json"))?,
+        None,
+        DeviceScene::Available,
+    )
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DeviceScene {
+    #[default]
+    Empty,
+    Available,
+    Manage,
+}
+
+pub fn start(source: &str) -> anyhow::Result<Driver> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Source {
         Rows(Vec<Fixture>),
-        Dictation {
+        Scenario {
             sessions: Vec<Fixture>,
-            dictation: crate::correction::Fixture,
+            dictation: Option<crate::correction::Fixture>,
+            #[serde(default)]
+            devices: DeviceScene,
         },
     }
-    let (mut rows, dictation) = match serde_json::from_str(source)? {
-        Source::Rows(rows) => (rows, None),
-        Source::Dictation {
+    match serde_json::from_str(source)? {
+        Source::Rows(rows) => run(rows, None, DeviceScene::Empty),
+        Source::Scenario {
             sessions,
             dictation,
-        } => (sessions, Some(dictation)),
-    };
+            devices,
+        } => run(sessions, dictation, devices),
+    }
+}
+
+fn run(
+    mut rows: Vec<Fixture>,
+    dictation: Option<crate::correction::Fixture>,
+    devices: DeviceScene,
+) -> anyhow::Result<Driver> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis() as u64;
@@ -231,6 +260,18 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
     if let Some(fixture) = dictation {
         out.try_send(Event::DictationFixture(fixture))?;
     }
+    let devices = if !matches!(devices, DeviceScene::Empty)
+        && cfg!(any(debug_assertions, feature = "device-entry"))
+    {
+        let sample = devices::sample(&rows);
+        out.try_send(Event::Devices(Box::new(sample.clone())))?;
+        if matches!(devices, DeviceScene::Manage) {
+            out.try_send(Event::ManageDevicesFixture)?;
+        }
+        sample
+    } else {
+        Default::default()
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;
@@ -240,7 +281,7 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
             let mut demo = Demo {
                 permission_level: Default::default(),
                 permission_overrides: HashMap::new(),
-                devices: Default::default(),
+                devices,
                 prompts: Default::default(),
                 rows,
                 samples: Default::default(),
@@ -384,7 +425,16 @@ impl Demo {
                 batch.push(Event::PermissionLevel(Some(self.permission_level)))
             }
             Command::Device(command) => self.device_command(command, &mut batch),
-            Command::RemoteList(..) | Command::RemoteAttach { .. } | Command::RemoteSend(..) => (),
+            Command::RemoteList(workspace, _, request) => batch.push(Event::RemoteList {
+                workspace,
+                request,
+                result: Err(tr(
+                    "模拟模式仅展示设备和项目",
+                    "Demo shows devices and projects only",
+                )
+                .into()),
+            }),
+            Command::RemoteAttach { .. } | Command::RemoteSend(..) => (),
             Command::ReadPrompts => batch.push(Event::Prompts(Ok(self.prompts.clone()))),
             Command::SavePrompts(_, edit) => {
                 self.prompts = edit.after;

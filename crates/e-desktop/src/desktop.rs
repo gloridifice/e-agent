@@ -1717,6 +1717,11 @@ impl Desktop {
             }
             DictationFixture(fixture) if self.demo => self.voice.set_fixture(fixture),
             DictationFixture(_) => {}
+            ManageDevicesFixture => {
+                if self.demo && cfg!(any(debug_assertions, feature = "device-entry")) {
+                    self.open_devices(w, cx);
+                }
+            }
             PermissionLevel(value) => {
                 self.permission_level = value;
                 if let Some(global) = value {

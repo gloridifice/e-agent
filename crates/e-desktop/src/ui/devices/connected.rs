@@ -1,16 +1,14 @@
-use super::{pairing::inline_fingerprint, *};
-use e_runtime::remote::Peer;
+use super::*;
 
-fn device_label(peer: &Peer, remembered: bool, cx: &App) -> Div {
-    let status = if remembered {
+pub(super) fn persistence(remembered: bool) -> &'static str {
+    if remembered {
         tr("已记住", "Remembered")
     } else {
         tr("临时", "Temporary")
-    };
-    inline_details(&peer.name, status, cx)
+    }
 }
 
-fn link_status(connected: bool, reconnecting: bool) -> &'static str {
+pub(super) fn link_status(connected: bool, reconnecting: bool) -> &'static str {
     if reconnecting {
         tr("正在重连…", "Reconnecting…")
     } else if connected {
@@ -24,6 +22,7 @@ impl Desktop {
     pub(super) fn connected_panel(
         &self,
         mut body: Stateful<Div>,
+        panel: &Panel,
         w: &mut Window,
         cx: &Cx,
     ) -> Stateful<Div> {
@@ -31,7 +30,9 @@ impl Desktop {
         let host = &data.host;
         let colors = crate::theme::colors(cx);
         let visitors = !host.incoming.is_empty() || !host.trusted.is_empty();
-        if let Some(me) = &host.identity {
+        if panel.fingerprints
+            && let Some(me) = &host.identity
+        {
             body = body.child(sharing::identity(me, w, cx));
         }
         if host.pending.is_empty() && data.outgoing.is_empty() && !visitors {
@@ -76,9 +77,9 @@ impl Desktop {
             );
             body = body
                 .child(form::section(tr("连接请求", "Connection request"), cx))
-                .child(form::setting_row(device_label(
-                    &consent.peer,
-                    consent.remember,
+                .child(form::setting_row(inline_details(
+                    &consent.peer.name,
+                    persistence(consent.remember),
                     cx,
                 )))
                 .child(form::description(warning, cx))
@@ -115,117 +116,8 @@ impl Desktop {
         if !data.outgoing.is_empty() {
             body = body.child(form::section(tr("远程主机", "Remote hosts"), cx));
         }
-        for visitor in &data.outgoing {
-            let server = visitor.server.clone();
-            let forget = server.clone();
-            let connected = visitor.connected;
-            let status = link_status(connected, visitor.reconnecting);
-            let kind = if visitor.trusted {
-                tr("已记住", "Remembered")
-            } else {
-                tr("临时", "Temporary")
-            };
-            let mut buttons = controls();
-            if connected || visitor.reconnecting {
-                buttons = buttons.child(command(
-                    format!("disconnect-{}", server.fingerprint()),
-                    tr("断开", "Disconnect"),
-                    Variant::Default,
-                    w,
-                    cx,
-                    move || Device::Disconnect(server.clone()),
-                ));
-            } else if visitor.trusted {
-                buttons = buttons.child(command(
-                    format!("reconnect-{}", server.fingerprint()),
-                    tr("重新连接", "Reconnect"),
-                    Variant::Default,
-                    w,
-                    cx,
-                    move || Device::Retry(server.clone()),
-                ));
-            }
-            buttons = buttons.child(command(
-                format!("forget-{}", forget.fingerprint()),
-                tr("忘记设备", "Forget"),
-                Variant::Danger,
-                w,
-                cx,
-                move || Device::Forget(forget.clone()),
-            ));
-            let target = visitor.server.clone();
-            let collapsed = self
-                .devices
-                .panel
-                .as_ref()
-                .is_some_and(|p| p.collapsed.contains(&target));
-            body = body.child(
-                device_card(
-                    format!("device-details-{}", target.fingerprint()),
-                    &visitor.name,
-                    format!("{} · {kind}", visitor.address),
-                    w,
-                    cx,
-                )
-                .child(form::description(status, cx).flex_none())
-                .child(glyph(
-                    if collapsed {
-                        Glyph::ChevronRight
-                    } else {
-                        Glyph::ChevronDown
-                    },
-                    14.,
-                ))
-                .on_click(click(cx, move |s, _, _| {
-                    if let Some(p) = &mut s.devices.panel
-                        && !p.collapsed.remove(&target)
-                    {
-                        p.collapsed.insert(target.clone());
-                    }
-                })),
-            );
-            if collapsed {
-                continue;
-            }
-            body = body.child(
-                controls()
-                    .justify_between()
-                    .child(inline_fingerprint(visitor.server.fingerprint(), cx))
-                    .child(buttons),
-            );
-            if !connected || visitor.reconnecting {
-                continue;
-            }
-            if visitor.available.is_empty() {
-                body = body.child(form::description(
-                    tr("没有获准访问的项目。", "No authorized projects."),
-                    cx,
-                ));
-            }
-            for workspace in &visitor.available {
-                let key = WorkspaceKey {
-                    server: visitor.server.clone(),
-                    workspace: workspace.id.0.clone(),
-                };
-                let attached = data.projects.iter().any(|p| p.key == key);
-                let label = if attached {
-                    tr("已添加 · 移除", "Attached · Remove")
-                } else {
-                    tr("添加", "Add")
-                };
-                let id = format!("mount-{}-{}", key.server.fingerprint(), key.workspace);
-                body = body.child(
-                    controls()
-                        .child(inline_details(&workspace.name, workspace.path.clone(), cx).flex_1())
-                        .child(command(id, label, Variant::Default, w, cx, move || {
-                            if attached {
-                                Device::Remove(key.clone())
-                            } else {
-                                Device::Attach(key.clone())
-                            }
-                        })),
-                );
-            }
+        for device in &data.outgoing {
+            body = body.child(self.host_card(device, panel, w, cx));
         }
         if visitors {
             body = body.child(form::section(tr("本机访客", "Visitors to this device"), cx));
@@ -248,41 +140,9 @@ impl Desktop {
                 .incoming
                 .iter()
                 .any(|p| p.fingerprint == peer.fingerprint);
-            let mut buttons =
-                controls().child(form::description(link_status(connected, false), cx));
-            if connected {
-                let pin = peer.fingerprint.clone();
-                buttons = buttons.child(command(
-                    format!("end-{pin}"),
-                    tr("断开", "Disconnect"),
-                    Variant::Default,
-                    w,
-                    cx,
-                    move || {
-                        Device::Host(Host::Disconnect {
-                            fingerprint: pin.clone(),
-                        })
-                    },
-                ));
-            }
-            let pin = peer.fingerprint.clone();
-            body = body
-                .child(
-                    form::setting_row(device_label(peer, remembered, cx))
-                        .child(inline_fingerprint(&peer.fingerprint, cx)),
-                )
-                .child(buttons.child(command(
-                    format!("revoke-{pin}"),
-                    tr("撤销访问", "Revoke access"),
-                    Variant::Danger,
-                    w,
-                    cx,
-                    move || {
-                        Device::Host(Host::Revoke {
-                            fingerprint: pin.clone(),
-                        })
-                    },
-                )));
+            body = body.child(cards::visitor_card(
+                peer, remembered, connected, panel, w, cx,
+            ));
         }
         body
     }
