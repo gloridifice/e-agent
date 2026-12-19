@@ -147,10 +147,6 @@ fn route_request(
             text,
             max_tokens,
         } => super::btw::generate(adapter, id, instruction, text, max_tokens),
-        AgentRequest::Btw {
-            session_id,
-            question,
-        } => super::btw::request(adapter, session_id, question),
         AgentRequest::Mcp(request) => super::mcp::request(adapter, request),
         AgentRequest::Input { prompt } => {
             let Some(text) = prompt.plain_text().map(str::to_owned) else {

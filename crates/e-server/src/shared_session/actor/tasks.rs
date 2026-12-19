@@ -230,7 +230,7 @@ impl Actor {
         Ok(())
     }
 
-    fn child_launch(
+    pub(super) fn child_launch(
         &self,
         backend: BackendId,
         cwd: PathBuf,

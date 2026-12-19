@@ -139,10 +139,6 @@ pub enum AgentRequest {
         before_sequence: u64,
         limit: usize,
     },
-    Btw {
-        session_id: String,
-        question: String,
-    },
     Mcp(crate::mcp::McpRequest),
     ModelGet,
     CapturePromptState {
@@ -179,7 +175,6 @@ impl std::fmt::Debug for AgentRequest {
             Self::Steer { prompt } => formatter.debug_tuple("Steer").field(prompt).finish(),
             Self::ClearAsap => formatter.write_str("ClearAsap"),
             Self::GenerateText { .. } => formatter.write_str("GenerateText"),
-            Self::Btw { .. } => formatter.write_str("Btw"),
             Self::NewInput { mode, prompt } => formatter
                 .debug_struct("NewInput")
                 .field("mode", mode)

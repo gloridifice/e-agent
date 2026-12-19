@@ -32,6 +32,8 @@ fn submit(text: &str, delivery: e_runtime::prompt_queue::PromptDelivery) -> Acti
 
 use e_runtime::prompt_queue::{PromptDelivery, SubmissionPhase};
 
+#[path = "pi_shared/btw.rs"]
+mod btw;
 #[path = "pi_shared/checkpoints.rs"]
 mod checkpoints;
 #[path = "pi_shared/controls.rs"]
@@ -60,10 +62,12 @@ async fn main() {
         Some("controls") => controls::check().await,
         Some("convergence") => convergence::check().await,
         Some("receipts") => check_receipts().await,
+        Some("btw") => btw::check().await,
         Some("read-only") => read_only().await,
         Some("interrupt") => check_interrupt().await,
         None => {
             read_only().await;
+            btw::check().await;
             check_receipts().await;
             check_interrupt().await;
             tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
@@ -1974,6 +1978,10 @@ fn native_fixture(args: &[String]) {
             "get_messages" => reply(json!({"messages":[]})),
             "get_available_models" => reply(json!({"models":[model]})),
             "get_session_stats" => reply(json!({"sessionId":"fixture-id","cost":0})),
+            "prompt" if restricted && cwd.join("btw-fixture").exists() => {
+                reply(json!({"disposition":"started"}));
+                btw::native(&request);
+            }
             "prompt" if restricted => {
                 assert_eq!(request["message"], "inspect");
                 reply(json!({"disposition":"started"}));

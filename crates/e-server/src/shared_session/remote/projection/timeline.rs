@@ -12,7 +12,9 @@ pub(super) fn history(entry: &HistoryEntry, receipts: Receipts<'_>) -> HistoryEn
     let fact = match &entry.fact {
         HistoryFact::User(body) => HistoryFact::User(prompt(body, receipts)),
         HistoryFact::Assistant(body) => HistoryFact::Assistant(text(body)),
-        HistoryFact::Notice(_) => HistoryFact::Notice("Session update".into()),
+        HistoryFact::Btw(_) | HistoryFact::Notice(_) => {
+            HistoryFact::Notice("Session update".into())
+        }
         HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. } => {
             let image = matches!(&entry.fact, HistoryFact::ToolSnapshot { snapshot, .. } if snapshot.call.is_some())
                 && facts.valid()

@@ -626,6 +626,39 @@ impl Conversation {
             .await
     }
 
+    pub(crate) async fn finish_btw(
+        &self,
+        position: Watermark,
+        state: e_runtime::shared_session::BtwState,
+    ) -> Result<()> {
+        self.request(move |db, id| {
+            let updated = db.sql.execute(
+                "UPDATE records SET body = json_set(body, '$.exchange.state', json(?3))
+                 WHERE conversation = ?1 AND seq = ?2 AND json_extract(body, '$.kind') = 'btw'
+                 AND json_extract(body, '$.exchange.state') = 'pending'",
+                params![id, position.0, serde_json::to_string(&state)?],
+            )?;
+            if updated != 1 {
+                return Err(Error::Conflict("Side question is no longer pending"));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn interrupt_orphaned_btw(&self) -> Result<()> {
+        self.request(|db, id| {
+            db.sql.execute(
+                "UPDATE records SET body = json_set(body, '$.exchange.state', 'interrupted')
+                 WHERE conversation = ? AND json_extract(body, '$.kind') = 'btw'
+                 AND json_extract(body, '$.exchange.state') = 'pending'",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn append(&self, record: Record) -> Result<Watermark> {
         self.append_with_context(record, None).await
     }
@@ -1049,7 +1082,12 @@ fn check_record(record: &Record) -> Result<()> {
             "only user records may carry paste artifact references",
         ));
     }
-    if record.run.is_none() != matches!(record.content, RecordContent::BindingChanged { .. }) {
+    if record.run.is_none()
+        != matches!(
+            record.content,
+            RecordContent::BindingChanged { .. } | RecordContent::Btw { .. }
+        )
+    {
         return Err(Error::Invalid(
             "record is missing its run or improperly associates a binding change with a run",
         ));

@@ -141,7 +141,6 @@ pub(super) fn interaction(event: &I) -> AgentEvent {
         },
         I::Approval { .. }
         | I::ApprovalWithdrawn { .. }
-        | I::BtwExchange { .. }
         | I::AsapQueue { .. }
         | I::PromptStateCaptured { .. }
         | I::PromptDispatched { .. }

@@ -82,6 +82,28 @@ pub trait Surface: Styled + Sized {
             .inset_stroke(cx)
     }
 
+    fn aside_bubble(self, reply: bool, cx: &App) -> Self {
+        let c = theme::colors(cx);
+        let r = theme::radius(cx);
+        let mut surface = self
+            .rounded(px(r.xxl.into()))
+            .bg(
+                rgb(c.message_user).blend(rgb(0).opacity(if theme::is_light(cx) {
+                    0.08
+                } else {
+                    0.23
+                })),
+            )
+            .inset_stroke(cx)
+            .text_color(rgb(c.message_user_text));
+        if reply {
+            surface = surface.rounded_bl(px(r.md.into()));
+        } else {
+            surface = surface.rounded_br(px(r.md.into()));
+        }
+        surface
+    }
+
     fn bubble(self, cx: &App) -> Self {
         let colors = theme::colors(cx);
         let radius = theme::radius(cx);

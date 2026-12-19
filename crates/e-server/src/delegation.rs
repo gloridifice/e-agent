@@ -8,6 +8,7 @@ mod native_launch;
 
 pub(crate) use bridge::stdio as mcp_stdio;
 pub use bridge::{Action, Bridge, Caller, Request, Response};
+pub(crate) use child::confirm_launch;
 pub use child::{ChildOutcome, Launch};
 pub use command::command_log;
 pub use delivery::NativeDelivery;

@@ -82,7 +82,8 @@ impl Session {
     fn enter_action(&self, text: &str) -> Accept {
         let row = &self.rows[self.selected];
         let executable = match row.source {
-            Source::Local | Source::Extension | Source::Model => true,
+            Source::Local => row.value != "/btw",
+            Source::Extension | Source::Model => true,
             Source::Native => row.value != suggestion::SKILL_PREFIX,
             Source::Argument => row.value == "unset-model",
             Source::Skill | Source::Folder | Source::File => false,

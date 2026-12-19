@@ -476,7 +476,7 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
         && (builtin_command(name).is_none_or(|command| {
             matches!(
                 command.action,
-                CommandAction::Skill | CommandAction::Forward | CommandAction::Btw
+                CommandAction::Skill | CommandAction::Forward
             )
         }) || (name == "compact"
             && !matches!(
@@ -503,7 +503,6 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
             app.mcp_available,
         )
     };
-    let is_pi = frontend == crate::FrontendKind::Pi;
     if name == "mcp" && mcp_available {
         let parts = raw_input.split_whitespace().collect::<Vec<_>>();
         let action = match parts.as_slice() {
@@ -897,20 +896,13 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
         }
         CommandAction::Btw => {
             let mut app = context.state.lock().unwrap();
-            if !is_pi {
+            if !application || app.is_new_conversation() || app.session.session_id.is_none() {
                 app.push_error_message(tr(context.language, "command.btw.unavailable"));
-            } else if app.is_new_conversation() {
-                app.set_new_conversation_notice(tr(context.language, "command.new.must_send"));
             } else if raw_input.trim().is_empty() {
                 app.push_error_message(tr(context.language, "command.btw.usage"));
-            } else if let Some(session_id) = app.session.session_id.clone() {
-                outcome.outbound.push(AgentRequest::Btw {
-                    session_id,
-                    question: raw_input.trim_start().to_owned(),
-                });
-                return outcome;
             } else {
-                app.push_error_message(tr(context.language, "command.btw.unavailable"));
+                app.btw_question =
+                    Some((raw_input.trim().to_owned(), crate::PromptInput::text(line)));
             }
             outcome.restore_input = true;
         }

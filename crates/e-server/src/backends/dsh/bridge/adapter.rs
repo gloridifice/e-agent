@@ -302,7 +302,6 @@ pub fn agent_request_to_client(request: AgentRequest) -> Result<ClientMessage, S
             text,
             max_tokens,
         },
-        AgentRequest::Btw { .. } => return Err("Side questions are not available from DSH".into()),
         AgentRequest::Mcp(_) => {
             return Err("MCP configuration management is not available from this adapter".into())
         }

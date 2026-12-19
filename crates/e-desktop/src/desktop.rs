@@ -1632,10 +1632,26 @@ impl Desktop {
             return;
         }
         let c = self.chats.get_mut(&k).unwrap();
+        let btw = text.split_whitespace().next() == Some("/btw");
         if !c.session.controller || !c.session.connected || c.session.decision.is_some() {
+            if btw {
+                c.session.error = Some(
+                    tr(
+                        "请先连接并接管会话，处理待确认请求",
+                        "Connect, take control and resolve pending decisions first.",
+                    )
+                    .into(),
+                );
+            }
             return;
         }
-        let command = if slash {
+        let command = if btw {
+            if text.split_whitespace().nth(1).is_none() {
+                c.session.error = Some(tr("用法：/btw <问题>", "Usage: /btw <question>").into());
+                return;
+            }
+            Command::Btw(k, text.clone())
+        } else if slash {
             let Some(directory) = c.session.directory.clone() else {
                 c.session.error = Some(
                     tr(

@@ -184,6 +184,7 @@ impl<T: Into<String>> From<T> for Answer {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
+    Btw(e_runtime::shared_session::BtwExchange),
     User(String),
     Skill {
         name: String,
@@ -472,6 +473,7 @@ pub enum Command {
     },
     Send(Key, String, Route, PromptDelivery),
     Native(Key, String, Arc<Directory>, PromptDelivery),
+    Btw(Key, String),
     Edit(Key, Arc<Queued>, String),
     RemoveQueued(Key, Arc<Queued>),
     Interrupt(Key),

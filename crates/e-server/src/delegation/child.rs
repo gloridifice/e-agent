@@ -65,7 +65,11 @@ impl Launch {
         }
     }
 
-    fn open(self, binding: Binding, conversation: &str) -> anyhow::Result<RuntimeHandle> {
+    pub(crate) fn open(
+        self,
+        binding: Binding,
+        conversation: &str,
+    ) -> anyhow::Result<RuntimeHandle> {
         match self {
             Self::Pi {
                 mut options,
@@ -341,6 +345,83 @@ fn settled(reason: Option<&str>, answer: String, phase: State) -> Outcome {
     }
 }
 
+pub(crate) async fn confirm_launch(
+    child: &mut RuntimeHandle,
+    execution: ExecutionBoundary,
+    shared_pi: bool,
+    workspace: &std::path::Path,
+    route: Option<&ModelSelection>,
+) -> Result<(bool, Option<ModelSelection>), String> {
+    let mut current = None;
+    let mut idle_attachment = false;
+    let mut fresh_snapshot = false;
+    while let Some(event) = child.recv().await {
+        if event.binding != child.binding() {
+            continue;
+        }
+        match event.kind {
+            RuntimeEventKind::Agent(AgentEvent::Catalog(CatalogEvent::Models {
+                current: model,
+                ..
+            })) => current = model,
+            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(attached)))
+                if shared_pi =>
+            {
+                idle_attachment = attached.status == AgentStatus::Idle
+                    && attached.workspace.as_deref().is_some_and(|path| {
+                        crate::worktrees::same_path(std::path::Path::new(path), workspace)
+                    });
+            }
+            RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
+                records,
+                truncated,
+                ..
+            })) if shared_pi => {
+                fresh_snapshot = !truncated
+                    && !records.iter().any(|record| {
+                        matches!(
+                            record.fact,
+                            TimelineFact::UserMessage { .. }
+                                | TimelineFact::AssistantMessage { .. }
+                                | TimelineFact::ToolCall(_)
+                                | TimelineFact::ToolResult { .. }
+                        )
+                    });
+            }
+            RuntimeEventKind::Ready(capabilities) => {
+                let narrowed = execution == ExecutionBoundary::WorkspaceWrite
+                    && capabilities.execution == ExecutionBoundary::ReadOnly;
+                if execution != ExecutionBoundary::Native
+                    && execution != capabilities.execution
+                    && !narrowed
+                {
+                    return Err(
+                        "Child did not confirm the execution limit; no task was sent".into(),
+                    );
+                }
+                if shared_pi && !(idle_attachment && fresh_snapshot) {
+                    return Err("Pi did not confirm a fresh idle child in the selected workspace; no task was sent".into());
+                }
+                if let Some(expected) = route {
+                    if !current.as_ref().is_some_and(|actual| {
+                        actual.provider == expected.provider
+                            && actual.model == expected.model
+                            && expected.reasoning_effort.as_ref().is_none_or(|effort| {
+                                actual.reasoning_effort.as_ref() == Some(effort)
+                            })
+                    }) {
+                        return Err("The child did not confirm the requested model and effort; no task was sent".into());
+                    }
+                }
+                return Ok((narrowed, current));
+            }
+            RuntimeEventKind::Error(error) => return Err(error.message),
+            _ => {}
+        }
+    }
+    Err("Worker closed before child readiness".into())
+}
+
 async fn execute(
     child: &mut RuntimeHandle,
     lease: &Conversation,
@@ -363,91 +444,23 @@ async fn execute(
     }: Ports,
     transcript: &TaskTranscript,
 ) -> anyhow::Result<Outcome> {
-    let startup = timeout(Duration::from_secs(30), async {
-        let mut current = None;
-        let mut idle_attachment = false;
-        let mut fresh_snapshot = false;
-        while let Some(event) = child.recv().await {
-            if event.binding != child.binding() {
-                continue;
-            }
-            match event.kind {
-                RuntimeEventKind::Agent(AgentEvent::Catalog(CatalogEvent::Models {
-                    current: model,
-                    ..
-                })) => current = model,
-                RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(attached)))
-                    if shared_pi =>
-                {
-                    idle_attachment = attached.status == AgentStatus::Idle
-                        && attached.workspace.as_deref().is_some_and(|path| {
-                            crate::worktrees::same_path(std::path::Path::new(path), &workspace)
-                        });
-                }
-                RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
-                    records,
-                    truncated,
-                    ..
-                })) if shared_pi => {
-                    fresh_snapshot = !truncated
-                        && !records.iter().any(|record| {
-                            matches!(
-                                record.fact,
-                                TimelineFact::UserMessage { .. }
-                                    | TimelineFact::AssistantMessage { .. }
-                                    | TimelineFact::ToolCall(_)
-                                    | TimelineFact::ToolResult { .. }
-                            )
-                        });
-                }
-                RuntimeEventKind::Ready(capabilities) => {
-                    let narrowed = execution == ExecutionBoundary::WorkspaceWrite
-                        && capabilities.execution == ExecutionBoundary::ReadOnly;
-                    if execution != ExecutionBoundary::Native
-                        && execution != capabilities.execution
-                        && !narrowed
-                    {
-                        return Err(
-                            "Child did not confirm the execution limit; no task was sent".into(),
-                        );
-                    }
-                    if shared_pi && !(idle_attachment && fresh_snapshot) {
-                        return Err("Pi did not confirm a fresh idle child in the selected workspace; no task was sent".into());
-                    }
-                    if let Some(expected) = &route {
-                        if !current.as_ref().is_some_and(|actual| {
-                            actual.provider == expected.provider
-                                && actual.model == expected.model
-                                && expected.reasoning_effort.as_ref().is_none_or(|effort| {
-                                    actual.reasoning_effort.as_ref() == Some(effort)
-                                })
-                        }) {
-                            return Err("The child did not confirm the requested model and effort; no task was sent".into());
-                        }
-                    }
-                    if route.is_none() {
-                        if let Some(actual) = current {
-                            let _ = activity.model.set(truncate(&actual.model, 256).to_owned());
-                            activity.changed.notify_one();
-                        }
-                    }
-                    return Ok(narrowed);
-                }
-                RuntimeEventKind::Error(error) => return Err(error.message),
-                _ => {}
-            }
-        }
-        Err("Worker closed before child readiness".into())
-    });
-    let narrowed = tokio::select! {
+    let startup = timeout(
+        Duration::from_secs(30),
+        confirm_launch(child, execution, shared_pi, &workspace, route.as_ref()),
+    );
+    let (narrowed, current) = tokio::select! {
         biased;
         _ = cancel.wait_for(|value| *value) => return Ok(Outcome(State::Cancelled, None, None)),
         ready = startup => match ready {
-            Ok(Ok(narrowed)) => narrowed,
+            Ok(Ok(confirmed)) => confirmed,
             Ok(Err(reason)) => return Ok(Outcome::failed(reason)),
             Err(_) => return Ok(Outcome::failed("Child startup timed out")),
         }
     };
+    if let (None, Some(actual)) = (route, current) {
+        let _ = activity.model.set(truncate(&actual.model, 256).to_owned());
+        activity.changed.notify_one();
+    }
     let finish = |reason: Option<&str>, answer: String, phase| {
         let answer = if narrowed {
             let notice = "Execution narrowed from workspace_write to read_only.\n";

@@ -1087,6 +1087,9 @@ pub(super) fn apply_ordinary_key(
                 state,
             },
         );
+        if let Some((_, original)) = state.lock().unwrap().btw_question.as_mut() {
+            *original = pending.original.clone();
+        }
         if let Some(record) = state.lock().unwrap().first_record.as_mut() {
             record.macro_input = Some(pending.original.clone());
         }

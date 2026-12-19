@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -230,6 +230,10 @@ impl Database {
                         FOREIGN KEY (conversation, through_seq) REFERENCES conversation_turn_ends(conversation, through_seq)
                     ) STRICT;",
                 )?;
+            }
+            if version < 23 {
+                tx.execute_batch("CREATE INDEX IF NOT EXISTS pending_btw ON records(conversation)
+                    WHERE json_extract(body, '$.kind') = 'btw' AND json_extract(body, '$.exchange.state') = 'pending';")?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -682,7 +686,7 @@ impl Database {
         tx.execute(
             "INSERT INTO records (conversation, id, binding, run, body, centered_notice, tool_facts, context_text, context_excluded)
              SELECT ?2, id, binding, run, body, centered_notice, tool_facts, context_text, context_excluded FROM records
-             WHERE conversation = ?1 AND seq <= ?3 ORDER BY seq",
+             WHERE conversation = ?1 AND seq <= ?3 AND json_extract(body, '$.kind') != 'btw' ORDER BY seq",
             params![source, target, through],
         )?;
         tx.commit()?;
@@ -837,7 +841,8 @@ impl Database {
              WHERE conversation = ? AND seq > ? AND seq <= ? ORDER BY seq DESC LIMIT ?"
         } else {
             "SELECT seq, id, binding, run, native_item, body FROM records
-             WHERE conversation = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?"
+             WHERE conversation = ? AND seq > ? AND seq <= ?
+             AND json_extract(body, '$.kind') != 'btw' ORDER BY seq LIMIT ?"
         })?;
         let mut rows = query.query(params![id, after.0, through.0, PAGE_SIZE as i64 + 1])?;
         let mut records = Vec::new();
@@ -1518,6 +1523,7 @@ fn append_record(
     if matches!(
         record.content,
         RecordContent::User { .. }
+            | RecordContent::Btw { .. }
             | RecordContent::Assistant { .. }
             | RecordContent::ToolSummary { .. }
     ) {

@@ -227,6 +227,13 @@ fn shared_native_commands_wait_for_server_ownership() {
         state.frontend = crate::FrontendKind::Pi;
         state.session.session_id = Some("attached".into());
     }
+    h.interaction.input.restore_text("/btw why".into());
+    let actions = h.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(!actions.iter().any(|a| matches!(a, UiAction::Agent(_))));
+    let (question, draft) = h.state.lock().unwrap().btw_question.take().unwrap();
+    assert_eq!(question, "why");
+    assert_eq!(draft.plain_text(), Some("/btw why"));
+    assert_eq!(h.interaction.input.buf, "/btw why");
     for line in ["/rename 语音输入", "/rename"] {
         h.interaction.input.restore_text(line.into());
         let actions = h.press(KeyCode::Enter, KeyModifiers::NONE);
@@ -263,7 +270,7 @@ fn shared_native_commands_wait_for_server_ownership() {
 
 #[test]
 fn shared_unavailable_commands_preserve_draft_and_idle() {
-    for line in ["/login", "/logout", "/btw why", "/fork", "/side new"] {
+    for line in ["/login", "/logout", "/btw", "/fork", "/side new"] {
         let mut h = Harness::new("");
         {
             let mut state = h.state.lock().unwrap();

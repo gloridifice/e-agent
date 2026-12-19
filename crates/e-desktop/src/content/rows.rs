@@ -44,7 +44,7 @@ impl MessageKind {
                 Self::Emphasis
             }
             Item::Answer(_) => Self::Markdown,
-            Item::Skill { .. } | Item::User(_) => Self::User,
+            Item::Btw(_) | Item::Skill { .. } | Item::User(_) => Self::User,
         })
     }
 
