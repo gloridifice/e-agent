@@ -195,7 +195,7 @@ async fn answer(
         })
         .map_err(|_| anyhow::anyhow!("Side question worker closed"))?;
     let mut answer = String::new();
-    let mut completed = false;
+    let mut outcome = None;
     let mut finished = false;
     loop {
         let event = worker
@@ -229,20 +229,24 @@ async fn answer(
             {
                 match record.fact {
                     TimelineFact::RunStarted
+                    | TimelineFact::TurnStart
                     | TimelineFact::ToolCall(_)
                     | TimelineFact::ToolResult { .. }
                     | TimelineFact::ToolSnapshot { .. } => {
                         answer.clear();
                         finished = false;
-                        completed = false;
+                        outcome = None;
                     }
                     TimelineFact::AssistantMessage { text, .. } if !text.trim().is_empty() => {
                         ensure!(text.len() <= MAX_TEXT_BYTES, "Side answer exceeds 128 KiB");
                         answer = text;
                     }
-                    TimelineFact::TurnEnd { reason, .. } => {
-                        completed =
-                            matches!(reason.as_deref(), Some("completed" | "end_turn" | "stop"))
+                    TimelineFact::TurnEnd {
+                        reason,
+                        error_message,
+                        error_code,
+                    } => {
+                        outcome = Some((reason, error_message, error_code));
                     }
                     TimelineFact::RunFinished => finished = true,
                     _ => {}
@@ -254,9 +258,20 @@ async fn answer(
             _ => {}
         }
     }
+    const NO_ANSWER: &str = "Side question ended without a final answer";
+    let (reason, message, code) = outcome.context(NO_ANSWER)?;
+    if let Some(detail) = [message, code]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.trim().is_empty())
+    {
+        anyhow::bail!("{detail}");
+    }
+    let reason = reason.as_deref().context(NO_ANSWER)?;
     ensure!(
-        completed && !answer.is_empty(),
-        "Side question ended without a final answer"
+        matches!(reason, "completed" | "end_turn" | "stop"),
+        "Side question ended: {reason}"
     );
+    ensure!(!answer.is_empty(), NO_ANSWER);
     Ok(answer)
 }

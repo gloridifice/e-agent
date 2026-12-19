@@ -141,7 +141,7 @@ async fn run() {
         } = next(&mut client).await
         {
             assert_eq!(exchange.question, "private-marker-6");
-            assert!(matches!(&exchange.state, BtwState::Failed(reason) if !reason.is_empty()));
+            assert_eq!(exchange.state, BtwState::Failed("SYNTHETIC-FAILURE".into()));
             positions.push(sequence);
             break exchange.state;
         }
@@ -214,7 +214,10 @@ pub(super) fn native(request: &Value) {
     if matches!(id, "6" | "7") {
         assert!(text.contains("queue fixture finished"));
         if id == "6" {
-            finish_pi_turn("");
+            let message = json!({"role":"assistant","content":[],"stopReason":"error","errorMessage":"SYNTHETIC-FAILURE"});
+            emit(json!({"type":"message_end","message":message}));
+            emit(json!({"type":"turn_end","message":message}));
+            emit(json!({"type":"agent_settled"}));
         }
         return;
     }
