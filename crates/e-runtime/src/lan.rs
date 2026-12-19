@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 
 pub mod admission;
 pub mod discovery;
+#[cfg(target_os = "macos")]
+mod keychain;
 mod password;
 mod proof;
 #[cfg(windows)]
@@ -65,20 +67,26 @@ pub struct Identity {
 }
 
 impl Identity {
+    pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+
     /// `private_root` must already be a trusted, owner-only state directory.
     pub fn load_or_create(private_root: &Path) -> Result<Self> {
         #[cfg(windows)]
         {
             storage::load_or_create(private_root)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            keychain::load_or_create(private_root)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = private_root;
-            anyhow::bail!("protected LAN identity storage requires Windows")
+            anyhow::bail!("protected LAN identity storage is unavailable on this platform")
         }
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     fn generate() -> Result<aws_lc_rs::pkcs8::Document> {
         use aws_lc_rs::signature::{PqdsaKeyPair, ML_DSA_65_SIGNING};
         PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
@@ -86,7 +94,7 @@ impl Identity {
             .map_err(|_| anyhow::anyhow!("ML-DSA-65 key generation failed"))
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     fn from_der(der: &[u8]) -> Result<Self> {
         use rustls::pki_types::PrivatePkcs8KeyDer;
         let signer = aws::sign::any_supported_type(&PrivatePkcs8KeyDer::from(der).into())?;

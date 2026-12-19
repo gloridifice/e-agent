@@ -21,7 +21,9 @@ fn existing(id: &str) -> AttachTarget {
 
 impl Host {
     async fn open() -> anyhow::Result<Self> {
-        let tmp = tempfile::tempdir()?;
+        let tmp = tempfile::tempdir_in(e_runtime::platform::paths::storage_path(
+            std::env::temp_dir(),
+        ))?;
         let root = tmp.path().join("state");
         let service = Service::new(Store::open(Some(root.clone())).await?);
         let catalog = crate::host_catalog::HostCatalog::open(

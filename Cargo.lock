@@ -2400,6 +2400,7 @@ dependencies = [
  "quinn",
  "rustix 1.1.4",
  "rustls",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",

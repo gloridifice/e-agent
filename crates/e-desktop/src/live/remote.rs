@@ -13,10 +13,20 @@ pub(super) async fn publish(
 ) -> Result<()> {
     match event {
         fleet::Event::Code(code) => out.send(Event::PairingCode(code)).await?,
-        fleet::Event::Failed => out.send(Event::Error(None, tr(
-            "设备操作失败，请检查地址、指纹、密码和主机授权",
-            "Device operation failed. Check address, fingerprint, password and host approval.",
-        ).into())).await?,
+        fleet::Event::Failed => {
+            let message = if cfg!(target_os = "macos") {
+                tr(
+                    "设备操作失败，请检查钥匙串访问权限、地址、指纹、密码和主机授权",
+                    "Device operation failed. Check Keychain access, address, fingerprint, password and host approval.",
+                )
+            } else {
+                tr(
+                    "设备操作失败，请检查地址、指纹、密码和主机授权",
+                    "Device operation failed. Check address, fingerprint, password and host approval.",
+                )
+            };
+            out.send(Event::Error(None, message.into())).await?;
+        }
         fleet::Event::Changed => (),
     }
     if let Some(fleet) = fleet {

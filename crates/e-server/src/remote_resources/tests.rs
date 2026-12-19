@@ -210,7 +210,7 @@ async fn uploads_require_verified_stream_and_same_owner_and_follow_admission() -
     let file = store.stage(upload, data).await?;
     let abandoned = store.prepare(String::new(), vec![file]).await?;
     let path = attached_path(abandoned.message())?;
-    assert!(path.is_absolute() && path.starts_with(f.root.path().join("private")));
+    assert!(path.is_absolute() && path.starts_with(&f.db.root));
     assert_eq!(fs::read(&path)?, data);
     drop(abandoned);
     assert!(!path.exists());

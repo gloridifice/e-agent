@@ -151,7 +151,7 @@ cargo build --locked -p e-agent --bin e-server
 cargo test --locked -p e-desktop --bin e-desktop -- desktop_native_gallery --ignored --test-threads=1
 ```
 
-The first test interrupts QUIC during an approval and after a write but before the visitor reads its acknowledgement. The Desktop tests run two drivers through the live command and event interfaces. While a write awaits approval, the host takes control and edits the first line of a queued message. The visitor takes control back and edits it again. Both must preserve a trailing literal attachment example, with and without a real upload. They approve the write, verify the resulting native prompt, delete the source of a gallery image, then restart the service and both drivers to check paged history and visitor storage. These tests use loopback. They do not exercise native window input, discovery or the [two-device LAN setup](development.md#lan-workspaces-on-windows).
+The first test interrupts QUIC during an approval and after a write but before the visitor reads its acknowledgement. The Desktop tests run two drivers through the live command and event interfaces. While a write awaits approval, the host takes control and edits the first line of a queued message. The visitor takes control back and edits it again. Both must preserve a trailing literal attachment example, with and without a real upload. They approve the write, verify the resulting native prompt, delete the source of a gallery image, then restart the service and both drivers to check paged history and visitor storage. These tests use loopback. They do not exercise native window input, discovery or the [two-device LAN setup](development.md#lan-workspaces).
 
 ## Cursor compatibility gate
 
