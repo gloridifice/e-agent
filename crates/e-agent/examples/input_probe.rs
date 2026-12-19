@@ -1,17 +1,33 @@
-//! Raw Windows terminal input probe.
-//!
-//! Reproduces the production input setup exactly (raw mode plus
-//! `ENABLE_VIRTUAL_TERMINAL_INPUT`) and prints, for every stdin read, the raw
-//! bytes, the reader-time physical key snapshot, and the parsed crossterm
-//! event. Use it to find out what a specific terminal actually sends for keys
-//! such as Ctrl+Backspace instead of guessing at an encoding.
-//!
-//! Run: `cargo run -p e-dsh --example input_probe`. Press Ctrl+C to quit.
+//! Production terminal events on Unix; raw VT bytes, native modifiers and
+//! parsed events on Windows. Run `cargo run --locked -p e-agent --example input_probe`.
+//! Press Ctrl+C to quit. Paste contents are printed verbatim in event diagnostics.
 
+#[cfg(unix)]
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::io::Result<()> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+    use e_tui::runtime::{ProductionTerminalEvents, TerminalEventPort, TerminalOwner};
+
+    let mut terminal = TerminalOwner::new()?;
+    let mut events = ProductionTerminalEvents::new();
+    println!("Input probe. Try Shift+Enter, Ctrl+J and paste. Ctrl+C quits.\r");
+    while let Some(event) = events.next_event().await {
+        let event = event.map_err(std::io::Error::other)?;
+        println!("  parsed: {event:?}\r");
+        if matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release
+            && key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL)
+        {
+            break;
+        }
+    }
+    terminal.restore()
+}
+
+#[cfg(not(unix))]
 fn main() -> std::io::Result<()> {
     #[cfg(not(windows))]
     {
-        eprintln!("input_probe targets the Windows raw-VT input path.");
+        eprintln!("input_probe requires Unix or Windows.");
         Ok(())
     }
 

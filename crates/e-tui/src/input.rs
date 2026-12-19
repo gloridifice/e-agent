@@ -3133,14 +3133,22 @@ mod tests {
 
     #[test]
     fn enter_after_newline_sends_multiline_content() {
-        let mut s = state();
-        s.handle_key(&key(KeyCode::Char('a')), true);
-        s.handle_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT), true);
-        s.handle_key(&key(KeyCode::Char('b')), true);
-        // Enter sends the whole buffer, newline included (trailing ones trimmed).
-        let action = s.handle_key(&key(KeyCode::Enter), true);
-        assert!(matches!(action, InputAction::Send(text) if text == "a\nb"));
-        assert!(!s.multiline);
+        use crate::key_mapping::Platform;
+        let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        for (platform, newline) in [
+            (Platform::Other, shift_enter),
+            (Platform::Mac, shift_enter),
+            (Platform::Mac, ctrl('j')),
+        ] {
+            let mut s = state();
+            s.key_mapping = KeyMapping::from_user_toml_for("", platform).unwrap();
+            s.handle_key(&key(KeyCode::Char('a')), true);
+            assert_eq!(s.handle_key(&newline, true), InputAction::None);
+            s.handle_key(&key(KeyCode::Char('b')), true);
+            let action = s.handle_key(&key(KeyCode::Enter), true);
+            assert!(matches!(action, InputAction::Send(text) if text == "a\nb"));
+            assert!(!s.multiline);
+        }
     }
 
     #[test]

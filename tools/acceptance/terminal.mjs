@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,6 +40,12 @@ function environment(home) {
 }
 
 export async function terminalCase({ bin, log, signal, fixture }, scenario) {
+  if (process.platform === 'darwin') {
+    // npm can unpack node-pty's prebuilt spawn-helper without its execute bit.
+    const helper = path.resolve(import.meta.dirname, `../node_modules/node-pty/prebuilds/darwin-${process.arch}/spawn-helper`);
+    const info = lstatSync(helper, { throwIfNoEntry: false });
+    if (info?.isFile() && !(info.mode & 0o100)) chmodSync(helper, info.mode | 0o100);
+  }
   const home = mkdtempSync(path.join(os.tmpdir(), 'e-pty-'));
   const cwd = path.join(home, fixture?.workspace ?? 'workspace');
   const state = path.join(home, 'state');

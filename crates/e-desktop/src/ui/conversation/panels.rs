@@ -90,7 +90,7 @@ pub(super) fn strip(
             .on_scroll(cx.listener(move |_, e: &ScrollEvent, _, cx| {
                 let delta = e.delta.pixel_delta(px(28.));
                 // The normal horizontal scroll path handles native trackpad gestures.
-                if !e.modifiers.control && delta.x == px(0.) && delta.y != px(0.) {
+                if !e.modifiers.secondary(cx) && delta.x == px(0.) && delta.y != px(0.) {
                     let mut offset = scroll.offset();
                     offset.x = (offset.x + delta.y).clamp(-scroll.max_offset().x, px(0.));
                     scroll.set_offset(offset);

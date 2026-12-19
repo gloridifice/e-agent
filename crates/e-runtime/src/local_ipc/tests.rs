@@ -42,11 +42,13 @@ async fn local_ipc_uses_one_listener_for_canonical_aliases_and_multiple_connecti
     drop(listener);
     assert_eq!(alias.listen().err().unwrap().kind(), ErrorKind::WouldBlock);
     drop((first, second));
+    #[cfg(not(windows))]
+    let _restarted = alias.listen().unwrap();
     // Windows can retain a pipe instance until pending I/O cancellation completes.
+    #[cfg(windows)]
     let _restarted = timeout(Duration::from_secs(2), async {
         loop {
             match alias.listen() {
-                #[cfg(windows)]
                 Err(error) if error.raw_os_error() == Some(5) => {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }

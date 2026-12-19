@@ -59,6 +59,20 @@ Use `e history list` to find application history IDs, `e history read <id>` to r
 
 In the TUI, use `/resume` to search recent e conversations in the current workspace and its Git worktrees, and subscribe to the selected conversation. From the shell, use `e resume` to list recent conversations and `e resume <e-id>` (also `--resume` or `-r`) to reopen one in its saved workspace. This restores only application data; a native session ID or file is not accepted. New and reopened panes do not start a backend until an eligible send. Use `e --help` for launch options and application maintenance commands.
 
+## Apple Silicon macOS
+
+Use macOS 14 or later on arm64 with Xcode (including `metal` and `metallib`), Rust, CMake and Python 3.9 or later. Run from the repository root:
+
+```sh
+git submodule update --init vendor/yummy-gpui
+cargo build --locked -p e-agent --bins -p e-desktop --bin e-desktop
+target/debug/e-desktop --mock
+```
+
+Run `target/debug/e pi` or `target/debug/e-desktop` for a live session. Both need the sibling `e-server`. They share an [isolated development environment](../specs/configuration-and-storage.md#macos-environment-selection), not the installed app's state. Finder launches do not source interactive shell profiles; install agents in a [discoverable location](../specs/runtime-and-adapters.md#host-discovery-and-process-ownership).
+
+Run `python3 tools/macos/package.py` to build both speech helpers, the CLI pair and Desktop. For faster local iterations add `--debug` or reuse trusted arm64 helpers from `bash tools/voice/build-macos.sh DIR` with `--helpers-dir DIR`. The script signs helpers before embedding their digests and verifies the extracted CLI and mounted DMG. Find the CLI tarball, `e Desktop.app` and DMG under the Cargo target directory's `macos-pack/release/` or `macos-pack/debug/`. Install the whole app, or extract both CLI binaries together. Use the app bundle for microphone access. Local and manual **macOS packages** builds use ad hoc signatures and are not notarized distribution builds.
+
 ## Windows speech engines
 
 Use the Windows package below to test local dictation. Packaging [builds both CPU helpers](../../tools/voice/build.ps1) and pins their SHA-256 digests in Desktop. Keep the two `e-voice-*.exe` files alongside that client. No separate engine release or signing step is needed. A plain Cargo build does not bundle helpers; cloud transcription remains available. Models are downloaded on demand in Voice settings.
@@ -219,6 +233,8 @@ Pushing a stable `vX.Y.Z` tag triggers [the release workflow](../../.github/work
 Each CLI archive contains both executables, the `e` README, the project license files, and the license notices for the embedded KaTeX fonts and gpu-lexer model. The [Windows package workflow](../../.github/workflows/windows-desktop.yml) checks out the public pinned GPUI submodule and builds Desktop separately. Its installer and portable ZIP include both clients, the speech helpers, the service and app-local Visual C++ runtime. A client update ZIP includes the speech helpers but excludes the service and shared runtime; the full update ZIP includes all of them. These archives provide distribution inputs, not an installed update engine.
 
 Use **Actions → Windows desktop packages → Run workflow** to rehearse builds without publishing. The manual artifact uses revisions 1/1 and an ephemeral Ed25519 test key. It includes the test public key, signed manifest and checksums. Do not trust this key in production. The workflow tests portable storage, Setup, reinstallation, PATH ownership and uninstall on a disposable hosted runner.
+
+To include macOS arm64 in stable releases, protect release tags and the `macos-signing` environment, then set repository variables `MACOS_RELEASE_ENABLED=true` and `MACOS_IDENTITY` (the exact Developer ID Application certificate name including Team ID). Configure environment secrets `MACOS_P12_BASE64`, `MACOS_P12_PASSWORD`, `MACOS_API_KEY_BASE64` (the `.p8` key), `MACOS_API_KEY_ID` and `MACOS_API_ISSUER`. The [macOS workflow](../../.github/workflows/macos.yml) separates helper signing and final signing from compilation and smoke tests. Both signing jobs may require approval. Publication waits for notarization, stapling, Gatekeeper checks and package verification. Without the opt-in, the Windows and Linux release set is unchanged.
 
 Before the first stable desktop tag:
 

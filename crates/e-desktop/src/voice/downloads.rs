@@ -471,16 +471,30 @@ fn digest(path: &Path) -> Result<String> {
     Ok(hex(hash))
 }
 pub(super) fn verified_binary(m: &Model) -> Result<PathBuf> {
+    ensure!(
+        cfg!(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )),
+        tr(
+            "本地语音引擎仅支持 Windows x64 或 Apple 芯片 Mac。",
+            "Local speech engines require Windows x64 or an Apple Silicon Mac."
+        )
+    );
     let expected = if m.id == "sensevoice" {
         option_env!("E_SENSEVOICE_SHA256")
     } else {
         option_env!("E_WHISPER_SHA256")
     }
     .context(tr(
-        "此构建未包含语音引擎，请使用 Windows 安装版或便携版。",
-        "This build has no speech engines. Use the Windows installer or portable package.",
+        "此构建未包含语音引擎，请使用打包的桌面端。",
+        "This build has no speech engines. Use the packaged Desktop app.",
     ))?;
-    let exe = std::env::current_exe()?.with_file_name(format!("e-voice-{}.exe", m.engine()));
+    let exe = std::env::current_exe()?.with_file_name(format!(
+        "e-voice-{}{}",
+        m.engine(),
+        std::env::consts::EXE_SUFFIX
+    ));
     verify_helper(&exe, expected)?;
     Ok(exe)
 }
@@ -489,6 +503,15 @@ fn verify_helper(exe: &Path, expected: &str) -> Result<()> {
         "内置语音引擎缺失或校验失败，请重新安装应用。",
         "The bundled speech engine is missing or damaged. Reinstall the app.",
     );
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = exe.symlink_metadata().context(invalid)?;
+        ensure!(
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0,
+            invalid
+        );
+    }
     ensure!(digest(exe).context(invalid)? == expected, invalid);
     Ok(())
 }
@@ -538,14 +561,8 @@ impl Transfer<'_> {
         Ok(format!("{}/{}", self.mirror.trim_end_matches('/'), url))
     }
     async fn prepare(&self, p: &mut Progress) -> Result<Phase> {
-        ensure!(
-            cfg!(all(windows, target_arch = "x86_64")),
-            tr(
-                "本地语音引擎仅支持 Windows x64。",
-                "Local speech engines require Windows x64."
-            )
-        );
         let m = p.model;
+        verified_binary(m)?;
         let mut parts = vec![];
         if !m.installed(self.dir) {
             let root = self.stage.join("model");

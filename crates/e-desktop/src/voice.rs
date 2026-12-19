@@ -18,6 +18,8 @@ use std::{
 };
 pub mod downloads;
 mod engine;
+#[cfg(target_os = "macos")]
+mod macos;
 use engine::Engine;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -332,6 +334,10 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<()> {
         !config.vocabulary.contains('\0') && config.vocabulary.len() <= 4096,
         "Invalid voice vocabulary"
     );
+    #[cfg(target_os = "macos")]
+    if !macos::authorize(worker)? {
+        return Ok(());
+    }
     let device = cpal::default_host()
         .default_input_device()
         .context("No default microphone")?;

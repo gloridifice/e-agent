@@ -318,16 +318,12 @@ impl Drop for Cleanup {
 
 pub(super) fn resolve_executable(program: &str, cwd: &Path) -> Result<PathBuf> {
     fn executable(path: &Path) -> bool {
-        let Ok(meta) = path.metadata() else {
-            return false;
-        };
-        if !meta.is_file() {
+        if !e_runtime::platform::is_executable(path) {
             return false;
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o111 != 0
+            true
         }
         #[cfg(windows)]
         // Rust launches batch files through cmd.exe, which is not an argv transport.
@@ -347,14 +343,9 @@ pub(super) fn resolve_executable(program: &str, cwd: &Path) -> Result<PathBuf> {
     } else if path.components().count() > 1 {
         vec![cwd.join(path)]
     } else {
-        env::var_os("PATH")
-            .map(|path| {
-                env::split_paths(&path)
-                    .filter(|entry| entry.is_absolute())
-                    .map(|entry| entry.join(program))
-                    .collect()
-            })
-            .unwrap_or_default()
+        env::split_paths(&e_runtime::platform::search_path())
+            .map(|entry| entry.join(program))
+            .collect()
     };
     for path in bins {
         #[cfg(windows)]

@@ -8,6 +8,8 @@ export async function settings(ctx) {
   await ctx.start('pi');
   await ctx.submit('/help');
   await ctx.expect('Help — e');
+  await ctx.expect('Global');
+  if (!ctx.screen().includes('Reading View')) ctx.key('jjjj');
   await ctx.expect('Reading View');
   ctx.step('Open help and inspect keyboard actions');
   ctx.key('\x1b');

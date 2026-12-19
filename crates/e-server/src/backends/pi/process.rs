@@ -7,10 +7,12 @@ use std::{
     time::Duration,
 };
 
+#[cfg(unix)]
+use e_runtime::platform::process::{child_exit_success, confirm_group_stop, kill_process_group};
 use e_runtime::{BackendId, ExecutionBoundary, RuntimeError, RuntimeErrorKind};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::{Child, Command},
+    process::Child,
     sync::mpsc,
 };
 
@@ -108,23 +110,9 @@ impl PiLaunchOptions {
 
     pub fn locate_executable(&self) -> Option<PathBuf> {
         #[cfg(windows)]
-        {
-            resolve_windows_executable(
-                &self.executable,
-                &std::env::var_os("PATH").unwrap_or_default(),
-            )
-        }
+        return resolve_windows_executable(&self.executable, &e_runtime::platform::search_path());
         #[cfg(not(windows))]
-        {
-            let path = Path::new(&self.executable);
-            if path.components().count() > 1 {
-                path.is_file().then(|| path.to_owned())
-            } else {
-                std::env::split_paths(&std::env::var_os("PATH")?)
-                    .map(|dir| dir.join(path))
-                    .find(|path| path.is_file())
-            }
-        }
+        e_runtime::platform::find_executable(&self.executable)
     }
 
     pub(super) fn validate_execution(&self) -> Result<(), RuntimeError> {
@@ -230,6 +218,10 @@ pub enum PiProcessEvent {
 
 pub struct PiProcess {
     child: Option<Child>,
+    #[cfg(unix)]
+    exit_signal: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    cleanup_failed: bool,
     outbound: mpsc::Sender<RpcCommand>,
     inbound: mpsc::Receiver<PiProcessEvent>,
     stderr_tail: Arc<Mutex<VecDeque<u8>>>,
@@ -248,7 +240,11 @@ impl PiProcess {
         };
         let args = options.args(guidance.as_ref().map(|(_, path)| path.as_path()));
         let guidance_dir = guidance.map(|(dir, _)| dir);
-        let executable = resolve_executable(&options.executable);
+        let executable = options.locate_executable().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Pi executable not found; install Pi or configure --pi or EAGENT_PI_EXECUTABLE"
+            )
+        })?;
         let mut command = e_runtime::background_process::async_command(&executable);
         crate::backends::detach_pane_context(&mut command);
         command
@@ -282,7 +278,11 @@ impl PiProcess {
             command.env(MODEL_ALIASES_FILE, path);
         }
         #[cfg(unix)]
-        command.process_group(0);
+        let exit_signal = {
+            use tokio::signal::unix::{signal, SignalKind};
+            command.process_group(0);
+            signal(SignalKind::child())?
+        };
         let mut child = command.spawn().map_err(|error| {
             anyhow::anyhow!(
                 "cannot start Pi RPC with `{}` (resolved as `{}`): {error}. Install @earendil-works/pi-coding-agent and ensure its bin directory is on PATH",
@@ -313,6 +313,10 @@ impl PiProcess {
 
         Ok(Self {
             child: Some(child),
+            #[cfg(unix)]
+            exit_signal,
+            #[cfg(unix)]
+            cleanup_failed: false,
             outbound,
             inbound,
             stderr_tail,
@@ -333,6 +337,19 @@ impl PiProcess {
     }
 
     pub async fn recv(&mut self) -> Option<PiProcessEvent> {
+        // Descendants can hold stdout open after the launcher exits. Stop them
+        // on SIGCHLD, then drain the reader's buffered records through EOF.
+        #[cfg(unix)]
+        while self.child.as_ref().and_then(Child::id).is_some() {
+            tokio::select! {
+                event = self.inbound.recv() => return event,
+                _ = self.exit_signal.recv() => {
+                    if let Err(error) = self.try_exit() {
+                        return Some(PiProcessEvent::Fatal(format!("Pi RPC cleanup: {error}")));
+                    }
+                }
+            }
+        }
         self.inbound.recv().await
     }
 
@@ -348,12 +365,34 @@ impl PiProcess {
     }
 
     pub fn try_exit(&mut self) -> Result<Option<std::process::ExitStatus>, std::io::Error> {
-        self.child.as_mut().map_or(Ok(None), Child::try_wait)
+        let Some(child) = &mut self.child else {
+            return Ok(None);
+        };
+        #[cfg(unix)]
+        if let Some(pid) = child.id() {
+            if child_exit_success(pid)?.is_none() {
+                return Ok(None);
+            }
+            // Keep the leader waitable until after signalling: reaping frees its PID.
+            let stopped = kill_process_group(pid as i32);
+            let status = child.try_wait()?;
+            if let Err(error) = confirm_group_stop(pid as i32, stopped) {
+                self.cleanup_failed = true;
+                return Err(error);
+            }
+            return Ok(status);
+        }
+        child.try_wait()
     }
 
     pub(super) async fn exit_error(&mut self) -> String {
         // Stdout EOF can beat both launcher exit and the last stderr read.
         let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            #[cfg(unix)]
+            while self.child.is_some() && matches!(self.try_exit(), Ok(None)) {
+                self.exit_signal.recv().await;
+            }
+            #[cfg(not(unix))]
             if let Some(child) = &mut self.child {
                 let _ = child.wait().await;
             }
@@ -389,10 +428,12 @@ impl PiProcess {
 
     pub(crate) async fn shutdown_confirmed(&mut self) -> bool {
         let terminated = match self.child.take() {
-            Some(mut child) => terminate(&mut child).await,
+            Some(child) => terminate(child).await,
             None => true,
         };
         self.guidance_dir.take();
+        #[cfg(unix)]
+        let terminated = terminated && !self.cleanup_failed;
         terminated
     }
 }
@@ -423,41 +464,33 @@ fn materialize_guidance(text: &str) -> std::io::Result<(tempfile::TempDir, PathB
 
 impl Drop for PiProcess {
     fn drop(&mut self) {
-        let Some(mut child) = self.child.take() else {
+        let Some(child) = self.child.take() else {
             return;
         };
+        let cleanup = terminate(child);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let guidance_dir = self.guidance_dir.take();
             runtime.spawn(async move {
-                terminate(&mut child).await;
+                cleanup.await;
                 drop(guidance_dir);
             });
-        } else {
-            let _ = child.start_kill();
         }
     }
 }
 
-async fn terminate(child: &mut Child) -> bool {
-    if child.try_wait().ok().flatten().is_none() {
-        if let Some(pid) = child.id() {
-            #[cfg(windows)]
-            let mut kill = {
-                let mut command = Command::new("taskkill.exe");
-                command
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .creation_flags(0x0800_0000);
-                command
-            };
-            #[cfg(unix)]
-            let mut kill = {
-                let mut command = Command::new("kill");
-                command.args(["-KILL", "--", &format!("-{pid}")]);
-                command
-            };
-            #[cfg(any(windows, unix))]
-            {
-                kill.stdin(std::process::Stdio::null())
+fn terminate(mut child: Child) -> impl std::future::Future<Output = bool> {
+    // Signal synchronously even when Drop runs during runtime teardown.
+    #[cfg(unix)]
+    let stopped = child
+        .id()
+        .map(|pid| (pid as i32, kill_process_group(pid as i32)));
+    async move {
+        #[cfg(windows)]
+        if child.try_wait().ok().flatten().is_none() {
+            if let Some(pid) = child.id() {
+                let mut kill = e_runtime::background_process::async_command("taskkill.exe");
+                kill.args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .kill_on_drop(true);
@@ -465,11 +498,15 @@ async fn terminate(child: &mut Child) -> bool {
             }
         }
         let _ = child.start_kill();
+        let reaped = matches!(
+            tokio::time::timeout(SHUTDOWN_TIMEOUT, child.wait()).await,
+            Ok(Ok(_))
+        );
+        #[cfg(unix)]
+        let reaped =
+            reaped && stopped.is_none_or(|(pid, result)| confirm_group_stop(pid, result).is_ok());
+        reaped
     }
-    matches!(
-        tokio::time::timeout(SHUTDOWN_TIMEOUT, child.wait()).await,
-        Ok(Ok(_))
-    )
 }
 
 async fn write_loop(
@@ -571,39 +608,27 @@ async fn stderr_loop(mut stderr: tokio::process::ChildStderr, tail: Arc<Mutex<Ve
     }
 }
 
-fn resolve_executable(executable: &str) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(path) = resolve_windows_executable(
-            executable,
-            std::env::var_os("PATH").as_deref().unwrap_or_default(),
-        ) {
-            return path;
-        }
-    }
-    PathBuf::from(executable)
-}
-
 /// `std::process::Command` does not consistently apply Windows `PATHEXT` to
 /// npm's `.cmd` shims. Resolve the native launcher explicitly before spawn.
 #[cfg(windows)]
 fn resolve_windows_executable(executable: &str, path_value: &std::ffi::OsStr) -> Option<PathBuf> {
     let requested = Path::new(executable);
-    let has_directory = requested.is_absolute()
-        || requested
-            .parent()
-            .is_some_and(|parent| !parent.as_os_str().is_empty());
-    if has_directory {
+    if requested.is_absolute() {
         return executable_candidates(requested)
             .into_iter()
             .find(|candidate| candidate.is_file());
     }
 
-    std::env::split_paths(path_value).find_map(|directory| {
-        executable_candidates(&directory.join(requested))
-            .into_iter()
-            .find(|candidate| candidate.is_file())
-    })
+    if requested.file_name()? != requested.as_os_str() {
+        return None;
+    }
+    std::env::split_paths(path_value)
+        .filter(|dir| dir.is_absolute())
+        .find_map(|directory| {
+            executable_candidates(&directory.join(requested))
+                .into_iter()
+                .find(|candidate| candidate.is_file())
+        })
 }
 
 #[cfg(windows)]
@@ -652,6 +677,21 @@ mod tests {
         let path = std::env::join_paths([temp.path()]).unwrap();
 
         assert_eq!(resolve_windows_executable("pi", &path), Some(shim));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launcher_exit_closes_descendant_held_stdout() {
+        let mut options = PiLaunchOptions::for_cwd(".");
+        options.executable = "/bin/sh".into();
+        options.executable_args = vec!["-c".into(), "/bin/sleep 5 & exit 3".into()];
+        let mut process = PiProcess::spawn(&options).await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(2), process.recv())
+            .await
+            .expect("descendant still holds the RPC pipe");
+        assert!(matches!(event, Some(PiProcessEvent::Eof)));
+        assert_eq!(process.try_exit().unwrap().unwrap().code(), Some(3));
+        assert!(process.shutdown_confirmed().await);
     }
 
     #[tokio::test]

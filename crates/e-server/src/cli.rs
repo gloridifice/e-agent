@@ -43,6 +43,8 @@ async fn run() -> io::Result<()> {
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     };
     crate::storage::initialize_environment().map_err(io::Error::other)?;
+    #[cfg(target_os = "macos")]
+    let path = crate::storage::resolve_state_root(Some(path)).map_err(io::Error::other)?;
     let endpoint = Endpoint::new(path)?;
     let mut listener = endpoint.listen()?;
     let service = Service::new(

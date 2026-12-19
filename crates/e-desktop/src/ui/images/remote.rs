@@ -62,7 +62,7 @@ impl Picture {
                     let _permit = decoders.acquire().await.ok()?;
                     let image = match kind {
                         ResourceKind::ThumbnailPng => decode_limited(&bytes, 256, 256 * 256)?,
-                        ResourceKind::ImagePng => decode_bytes(bytes)?,
+                        ResourceKind::ImagePng => decode_limited(&bytes, 8192, 16 * 1024 * 1024)?,
                         ResourceKind::Preview => return None,
                     };
                     Some(render_image(image))

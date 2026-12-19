@@ -42,11 +42,13 @@ impl NativeLaunch {
             return acp::locate_executable(self.executable.clone());
         }
         if self.backend == BackendId::Pi {
-            return self.executable.clone().filter(|path| path.is_file());
+            return self
+                .executable
+                .clone()
+                .filter(|path| e_runtime::platform::is_executable(path));
         }
         if let Some(path) = &self.executable {
-            return (path.is_absolute()
-                && path.is_file()
+            return (e_runtime::platform::is_executable(path)
                 && (!cfg!(windows)
                     || path
                         .extension()

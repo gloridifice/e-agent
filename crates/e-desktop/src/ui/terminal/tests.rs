@@ -7,7 +7,10 @@ use alacritty_terminal::{
     index::{Point, Side},
     selection::{Selection, SelectionType},
 };
-use gpui::{AppContext, KeyUpEvent, Keystroke, PlatformInput, TestAppContext, WindowOptions};
+use gpui::{
+    AppContext, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput,
+    TestAppContext, WindowOptions,
+};
 use std::time::Duration;
 use yummy_gpui::kit;
 
@@ -89,23 +92,61 @@ fn terminal_only_receives_keys_not_owned_by_the_desktop(cx: &mut TestAppContext)
         .advance_clock(Duration::from_millis(250));
     cx.run_until_parked();
     assert_eq!(cx.update(|cx| desktop.read(cx).current), 2);
-    cx.update(|cx| {
-        let screen = desktop.read(cx).panels[&2]
+    let screen = cx.update(|cx| {
+        desktop.read(cx).panels[&2]
             .as_terminal()
             .unwrap()
             .view
-            .clone();
-        screen.update(cx, |s, cx| {
-            s.receive("文本".as_bytes(), cx);
-            s.term.selection = Some(Selection::new(
-                SelectionType::Semantic,
-                Point::default(),
-                Side::Left,
-            ));
-        });
+            .clone()
     });
-    cx.simulate_keystrokes(handle, "ctrl-c");
-    cx.simulate_keystrokes(handle, "alt-h ctrl-t ctrl-l ctrl-c up ctrl-v enter");
+    let selection = || {
+        Some(Selection::new(
+            SelectionType::Semantic,
+            Point::default(),
+            Side::Left,
+        ))
+    };
+    screen.update(cx, |s, cx| {
+        s.receive("文本".as_bytes(), cx);
+        s.term.selection = selection();
+    });
+    if cfg!(target_os = "macos") {
+        cx.simulate_keystrokes(handle, "cmd-c cmd-c alt-h ctrl-t ctrl-l");
+        screen.update(cx, |s, _| s.term.selection = selection());
+        cx.simulate_keystrokes(handle, "ctrl-c up cmd-v enter");
+    } else {
+        cx.simulate_keystrokes(handle, "ctrl-c alt-h ctrl-t ctrl-l ctrl-c up ctrl-v enter");
+    }
+    cx.update_window(handle, |_, w, cx| {
+        screen.update(cx, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "中文🌎", Some(1..1), w, cx);
+            assert_eq!(s.marked_text_range(w, cx), Some(0..4));
+            assert_eq!(s.selected_text_range(false, w, cx).unwrap().range, 1..1);
+            assert_eq!(
+                s.text_for_range(2..4, &mut None, w, cx).as_deref(),
+                Some("🌎")
+            );
+        });
+    })
+    .unwrap();
+    cx.update_window(handle, |_, w, cx| {
+        // Simulated keystrokes also insert a newline; the IME owns the commit here.
+        for key in ["up", "enter"] {
+            w.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        }
+        screen.update(cx, |s, cx| {
+            s.replace_text_in_range(None, "中文🌎", w, cx);
+            assert!(s.marked_text_range(w, cx).is_none());
+        });
+    })
+    .unwrap();
     cx.update(|cx| {
         let tabs = &desktop.read(cx).panels;
         assert!(
@@ -120,18 +161,18 @@ fn terminal_only_receives_keys_not_owned_by_the_desktop(cx: &mut TestAppContext)
                 .is_empty()
         );
         assert_eq!(
-            tabs[&2]
-                .as_terminal()
-                .unwrap()
-                .view
-                .read(cx)
-                .pending
-                .as_ref()
-                .unwrap(),
-            "\x1bh\x14\x0c\x03\x1bOA\x1b[200~文本\x1b[201~\r".as_bytes()
+            screen.read(cx).pending.as_ref().unwrap(),
+            "\x1bh\x14\x0c\x03\x1bOA\x1b[200~文本\x1b[201~\r中文🌎".as_bytes()
         );
     });
-    cx.simulate_keystrokes(handle, "ctrl-w");
+    cx.simulate_keystrokes(
+        handle,
+        if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-w"
+        },
+    );
     assert_eq!(cx.update(|cx| desktop.read(cx).current), 1);
     assert!(rx.is_empty());
 }

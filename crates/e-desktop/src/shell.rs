@@ -1,4 +1,5 @@
 use anyhow::{Result, bail, ensure};
+use e_runtime::platform;
 use serde::{Deserialize, Serialize};
 use std::{ffi::OsString, path::PathBuf};
 use yummy_gpui::kit::{
@@ -15,10 +16,25 @@ pub enum ShellKind {
     Cmd,
     GitBash,
     Wsl,
+    Zsh,
+    Bash,
+    Fish,
+    Sh,
     Custom,
 }
 
 impl ShellKind {
+    #[cfg(unix)]
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Zsh,
+        Self::Bash,
+        Self::Fish,
+        Self::Sh,
+        Self::Custom,
+    ];
+
+    #[cfg(windows)]
     pub const ALL: [Self; 7] = [
         Self::Auto,
         Self::PowerShell,
@@ -38,21 +54,31 @@ impl ShellKind {
             Self::Cmd => "CMD",
             Self::GitBash => "Git Bash",
             Self::Wsl => "WSL",
+            Self::Zsh => "zsh",
+            Self::Bash => "bash",
+            Self::Fish => "fish",
+            Self::Sh => "sh",
             Self::Custom => tr("自定义", "Custom"),
         }
     }
 
+    #[cfg(unix)]
+    fn executable(self) -> Option<(Self, PathBuf)> {
+        match self {
+            Self::Auto => Some((self, platform::default_shell().into())),
+            Self::Zsh | Self::Bash | Self::Fish | Self::Sh => {
+                platform::find_executable(self.label()).map(|path| (self, path))
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(windows)]
     fn executable(self) -> Option<(Self, PathBuf)> {
         let from_env = |var: &str, suffix: &str| {
             std::env::var_os(var).map(|root| PathBuf::from(root).join(suffix))
         };
-        let on_path = |name: &str| {
-            std::env::var_os("PATH").and_then(|path| {
-                std::env::split_paths(&path)
-                    .map(|dir| dir.join(name))
-                    .find(|p| p.is_file())
-            })
-        };
+        let on_path = platform::find_executable;
         let candidates = match self {
             Self::PowerShell => vec![
                 on_path("pwsh.exe"),
@@ -81,20 +107,11 @@ impl ShellKind {
                     .and_then(|git| git.parent()?.parent().map(|root| root.join("bin/bash.exe"))),
             ],
             Self::Auto => {
-                #[cfg(windows)]
                 return [Self::PowerShell, Self::WindowsPowerShell, Self::Cmd]
                     .into_iter()
                     .find_map(Self::executable);
-                #[cfg(not(windows))]
-                return Some((
-                    self,
-                    std::env::var_os("SHELL")
-                        .map(PathBuf::from)
-                        .filter(|p| p.is_absolute() && p.is_file())
-                        .unwrap_or_else(|| PathBuf::from("/bin/sh")),
-                ));
             }
-            Self::Custom => return None,
+            _ => return None,
         };
         candidates
             .into_iter()
@@ -123,8 +140,12 @@ impl ShellConfig {
                 !self.executable.contains('\0') && self.args.iter().all(|arg| !arg.contains('\0')),
                 "Shell executable and arguments cannot contain NUL"
             );
+            let program = self.executable.trim();
+            #[cfg(unix)]
+            let program = platform::find_executable(program)
+                .ok_or_else(|| anyhow::anyhow!("Shell not found: {program}"))?;
             return Ok((
-                self.executable.trim().into(),
+                program.into(),
                 self.args.iter().map(OsString::from).collect(),
             ));
         }
@@ -167,7 +188,11 @@ pub struct Editor {
 impl Editor {
     pub fn new(config: ShellConfig, w: &mut Window, cx: &mut App) -> Self {
         Self {
-            shell: config.shell,
+            shell: if ShellKind::ALL.contains(&config.shell) {
+                config.shell
+            } else {
+                ShellKind::Auto
+            },
             executable: cx.new(|cx| InputState::new(w, cx).default_value(config.executable)),
             args: cx.new(|cx| {
                 TextareaState::new(w, cx)

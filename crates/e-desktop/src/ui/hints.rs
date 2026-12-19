@@ -200,11 +200,17 @@ impl Desktop {
                 h.key("Shift+Drag", tr("选择文本", "Select text"));
             }
             if selected {
-                h.key("Ctrl+C / Ctrl+Shift+C", tr("复制", "Copy"));
-            } else {
+                let copy = if cfg!(target_os = "macos") {
+                    "⌘C"
+                } else {
+                    "Ctrl+C / Ctrl+Shift+C"
+                };
+                h.key(copy, tr("复制", "Copy"));
+            }
+            if !selected || cfg!(target_os = "macos") {
                 h.key("Ctrl+C", tr("中断", "Interrupt"));
             }
-            h.key("Ctrl+V", tr("粘贴", "Paste"));
+            h.key(primary_key!("V"), tr("粘贴", "Paste"));
             if chat.is_some() {
                 h.key(key(NewTerminal), tr("新建终端", "New terminal"));
             } else {
@@ -249,7 +255,7 @@ impl Desktop {
             .is_some_and(|e| e.editor.read(cx).focus_handle(cx).is_focused(w))
         {
             h.name = tr("编辑排队消息", "Edit queued message");
-            h.key("Ctrl+V", tr("粘贴", "Paste"));
+            h.key(primary_key!("V"), tr("粘贴", "Paste"));
             return;
         }
         if let Some(editor) = editor {
@@ -270,7 +276,7 @@ impl Desktop {
             let map = &self.shortcuts.active;
             let working = c.session.status == Status::Working;
             if !editor.read(cx).selected_range().is_empty() {
-                h.key("Ctrl+C", tr("复制", "Copy"));
+                h.key(primary_key!("C"), tr("复制", "Copy"));
             }
             self.composer_action_hints(h, false);
             if c.can_interrupt() {
@@ -303,7 +309,7 @@ impl Desktop {
             tr("会话正文", "Conversation")
         };
         if base::TextSelection::has_selection(w, cx) {
-            h.key("Ctrl+C", tr("复制", "Copy"));
+            h.key(primary_key!("C"), tr("复制", "Copy"));
         }
         self.page_hints(h);
         if c.remote.is_none() && !blocked && !child {

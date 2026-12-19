@@ -17,7 +17,7 @@ mod remote;
 
 fn press(handle: AnyWindowHandle, cx: &mut TestAppContext, key: &'static str, repeat: bool) {
     cx.update_window(handle, |_, w, cx| {
-        let keystroke = Keystroke::parse(key).unwrap();
+        let keystroke = Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
         w.dispatch_keystroke(keystroke.clone(), cx);
         if repeat {
             w.dispatch_event(
@@ -593,7 +593,7 @@ fn close_shortcut_keeps_work_running_but_hides_idle_conversations(cx: &mut TestA
         rx,
         k,
     } = open_desktop(cx);
-    press(handle, cx, "ctrl-w", false);
+    press(handle, cx, "secondary-w", false);
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| {
             assert!(!s.is_open_chat(k) && s.matches(k, ""));
@@ -604,7 +604,7 @@ fn close_shortcut_keeps_work_running_but_hides_idle_conversations(cx: &mut TestA
     .unwrap();
     tx.try_send(Event::State(k, Status::Idle)).unwrap();
     cx.run_until_parked();
-    press(handle, cx, "ctrl-w", false);
+    press(handle, cx, "secondary-w", false);
     assert!(matches!(rx.try_recv(), Ok(Command::Detach(key)) if key == k));
     cx.update(|cx| {
         let s = view.read(cx);
@@ -769,7 +769,7 @@ fn temporary_new_preserves_source_and_idle_close_deletes_once(cx: &mut TestAppCo
         })
     })
     .unwrap();
-    press(handle, cx, "ctrl-w", true);
+    press(handle, cx, "secondary-w", true);
     assert!(
         matches!(rx.try_recv(), Ok(Command::DeleteTemporary(k, id)) if k == key && id == info.id)
     );
@@ -879,7 +879,7 @@ fn picker_returns_focus_only_to_the_initiating_composer(cx: &mut TestAppContext)
     };
     cx.update_window(handle, |_, w, cx| w.focus(&view.read(cx).focus.clone(), cx))
         .unwrap();
-    press(handle, cx, "ctrl-l", false);
+    press(handle, cx, "secondary-l", false);
     press(handle, cx, "escape", false);
     assert!(!focused(cx));
     cx.update_window(handle, |_, w, cx| {
@@ -890,7 +890,7 @@ fn picker_returns_focus_only_to_the_initiating_composer(cx: &mut TestAppContext)
         })
     })
     .unwrap();
-    for (open, close) in [("ctrl-l", "escape"), ("ctrl-e", "enter")] {
+    for (open, close) in [("secondary-l", "escape"), ("secondary-e", "enter")] {
         press(handle, cx, open, false);
         assert!(!focused(cx));
         press(handle, cx, close, false);
@@ -916,7 +916,7 @@ fn picker_returns_focus_only_to_the_initiating_composer(cx: &mut TestAppContext)
         window.update(|_, cx| assert!(view.read(cx).menu.map(|(m, _)| m) == expected));
         assert_eq!(focused(&mut window), expected.is_none());
     }
-    press(handle, &mut window, "ctrl-e", false);
+    press(handle, &mut window, "secondary-e", false);
     let outside = window.update(|_, cx| view.read(cx).chats[&k].viewport.scroll.bounds().center());
     window.simulate_mouse_move(outside, None, Default::default());
     window.simulate_click(outside, Default::default());
@@ -941,7 +941,7 @@ fn picker_can_select_an_enabled_agent_while_its_directory_is_missing(cx: &mut Te
         .try_send(Event::Discovery(cursor.backend, Discovery::Checking))
         .unwrap();
     cx.run_until_parked();
-    for key in ["ctrl-l", "left", "down", "right"] {
+    for key in ["secondary-l", "left", "down", "right"] {
         press(app.handle, cx, key, false);
     }
     app.tx
@@ -997,7 +997,7 @@ fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
     )]))
     .unwrap();
     cx.run_until_parked();
-    press(handle, cx, "ctrl-l", false);
+    press(handle, cx, "secondary-l", false);
     press(handle, cx, "tab", false);
     assert!(rx.is_empty());
     press(handle, cx, "shift-d", false);
@@ -1011,7 +1011,7 @@ fn picker_defaults_do_not_select_or_close(cx: &mut TestAppContext) {
     );
     cx.update(|cx| assert!(matches!(view.read(cx).menu, Some((Menu::Models(_), _)))));
     press(handle, cx, "escape", true);
-    press(handle, cx, "ctrl-e", false);
+    press(handle, cx, "secondary-e", false);
     hover(cx, 1);
     press(handle, cx, "shift-d", false);
     assert!(
@@ -1213,7 +1213,7 @@ fn virtual_tool_tail_keeps_preview_while_responding(cx: &mut TestAppContext) {
         .unwrap();
     app.tx.try_send(Event::Responding(app.k, true)).unwrap();
     cx.run_until_parked();
-    for (key, following) in [("ctrl-home", false), ("ctrl-end", true)] {
+    for (key, following) in [("secondary-home", false), ("secondary-end", true)] {
         press(app.handle, cx, key, false);
         cx.update(|cx| {
             let chat = &app.view.read(cx).chats[&app.k];
@@ -1248,12 +1248,12 @@ fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppCo
     cx.run_until_parked();
     let list = cx.update(|cx| app.view.read(cx).chats[&k].viewport.list.clone().unwrap());
     assert!(app.rx.is_empty());
-    press(app.handle, cx, "ctrl-home", false);
+    press(app.handle, cx, "secondary-home", false);
     assert!(matches!(app.rx.try_recv(), Ok(Command::Older(key)) if key == k));
     history(0, false);
     cx.run_until_parked();
     assert_eq!(list.logical_scroll_top().item_ix, 50);
-    press(app.handle, cx, "ctrl-home", false);
+    press(app.handle, cx, "secondary-home", false);
     assert_eq!(list.logical_scroll_top().item_ix, 0);
     assert!(app.rx.is_empty());
 }
@@ -1401,7 +1401,7 @@ fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut 
             c.transcript.index.source(1),
         )
     });
-    press(app.handle, cx, "ctrl-home", false);
+    press(app.handle, cx, "secondary-home", false);
     assert!(matches!(app.rx.try_recv(), Ok(Command::Older(key)) if key == k));
     list.scroll_to(gpui::ListOffset {
         item_ix: 0,
@@ -1450,7 +1450,7 @@ fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut 
         cx.run_until_parked();
     }
     assert_eq!(list.logical_scroll_top().item_ix, 3);
-    press(app.handle, cx, "ctrl-end", false);
+    press(app.handle, cx, "secondary-end", false);
     assert!(list.is_following_tail());
     cx.update(|cx| {
         let chat = &app.view.read(cx).chats[&k];
@@ -1496,7 +1496,7 @@ fn background_snapshot_and_retirement_leave_the_active_picker_and_draft_local(
     tx.try_send(driver.send(k, 10, &items, true, TranscriptOrigin::History))
         .unwrap();
     cx.run_until_parked();
-    press(handle, cx, "ctrl-home", false);
+    press(handle, cx, "secondary-home", false);
     assert!(matches!(rx.try_recv(), Ok(Command::Older(key)) if key == k));
     let (other, editor, mut info, private) = cx
         .update_window(handle, |_, w, cx| {
@@ -1574,7 +1574,7 @@ fn background_snapshot_and_retirement_leave_the_active_picker_and_draft_local(
         });
     })
     .unwrap();
-    press(handle, cx, "ctrl-l", false);
+    press(handle, cx, "secondary-l", false);
     tx.try_send(snapshot(
         other,
         vec![Item::Thinking("background".into())],
@@ -1679,7 +1679,7 @@ fn paging_follows_conversation_focus(cx: &mut TestAppContext) {
         let before = scroll.offset().y;
         press(app.handle, &mut window, "pageup", false);
         assert_eq!(scroll.offset().y > before, pages, "draft: {draft:?}");
-        press(app.handle, &mut window, "ctrl-end", false);
+        press(app.handle, &mut window, "secondary-end", false);
     }
     let click = |window: &mut gpui::VisualTestContext, p| {
         window.simulate_mouse_move(p, None, Default::default());
@@ -1687,7 +1687,7 @@ fn paging_follows_conversation_focus(cx: &mut TestAppContext) {
     };
     let bounds = scroll.bounds();
     click(&mut window, bounds.origin + gpui::point(px(4.), px(40.)));
-    press(app.handle, &mut window, "ctrl-home", false);
+    press(app.handle, &mut window, "secondary-home", false);
     assert_eq!(scroll.offset().y, px(0.), "transcript whitespace");
     let reply = selectable_reply(&mut window, bounds);
     click(&mut window, reply);
@@ -1695,7 +1695,7 @@ fn paging_follows_conversation_focus(cx: &mut TestAppContext) {
     assert!(scroll.offset().y < px(0.), "reply text");
     let before = scroll.offset();
     click(&mut window, preview.bounds().center());
-    press(app.handle, &mut window, "ctrl-end", false);
+    press(app.handle, &mut window, "secondary-end", false);
     assert!(preview.offset().y < px(0.), "preview body");
     assert_eq!(scroll.offset(), before);
 }
@@ -1797,7 +1797,7 @@ fn composer_history_preserves_tokens_and_pending_imports(cx: &mut TestAppContext
         })
     })
     .unwrap();
-    press(handle, cx, "ctrl-c", false);
+    press(handle, cx, "secondary-c", false);
     cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "draft"));
     let import = cx
         .update_window(handle, |_, w, cx| {
@@ -1935,11 +1935,11 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         })
     })
     .unwrap();
-    press(handle, cx, "ctrl-shift-l", false);
+    press(handle, cx, "secondary-shift-l", false);
     cx.update(|cx| assert!(view.read(cx).menu.is_none()));
     for (key, menu) in [
-        ("ctrl-l", Menu::Models(k)),
-        ("ctrl-e", Menu::Effort(k)),
+        ("secondary-l", Menu::Models(k)),
+        ("secondary-e", Menu::Effort(k)),
         ("f1", Menu::Help),
     ] {
         press(handle, cx, key, false);
@@ -1953,7 +1953,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     assert!(rx.is_empty());
     cx.update_window(handle, |_, w, cx| editor.update(cx, |e, cx| e.focus(w, cx)))
         .unwrap();
-    press(handle, cx, "ctrl-enter", true);
+    press(handle, cx, "secondary-enter", true);
     assert!(
         matches!(rx.try_recv(),Ok(Command::Send(key,text,_,PromptDelivery::AfterTurn)) if key==k && text=="draft")
     );
@@ -2002,14 +2002,14 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     press(handle, cx, "escape", false);
     cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "a\n"));
     assert!(rx.is_empty());
-    press(handle, cx, "ctrl-enter", false);
+    press(handle, cx, "secondary-enter", false);
     assert!(matches!(
         rx.try_recv(),
         Ok(Command::Send(_, _, _, PromptDelivery::Asap))
     ));
     tx.try_send(Event::Accepted(k)).unwrap();
     cx.run_until_parked();
-    press(handle, cx, "ctrl-,", false);
+    press(handle, cx, "secondary-,", false);
     for _ in 3..crate::ui::menus::settings::pages().len() {
         press(handle, cx, "shift-tab", false);
     }
@@ -2023,7 +2023,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         })
     })
     .unwrap();
-    press(handle, cx, "ctrl-n", false);
+    press(handle, cx, "secondary-n", false);
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| {
             assert!(s.shortcuts.error.is_some() && !s.shortcuts.dirty());
@@ -2107,7 +2107,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         press(handle, cx, "pagedown", false);
         frame(cx, 700);
         cx.update(|cx| assert!(view.read(cx).chats[&k].viewport.at_end(), "rows: {count}"));
-        press(handle, cx, "ctrl-home", false);
+        press(handle, cx, "secondary-home", false);
         let offset = |cx: &mut gpui::App| {
             let c = &view.read(cx).chats[&k];
             c.viewport.list.as_ref().map_or_else(
@@ -2130,7 +2130,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         press(handle, cx, "pageup", false);
         frame(cx, 16);
         assert!(cx.update(offset) > second, "reverse from current position");
-        press(handle, cx, "ctrl-end", false);
+        press(handle, cx, "secondary-end", false);
         frame(cx, 700);
         cx.update(|cx| {
             let chat = &view.read(cx).chats[&k];
@@ -2177,7 +2177,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         window.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
         window.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
         window.simulate_mouse_move(from, None, Default::default());
-        window.simulate_keystrokes("ctrl-c");
+        press(handle, &mut window, "secondary-c", false);
         let keyboard = window.read_from_clipboard().and_then(|item| item.text());
         window.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
         window.simulate_mouse_down(from, gpui::MouseButton::Right, Default::default());

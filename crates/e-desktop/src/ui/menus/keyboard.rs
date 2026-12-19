@@ -42,7 +42,28 @@ impl Desktop {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in crate::ui) fn composing(&self, w: &mut Window, cx: &mut Cx) -> bool {
+        use component::{WindowExt as _, input::AnyInputState};
+        match w.focused_input(cx) {
+            Some(AnyInputState::Input(field)) => {
+                field.update(cx, |e, cx| e.marked_text_range(w, cx).is_some())
+            }
+            Some(AnyInputState::Textarea(field)) => {
+                field.update(cx, |e, cx| e.marked_text_range(w, cx).is_some())
+            }
+            _ => self
+                .focused_terminal(w, cx)
+                .and_then(|key| self.panels[&key].as_terminal())
+                .is_some_and(|tab| tab.composing(cx)),
+        }
+    }
+
     pub(crate) fn shortcut_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Cx) {
+        #[cfg(target_os = "macos")]
+        if self.composing(w, cx) {
+            return;
+        }
         if self.devices.open() {
             return self.device_key(event, w, cx);
         }
@@ -70,7 +91,12 @@ impl Desktop {
             cx.notify();
             return;
         }
-        let held = !self.pressed.insert(event.keystroke.key.clone());
+        let latch = if cfg!(target_os = "macos") && event.keystroke.modifiers.platform {
+            format!("cmd-{}", event.keystroke.key)
+        } else {
+            event.keystroke.key.clone()
+        };
+        let held = !self.pressed.insert(latch);
         if self.route_key(event, held, w, cx) {
             cx.notify();
         } else if self.active_menu().is_none()
@@ -195,6 +221,13 @@ impl Desktop {
         }
         if editor.is_some() && stroke.key == "c" && key.modifiers == Mods::CONTROL {
             return self.clear_composer(k, held, w, cx);
+        }
+        #[cfg(target_os = "macos")]
+        if editor.is_some()
+            && key.modifiers == Mods::ALT
+            && matches!(key.code, KeyCode::Left | KeyCode::Right)
+        {
+            return false;
         }
         if editor.is_some() && self.completion_key(&key, held, w, cx) {
             return true;

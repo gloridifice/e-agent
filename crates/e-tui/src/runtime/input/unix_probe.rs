@@ -2,7 +2,7 @@
 
 use super::{
     graphics::{ControlReply, GraphicsProbe, MAX_PROBE_BYTES},
-    vt::{NativeMods, VtInputParser, SEQUENCE_TIMEOUT},
+    vt::{VtInputParser, SEQUENCE_TIMEOUT},
 };
 use crossterm::event::{Event, EventStream, KeyCode, KeyModifiers};
 use futures_util::StreamExt;
@@ -39,7 +39,7 @@ impl UnixEvents {
     }
 
     pub(super) fn probe(&mut self, probe: GraphicsProbe, deadline: Instant) -> GraphicsProbe {
-        let mut parser = VtInputParser::new(Box::new(NativeMods::default));
+        let mut parser = VtInputParser::default();
         parser.begin_probe(probe);
         let mut bytes = 0;
         let mut buf = [0; 4096];

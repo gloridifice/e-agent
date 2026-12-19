@@ -16,6 +16,7 @@ pub(super) fn resolve(override_path: Option<PathBuf>, create: bool) -> Result<Pa
             .data_local_dir()
             .join("e-agent"),
     };
+    let path = e_runtime::platform::paths::storage_path(path);
     if !path.is_absolute()
         || path.file_name().is_none()
         || !path
@@ -33,19 +34,7 @@ pub(super) fn resolve(override_path: Option<PathBuf>, create: bool) -> Result<Pa
         return Err(Error::Invalid("state root must use a local drive path"));
     }
     let path: PathBuf = path.components().collect();
-    let parents: Vec<_> = path
-        .ancestors()
-        .skip(1)
-        .filter(|p| !p.as_os_str().is_empty())
-        .collect();
-    for parent in parents.into_iter().rev() {
-        if create && default_root && !check_if_exists(parent, true)? {
-            private_directory(parent, true)?;
-        } else {
-            check(parent, true)?;
-        }
-    }
-    private_directory(&path, create)?;
+    prepare_directory(&path, create, default_root)?;
     if create {
         for child in ["artifacts", "locks"] {
             ensure_directory(&path.join(child))?;
@@ -60,6 +49,23 @@ pub(super) fn resolve(override_path: Option<PathBuf>, create: bool) -> Result<Pa
         check_if_exists(&path.join(file), false)?;
     }
     Ok(path)
+}
+
+pub(super) fn prepare_directory(path: &Path, create: bool, create_parents: bool) -> Result<()> {
+    let parents: Vec<_> = path.ancestors().skip(1).collect();
+    for parent in parents.into_iter().rev() {
+        if create && create_parents && !check_if_exists(parent, true)? {
+            private_directory(parent, true)?;
+        } else {
+            #[cfg(target_os = "macos")]
+            if !e_runtime::platform::paths::trusted_ancestor(&fs::symlink_metadata(parent)?) {
+                return Err(Error::UnsafePath(parent.to_owned()));
+            }
+            #[cfg(not(target_os = "macos"))]
+            check(parent, true)?;
+        }
+    }
+    private_directory(path, create)
 }
 
 pub(super) fn create_scratch(root: &Path) -> Result<PathBuf> {

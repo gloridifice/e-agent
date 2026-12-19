@@ -77,6 +77,8 @@ Only eligible targets in the latest completed assistant answer receive tags. Put
 
 ## Terminal limitations
 
+The macOS TUI adds Ctrl alternatives to its Command bindings. Try **Ctrl+H** for Help, **Ctrl+S** for Settings, **Ctrl+J** for a newline and **Ctrl+T** to queue a message while working. These alternatives are defaults, not a second input path. Replacing or disabling an action replaces its whole default list. Use `[tui.global]` for terminal-only overrides; the embedded `tui_macos` table is not a user configuration section.
+
 Applications cannot receive shortcuts intercepted by the terminal or OS. macOS Command+H and Command+, often belong to the terminal application; configure forwarding or choose another binding. Legacy terminal encodings may not distinguish Shift+Enter or Ctrl+Enter. Kitty CSI-u / modifyOtherKeys can preserve modifiers when delivered.
 
 Bracketed paste, mouse-wheel movement, selection dragging, and pane resizing are not keyboard bindings. Disabling application paste does not disable independently delivered bracketed text paste. Reading suppresses both paste paths. Follow the [terminal compatibility gate](testing.md#terminal-compatibility-gate) before claiming support for a physical terminal.

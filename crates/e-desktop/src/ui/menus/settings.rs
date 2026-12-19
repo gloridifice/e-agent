@@ -565,6 +565,12 @@ impl Desktop {
                 )),
             );
         }
+        #[cfg(unix)]
+        let help = tr(
+            "仅对新终端生效。自动检测使用 $SHELL，若不可用则使用 /bin/sh。其他 Shell 需已安装。",
+            "Applies to new terminals only. Auto uses $SHELL or falls back to /bin/sh. Other shells must be installed.",
+        );
+        #[cfg(windows)]
         let help = tr(
             "仅对新终端生效。自动检测依次尝试 PowerShell 7、Windows PowerShell 和 CMD。",
             "Applies to new terminals only. Auto tries PowerShell 7, Windows PowerShell, then CMD.",

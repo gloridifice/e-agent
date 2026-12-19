@@ -1,10 +1,7 @@
 use anyhow::{Context, Result};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 #[cfg(unix)]
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use std::{
     ffi::OsString,
     io::{Read, Write},
@@ -27,7 +24,52 @@ pub struct Pty {
     #[cfg(windows)]
     job: job::Job,
     #[cfg(unix)]
-    foreground: Arc<AtomicBool>,
+    session: Arc<Mutex<Session>>,
+}
+
+#[cfg(unix)]
+struct Session {
+    master: Box<dyn portable_pty::MasterPty + Send>,
+    shell: Option<i32>,
+}
+
+#[cfg(unix)]
+impl Session {
+    fn foreground(&self) -> Option<i32> {
+        let shell = self.shell?;
+        self.master
+            .process_group_leader()
+            .filter(|&group| group > 1 && group != shell)
+    }
+
+    fn running(&mut self, child: &mut dyn portable_pty::Child) -> bool {
+        // Serialize reaping with close: never signal a recycled shell PID.
+        if self.shell.is_some() && matches!(child.try_wait(), Ok(None)) {
+            return true;
+        }
+        self.shell = None;
+        false
+    }
+
+    fn stop(&mut self) {
+        use e_runtime::platform::process::kill_process_group;
+        // portable-pty starts a new session. Job control can move the foreground
+        // pipeline into a separate process group on this controlling terminal.
+        if let Some(group) = self.foreground() {
+            let _ = kill_process_group(group);
+        }
+        if let Some(shell) = self.shell.take() {
+            let _ = kill_process_group(shell);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Pty {
+    fn drop(&mut self) {
+        // The control thread may be blocked writing to a non-reading program.
+        self.session.lock().unwrap().stop();
+    }
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
@@ -47,6 +89,12 @@ impl Pty {
         rows: u16,
         exited: async_channel::Sender<()>,
     ) -> Result<(Self, async_channel::Receiver<Vec<u8>>)> {
+        // portable-pty silently substitutes HOME for a missing working directory.
+        anyhow::ensure!(
+            cwd.is_dir(),
+            "Terminal directory unavailable: {}",
+            cwd.display()
+        );
         let pair = native_pty_system().openpty(size(cols, rows))?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
@@ -59,6 +107,13 @@ impl Pty {
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(args);
         cmd.cwd(&cwd);
+        cmd.env("PATH", e_runtime::platform::search_path());
+        #[cfg(unix)]
+        cmd.env("SHELL", &program);
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("LANG").is_none_or(|value| value.is_empty()) {
+            cmd.env("LANG", "en_US.UTF-8");
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         // Git Bash's login profile otherwise changes to the user's home directory.
@@ -81,14 +136,17 @@ impl Pty {
             }
         };
         #[cfg(unix)]
-        let foreground = Arc::new(AtomicBool::new(false));
+        let session = Arc::new(Mutex::new(Session {
+            master: pair.master,
+            shell: child.process_id().map(|pid| pid as i32),
+        }));
         let (input, commands) = mpsc::sync_channel(256);
         let pty = Self {
             input,
             #[cfg(windows)]
             job,
             #[cfg(unix)]
-            foreground: foreground.clone(),
+            session: session.clone(),
         };
         let (output, receiver) = async_channel::bounded(32);
         thread::Builder::new()
@@ -112,14 +170,14 @@ impl Pty {
         thread::Builder::new()
             .name("terminal-control".into())
             .spawn(move || {
-                while let Ok(None) = child.try_wait() {
+                loop {
                     #[cfg(unix)]
-                    foreground.store(
-                        pair.master.process_group_leader().is_some_and(|group| {
-                            group > 0 && Some(group as u32) != child.process_id()
-                        }),
-                        Ordering::Relaxed,
-                    );
+                    let running = session.lock().unwrap().running(&mut *child);
+                    #[cfg(windows)]
+                    let running = matches!(child.try_wait(), Ok(None));
+                    if !running {
+                        break;
+                    }
                     match commands.recv_timeout(Duration::from_millis(100)) {
                         Ok(Input::Write(bytes)) => {
                             if writer.write_all(&bytes).is_err() {
@@ -127,12 +185,17 @@ impl Pty {
                             }
                         }
                         Ok(Input::Resize(size)) => {
+                            #[cfg(unix)]
+                            let _ = session.lock().unwrap().master.resize(size);
+                            #[cfg(windows)]
                             let _ = pair.master.resize(size);
                         }
                         Err(RecvTimeoutError::Timeout) => continue,
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
+                #[cfg(unix)]
+                session.lock().unwrap().stop();
                 if matches!(child.try_wait(), Ok(None)) {
                     let _ = child.kill();
                 }
@@ -151,7 +214,7 @@ impl Pty {
         }
         #[cfg(unix)]
         {
-            self.foreground.load(Ordering::Relaxed)
+            self.session.lock().unwrap().foreground().is_some()
         }
     }
 
@@ -164,6 +227,96 @@ impl Pty {
     pub fn resize(&self, cols: u16, rows: u16) {
         let _ = self.input.try_send(Input::Resize(size(cols, rows)));
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn unix_preset_runs_in_the_workspace_with_terminal_environment() {
+    use crate::shell::{ShellConfig, ShellKind};
+    let dir = tempfile::Builder::new()
+        .prefix("terminal workspace ")
+        .tempdir()
+        .unwrap();
+    let (exited, exit) = async_channel::bounded(1);
+    let (program, args) = ShellConfig {
+        shell: ShellKind::Sh,
+        ..Default::default()
+    }
+    .command()
+    .unwrap();
+    let (pty, output) =
+        Pty::open(program.clone(), args, dir.path().into(), 83, 27, exited).unwrap();
+    pty.write(b"printf 'tty=%s/%s/%s\\n' \"$SHELL\" \"$TERM\" \"$COLORTERM\"; pwd -P; stty size; exit 7\r".to_vec()).unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Ok(chunk) = output.recv().await {
+            bytes.extend(chunk);
+        }
+        exit.recv().await.unwrap();
+    })
+    .await
+    .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        text.contains(&format!(
+            "tty={}/xterm-256color/truecolor",
+            program.to_string_lossy()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&dir.path().canonicalize().unwrap().display().to_string()),
+        "{text}"
+    );
+    assert!(text.contains("27 83"), "{text}");
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn closing_terminal_stops_foreground_job_even_with_blocked_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exited, exit) = async_channel::bounded(1);
+    let (pty, output) = Pty::open(
+        "/bin/sh".into(),
+        vec![
+            "-c".into(),
+            "set -m; stty raw -echo; /bin/sh -c 'trap \"\" HUP TERM; echo $$ > job; echo ready; exec sleep 15'; :".into(),
+        ],
+        dir.path().into(),
+        80,
+        24,
+        exited,
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut bytes = Vec::new();
+        while !bytes.windows(5).any(|s| s == b"ready") {
+            bytes.extend(output.recv().await.unwrap());
+        }
+        while !pty.busy() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let pid = std::fs::read_to_string(dir.path().join("job")).unwrap();
+        let alive = || {
+            std::process::Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(alive());
+        pty.write(vec![b'x'; 1024 * 1024]).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(pty);
+        exit.recv().await.unwrap();
+        while output.recv().await.is_ok() {}
+        while alive() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[cfg(all(test, windows))]

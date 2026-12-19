@@ -123,14 +123,11 @@ fn valid_launcher(path: &Path) -> bool {
 
 fn discover() -> Option<PathBuf> {
     #[cfg(windows)]
-    let names = ["cursor-agent.exe", "cursor-agent.cmd"];
+    return std::env::split_paths(&e_runtime::platform::search_path())
+        .flat_map(|dir| ["cursor-agent.exe", "cursor-agent.cmd"].map(|name| dir.join(name)))
+        .find(|path| path.is_file());
     #[cfg(not(windows))]
-    let names = ["cursor-agent"];
-    let search = std::env::var_os("PATH")?;
-    std::env::split_paths(&search)
-        .filter(|dir| dir.is_absolute())
-        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|path| path.is_file())
+    e_runtime::platform::find_executable("cursor-agent")
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -148,7 +145,10 @@ struct Package {
 
 impl Launcher {
     fn resolve(executable: Option<PathBuf>) -> Option<Self> {
-        let path = executable.or_else(discover)?;
+        let path = match executable {
+            Some(path) => e_runtime::platform::is_executable(&path).then_some(path)?,
+            None => discover()?,
+        };
         #[cfg(windows)]
         if path
             .extension()
@@ -174,7 +174,7 @@ impl Launcher {
     }
 
     fn base_command(&self, cwd: &Path) -> Command {
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = e_runtime::background_process::async_command(&self.program);
         if let Some(package) = &self.package {
             cmd.arg(&package.entry)
                 .env("CURSOR_INVOKED_AS", "cursor-agent");

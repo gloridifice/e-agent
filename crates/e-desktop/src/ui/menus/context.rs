@@ -153,21 +153,38 @@ impl Desktop {
             .keys(keys)
             .enabled(enabled)
         };
+        let redo = if cfg!(target_os = "macos") {
+            "Shift+⌘Z"
+        } else {
+            "Ctrl+Y"
+        };
         let rows = vec![
-            edit(tr("撤销", "Undo"), "Ctrl+Z", editable, || Box::new(Undo)).icon(Glyph::Undo2),
-            edit(tr("重做", "Redo"), "Ctrl+Y", editable, || Box::new(Redo)).icon(Glyph::Redo2),
-            edit(tr("剪切", "Cut"), "Ctrl+X", selected && editable, || {
-                Box::new(Cut)
+            edit(tr("撤销", "Undo"), primary_key!("Z"), editable, || {
+                Box::new(Undo)
             })
+            .icon(Glyph::Undo2),
+            edit(tr("重做", "Redo"), redo, editable, || Box::new(Redo)).icon(Glyph::Redo2),
+            edit(
+                tr("剪切", "Cut"),
+                primary_key!("X"),
+                selected && editable,
+                || Box::new(Cut),
+            )
             .icon(Glyph::Scissors),
-            edit(tr("复制", "Copy"), "Ctrl+C", selected, || Box::new(Copy)).icon(Glyph::Copy),
-            edit(tr("粘贴", "Paste"), "Ctrl+V", editable, || {
+            edit(tr("复制", "Copy"), primary_key!("C"), selected, || {
+                Box::new(Copy)
+            })
+            .icon(Glyph::Copy),
+            edit(tr("粘贴", "Paste"), primary_key!("V"), editable, || {
                 Box::new(Paste)
             })
             .icon(Glyph::ClipboardPaste),
-            edit(tr("全选", "Select all"), "Ctrl+A", nonempty, || {
-                Box::new(SelectAll)
-            }),
+            edit(
+                tr("全选", "Select all"),
+                primary_key!("A"),
+                nonempty,
+                || Box::new(SelectAll),
+            ),
         ];
         self.open_context(rows, w, cx);
         if let Some(menu) = &mut self.context_menu {

@@ -26,11 +26,17 @@ async fn main() {
     let mut log = std::fs::File::create(&log_path).expect("create diag log");
     let mut stdout = std::io::stdout();
 
-    crossterm::terminal::enable_raw_mode().expect("enable raw mode");
-    // Must run after raw mode, whose setup otherwise clears the flag.
-    let setup = e_agent::windows_input::enable_virtual_terminal_input();
-
-    let _ = writeln!(log, "READY t={} setup={:?}", stamp(), setup);
+    #[cfg(windows)]
+    {
+        crossterm::terminal::enable_raw_mode().expect("enable raw mode");
+        // Must run after raw mode, whose setup otherwise clears the flag.
+        let setup = e_agent::windows_input::enable_virtual_terminal_input();
+        let _ = writeln!(log, "READY t={} setup={:?}", stamp(), setup);
+    }
+    #[cfg(not(windows))]
+    let _terminal = e_tui::runtime::TerminalOwner::new().expect("initialize terminal");
+    #[cfg(not(windows))]
+    let _ = writeln!(log, "READY t={}", stamp());
     let _ = log.flush();
     let _ = writeln!(stdout, "paste diag ready; log: {log_path}\r");
     let _ = stdout.flush();
@@ -63,5 +69,6 @@ async fn main() {
     }
 
     let _ = writeln!(log, "EOF t={}", stamp());
+    #[cfg(windows)]
     let _ = crossterm::terminal::disable_raw_mode();
 }

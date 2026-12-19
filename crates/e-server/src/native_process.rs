@@ -35,13 +35,40 @@ impl OwnedProcess {
         Ok(Self { child, tree })
     }
 
+    pub(crate) async fn wait_success(&mut self) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let pid = self
+                .child
+                .id()
+                .ok_or_else(|| io::Error::other("missing child pid"))?;
+            let mut exits = signal(SignalKind::child())?;
+            // Leave the leader waitable until close has signalled its group.
+            loop {
+                if let Some(success) = e_runtime::platform::process::child_exit_success(pid)? {
+                    return Ok(success);
+                }
+                exits.recv().await;
+            }
+        }
+        #[cfg(windows)]
+        self.child.wait().await.map(|status| status.success())
+    }
+
     pub(crate) async fn close(&mut self) -> io::Result<()> {
         let deadline = Instant::now() + CLOSE_LIMIT;
         #[cfg(windows)]
         let members = self.tree.members();
+        #[cfg(target_os = "macos")]
+        let group = self.tree.0;
         let terminated = self.tree.terminate();
         let _ = self.child.start_kill();
         timeout_at(deadline, self.child.wait()).await??;
+        #[cfg(target_os = "macos")]
+        if let Some(group) = group {
+            return ProcessTree::wait_empty(group, deadline, terminated).await;
+        }
         terminated?;
         #[cfg(windows)]
         self.tree.wait_empty(deadline, members?).await?;
@@ -65,15 +92,39 @@ impl ProcessTree {
 
     fn terminate(&mut self) -> io::Result<()> {
         if let Some(group) = self.0.take() {
-            // The child was spawned as leader of its own process group.
-            if unsafe { libc::kill(-group, libc::SIGKILL) } != 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::ESRCH) {
-                    return Err(error);
-                }
-            }
+            e_runtime::platform::process::kill_process_group(group)?;
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn wait_empty(
+        group: i32,
+        deadline: Instant,
+        terminated: io::Result<()>,
+    ) -> io::Result<()> {
+        // Darwin returns EPERM for a group containing only zombies. After reaping
+        // the leader, probe without signalling and require the whole group to vanish.
+        if let Err(error) = terminated {
+            if error.raw_os_error() != Some(libc::EPERM) {
+                return Err(error);
+            }
+        }
+        loop {
+            match e_runtime::platform::process::process_group_exists(group) {
+                Ok(false) => return Ok(()),
+                Err(error) if error.raw_os_error() != Some(libc::EPERM) => return Err(error),
+                _ => {}
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Native process group did not empty",
+                ));
+            }
+            tokio::time::sleep_until((now + Duration::from_millis(10)).min(deadline)).await;
+        }
     }
 }
 

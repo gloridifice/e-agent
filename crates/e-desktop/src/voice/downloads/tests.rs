@@ -126,10 +126,21 @@ async fn recovered_download_can_be_cancelled_without_deleting_installed_weights(
 #[test]
 fn bundled_helper_rejects_missing_or_replaced_executable() -> Result<()> {
     let bundle = tempfile::tempdir()?;
-    let exe = bundle.path().join("e-voice-whisper.exe");
+    let exe = bundle
+        .path()
+        .join(format!("e-voice-whisper{}", std::env::consts::EXE_SUFFIX));
     let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     assert!(verify_helper(&exe, expected).is_err());
     fs::write(&exe, b"abc")?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        assert!(verify_helper(&exe, expected).is_err());
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
+        let alias = bundle.path().join("linked-helper");
+        symlink(&exe, &alias)?;
+        assert!(verify_helper(&alias, expected).is_err());
+    }
     verify_helper(&exe, expected)?;
     fs::write(&exe, b"xyz")?;
     assert!(verify_helper(&exe, expected).is_err());

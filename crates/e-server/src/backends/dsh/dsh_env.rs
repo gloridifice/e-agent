@@ -5,8 +5,6 @@
 //! on it in one direction (no `launcher`/`setup` cycle).
 
 use std::path::PathBuf;
-#[cfg(not(windows))]
-use std::process::Command;
 
 /// The dedicated DSH profile used for the bridge and launcher.
 pub const PROFILE_NAME: &str = "e";
@@ -45,24 +43,20 @@ pub fn current_dsh_home() -> PathBuf {
 }
 
 pub(crate) fn installed_executable() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let names = ["dsh.exe", "dsh.cmd"];
-    #[cfg(not(windows))]
-    let names = ["dsh"];
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|dir| dir.is_absolute())
-        .flat_map(|dir| names.map(|name| dir.join(name)))
-        .find(|path| path.is_file())
+    program("dsh")
 }
 
-pub(crate) fn command_exists(cmd: &str) -> bool {
+fn program(name: &str) -> Option<PathBuf> {
     #[cfg(windows)]
-    let out = e_runtime::background_process::command("where")
-        .arg(cmd)
-        .output();
+    return std::env::split_paths(&e_runtime::platform::search_path())
+        .flat_map(|dir| ["exe", "cmd"].map(|ext| dir.join(name).with_extension(ext)))
+        .find(|path| path.is_file());
     #[cfg(not(windows))]
-    let out = Command::new("which").arg(cmd).output();
-    out.map(|o| o.status.success()).unwrap_or(false)
+    e_runtime::platform::find_executable(name)
+}
+
+pub(super) fn launcher_path(name: &str) -> std::io::Result<PathBuf> {
+    program(name).ok_or_else(|| std::io::ErrorKind::NotFound.into())
 }
 
 /// The argv prefix that boots or drives DSH: the global `dsh` executable when
@@ -70,9 +64,9 @@ pub(crate) fn command_exists(cmd: &str) -> bool {
 /// `None` when neither executable is available on PATH, so callers can emit a
 /// specific "install DSH" diagnostic instead of a generic non-zero exit.
 pub fn dsh_launcher_argv() -> Option<Vec<String>> {
-    if command_exists("dsh") {
+    if installed_executable().is_some() {
         Some(vec!["dsh".into()])
-    } else if command_exists("npx") {
+    } else if program("npx").is_some() {
         Some(vec!["npx".into(), "-y".into(), "@deepseek-ai/dsh".into()])
     } else {
         None

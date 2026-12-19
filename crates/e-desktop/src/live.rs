@@ -192,13 +192,17 @@ async fn run(
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
     let mut lists = JoinSet::new();
-    let mut fleet = Fleet::open(host.clone()).await.ok();
+    let mut fleet = if cfg!(windows) {
+        Fleet::open(host.clone()).await.ok()
+    } else {
+        None
+    };
     if fleet
         .as_ref()
         .is_some_and(|f| !f.view().outgoing.is_empty())
     {
         remote::publish(fleet.as_ref(), fleet::Event::Changed, &out).await?;
-    } else if fleet.is_none() {
+    } else if cfg!(windows) && fleet.is_none() {
         remote::publish(None, fleet::Event::Failed, &out).await?;
     }
     loop {

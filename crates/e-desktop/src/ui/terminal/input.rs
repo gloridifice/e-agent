@@ -92,6 +92,32 @@ impl Screen {
         if !self.preedit.is_empty() || event.input_preference == InputPreference::CharacterInput {
             return false;
         }
+        #[cfg(target_os = "macos")]
+        if m.platform {
+            if m.control || m.alt || m.shift {
+                return false;
+            }
+            match stroke.key.as_str() {
+                "c" => {
+                    self.copy_selection(cx);
+                }
+                "v" => self.paste(cx),
+                _ => return false,
+            }
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        if m.alt
+            && !m.control
+            && stroke
+                .key_char
+                .as_ref()
+                .is_some_and(|s| s.is_empty() || !s.is_ascii())
+        {
+            // Let AppKit compose Option characters and dead keys.
+            return false;
+        }
+        #[cfg(not(target_os = "macos"))]
         if m.control && !m.alt && !m.platform {
             if stroke.key == "c" {
                 if self.copy_selection(cx) || m.shift {
@@ -121,7 +147,15 @@ impl Screen {
     }
 
     pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+        if let Some(item) = cx.read_from_clipboard() {
+            self.paste_item(item, cx);
+        }
+    }
+
+    fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
+        if self.preedit.is_empty()
+            && let Some(text) = item.text()
+        {
             let text = if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
                 format!(
                     "\x1b[200~{}\x1b[201~",
@@ -132,6 +166,11 @@ impl Screen {
             };
             self.input(text, cx);
         }
+    }
+
+    pub(super) fn clear_preedit(&mut self) {
+        self.preedit.clear();
+        self.preedit_selection = 0..0;
     }
 
     fn cell(&self, position: Point<Pixels>) -> (GridPoint<usize>, Side) {
@@ -269,12 +308,16 @@ impl Screen {
 impl EntityInputHandler for Screen {
     fn text_for_range(
         &mut self,
-        _: Range<usize>,
-        _: &mut Option<Range<usize>>,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        Some(self.preedit.clone())
+        let utf16: Vec<_> = self.preedit.encode_utf16().collect();
+        let range = range.start..range.end.min(utf16.len());
+        let text = String::from_utf16(utf16.get(range.clone())?).ok()?;
+        *adjusted = Some(range);
+        Some(text)
     }
     fn selected_text_range(
         &mut self,
@@ -282,9 +325,8 @@ impl EntityInputHandler for Screen {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let end = self.preedit.encode_utf16().count();
         Some(UTF16Selection {
-            range: end..end,
+            range: self.preedit_selection.clone(),
             reversed: false,
         })
     }
@@ -292,8 +334,11 @@ impl EntityInputHandler for Screen {
         (!self.preedit.is_empty()).then(|| 0..self.preedit.encode_utf16().count())
     }
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.preedit.clear();
+        self.clear_preedit();
         cx.notify();
+    }
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_item(item, cx);
     }
     fn replace_text_in_range(
         &mut self,
@@ -302,18 +347,26 @@ impl EntityInputHandler for Screen {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.preedit.clear();
-        self.input(text.into(), cx);
+        self.clear_preedit();
+        if text.is_empty() {
+            cx.notify();
+        } else {
+            self.input(text.into(), cx);
+        }
     }
     fn replace_and_mark_text_in_range(
         &mut self,
         _: Option<Range<usize>>,
         text: &str,
-        _: Option<Range<usize>>,
+        selection: Option<Range<usize>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.preedit = text.into();
+        let end = text.encode_utf16().count();
+        self.preedit_selection = selection
+            .filter(|range| range.end <= end)
+            .unwrap_or(end..end);
         cx.notify();
     }
     fn bounds_for_range(

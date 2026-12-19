@@ -111,6 +111,13 @@ jobs:
     with:
       release_tag: ${{ github.ref_name }}
 
+  macos:
+    needs: validate
+    if: vars.MACOS_RELEASE_ENABLED == 'true'
+    uses: ./.github/workflows/macos.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+
   sign:
     name: Sign verified desktop manifest
     needs: [build, desktop]
@@ -142,7 +149,10 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: sign
+    needs: [sign, macos]
+    if: >-
+      ${{ !cancelled() && needs.sign.result == 'success' &&
+          (needs.macos.result == 'success' || (needs.macos.result == 'skipped' && vars.MACOS_RELEASE_ENABLED != 'true')) }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -175,13 +185,19 @@ jobs:
       - name: Verify release set and generate checksums
         env:
           UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+          MACOS_RELEASE: ${{ needs.macos.result }}
         run: |
           node tools/windows/sign.mjs verify dist
           python tools/windows/release.py verify dist
           cd dist
           test -s "e-$RELEASE_TAG-x86_64-pc-windows-msvc.zip"
           test -s "e-$RELEASE_TAG-x86_64-unknown-linux-gnu.tar.gz"
-          sha256sum *.tar.gz *.zip *.exe latest.json latest.json.sig > SHA256SUMS
+          if [[ "$MACOS_RELEASE" == success ]]; then
+            test -s "e-$RELEASE_TAG-aarch64-apple-darwin.tar.gz"
+            test -s "e-desktop-${RELEASE_TAG#v}-macos-arm64.dmg"
+          fi
+          shopt -s nullglob
+          sha256sum *.tar.gz *.dmg *.zip *.exe latest.json latest.json.sig > SHA256SUMS
       - name: Upload and publish release
         run: |
           gh release create "$RELEASE_TAG" dist/* \

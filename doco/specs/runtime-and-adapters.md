@@ -9,6 +9,12 @@
 - Pi extension `setStatus` records MUST NOT display raw payloads. Private MCP, side-session, and one-shot question result records MUST retain their private control consumers. The private side-fork chooser is correlated to its preparation; the adapter strips its control title, cancels late requests, and resolves only the matching chooser when a loading pane closes. The fast-mode preference and private delegation snapshot publish normalized state. A delegation snapshot may explicitly report a user-driven mode change for frontend feedback; other ordinary statuses are ignored.
 - Architecture tests MUST reject production module cycles, cross-backend dependencies and forbidden cross-package dependencies.
 
+## Host discovery and process ownership
+
+Native lookup and child PATH use the same absolute search directories. On macOS, supplement inherited entries with system, Homebrew and common per-user installation directories so a GUI launch does not require shell initialization. Do not execute login scripts to discover tools, change the process-wide PATH or implicitly search the workspace. Explicit launch targets remain subject to adapter policy. On Unix, a launcher must be executable, not just a regular file.
+
+A Unix worker that owns a process group must signal it before reaping the leader releases its PID. A read-only existence check may follow reaping. On macOS a permission error from signalling a zombie-only group is not by itself evidence of either success or failure: confirm that the group has disappeared. Do not signal a cached PID after reaping.
+
 ## Runtime effects and locking
 
 - `RuntimeController` MUST return owned actions/effects. Runners MUST release frontend state guards before awaiting or performing external work.

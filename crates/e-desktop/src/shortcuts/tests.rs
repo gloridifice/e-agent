@@ -32,7 +32,12 @@ fn edits_survive_restart_and_only_change_desktop_fields() -> Result<()> {
     assert_eq!(tui.label(Scope::Message, Action::Paste), "F9");
     assert_eq!(tui.label(field.0, field.1), "F3");
     let mut keys = open();
-    assert_eq!(keys.hint(field.1), "F3 / Alt+-");
+    let expected = if cfg!(target_os = "macos") {
+        "F3 / ⌥-"
+    } else {
+        "F3 / Alt+-"
+    };
+    assert_eq!(keys.hint(field.1), expected);
     assert!(
         keys.active
             .bindings(Scope::MessageWorking, Action::SendAfterTurn)

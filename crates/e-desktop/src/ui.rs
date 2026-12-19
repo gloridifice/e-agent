@@ -25,6 +25,18 @@ use yummy_gpui::{
         *,
     },
 };
+pub(crate) const TITLE_HEIGHT: f32 = 36.;
+
+macro_rules! primary_key {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("⌘", $key)
+        } else {
+            concat!("Ctrl+", $key)
+        }
+    };
+}
+
 mod branches;
 mod files;
 pub(crate) use files::Deck;
@@ -260,10 +272,19 @@ impl Desktop {
     fn titlebar(&self, w: &mut Window, cx: &Cx) -> Div {
         let colors = crate::theme::colors(cx);
         let mut bar = row()
-            .h(px(36.))
+            .h(px(TITLE_HEIGHT))
             .w_full()
             .pl(px(8.))
             .gap(px(4.))
+            .when(cfg!(target_os = "macos") && !w.is_fullscreen(), |bar| {
+                bar.pl(px(78.)).child(
+                    div()
+                        .w(px(1.))
+                        .h(px(14.))
+                        .mr(px(4.))
+                        .bg(rgb(colors.text).opacity(0.16)),
+                )
+            })
             .text_color(rgb(colors.text_secondary))
             .child(
                 self.title_button(
@@ -272,6 +293,7 @@ impl Desktop {
                         .w(px(24.))
                         .px_0()
                         .justify_center()
+                        .role(Role::Button)
                         .aria_label(tr("设置", "Settings"))
                         .child(glyph(Glyph::Settings, 15.)),
                     0,
@@ -288,7 +310,10 @@ impl Desktop {
         .into_iter()
         .enumerate()
         {
-            let trigger = ghost_button(w, cx, ("main-menu", i)).child(text);
+            let trigger = ghost_button(w, cx, ("main-menu", i))
+                .role(Role::Button)
+                .aria_label(text)
+                .child(text);
             bar = bar.child(self.title_button(menu, trigger, i + 1, w, cx));
         }
         if self.demo {
@@ -300,9 +325,16 @@ impl Desktop {
                     .child(tr("模拟数据", "Demo")),
             );
         }
-        bar = bar
-            .children(self.voice_indicator(w, cx))
-            .child(chrome::title_drag_space());
+        let drag = chrome::title_drag_space();
+        #[cfg(target_os = "macos")]
+        let drag = drag.child(
+            component::TitleBar::new()
+                .h(px(TITLE_HEIGHT))
+                .pl_0()
+                .border_0()
+                .bg(transparent_black()),
+        );
+        bar = bar.children(self.voice_indicator(w, cx)).child(drag);
         #[cfg(target_os = "windows")]
         {
             let controls = chrome::window_controls(w, cx, |_, w, _| w.remove_window());
@@ -373,7 +405,9 @@ impl Desktop {
                     .truncate()
                     .child(tr("项目", "Projects")),
             )
-            .child(self.device_globe(w, cx))
+            .when(cfg!(windows) || self.demo, |row| {
+                row.child(self.device_globe(w, cx))
+            })
             .child(
                 sidebar_tool(
                     w,
@@ -1413,7 +1447,7 @@ impl Render for Desktop {
         self.tick_paging(w, cx);
         let size = w.viewport_size();
         let hint_height = self.key_hint_height(w);
-        let top = 36.;
+        let top = TITLE_HEIGHT;
         let area = Rect {
             x: WORKSPACE_INSET,
             y: top,
@@ -1478,7 +1512,7 @@ impl Render for Desktop {
         let remember_focus = cx.listener(Self::remember_context_focus);
         let wheel = cx.listener(|s, e: &ScrollEvent, w, cx| {
             s.paging = None;
-            if e.modifiers.control {
+            if e.modifiers.secondary(cx) {
                 s.zoom_wheel(e, w, cx);
             }
         });
@@ -1516,8 +1550,16 @@ impl Render for Desktop {
                     s.voice_space_up(w, cx);
                 }
                 s.pressed.remove(&e.keystroke.key);
+                #[cfg(target_os = "macos")]
+                if e.keystroke.modifiers.platform {
+                    s.pressed.remove(&format!("cmd-{}", e.keystroke.key));
+                }
             }))
             .capture_key_down(cx.listener(|s, e, w, cx| {
+                #[cfg(target_os = "macos")]
+                if s.composing(w, cx) {
+                    return;
+                }
                 if !s.devices.open() && !w.default_prevented() {
                     if s.context_menu.is_none() && s.voice_key(e, w, cx) {
                         w.prevent_default();
@@ -1648,6 +1690,10 @@ impl Render for Desktop {
         // The arc overlaps the splitter by a few pixels and owns that hit area.
         for (id, rect) in corners {
             root = root.child(self.corner_handle(id, rect, w, cx));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            root = self.native_menu_actions(root, w, cx);
         }
         if self.show_key_hints {
             root = root.child(self.key_hints(hint_height, w, cx));

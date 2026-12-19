@@ -4,29 +4,33 @@ use std::{
     process::Stdio,
 };
 
-use tokio::process::{Child, Command};
+use tokio::process::Child;
+#[cfg(windows)]
+use tokio::process::Command;
 
+#[cfg(not(windows))]
 pub(crate) fn discover() -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&paths).filter(|dir| dir.is_absolute()) {
-        let candidate = dir.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+    e_runtime::platform::find_executable("codex")
+}
+
+#[cfg(windows)]
+pub(crate) fn discover() -> Option<PathBuf> {
+    for dir in std::env::split_paths(&e_runtime::platform::search_path()) {
+        let candidate = dir.join("codex.exe");
         if candidate.is_file() {
             return Some(candidate);
         }
-        #[cfg(windows)]
-        {
-            let arch = match std::env::consts::ARCH {
-                "x86_64" => Some(("x64", "x86_64-pc-windows-msvc")),
-                "aarch64" => Some(("arm64", "aarch64-pc-windows-msvc")),
-                _ => None,
-            };
-            if let Some((npm_arch, target)) = arch {
-                let candidate = dir.join(format!(
-                    "node_modules/@openai/codex/node_modules/@openai/codex-win32-{npm_arch}/vendor/{target}/bin/codex.exe"
-                ));
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => Some(("x64", "x86_64-pc-windows-msvc")),
+            "aarch64" => Some(("arm64", "aarch64-pc-windows-msvc")),
+            _ => None,
+        };
+        if let Some((npm_arch, target)) = arch {
+            let candidate = dir.join(format!(
+                "node_modules/@openai/codex/node_modules/@openai/codex-win32-{npm_arch}/vendor/{target}/bin/codex.exe"
+            ));
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
@@ -34,14 +38,14 @@ pub(crate) fn discover() -> Option<PathBuf> {
 }
 
 pub(crate) struct Process {
-    // Drop the containment guard before dropping/reaping the child.
-    _tree: platform::Tree,
+    #[cfg(windows)]
+    tree: platform::Tree,
     pub child: Child,
 }
 
 impl Process {
     pub(crate) fn spawn(executable: &Path, cwd: &Path) -> io::Result<Self> {
-        let mut cmd = Command::new(executable);
+        let mut cmd = e_runtime::background_process::async_command(executable);
         crate::backends::detach_pane_context(&mut cmd);
         cmd.args(["app-server", "--listen", "stdio://"])
             .current_dir(cwd)
@@ -54,49 +58,46 @@ impl Process {
             // Never mix native diagnostics (which may contain secrets) with frontend events.
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        let child = cmd.process_group(0).spawn()?;
+        #[cfg(windows)]
         let (child, tree) = platform::spawn(cmd)?;
-        Ok(Self { _tree: tree, child })
+        Ok(Self {
+            #[cfg(windows)]
+            tree,
+            child,
+        })
     }
 
     pub(crate) async fn shutdown(mut self) -> io::Result<()> {
-        self._tree.stop()?;
-        self.child.wait().await.map(|_| ())
+        #[cfg(unix)]
+        {
+            let group = self
+                .child
+                .id()
+                .ok_or_else(|| io::Error::other("missing child pid"))?;
+            let stopped = e_runtime::platform::process::kill_process_group(group as i32);
+            if stopped.is_err() {
+                let _ = self.child.start_kill();
+            }
+            self.child.wait().await?;
+            e_runtime::platform::process::confirm_group_stop(group as i32, stopped)
+        }
+        #[cfg(windows)]
+        {
+            self.tree.stop()?;
+            self.child.wait().await.map(|_| ())
+        }
     }
 }
 
 #[cfg(unix)]
-mod platform {
-    use super::*;
-
-    pub(crate) struct Tree(Option<i32>);
-
-    impl Tree {
-        pub(crate) fn stop(&mut self) -> io::Result<()> {
-            let Some(group) = self.0 else { return Ok(()) };
-            // The group is created before exec; the group leader has not been reaped.
-            if unsafe { libc::kill(-group, libc::SIGKILL) } != 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::ESRCH) {
-                    return Err(error);
-                }
-            }
-            self.0 = None;
-            Ok(())
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Child::id is cleared on reap. Never cache the group past that point.
+        if let Some(group) = self.child.id() {
+            let _ = e_runtime::platform::process::kill_process_group(group as i32);
         }
-    }
-
-    impl Drop for Tree {
-        fn drop(&mut self) {
-            let _ = self.stop();
-        }
-    }
-
-    pub(crate) fn spawn(mut cmd: Command) -> io::Result<(Child, Tree)> {
-        let child = cmd.process_group(0).spawn()?;
-        let group = child
-            .id()
-            .ok_or_else(|| io::Error::other("missing child pid"))? as i32;
-        Ok((child, Tree(Some(group))))
     }
 }
 

@@ -13,10 +13,7 @@ use e_runtime::{
     RuntimeHandle, Support,
 };
 use serde_json::{json, Value};
-use tokio::{
-    process::Command,
-    time::{sleep_until, Instant},
-};
+use tokio::time::{sleep_until, Instant};
 
 use crate::native_acp::{rpc_error, Frame, ProcessError, Transport};
 use crate::permissions::handlers::Acp;
@@ -76,7 +73,7 @@ async fn run(
     }
     let executable = locate_executable(executable)
         .ok_or_else(|| err("DSH CLI not found; install a compatible DSH with the ACP profile"))?;
-    let mut cmd = Command::new(&executable);
+    let mut cmd = e_runtime::background_process::async_command(&executable);
     cmd.args(["--profile", "acp"]).current_dir(&cwd);
     let mut io = Transport::spawn(cmd, "DSH", 8 * 1024 * 1024).map_err(|cause| {
         let (stage, cause) = match cause {
