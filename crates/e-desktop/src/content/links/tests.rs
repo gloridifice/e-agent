@@ -7,17 +7,19 @@ use std::path::Path;
 use yummy_gpui::kit::base;
 
 #[test]
-fn local_links_stay_in_the_workspace_unless_absolute_and_recheck_before_reveal() {
+fn local_links_reveal_files_across_workspaces_and_recheck_before_reveal() {
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().join("project");
     std::fs::create_dir(&cwd).unwrap();
-    let outside = tmp.path().join("notes.md");
+    let outside = tmp.path().join("videos/review.html");
+    std::fs::create_dir(outside.parent().unwrap()).unwrap();
     std::fs::write(&outside, "").unwrap();
     std::fs::write(cwd.join("a b.md"), "").unwrap();
     std::fs::write(cwd.join("install.CmD"), "").unwrap();
     assert!(matches!(resolve(".", &cwd), Some(Target::Folder(_))));
     for (input, expected) in [
         ("a%20b.md", cwd.join("a b.md")),
+        ("../videos/review.html", outside.clone()),
         (outside.to_str().unwrap(), outside.clone()),
         ("install.CmD", cwd.join("install.CmD")),
     ] {
@@ -27,14 +29,30 @@ fn local_links_stay_in_the_workspace_unless_absolute_and_recheck_before_reveal()
     std::fs::remove_file(cwd.join("a b.md")).unwrap();
     for input in [
         "a%20b.md",
-        "../notes.md",
-        "file://remote/share/file",
+        "file://remote/share/review.html",
         "javascript:alert(1)",
         "https://",
         "https:///invalid",
         "data:text/html,test",
     ] {
         assert!(resolve(input, &cwd).is_none(), "{input}");
+    }
+}
+
+#[test]
+fn only_file_urls_to_existing_html_pages_open_as_web_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path();
+    for name in ["review page.html", "index.HTM", "install.cmd"] {
+        let path = cwd.join(name);
+        let url = url::Url::from_file_path(&path).unwrap();
+        assert!(resolve(url.as_str(), cwd).is_none());
+        std::fs::write(&path, "").unwrap();
+        if name == "install.cmd" {
+            assert!(matches!(resolve(url.as_str(), cwd), Some(Target::File(_))));
+        } else {
+            assert!(matches!(resolve(url.as_str(), cwd), Some(Target::Web(page)) if page == url));
+        }
     }
 }
 

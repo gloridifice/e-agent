@@ -11,16 +11,29 @@ pub(super) fn resolve(raw: &str, cwd: &Path) -> Option<Target> {
     if raw.is_empty() || raw.chars().any(char::is_control) {
         return None;
     }
-    if let Some((scheme, rest)) = raw.split_once("://")
-        && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
-    {
+    let (scheme, rest) = raw.split_once("://").unwrap_or_default();
+    if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
         if rest.is_empty() || rest.starts_with('/') || raw.contains(['\\', ' ']) {
             return None;
         }
         let url = Url::parse(raw).ok()?;
         return url.has_host().then_some(Target::Web(url));
     }
-    resolve_local(local_path(raw)?, cwd)
+    let path = local_path(raw)?;
+    let page = scheme.eq_ignore_ascii_case("file") && is_html(&path);
+    let target = resolve_local(path, cwd, LocalUse::Link)?;
+    if page
+        && let Target::File(file) = &target
+        && is_html(file)
+    {
+        return Url::from_file_path(file).ok().map(Target::Web);
+    }
+    Some(target)
+}
+
+fn is_html(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
 }
 
 pub(super) fn local_path(raw: &str) -> Option<PathBuf> {
@@ -71,11 +84,16 @@ pub(super) fn local_path(raw: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-pub(super) fn resolve_local(path: PathBuf, cwd: &Path) -> Option<Target> {
+pub(super) enum LocalUse {
+    Link,
+    ImagePreview,
+}
+
+pub(super) fn resolve_local(path: PathBuf, cwd: &Path, usage: LocalUse) -> Option<Target> {
     let path = if path.is_relative() {
         let root = cwd.canonicalize().ok()?;
         let file = root.join(path).canonicalize().ok()?;
-        if !file.starts_with(root) {
+        if matches!(usage, LocalUse::ImagePreview) && !file.starts_with(root) {
             return None;
         }
         file

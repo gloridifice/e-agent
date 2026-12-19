@@ -1,5 +1,5 @@
 use super::SharedString;
-use super::target::{Target, local_path, resolve_local};
+use super::target::{LocalUse, Target, local_path, resolve_local};
 use markdown::mdast::Node;
 use std::{collections::HashMap, fmt::Write, ops::Range, path::Path};
 
@@ -135,7 +135,7 @@ pub(crate) fn prepare(
         );
         let photo = if files.len() < MAX_FILES {
             *files.entry(path.clone()).or_insert_with(|| {
-                let Target::File(file) = resolve_local(path, cwd)? else {
+                let Target::File(file) = resolve_local(path, cwd, LocalUse::ImagePreview)? else {
                     return None;
                 };
                 load(&file)
@@ -287,6 +287,12 @@ mod tests {
         let external = temp.path().join("outside.BMP");
         std::fs::write(&external, []).unwrap();
         std::fs::write(cwd.join("a b.png"), []).unwrap();
+        assert!(
+            prepare("[outside](../outside.BMP)", &cwd, 42, |_| {
+                panic!("relative links outside the workspace must not load automatically")
+            })
+            .is_none()
+        );
         let absolute = external.to_str().unwrap().replace('\\', "/");
         let body = format!(
             "前 ![示例](a%20b.png) ![外部](<{absolute}>) 后\n\n[图][ref] and [a](a%20b.png).\n\nNext\n\n[ref]: a%20b.png"
