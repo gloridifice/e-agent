@@ -3,29 +3,6 @@ use super::{
     *,
 };
 
-pub(super) fn listen_hint(listening: Option<SocketAddrV4>, demo: bool) -> String {
-    if let Some(addr) = listening {
-        return addr.to_string();
-    }
-    if demo {
-        return "192.168.1.10:8443".into();
-    }
-    // Ask the OS for the default route's source address. No datagram is sent.
-    std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
-        .and_then(|socket| {
-            socket.connect((std::net::Ipv4Addr::new(192, 0, 2, 1), 9))?;
-            socket.local_addr()
-        })
-        .ok()
-        .and_then(|addr| match addr {
-            std::net::SocketAddr::V4(addr) if addr.ip().is_private() => {
-                Some(format!("{}:8443", addr.ip()))
-            }
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
 fn copy(
     id: &'static str,
     label: &'static str,
