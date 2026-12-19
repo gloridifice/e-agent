@@ -1,3 +1,6 @@
+:root {
+  color-scheme: dark;
+}
 body {
   margin: 0;
   background: #1b1a1d;
@@ -185,21 +188,30 @@ noscript a {
 }
 @media (max-width: 580px) {
   .demo {
-    padding-top: 6px;
+    --button-height: clamp(44px, 7dvh, 64px);
+    padding-top: max(6px, env(safe-area-inset-top));
+    padding-bottom: env(safe-area-inset-bottom);
+    gap: 0;
   }
-  .actions {
-    gap: clamp(4px, 1.8vw, 10px);
+  .actions,
+  .actions .next {
+    width: 100%;
   }
-  .actions :is(a, button) {
-    min-width: min(116px, 30vw);
-    padding-inline: 10px;
-    gap: 5px;
+  .actions .back {
+    position: absolute;
+    top: calc(max(6px, env(safe-area-inset-top)) - 4px);
+    left: 2vw;
+    min-width: 44px;
+    height: 44px;
+    padding: 0;
   }
-  .actions button:is(.back, .next) {
-    min-width: 40px;
+  .actions .next svg {
+    width: 28px;
+    height: 28px;
+    stroke-width: 1.1;
   }
-  .actions button span,
-  .github-link svg:last-child {
+  .actions a,
+  .actions button span {
     display: none;
   }
 }

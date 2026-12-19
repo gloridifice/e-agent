@@ -112,7 +112,7 @@ export function Tide({ active, showDetails, onDetails, onClose, onDemo, t, langu
           </div>
           <span className="signature">Ferra</span>
           <div className="cover-links">
-            <InstallLink t={t} iconOnly />
+            <InstallLink t={t} />
             <GitHubLink />
           </div>
         </header>
@@ -122,6 +122,7 @@ export function Tide({ active, showDetails, onDetails, onClose, onDemo, t, langu
             Desk<b>t</b>op
           </span>
         </h1>
+        <p className="tagline">{t('tagline')}</p>
         <div className="wings">
           <button onClick={() => browse(0)}>
             <img src={gulls} alt="" />

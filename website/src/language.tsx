@@ -23,6 +23,12 @@ const messages = {
   fullscreen: ['全屏', 'Fullscreen', '全画面表示', 'Plein écran'],
   exitFullscreen: ['退出全屏', 'Exit fullscreen', '全画面表示を終了', 'Quitter le plein écran'],
   try: ['体验产品', 'Try e Desktop', 'e Desktop を試す', 'Essayer e Desktop'],
+  tagline: [
+    '高性能、低占用、注意力友好的\u200b多 Agent Harness 前端',
+    'A fast, lightweight UI for multiple agent harnesses, built for focus',
+    '複数のエージェントハーネスに対応した、\u200b軽快で集中しやすいフロントエンド',
+    'Une interface rapide et légère pour piloter plusieurs agents sans distraction',
+  ],
   native: ['原生多智能体', 'Native Multi-Agent', 'マルチエージェント', 'Espace natif'],
   workspace: ['工作台', 'Workspace', '作業環境', 'multi-agent'],
   built: ['基于', 'Built with', '開発基盤', 'Conçu avec'],

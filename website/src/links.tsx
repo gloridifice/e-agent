@@ -15,7 +15,7 @@ export function GitHubLink() {
   )
 }
 
-export function InstallLink({ t, iconOnly = false }: { t: Translate; iconOnly?: boolean }) {
+export function InstallLink({ t }: { t: Translate }) {
   const label = t('install')
   return (
     <a
@@ -24,10 +24,10 @@ export function InstallLink({ t, iconOnly = false }: { t: Translate; iconOnly?: 
       target="_blank"
       rel="noopener noreferrer"
       aria-label={label}
-      title={iconOnly ? label : undefined}
+      title={label}
     >
       <Download aria-hidden size={17} />
-      {!iconOnly && label}
+      <span>{label}</span>
     </a>
   )
 }
