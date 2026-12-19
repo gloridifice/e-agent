@@ -1239,23 +1239,23 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     Some(rows)
 }
 
-fn toolbar_reveal(k: Key, shown: bool, w: &mut Window, cx: &App) -> f32 {
-    w.with_global_id(("composer-reveal", k).into(), |id, w| {
+fn toolbar_emphasis(k: Key, active: bool, w: &mut Window, cx: &App) -> f32 {
+    w.with_global_id(("composer-emphasis", k).into(), |id, w| {
         w.with_element_state(id, |state: Option<(bool, f32, Instant)>, w| {
             let now = Instant::now();
-            let target = f32::from(shown);
-            let (opening, phase, last) = state.unwrap_or((shown, target, now));
+            let target = f32::from(active);
+            let (brightening, phase, last) = state.unwrap_or((active, target, now));
             let phase = if cx.reduce_motion() {
                 target
             } else {
-                let duration = if opening { 0.2 } else { -0.15 };
+                let duration = if brightening { 0.2 } else { -0.15 };
                 (phase + (now - last).as_secs_f32() / duration).clamp(0., 1.)
             };
             if phase != target {
                 w.request_animation_frame();
             }
             // Running the same curve backwards gives an ease-in exit without a jump on reversal.
-            (1. - (1. - phase).powi(2), (shown, phase, now))
+            (1. - (1. - phase).powi(2), (active, phase, now))
         })
     })
 }
@@ -1314,15 +1314,8 @@ fn composer(
     );
     let attach_label = tr("添加附件", "Attach files");
     let size = InputSize::default();
-    let reveal = toolbar_reveal(k, frame.active, w, cx);
-    let secondary = |group: Div| {
-        group
-            .opacity(reveal)
-            .when(!frame.active && reveal == 0., |group| group.invisible())
-            .when(reveal > 0., |group| {
-                group.relative().top(px(8. * (1. - reveal)))
-            })
-    };
+    let emphasis = toolbar_emphasis(k, frame.active, w, cx);
+    let secondary = |group: Div| group.opacity(0.65 + 0.35 * emphasis);
     let mut controls = row()
         .min_w_0()
         .gap(px(4.))
@@ -1408,7 +1401,7 @@ fn composer(
             .opacity(opacity)
             .child(glyph(g, 18.))
     };
-    let send_color = mix(colors.activity_detail, colors.accent, reveal)
+    let send_color = mix(colors.activity_detail, colors.accent, emphasis)
         .blend(mix(colors.accent, colors.error, 0.35).opacity(t));
     let tools = row()
         .mx(px(TOOL_INSET) - size.input_px())

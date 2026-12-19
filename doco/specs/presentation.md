@@ -81,7 +81,7 @@ The desktop sidebar centers available subscription meters below the scrolling pr
 
 A desktop composer is active while hovered, during text composition, for 1.5 seconds after each edit, or while its model, effort or permissions picker is open. Focus and draft content alone do not activate it. Desktop exposes one state per conversation and announces only changes to the combined state.
 
-At rest, show only Send or Stop in the toolbar. Activation reveals the attachment button, model, effort, permissions, context usage and microphone together. Fade the group in and lift it 8 px over 200 ms, easing out. Fade it down and out over 150 ms, easing in. Blend Send from `activity_detail` (Bark) to the accent with the same progress. Keep Stop and ongoing dictation controls distinct and available. Reverse without shifting the editor or transcript. Reduced motion switches immediately.
+Keep the available attachment button, model, effort, permissions, context usage and microphone visible and usable at lower contrast when idle. Restore their normal contrast in place over 200 ms on activation, easing out. Dim them over 150 ms on deactivation, easing in. Blend Send from `activity_detail` (Bark) to the accent with the same progress. Keep Stop and ongoing dictation controls distinct and available. Reverse without shifting the controls, editor or transcript. Reduced motion switches immediately.
 
 On a sidebar project row, Copy absolute workspace path and Open workspace folder appear together immediately before New conversation and share its visibility. Both use the project directory, regardless of the active conversation.
 
