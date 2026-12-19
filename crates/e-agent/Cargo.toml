@@ -71,6 +71,9 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 winapi = { version = "0.3", features = ["winbase", "wincon", "winuser", "processenv", "consoleapi", "handleapi"] }
 
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 e-tui = { workspace = true, features = ["test-support"] }
 futures-util = { version = "0.3", features = ["sink"] }

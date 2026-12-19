@@ -2264,6 +2264,7 @@ dependencies = [
  "e-runtime",
  "e-server",
  "e-tui",
+ "embed-resource",
  "futures-util",
  "getrandom 0.4.3",
  "libc",
