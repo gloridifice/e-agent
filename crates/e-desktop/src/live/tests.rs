@@ -491,6 +491,22 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
             })
             .await?;
     }
+    use e_runtime::shared_session::{BtwExchange, BtwState};
+    conversation
+        .append(Record {
+            id: RecordId::random()?,
+            binding,
+            run: None,
+            native_item: None,
+            content: RecordContent::Btw {
+                exchange: BtwExchange {
+                    question: "display only".into(),
+                    state: BtwState::Pending,
+                },
+            },
+            attachments: Vec::new(),
+        })
+        .await?;
     drop(conversation);
     let prefs = toml::from_str(
         r#"
@@ -636,7 +652,11 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                     if items.len() < 50 {
                         continue;
                     }
-                    assert!(matches!(items.last(), Some(Item::User(text)) if text == "59"));
+                    assert!(
+                        matches!(items, [.., Item::User(text), Item::Btw(BtwExchange {
+                        question, state: BtwState::Interrupted,
+                    })] if text == "59" && question == "display only")
+                    );
                     break;
                 }
                 _ => {}
@@ -691,6 +711,15 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         next(&events).await,
         Event::Transcript(2, batch) if !batch.older && batch.origin == TranscriptOrigin::History
     ) {}
+    let draft = "/btw  not yet attached";
+    commands.send(Command::Btw(2, draft.into())).await?;
+    loop {
+        if let Event::Rejected(2, text, reason) = next(&events).await {
+            assert_eq!(text, draft);
+            assert!(reason.contains("attached agent"), "{reason}");
+            break;
+        }
+    }
     // The service refuses this cross-DSH route before any backend can start.
     commands
         .send(Command::Send(

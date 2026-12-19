@@ -123,6 +123,11 @@ impl NativeLaunch {
             ));
         }
         let factory: Box<dyn e_runtime::RuntimeFactory> = match (self.backend, self.executable) {
+            (BackendId::Claude, executable)
+                if self.execution == e_runtime::ExecutionBoundary::ReadOnly =>
+            {
+                Box::new(crate::backends::claude::ClaudeFactory { executable })
+            }
             (BackendId::Codex, Some(path)) => {
                 Box::new(CodexFactory::new(path).with_approval_review())
             }

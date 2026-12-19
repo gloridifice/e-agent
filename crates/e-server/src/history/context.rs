@@ -93,54 +93,87 @@ pub(crate) async fn prepare_for(
     retrieval: bool,
 ) -> Result<Option<Context>> {
     validate_transport(backend, input.text)?;
-    let checkpoint = chat.context_checkpoint().await?;
-    let omitted = chat.omission().await?;
-    let view = View {
-        chat,
-        backend,
-        after,
-        through,
-        input,
-        checkpoint: checkpoint.as_ref(),
-        retrieval,
-    };
-    let mut overflow = match view.render(omitted).await {
-        Err(error @ (Error::ContextTransportCapacity | Error::ContextModelBudget)) => error,
-        result => return result,
-    };
-    let start = after.max(omitted).max(
-        checkpoint
-            .as_ref()
-            .map_or(Watermark::default(), |cp| cp.covered),
-    );
-    let cuts = chat
-        .tail_boundaries(start, through, fallback_turns().await)
-        .await?;
-    // Newest cut first. Find the largest complete suffix that fits the actual wire encoding.
-    let (mut lo, mut hi) = (0, cuts.len());
-    let mut best = None;
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        match view.render(cuts[mid]).await {
-            Ok(context) => {
-                best = context;
-                lo = mid + 1;
+    Snapshot::capture(chat, through)
+        .await?
+        .prepare(chat, backend, after, input, retrieval)
+        .await
+}
+
+pub(crate) struct Snapshot {
+    through: Watermark,
+    checkpoint: Option<Checkpoint>,
+    omitted: Watermark,
+}
+
+impl Snapshot {
+    pub(crate) async fn capture(chat: &Conversation, through: Watermark) -> Result<Self> {
+        Ok(Self {
+            through,
+            checkpoint: chat.context_checkpoint().await?,
+            omitted: chat.omission().await?,
+        })
+    }
+
+    pub(crate) async fn prepare(
+        self,
+        chat: &Conversation,
+        backend: BackendId,
+        after: Watermark,
+        input: Input<'_>,
+        retrieval: bool,
+    ) -> Result<Option<Context>> {
+        let Self {
+            through,
+            checkpoint,
+            omitted,
+        } = self;
+        let view = View {
+            chat,
+            backend,
+            after,
+            through,
+            input,
+            checkpoint: checkpoint.as_ref(),
+            retrieval,
+        };
+        let mut overflow = match view.render(omitted).await {
+            Err(error @ (Error::ContextTransportCapacity | Error::ContextModelBudget)) => error,
+            result => return result,
+        };
+        let start = after.max(omitted).max(
+            checkpoint
+                .as_ref()
+                .map_or(Watermark::default(), |cp| cp.covered),
+        );
+        let cuts = chat
+            .tail_boundaries(start, through, fallback_turns().await)
+            .await?;
+        // Newest cut first. Find the largest complete suffix that fits the actual wire encoding.
+        let (mut lo, mut hi) = (0, cuts.len());
+        let mut best = None;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match view.render(cuts[mid]).await {
+                Ok(context) => {
+                    best = context;
+                    lo = mid + 1;
+                }
+                Err(error @ (Error::ContextTransportCapacity | Error::ContextModelBudget)) => {
+                    overflow = error;
+                    hi = mid;
+                }
+                Err(error) => return Err(error),
             }
-            Err(error @ (Error::ContextTransportCapacity | Error::ContextModelBudget)) => {
-                overflow = error;
-                hi = mid;
-            }
-            Err(error) => return Err(error),
         }
+        if best.is_some() {
+            return Ok(best);
+        }
+        if !retrieval {
+            return Err(overflow);
+        }
+        // An indivisible turn can itself exceed the frame. Index it without splitting its text.
+        view.render(through).await
     }
-    if best.is_some() {
-        return Ok(best);
-    }
-    if !retrieval {
-        return Err(overflow);
-    }
-    // An indivisible turn can itself exceed the frame. Index it without splitting its text.
-    view.render(through).await
 }
 
 struct View<'a> {

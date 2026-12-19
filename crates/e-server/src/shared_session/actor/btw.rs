@@ -1,0 +1,277 @@
+use super::*;
+use crate::{
+    history::context,
+    storage::{Record, RecordId},
+};
+use e_runtime::{
+    agent::TimelineFact,
+    shared_session::{BtwExchange, BtwState},
+    ExecutionBoundary,
+};
+use std::collections::HashMap;
+use tokio::{
+    task::{Id, JoinSet},
+    time::timeout,
+};
+
+#[derive(Default)]
+pub(super) struct Jobs {
+    running: JoinSet<BtwState>,
+    positions: HashMap<Id, (Watermark, String)>,
+    stop: watch::Sender<bool>,
+}
+
+pub(super) struct Completion(Watermark, BtwExchange);
+
+impl Jobs {
+    pub(super) fn is_empty(&self) -> bool {
+        self.running.is_empty()
+    }
+
+    pub(super) fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    pub(super) async fn next(&mut self) -> Option<Completion> {
+        let (id, state) = self
+            .running
+            .join_next_with_id()
+            .await?
+            .unwrap_or_else(|error| (error.id(), BtwState::Interrupted));
+        let (position, question) = self.positions.remove(&id).expect("registered question");
+        Some(Completion(position, BtwExchange { question, state }))
+    }
+}
+
+impl Actor {
+    pub(super) async fn start_btw(&mut self, question: String) -> anyhow::Result<()> {
+        let question = question.trim();
+        ensure!(
+            !question.is_empty() && question.len() <= 64 * 1024,
+            "Use /btw with a text question of at most 64 KiB"
+        );
+        ensure!(
+            self.btw.running.len() < 3,
+            "Three side questions are already running"
+        );
+        ensure!(
+            self.binding().is_some(),
+            "Side questions require an attached agent"
+        );
+        let limit = ExecutionBoundary::ReadOnly;
+        ensure!(
+            limit.enforcement(self.backend).is_some(),
+            "This agent cannot enforce read-only side questions"
+        );
+        let model = self
+            .live_model
+            .clone()
+            .context("Wait for the current model to be confirmed")?;
+        let launch =
+            self.child_launch(self.backend, self.cwd.clone(), Some(model.clone()), limit)?;
+        let binding = self.allocate_binding()?;
+        let lease = self.lease.clone().context("No attached conversation")?;
+        let snapshot = context::Snapshot::capture(&lease, lease.watermark().await?).await?;
+        let exchange = BtwExchange {
+            question: question.to_owned(),
+            state: BtwState::Pending,
+        };
+        let position = lease
+            .append(Record {
+                id: RecordId::random()?,
+                binding: self
+                    .log
+                    .as_ref()
+                    .context("No active history")?
+                    .task_parent()
+                    .0,
+                run: None,
+                native_item: None,
+                content: RecordContent::Btw {
+                    exchange: exchange.clone(),
+                },
+                attachments: Vec::new(),
+            })
+            .await?;
+        let catalog = CatalogEvent::Models {
+            providers: self.models.clone(),
+            current: Some(model),
+        };
+        let prompt = format!("Answer this one-off question using the historical reference and read-only tools as needed. Give the final answer in Markdown.\n\n{question}");
+        let stop = self.btw.stop.subscribe();
+        let job = self.btw.running.spawn(async move {
+            run(launch, binding, lease, snapshot, catalog, prompt, stop)
+                .await
+                .unwrap_or_else(|error| {
+                    BtwState::Failed(error.to_string().chars().take(1024).collect())
+                })
+        });
+        self.btw
+            .positions
+            .insert(job.id(), (position, exchange.question.clone()));
+        self.broadcast(Update::Btw {
+            sequence: position.sequence(),
+            exchange,
+        })
+    }
+
+    pub(super) async fn finish_btw(&mut self, Completion(position, mut exchange): Completion) {
+        let Some(lease) = &self.lease else { return };
+        if let Err(error) = lease.finish_btw(position, exchange.state.clone()).await {
+            exchange.state = BtwState::Failed(format!("Could not save side question: {error}"));
+        }
+        let _ = self.broadcast(Update::Btw {
+            sequence: position.sequence(),
+            exchange,
+        });
+    }
+}
+
+async fn run(
+    launch: crate::delegation::Launch,
+    binding: Binding,
+    lease: Conversation,
+    snapshot: context::Snapshot,
+    catalog: CatalogEvent,
+    prompt: String,
+    mut stop: watch::Receiver<bool>,
+) -> anyhow::Result<BtwState> {
+    let backend = launch.backend();
+    let context = snapshot
+        .prepare(
+            &lease,
+            backend,
+            Watermark::default(),
+            context::Input::new(&prompt, Some(&catalog)),
+            false,
+        )
+        .await?;
+    let prompt = match context {
+        Some(c) => c.prompt(backend, &prompt)?,
+        None => prompt,
+    };
+    if *stop.borrow() {
+        return Ok(BtwState::Interrupted);
+    }
+    let cwd = launch.cwd().to_owned();
+    let route = launch.route().cloned();
+    let mut worker = launch.open(binding, lease.id().as_str())?;
+    let result = tokio::select! {
+        _ = stop.wait_for(|stop| *stop) => Ok(BtwState::Interrupted),
+        answer = timeout(Duration::from_secs(300), answer(&mut worker, backend, &cwd, route.as_ref(), prompt)) => {
+            answer.context("Side question timed out").and_then(|result| result).map(BtwState::Answered)
+        }
+    };
+    worker
+        .shutdown()
+        .await
+        .context("Could not confirm side question cleanup")?;
+    result
+}
+
+async fn answer(
+    worker: &mut RuntimeHandle,
+    backend: BackendId,
+    cwd: &std::path::Path,
+    route: Option<&ModelSelection>,
+    prompt: String,
+) -> anyhow::Result<String> {
+    let pi = backend == BackendId::Pi;
+    timeout(
+        Duration::from_secs(30),
+        crate::delegation::confirm_launch(worker, ExecutionBoundary::ReadOnly, pi, cwd, route),
+    )
+    .await
+    .context("Side question startup timed out")?
+    .map_err(anyhow::Error::msg)?;
+    let operation = OperationId(1);
+    worker
+        .command_sender()
+        .try_send(CommandEnvelope {
+            operation,
+            command: RuntimeCommand::Agent(AgentRequest::Input {
+                prompt: PromptInput::text(prompt),
+            }),
+        })
+        .map_err(|_| anyhow::anyhow!("Side question worker closed"))?;
+    let mut answer = String::new();
+    let mut outcome = None;
+    let mut finished = false;
+    loop {
+        let event = worker
+            .recv()
+            .await
+            .context("Side question ended without confirmation")?;
+        if event.binding != worker.binding() {
+            continue;
+        }
+        match event.kind {
+            RuntimeEventKind::Error(error) => anyhow::bail!("{}", error.message),
+            RuntimeEventKind::Agent(AgentEvent::Interaction(interaction)) => match interaction {
+                InteractionEvent::Approval { .. } | InteractionEvent::Question { .. } => {
+                    anyhow::bail!("Side questions cannot request permission or input")
+                }
+                InteractionEvent::PromptRejected { .. } => {
+                    anyhow::bail!("The agent rejected this side question")
+                }
+                InteractionEvent::Error { message, .. } => anyhow::bail!("{message}"),
+                InteractionEvent::PromptSettlement { confirmed, .. }
+                    if event.operation == Some(operation) =>
+                {
+                    ensure!(confirmed, "Side question settlement unconfirmed");
+                    break;
+                }
+                _ => {}
+            },
+            RuntimeEventKind::CapturedTool { record, .. }
+            | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+                if pi || event.operation == Some(operation) =>
+            {
+                match record.fact {
+                    TimelineFact::RunStarted
+                    | TimelineFact::TurnStart
+                    | TimelineFact::ToolCall(_)
+                    | TimelineFact::ToolResult { .. }
+                    | TimelineFact::ToolSnapshot { .. } => {
+                        answer.clear();
+                        finished = false;
+                        outcome = None;
+                    }
+                    TimelineFact::AssistantMessage { text, .. } if !text.trim().is_empty() => {
+                        ensure!(text.len() <= MAX_TEXT_BYTES, "Side answer exceeds 128 KiB");
+                        answer = text;
+                    }
+                    TimelineFact::TurnEnd {
+                        reason,
+                        error_message,
+                        error_code,
+                    } => {
+                        outcome = Some((reason, error_message, error_code));
+                    }
+                    TimelineFact::RunFinished => finished = true,
+                    _ => {}
+                }
+            }
+            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(
+                AgentStatus::Idle,
+            ))) if pi && finished => break,
+            _ => {}
+        }
+    }
+    const NO_ANSWER: &str = "Side question ended without a final answer";
+    let (reason, message, code) = outcome.context(NO_ANSWER)?;
+    if let Some(detail) = [message, code]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.trim().is_empty())
+    {
+        anyhow::bail!("{detail}");
+    }
+    let reason = reason.as_deref().context(NO_ANSWER)?;
+    ensure!(
+        matches!(reason, "completed" | "end_turn" | "stop"),
+        "Side question ended: {reason}"
+    );
+    ensure!(!answer.is_empty(), NO_ANSWER);
+    Ok(answer)
+}

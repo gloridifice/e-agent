@@ -338,6 +338,7 @@ impl Suggestion {
                 "/model" => Glyph::Bot,
                 "/effort" => Glyph::Cpu,
                 "/copy" => Glyph::Copy,
+                "/btw" => Glyph::MessageSquare,
                 _ => Glyph::Close,
             },
             Source::Native if self.value == "/reload" => Glyph::RefreshCw,

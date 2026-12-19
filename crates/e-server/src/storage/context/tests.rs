@@ -281,9 +281,55 @@ async fn history_pages_are_scoped_and_do_not_authorize_snapshot_access() -> anyh
         }
         chat.append(command).await?;
     }
+    use e_runtime::shared_session::{BtwExchange, BtwState};
+    let aside = || -> Result<Record> {
+        Ok(Record {
+            run: None,
+            ..append(
+                &origin.id,
+                RecordContent::Btw {
+                    exchange: BtwExchange {
+                        question: "btw-secret-question".into(),
+                        state: BtwState::Pending,
+                    },
+                },
+            )?
+        })
+    };
+    let saved = aside()?;
+    let private = saved.id.clone();
+    let position = chat.append(saved).await?;
+    chat.finish_btw(position, BtwState::Answered("btw-secret-answer".into()))
+        .await?;
+    let orphan = chat.append(aside()?).await?;
     let id = chat.id().clone();
     drop(chat);
     let chat = store.acquire(id).await?;
+    chat.interrupt_orphaned_btw().await?;
+    let display = chat.recent_records(None).await?;
+    let asides: Vec<_> = display
+        .entries
+        .into_iter()
+        .filter_map(|(seq, record)| match record {
+            crate::storage::LocalRecord::Captured(Record {
+                content: RecordContent::Btw { exchange },
+                ..
+            }) => Some((seq, exchange.state)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asides,
+        [
+            (position, BtwState::Answered("btw-secret-answer".into())),
+            (orphan, BtwState::Interrupted)
+        ]
+    );
+    let exported = chat.records(orphan, Watermark::default()).await?;
+    assert!(exported
+        .records
+        .iter()
+        .all(|(_, r)| !matches!(r.content, RecordContent::Btw { .. })));
     chat.add_binding(active.clone()).await?;
     chat.activate(
         Some(origin.id.clone()),
@@ -319,6 +365,18 @@ async fn history_pages_are_scoped_and_do_not_authorize_snapshot_access() -> anyh
     let read = |id: &RecordId, offset| {
         serde_json::from_value(json!({"id":id,"field":"all","offset":offset,"bytes":4}))
     };
+    let hidden = chat
+        .agent_history_search(
+            active.id.clone(),
+            serde_json::from_value(json!({"keyword":"btw-secret"}))?,
+        )
+        .await?;
+    assert!(hidden["records"].as_array().unwrap().is_empty());
+    assert!(matches!(
+        chat.agent_history_read(active.id.clone(), read(&private, 0)?)
+            .await,
+        Err(Error::Missing(_))
+    ));
     let page = chat
         .agent_history_read(active.id.clone(), read(&item_id, 6)?)
         .await?;

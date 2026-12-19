@@ -40,6 +40,8 @@ Compaction and automatic retry each update one left-aligned transcript row in pl
 
 Desktop groups consecutive activity into one block. Tool calls (including preparation) and nonblank thinking are work entries. Transient submission progress and `Responding...` join the group without counting, folding or closing it. Every non-activity message closes the group, including retry, retained notices, user messages and explicit skill submissions. A turn ending without another message does not close the group. Folding never changes source items, copy targets or Preview selection.
 
+A [side question](interaction-and-sessions.md#one-shot-side-questions) occupies one block. Right-align the question and left-align the answer with mirrored corners. Both use the user's inset stroke, 88% maximum width and the same darkened theme bubble fill. Omit command prefixes and labels. Replace the animated wait in place with selectable, copyable Markdown or an error. Do not show worker activity, reorder on completion or pull a reader back to the tail.
+
 Callbacks, compaction, retry, notices and turn outcomes are separate emphasis blocks, even when adjacent. Each assistant Markdown reply and user bubble is a separate block with its own attachments and actions. Every reply offers its own original Markdown for copy, including when followed by another reply or by work. Streaming updates the owning block. Apply the larger neighboring margin once: 16 logical px for activity groups and emphasis, 22 for replies and bubbles. No block margin separates rows inside an activity group.
 
 - Standard (default): keep the live tail open. For closed runs longer than six logical rows after grouping, show the first and last three with an expandable count of hidden rows between them.

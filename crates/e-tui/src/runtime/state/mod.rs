@@ -69,6 +69,10 @@ pub enum AppTaskAction {
 }
 
 pub enum LocalTranscriptEntry {
+    Btw {
+        sequence: u64,
+        exchange: e_runtime::shared_session::BtwExchange,
+    },
     User {
         sequence: u64,
         text: String,
@@ -192,6 +196,7 @@ pub struct RuntimeState {
     pub tui: TuiApp,
     pub application_conversation: bool,
     pub first_send: Option<e_runtime::PromptInput>,
+    pub btw_question: Option<(String, e_runtime::PromptInput)>,
     pub first_record: Option<e_runtime::prompt_queue::Record>,
     pub awaiting_first_admission: bool,
     pub open_new_conversation: bool,
@@ -227,6 +232,7 @@ impl Default for RuntimeState {
             tui: TuiApp::default(),
             application_conversation: false,
             first_send: None,
+            btw_question: None,
             first_record: None,
             awaiting_first_admission: false,
             open_new_conversation: false,
@@ -577,6 +583,9 @@ impl RuntimeState {
 
     fn apply_local_transcript_entry(&mut self, entry: &LocalTranscriptEntry) {
         match entry {
+            LocalTranscriptEntry::Btw { sequence, exchange } => {
+                self.update_btw_exchange(*sequence, exchange)
+            }
             LocalTranscriptEntry::User { sequence, text } => {
                 let id = self.history_display(*sequence);
                 let mut card = assistant::user_card(id, text, self.config.user_input_padding);
@@ -670,20 +679,21 @@ impl RuntimeState {
         self.render.transcript_cache.invalidate();
     }
 
-    pub(crate) fn update_btw_exchange(
+    pub fn update_btw_exchange(
         &mut self,
-        id: &str,
-        question: &str,
-        reply: Option<Result<String, String>>,
+        sequence: u64,
+        exchange: &e_runtime::shared_session::BtwExchange,
     ) {
-        let id = DisplayId::correlated("btw", id);
-        let pending = reply.is_none();
+        use e_runtime::shared_session::BtwState;
+        let id = self.history_display(sequence);
+        let question = &exchange.question;
         let lang = self.config.language;
-        let body = match reply {
-            None => crate::i18n::tr(lang, "command.btw.pending"),
-            Some(Ok(text)) => text,
-            Some(Err(reason)) => {
-                crate::i18n::tr_args(lang, "command.btw.failed", &[("reason", reason)])
+        let body = match &exchange.state {
+            BtwState::Pending => crate::i18n::tr(lang, "command.btw.pending"),
+            BtwState::Answered(text) => text.clone(),
+            BtwState::Interrupted => crate::i18n::tr(lang, "command.btw.interrupted"),
+            BtwState::Failed(reason) => {
+                crate::i18n::tr_args(lang, "command.btw.failed", &[("reason", reason.clone())])
             }
         };
         let content = format!("**[BTW]** {question}\n\n{body}");
@@ -696,7 +706,7 @@ impl RuntimeState {
             tone: DisplayTone::Info,
             streaming: false,
         });
-        if pending {
+        if self.replaying || exchange.state == BtwState::Pending {
             self.transcript.append(block, None);
         } else if self.transcript.replace(&id, block, None).is_none() {
             return; // The originating transcript has been cleared.

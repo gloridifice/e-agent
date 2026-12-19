@@ -679,6 +679,7 @@ async fn run(
             | Command::SetPermissionLevel(key, _)
             | Command::SetSessionPermission(key, _)
             | Command::Decide(key, ..)
+            | Command::Btw(key, _)
             | Command::Native(key, ..)
             | Command::RemoteSend(key, ..)
             | Command::Send(key, ..) => key,
@@ -776,6 +777,7 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
     let event = match command {
         Command::Send(_, text, ..)
         | Command::RemoteSend(_, text, ..)
+        | Command::Btw(_, text)
         | Command::Native(_, text, ..) => Event::Rejected(key, text, reason.into()),
         Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
@@ -1293,6 +1295,7 @@ impl Client {
                         Command::SavePrompts(..)
                             | Command::SetPermissionLevel(..)
                             | Command::SetSessionPermission(..)
+                            | Command::Btw(..)
                             | Command::Native(..)
                     )
             ) {
@@ -1300,7 +1303,7 @@ impl Client {
                 "当前主机不支持此请求",
                 "Request unavailable on this host",
             ))
-        } else if matches!(&command, Command::Send(_, text, ..) | Command::RemoteSend(_, text, ..) | Command::Native(_, text, ..) | Command::Edit(_, _, text) if text.len() > MAX_TEXT_BYTES)
+        } else if matches!(&command, Command::Send(_, text, ..) | Command::RemoteSend(_, text, ..) | Command::Native(_, text, ..) | Command::Btw(_, text) | Command::Edit(_, _, text) if text.len() > MAX_TEXT_BYTES)
         {
             Some(tr(
                 "消息超过服务允许的长度，未发送",
@@ -1368,6 +1371,16 @@ impl Client {
             other => other,
         };
         let action = match command {
+            Command::Btw(_, original) => {
+                let question = original
+                    .trim_start()
+                    .strip_prefix("/btw")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                text = Some(original);
+                Some(Action::Btw { question })
+            }
             Command::Native(_, original, directory, requested) => {
                 let action = match directory.action(&original, delivery(requested)) {
                     Ok(action) => action,
@@ -1713,6 +1726,7 @@ impl Client {
                     .send(Event::Attached(key, self.session.clone()))
                     .await?;
             }
+            Update::Btw { sequence, exchange } => self.transcript.btw(sequence, exchange),
             Update::Agent(event) => self.agent_event(event).await?,
             Update::SubmissionEcho { submission, record } => {
                 self.transcript.echo(submission, record)

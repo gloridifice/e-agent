@@ -1251,13 +1251,14 @@ impl Client {
         }) {
             interaction.approval = approval;
         }
-        let (prompt, record, task, model, worktree) = {
+        let (prompt, record, btw, task, model, worktree) = {
             let mut state = self.state.lock().unwrap();
             state.pending_backend = self.binding.is_none().then_some(self.backend);
             state.interaction = interaction;
             (
                 state.first_send.take(),
                 state.first_record.take(),
+                state.btw_question.take(),
                 state.app_task_action.take(),
                 state.take_model_route_intent(),
                 state.worktree_command.take(),
@@ -1354,9 +1355,14 @@ impl Client {
                 self.selection = Some(selection);
             }
         }
-        let submitting = (record.is_some() || prompt.is_some()) && self.pending.is_none();
+        let submitting =
+            (record.is_some() || prompt.is_some() || btw.is_some()) && self.pending.is_none();
         if submitting {
             self.try_checkpoint_draft(drafts);
+        }
+        if let Some((question, original)) = btw {
+            self.request(Some(Action::Btw { question }), Some(original))
+                .await?;
         }
         if let Some(mut record) = record {
             if mapped == Some(KeyAction::SendAfterTurn) || compacting {
@@ -1567,6 +1573,11 @@ impl Client {
                     }
                     self.control = control;
                 }
+                Update::Btw { sequence, exchange } => self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .update_btw_exchange(sequence, &exchange),
                 Update::WorktreeCount(count) => {
                     self.state.lock().unwrap().session.worktree_count = count;
                 }
@@ -2430,6 +2441,7 @@ fn history_tool_state(status: e_runtime::shared_session::ToolStatus) -> Activity
 fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
     let HistoryEntry { sequence, fact } = entry;
     match fact {
+        HistoryFact::Btw(exchange) => LocalTranscriptEntry::Btw { sequence, exchange },
         HistoryFact::User(text) => LocalTranscriptEntry::User { sequence, text },
         HistoryFact::Assistant(text) => LocalTranscriptEntry::Assistant { sequence, text },
         HistoryFact::Tool {

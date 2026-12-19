@@ -73,7 +73,6 @@ pub(super) fn state_response(adapter: &mut PiAdapter, data: Option<&Value>) -> A
             adapter.extension_ui.clear();
         }
         adapter.mcp.available = false;
-        adapter.pending_btw.clear();
         if adapter.last_attached_session.is_some() {
             adapter.btw_available = false;
         }

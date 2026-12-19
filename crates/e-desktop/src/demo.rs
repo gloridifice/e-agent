@@ -154,7 +154,7 @@ impl View {
             .enumerate()
             .rfind(|(i, item)| {
                 (row.status != Status::Working || *i + 1 < row.items.len())
-                    && matches!(item, Item::Answer(s) if !s.text.trim().is_empty())
+                    && matches!(item, Item::Answer(s) if !s.unfinished && !s.text.trim().is_empty())
             })
             .map(|(i, _)| i);
         Event::Transcript(
@@ -185,6 +185,7 @@ struct Demo {
     prefs: Preferences,
     active: HashMap<Key, usize>,
     pending: HashMap<usize, usize>,
+    asides: HashMap<(String, usize), usize>,
 }
 
 type Driver = (Commands, Events, HashMap<String, Status>);
@@ -289,6 +290,7 @@ fn run(
                 active: HashMap::new(),
                 views: HashMap::new(),
                 pending: HashMap::new(),
+                asides: HashMap::new(),
             };
             runtime.block_on(async move {
                 let mut timer = tokio::time::interval(Duration::from_millis(330));
@@ -299,7 +301,7 @@ fn run(
                             Err(_) => break,
                             Ok(cmd)=>demo.command(cmd),
                         },
-                        _ = timer.tick(), if !demo.pending.is_empty() => demo.advance(),
+                        _ = timer.tick(), if !demo.pending.is_empty() || !demo.asides.is_empty() => demo.advance(),
                     };
                     for event in batch {
                         if out.send(event).await.is_err() {
@@ -696,6 +698,44 @@ impl Demo {
                     self.rows[i].items.iter_mut().for_each(Item::mark_restored);
                 }
             }
+            Command::Btw(key, text) => {
+                use e_runtime::shared_session::{BtwExchange, BtwState};
+                let Some(&i) = self.active.get(&key) else {
+                    return batch;
+                };
+                let r = &mut self.rows[i];
+                let count = self
+                    .asides
+                    .keys()
+                    .filter(|(id, _)| *id == r.info.id)
+                    .count();
+                if count >= 3 {
+                    return vec![Event::Rejected(
+                        key,
+                        text,
+                        tr(
+                            "已有三个旁问在运行",
+                            "Three side questions are already running",
+                        )
+                        .into(),
+                    )];
+                }
+                self.asides
+                    .insert((r.info.id.clone(), r.items.len()), 9 - count * 3);
+                r.items.push(Item::Btw(BtwExchange {
+                    question: text.trim_start().trim_start_matches("/btw").trim().into(),
+                    state: BtwState::Pending,
+                }));
+                batch.extend([
+                    Event::Accepted(key),
+                    self.views.get_mut(&key).unwrap().publish(
+                        key,
+                        r,
+                        TranscriptOrigin::Live,
+                        false,
+                    ),
+                ]);
+            }
             Command::Native(key, text, catalog, delivery) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
@@ -817,7 +857,9 @@ impl Demo {
                     return batch;
                 };
                 let task = r.children.remove(index);
-                let position = r.items.len() - usize::from(self.pending.contains_key(&i));
+                let streaming_tail =
+                    matches!(r.items.last(), Some(Item::Answer(a)) if a.unfinished);
+                let position = r.items.len() - usize::from(streaming_tail);
                 r.items.insert(
                     position,
                     Item::ChildResult {
@@ -875,9 +917,47 @@ impl Demo {
             ),
         ];
         let mut batch = Vec::new();
+        self.asides.retain(|(id, at), ticks| {
+            *ticks -= 1;
+            if *ticks > 0 {
+                return true;
+            }
+            let Some((i, r)) = self
+                .rows
+                .iter_mut()
+                .enumerate()
+                .find(|(_, row)| row.info.id == *id)
+            else {
+                return false;
+            };
+            let at = *at;
+            let Some(Item::Btw(exchange)) = r.items.get_mut(at) else {
+                return false;
+            };
+            let message = tr(
+                "**模拟回复**：只读旁问不会打断当前任务。",
+                "**Demo reply**: Read-only questions leave the main task running.",
+            );
+            exchange.state = e_runtime::shared_session::BtwState::Answered(format!(
+                "{message}\n\n```rust\nlet shared = Arc::new(value);\n```"
+            ));
+            for (&key, _) in self.active.iter().filter(|(_, idx)| **idx == i) {
+                let view = self.views.get_mut(&key).unwrap();
+                view.rows[at].revision += 1;
+                batch.push(view.publish(key, r, TranscriptOrigin::Live, false));
+            }
+            false
+        });
         self.pending.retain(|i, step| {
             let r = &mut self.rows[*i];
-            if let Some(Item::Answer(answer)) = r.items.last_mut() {
+            let Some(at) = r
+                .items
+                .iter()
+                .rposition(|item| matches!(item, Item::Answer(a) if a.unfinished))
+            else {
+                return false;
+            };
+            if let Item::Answer(answer) = &mut r.items[at] {
                 answer.text.push_str(parts[*step]);
                 if *step + 1 == parts.len() {
                     answer.finish();
@@ -893,7 +973,7 @@ impl Demo {
                     batch.push(Event::Responding(key, false));
                 }
                 let view = self.views.get_mut(&key).unwrap();
-                let stamp = view.rows.last_mut().unwrap();
+                let stamp = &mut view.rows[at];
                 stamp.revision += 1;
                 if !done
                     && let Some(suffix) = view.publisher.suffix(

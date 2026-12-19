@@ -2,7 +2,10 @@ mod chart;
 mod code;
 use e_desktop::Glyph;
 use e_desktop::components::copy as controls;
-use e_runtime::tool_observation::PROTECTED_DETAIL;
+use e_runtime::{
+    shared_session::{BtwExchange, BtwState},
+    tool_observation::PROTECTED_DETAIL,
+};
 mod fence;
 mod file_label;
 mod graphics;
@@ -56,7 +59,7 @@ pub fn previewable(item: &Item) -> bool {
 
 pub fn title(item: &Item, cx: &App) -> AnyElement {
     match item {
-        Item::User(_) => tr("用户消息", "User message"),
+        Item::Btw(_) | Item::User(_) => tr("用户消息", "User message"),
         Item::Skill { .. } => tr("技能调用", "Skill invocation"),
         Item::Answer(_) => tr("助手回复", "Assistant reply"),
         Item::Thinking(_) => tr("思考过程", "Thinking"),
@@ -81,7 +84,8 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
 
 pub fn text(item: &Item) -> &str {
     match item {
-        Item::User(s)
+        Item::Btw(BtwExchange { question: s, .. })
+        | Item::User(s)
         | Item::Answer(crate::port::Answer { text: s, .. })
         | Item::Thinking(s)
         | Item::Notice(s)
@@ -604,7 +608,11 @@ pub fn transcript(
             continue;
         }
         match item {
-            Item::User(message) | Item::Skill { message, .. } => {
+            Item::Btw(BtwExchange {
+                question: message, ..
+            })
+            | Item::User(message)
+            | Item::Skill { message, .. } => {
                 let files = if matches!(item, Item::User(_)) {
                     crate::attachments::split(message).and_then(|(body, mapping)| {
                         chat.transcript
@@ -655,7 +663,13 @@ pub fn transcript(
                     .min_w_0()
                     .px(px(18.))
                     .py(px(13.))
-                    .bubble(cx)
+                    .map(|surface| {
+                        if matches!(item, Item::Btw(_)) {
+                            surface.aside_bubble(false, cx)
+                        } else {
+                            surface.bubble(cx)
+                        }
+                    })
                     .when_some(
                         match item {
                             Item::Skill { name, .. } => Some(name),
@@ -673,6 +687,53 @@ pub fn transcript(
                         ))
                     });
                 stack = stack.child(h_flex().justify_end().child(bubble.child(surface)));
+                if let Item::Btw(exchange) = item {
+                    let mut reply = v_flex()
+                        .min_w_0()
+                        .max_w(relative(crate::ui::Deck::BUBBLE_FRACTION))
+                        .px(px(18.))
+                        .py(px(13.))
+                        .aside_bubble(true, cx);
+                    reply = match &exchange.state {
+                        BtwState::Pending => reply.child(
+                            progress(tr("思考中…", "Thinking…"), &frame.clock, cx)
+                                .text_color(rgb(colors.message_user_text)),
+                        ),
+                        BtwState::Interrupted => reply.child(tr("已中断", "Interrupted")),
+                        BtwState::Failed(reason) => reply.child(format!(
+                            "{}: {reason}",
+                            tr("旁问失败", "Side question failed")
+                        )),
+                        BtwState::Answered(markdown) => {
+                            let body = shared_body(("aside-answer", token), markdown, window);
+                            let prose = rich::prose(body.clone(), ("aside-tex", token), window, cx);
+                            let (prose, icons) = links::icons::decorate(
+                                prose,
+                                &chat.session.info.cwd,
+                                false,
+                                ("aside-links", token),
+                                window,
+                                cx,
+                            );
+                            reply
+                                .child(chat.markdown().view(
+                                    base::TextView::markdown(("aside-markdown", token), prose),
+                                    icons,
+                                    None,
+                                    cx,
+                                ))
+                                .child(h_flex().mt(px(4.)).child(controls::copy(
+                                    || tr("复制回复", "Copy reply"),
+                                    key,
+                                    token,
+                                    body,
+                                    window,
+                                    cx,
+                                )))
+                        }
+                    };
+                    stack = stack.child(h_flex().mt(px(10.)).child(reply));
+                }
             }
             Item::ChildResult {
                 command_log,

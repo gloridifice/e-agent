@@ -12,8 +12,8 @@ use e_runtime::{
         timeline::{LifecycleOutcome, ToolExecutionMetrics},
     },
     shared_session::{
-        HistoryEntry, HistoryFact, Submission, SubmissionPhase, SubmissionProgress, ToolFacts,
-        ToolStatus,
+        BtwExchange, BtwState, HistoryEntry, HistoryFact, Submission, SubmissionPhase,
+        SubmissionProgress, ToolFacts, ToolStatus,
     },
     tool_snapshot::ToolSnapshot,
     transcript_key::{RowKey, Scope},
@@ -206,11 +206,25 @@ impl Transcript {
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(32));
     }
 
+    pub fn btw(&mut self, sequence: u64, exchange: BtwExchange) {
+        let key = self.scope.history(sequence);
+        if let Some(row) = self.rows.iter_mut().rev().find(|row| row.key == key) {
+            *row.change() = Item::Btw(exchange);
+        } else if exchange.state == BtwState::Pending {
+            self.rows
+                .push_back(Row::new(key, Id::Fixed, Item::Btw(exchange)));
+        } else {
+            return;
+        }
+        self.dirty();
+    }
+
     pub fn history(&mut self, entries: Vec<HistoryEntry>, has_older: bool) {
         self.origin = TranscriptOrigin::History;
         self.has_older = has_older && !self.clipped;
         for entry in entries.into_iter().rev() {
             let mut item = match entry.fact {
+                HistoryFact::Btw(exchange) => Item::Btw(exchange),
                 HistoryFact::User(text) => Item::submitted(text),
                 HistoryFact::Assistant(text) => Item::Answer(text.into()),
                 HistoryFact::Tool {
@@ -312,6 +326,13 @@ impl Transcript {
                     Item::Tool { label, detail, .. } => label.len() + detail.raw.len(),
                     Item::ChildResult { label, summary, .. } => label.len() + summary.len(),
                     Item::Status(status) => status.reason.len(),
+                    Item::Btw(exchange) => {
+                        exchange.question.len()
+                            + match &exchange.state {
+                                BtwState::Answered(text) | BtwState::Failed(text) => text.len(),
+                                _ => 0,
+                            }
+                    }
                     Item::Skill {
                         name,
                         message,

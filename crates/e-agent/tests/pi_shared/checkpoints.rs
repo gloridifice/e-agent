@@ -113,6 +113,32 @@ async fn run(tmp: &tempfile::TempDir) {
             }
         }
     }
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            20,
+            pi,
+            Action::Btw {
+                question: "PRIVATE_TAIL_QUESTION".into(),
+            },
+        )
+        .await,
+        None
+    );
+    loop {
+        if let ServerMessage::Update {
+            update: Update::Btw { exchange, .. },
+            ..
+        } = next(&mut client).await
+        {
+            assert_eq!(
+                exchange.state,
+                e_runtime::shared_session::BtwState::Answered("PRIVATE_TAIL_ANSWER".into())
+            );
+            break;
+        }
+    }
     let unqualified = Action::NativeControl {
         control: e_runtime::shared_session::NativeControl::Compact {
             instructions: "no-boundary".into(),
@@ -641,6 +667,16 @@ async fn wait_settled(client: &mut Connection) -> Binding {
     }
 }
 
+pub(super) fn side_question(text: &str) {
+    assert!(text.contains("PRIVATE_TAIL_QUESTION"));
+    assert!(text.contains(SUMMARY) && text.contains("Early turn 2"));
+    assert!(!text.contains("Early turn 1"));
+    emit(json!({"type":"agent_start"}));
+    emit(json!({"type":"message_end","message":{"role":"user","content":text}}));
+    emit(json!({"type":"turn_start"}));
+    finish_pi_turn("PRIVATE_TAIL_ANSWER");
+}
+
 pub(super) fn native_pi(session: &Path, resumed: bool) {
     std::panic::set_hook(Box::new(|error| {
         let _ = fs::write("pi-fixture-error", error.to_string());
@@ -697,6 +733,12 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             "get_session_stats" => reply(json!({"sessionId":"checkpoints-pi","cost":0})),
             "compact" => {
                 assert_eq!(req["customInstructions"], "no-boundary");
+                assert!(!fs::read_to_string(session)
+                    .unwrap()
+                    .contains("PRIVATE_TAIL_QUESTION"));
+                assert!(!fs::read_to_string(session)
+                    .unwrap()
+                    .contains("PRIVATE_TAIL_ANSWER"));
                 let (id, retained, summary) = ("c2", "u1", "Do not publish this summary");
                 emit(json!({"type":"compaction_start", "reason":"manual"}));
                 let result =

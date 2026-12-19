@@ -134,6 +134,9 @@ pub struct Route {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Btw {
+        question: String,
+    },
     SavePrompts {
         edit: Box<crate::prompt::Edit>,
     },
@@ -528,6 +531,10 @@ pub struct ChildTaskStatus {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Update {
+    Btw {
+        sequence: u64,
+        exchange: BtwExchange,
+    },
     Permissions(crate::Permissions),
     SessionCreated(String),
     Title(String),
@@ -553,6 +560,22 @@ pub enum Update {
     Submissions(Vec<Submission>),
     Notice(String),
     Failure(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BtwExchange {
+    pub question: String,
+    pub state: BtwState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BtwState {
+    Pending,
+    Answered(String),
+    Failed(String),
+    Interrupted,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -619,6 +642,7 @@ impl ToolFacts {
     deny_unknown_fields
 )]
 pub enum HistoryFact {
+    Btw(BtwExchange),
     User(String),
     Assistant(String),
     Tool {

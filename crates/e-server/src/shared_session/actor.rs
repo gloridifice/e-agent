@@ -41,6 +41,7 @@ use super::{
 
 mod bindings;
 mod branches;
+mod btw;
 mod checkpoint;
 mod controls;
 mod eligibility;
@@ -99,6 +100,7 @@ struct Actor {
     operations: Operations,
     title: String,
     text: text::Jobs,
+    btw: btw::Jobs,
     native_compaction: Option<e_runtime::NativeCompaction>,
     history_access: history_access::Access,
     seed_draft: Option<String>,
@@ -135,6 +137,7 @@ enum Event {
     NativeControlDeadline,
     McpDeadline,
     TextDeadline,
+    Btw(btw::Completion),
     HistoryAccessDeadline,
     RecordDeadline,
     HandoffDeadline,
@@ -203,6 +206,7 @@ pub(super) async fn run(
             && actor.bindings.worker().is_none()
             && !actor.bindings.cleanup_unconfirmed()
             && actor.scheduler.is_empty()
+            && actor.btw.is_empty()
             && !actor.tasks.holds_shutdown()
         {
             detached_deadline.get_or_insert_with(|| Instant::now() + DETACHED_IDLE);
@@ -224,6 +228,7 @@ pub(super) async fn run(
             _ = actor.subscriptions.reservation_end() => Event::ReservationEnd,
             event = actor.operations.deadline() => event,
             _ = until(actor.text.deadline()) => Event::TextDeadline,
+            Some(result) = actor.btw.next() => Event::Btw(result),
             _ = until(handoff_deadline) => Event::HandoffDeadline,
             _ = until(actor.history_access.deadline()) => Event::HistoryAccessDeadline,
             event = actor.bindings.next(pending.is_none()) => event,
@@ -240,6 +245,7 @@ pub(super) async fn run(
         actor.update_subscriptions(SubscriptionSet::expire);
         match event {
             Event::ReservationEnd => (),
+            Event::Btw(result) => actor.finish_btw(result).await,
             Event::Permissions => {
                 if let Err(error) = actor.refresh_permissions().await {
                     let _ = actor.broadcast(Update::Failure(error.to_string()));
@@ -479,7 +485,11 @@ pub(super) async fn run(
     if let Some(write) = pending {
         let _ = write.await;
     }
+    actor.btw.stop();
     actor.stop_worker().await;
+    while let Some(result) = actor.btw.next().await {
+        actor.finish_btw(result).await;
+    }
     if let Err(error) = actor.stop_tasks().await {
         eprintln!("Could not reconcile shared tasks: {error}");
     }
@@ -665,6 +675,9 @@ impl Actor {
             )
         };
         let bindings = bindings::Bindings::open(backend, lease.as_ref()).await?;
+        if let Some(lease) = &lease {
+            lease.interrupt_orphaned_btw().await?;
+        }
         let (initial_history, initial_before) = page(lease.as_ref(), None).await?;
         let worktree_counts = store.tracking.subscribe();
         store.refresh_worktrees(&id);
@@ -686,6 +699,7 @@ impl Actor {
             pi_approval,
             operation: 0,
             text: text::Jobs::load(lease.as_ref()).await?,
+            btw: btw::Jobs::default(),
             native_compaction: None,
             history_access: Default::default(),
             resources: Default::default(),
@@ -936,7 +950,7 @@ impl Actor {
                             "Remote link closed"
                         );
                     }
-                    if !matches!(action, Action::ConfirmRecovery { .. }) {
+                    if !matches!(action, Action::ConfirmRecovery { .. } | Action::Btw { .. }) {
                         self.scheduler.take_recovery();
                     }
                     if !matches!(
@@ -979,6 +993,7 @@ impl Actor {
                             crate::permissions::save(Some(self.id.as_str()), level)
                         }
                         Action::Rename { title } => self.rename(title).await,
+                        Action::Btw { question } => self.start_btw(question).await,
                         Action::Submit {
                             text,
                             route,
@@ -1158,7 +1173,7 @@ impl Actor {
     }
 
     fn shutdown_idle(&self) -> bool {
-        self.facts().check(Operation::Shutdown).is_ok()
+        self.btw.is_empty() && self.facts().check(Operation::Shutdown).is_ok()
     }
 
     async fn cache_live_models(&self) {
@@ -1280,6 +1295,7 @@ impl Actor {
             | Action::SetPermissionLevel { .. }
             | Action::SetSessionPermission { .. }
             | Action::Rename { .. }
+            | Action::Btw { .. }
             | Action::AcquireLocalShell
             | Action::Branch { .. }
             | Action::BranchChoices
@@ -2456,6 +2472,7 @@ async fn page(
             let fact = match entry {
                 LocalRecord::CenteredNotice(text) => HistoryFact::Notice(text),
                 LocalRecord::Captured(record) => match record.content {
+                    RecordContent::Btw { exchange } => HistoryFact::Btw(exchange),
                     RecordContent::User { text } => HistoryFact::User(text),
                     RecordContent::Assistant { text } => HistoryFact::Assistant(text),
                     RecordContent::RunOutcome {

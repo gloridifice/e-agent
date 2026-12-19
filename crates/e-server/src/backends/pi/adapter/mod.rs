@@ -127,7 +127,6 @@ pub struct PiAdapter {
     reload_available: bool,
     side_available: bool,
     btw_available: bool,
-    pending_btw: HashMap<String, String>,
     pending_text: HashMap<String, u64>,
     pending_reload: Option<PendingReload>,
     mcp: mcp::McpAdapter,
@@ -175,7 +174,6 @@ impl PiAdapter {
             && self.pending_interrupt.is_none()
             && self.configuration_request.is_none()
             && self.deferred_requests.is_empty()
-            && self.pending_btw.is_empty()
             && self.pending_skill_prompt.is_none()
             && self.pending_command_prompt.is_none()
             && self.pending_prompt_state.is_none()
@@ -244,7 +242,6 @@ impl PiAdapter {
             reload_available: false,
             side_available: false,
             btw_available: false,
-            pending_btw: HashMap::new(),
             pending_text: HashMap::new(),
             pending_reload: None,
             mcp: mcp::McpAdapter::default(),

@@ -771,7 +771,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        22
+        23
     );
     Ok(())
 }
@@ -897,7 +897,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     let store = Store::open(Some(state.clone())).await?;
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        22
+        23
     );
     let preserved: Vec<u8> = sql.query_row(
         "SELECT catalog FROM detached_model_catalogs WHERE backend='pi'",

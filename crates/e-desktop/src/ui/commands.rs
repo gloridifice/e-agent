@@ -33,6 +33,14 @@ impl Desktop {
             .iter()
             .map(|&(value, zh, en)| Suggestion::new(Source::Local, value, tr(zh, en)))
             .collect();
+        rows.push(Suggestion::new(
+            Source::Local,
+            "/btw",
+            tr(
+                "只读旁问，不打断当前任务",
+                "Ask a read-only question without interrupting work",
+            ),
+        ));
         let close = if self.chats.get(&k).is_some_and(|c| c.session.info.temporary) {
             tr(
                 "关闭标签页，空闲时删除临时会话及工作区",

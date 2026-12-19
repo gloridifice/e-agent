@@ -314,9 +314,10 @@ fn live(update: &Update, receipts: Receipts<'_>) -> Update {
         },
         Update::Submissions(entries) => Update::Submissions(queue(entries, receipts)),
         Update::Failure(_) => Update::Failure("Remote operation failed".into()),
-        Update::SessionCreated(_) | Update::Workspace(_) | Update::Notice(_) => {
-            Update::Agent(heartbeat())
-        }
+        Update::Btw { .. }
+        | Update::SessionCreated(_)
+        | Update::Workspace(_)
+        | Update::Notice(_) => Update::Agent(heartbeat()),
     }
 }
 
