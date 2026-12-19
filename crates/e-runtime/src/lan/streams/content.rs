@@ -187,8 +187,13 @@ pub async fn download(
         .await?;
         send.finish()?;
         let resource: Resource = header(&mut recv).await?;
+        let limit = if kind == ResourceKind::Preview {
+            crate::remote_resources::MAX_PREVIEW_BYTES as u64
+        } else {
+            MAX_RESOURCE_BYTES
+        };
         ensure!(
-            resource.kind == kind && resource.length <= MAX_RESOURCE_BYTES,
+            resource.kind == kind && resource.length <= limit,
             "invalid resource"
         );
         let bytes = recv.read_to_end(resource.length as usize).await?;

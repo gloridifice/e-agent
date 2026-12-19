@@ -28,7 +28,6 @@ struct Call {
     started: std::time::Instant,
 }
 
-#[cfg(feature = "lan")]
 pub(crate) fn image_path(call: &e_runtime::agent::ToolActivity) -> Option<&str> {
     use e_runtime::{
         agent::{ToolCapability, ToolReference},

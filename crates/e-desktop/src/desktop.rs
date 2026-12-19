@@ -1779,6 +1779,15 @@ impl Desktop {
             SetupSaved(result) => self.setup_saved(result, w, cx),
             Devices(state) => {
                 self.update_devices(*state, cx);
+                let online = self
+                    .devices
+                    .data
+                    .projects
+                    .iter()
+                    .filter(|p| self.online(p))
+                    .map(|p| p.key.clone())
+                    .collect::<HashSet<_>>();
+                self.branches.retain_remote(&online);
                 self.reconcile_remote(w, cx);
                 self.search_remote(cx);
             }

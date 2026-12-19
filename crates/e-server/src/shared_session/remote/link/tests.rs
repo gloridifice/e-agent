@@ -42,6 +42,32 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
     let foreign = root.path().join("other");
     std::fs::create_dir(&workspace)?;
     std::fs::create_dir(&foreign)?;
+    let git = |args: &[&str]| -> Result<()> {
+        let result = e_runtime::host_catalog::Branch::command(&workspace)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(result.status.success(), "git fixture failed: {args:?}");
+        Ok(())
+    };
+    git(&["init", "-b", "upstream"])?;
+    std::fs::write(workspace.join("tracked"), "original")?;
+    git(&["add", "tracked"])?;
+    git(&["commit", "-m", "base"])?;
+    git(&["branch", "--track", "work", "upstream"])?;
+    git(&["commit", "--allow-empty", "-m", "behind"])?;
+    git(&["switch", "work"])?;
+    for name in ["one", "two"] {
+        git(&["commit", "--allow-empty", "-m", name])?;
+    }
+    std::fs::write(workspace.join("tracked"), "modified")?;
     let hidden = ConversationId::random()?;
     store
         .create(hidden.clone(), foreign.clone(), "private".into())
@@ -51,6 +77,10 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
     let service = Service::new(store);
     let link = Link::new(service.clone(), catalog.clone(), "admitted")?;
     let (client, handler) = connect(&link).await?;
+    let branch = |revision| Request::Branch {
+        workspace: id.clone(),
+        revision,
+    };
     let list = |revision| Request::Conversations {
         workspace: id.clone(),
         revision,
@@ -65,6 +95,10 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
         .find(|row| row.workspace.id == id)
         .unwrap()
         .revision;
+    assert!(matches!(
+        call(&client, branch(revision)).await?,
+        Reply::Unavailable
+    ));
     assert!(matches!(
         call(&client, list(revision)).await?,
         Reply::Unavailable
@@ -82,6 +116,18 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
     ));
     assert!(
         matches!(call(&client, list(revision)).await?, Reply::Conversations(page) if page.conversations.is_empty())
+    );
+    let Reply::Branch(Some(status)) = call(&client, branch(revision)).await? else {
+        anyhow::bail!("missing checkout status")
+    };
+    assert_eq!(
+        (
+            status.name.as_str(),
+            status.dirty,
+            status.behind,
+            status.ahead
+        ),
+        ("work", true, 1, 2)
     );
     let observe = |conversation: String, revision| Open::Observe {
         workspace: id.0.clone(),
@@ -141,6 +187,21 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
         ),
         "catalog saturation retired an unrelated mount"
     );
+    std::fs::write(workspace.join("tracked"), "original")?;
+    git(&["add", "tracked"])?;
+    std::fs::write(workspace.join("untracked"), "untracked")?;
+    assert!(matches!(call(&client, branch(revision)).await?, Reply::Branch(Some(b)) if !b.dirty));
+    assert!(matches!(
+        call(
+            &client,
+            Request::Branch {
+                workspace: other_root.clone(),
+                revision: other.revision
+            }
+        )
+        .await?,
+        Reply::Branch(None)
+    ));
     let other_list = || Request::Conversations {
         workspace: other_root.clone(),
         revision: other.revision,
@@ -267,6 +328,52 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
             },
         })
     };
+    use e_runtime::{
+        agent::ActivityState,
+        tool_observation::{Shell, ToolCall, ToolResult},
+        tool_snapshot,
+    };
+    let mut command = record(None)?;
+    let command_call = RecordId::random()?;
+    let result = RecordId::random()?;
+    let fact = ToolCall::command(Shell::Bash, Some("printf pages"), None)
+        .invoke("older", ActivityState::Running)
+        .fact();
+    tool_snapshot::write(
+        &service.0.store.root,
+        saved.as_str(),
+        command_call.as_str(),
+        &fact,
+    )?;
+    let output = ToolResult {
+        output: Some("older failure detail".into()),
+        ..Default::default()
+    };
+    tool_snapshot::write(
+        &service.0.store.root,
+        saved.as_str(),
+        result.as_str(),
+        &output.project("older".into(), ActivityState::Failure, false),
+    )?;
+    command.content = RecordContent::ToolSummary {
+        tool: "Command".into(),
+        summary: "Failed".into(),
+        preview: Some((
+            "bash".into(),
+            Box::new(tool_snapshot::ToolSnapshot {
+                call: Some(command_call.as_str().into()),
+                result: Some(result.as_str().into()),
+                ..snapshot.clone()
+            }),
+        )),
+        facts: ToolFacts {
+            operation: Some(Operation::Command),
+            kind: ToolKind::Command,
+            status: ToolStatus::Failed,
+            ..Default::default()
+        },
+    };
+    let older = lease.append(command).await?.sequence();
     for _ in 0..130 {
         lease.append(record(None)?).await?;
     }
@@ -303,6 +410,16 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
         )
         .await
     };
+    let earlier = async || {
+        streams::download(
+            &client,
+            stream,
+            Occurrence::History(older),
+            ResourceKind::Preview,
+        )
+        .await
+    };
+    assert!(earlier().await.is_err(), "undelivered page was readable");
     while other.can_page() {
         other.older().await?;
         loop {
@@ -313,6 +430,9 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
             }
         }
     }
+    let (_, detail) = earlier().await?;
+    let detail = String::from_utf8(detail)?;
+    assert!(detail.contains("printf pages") && detail.contains("older failure detail"));
     let (_, bytes) = preview(&client, stream)
         .await
         .context("paged history evicted a visible preview")?;
@@ -587,6 +707,7 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
         .is_err());
     assert!(
         matches!(call(&client, Request::Unmount { workspace: id.clone(), revision: previous }).await?, Reply::Unmounted { revision } if revision == renewed)
+            && matches!(call(&client, branch(previous)).await?, Reply::Unavailable)
     );
     session(&client)
         .await?

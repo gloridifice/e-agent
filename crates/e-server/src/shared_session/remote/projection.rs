@@ -59,10 +59,10 @@ pub(in crate::shared_session) fn project(message: Wire, receipts: Receipts<'_>) 
         },
         M::Update { sequence, update } => M::Update {
             sequence: *sequence,
-            update: live(update, receipts),
+            update: live(update, receipts, *sequence),
         },
         M::SnapshotEvent { event } => M::SnapshotEvent {
-            event: agent(event, receipts),
+            event: agent(event, receipts, None),
         },
         M::SnapshotChildDecisions { decisions } => M::SnapshotChildDecisions {
             decisions: decisions::children(decisions),
@@ -284,14 +284,14 @@ fn effective_only(permissions: e_runtime::Permissions) -> e_runtime::Permissions
     }
 }
 
-fn live(update: &Update, receipts: Receipts<'_>) -> Update {
+fn live(update: &Update, receipts: Receipts<'_>, sequence: u64) -> Update {
     match update {
         Update::Permissions(value) => Update::Permissions(effective_only(*value)),
         Update::Control(control) => Update::Control(*control),
         Update::Binding(binding) => Update::Binding(*binding),
         Update::Route(value) => Update::Route(route(value)),
         Update::Title(title) => Update::Title(text(title)),
-        Update::Agent(event) => Update::Agent(agent(event, receipts)),
+        Update::Agent(event) => Update::Agent(agent(event, receipts, Some(sequence))),
         Update::SubmissionEcho { submission, record } => timeline::record(record, receipts)
             .map_or_else(
                 || Update::Agent(heartbeat()),
@@ -325,9 +325,9 @@ fn heartbeat() -> AgentEvent {
     AgentEvent::Interaction(InteractionEvent::Heartbeat)
 }
 
-fn agent(event: &AgentEvent, receipts: Receipts<'_>) -> AgentEvent {
+fn agent(event: &AgentEvent, receipts: Receipts<'_>, sequence: Option<u64>) -> AgentEvent {
     match event {
-        AgentEvent::Timeline(event) => timeline::event(event, receipts),
+        AgentEvent::Timeline(event) => timeline::event(event, receipts, sequence),
         AgentEvent::Interaction(event) => decisions::interaction(event),
         AgentEvent::Session(event) => session(event),
         // The authorized directory, not a backend catalog, supplies selectable models.

@@ -242,24 +242,7 @@ impl ToolTiming {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Section {
-    #[default]
-    Plain,
-    Name,
-    Path,
-    Json,
-    Command,
-    Terminal,
-    Source {
-        path: String,
-        start: usize,
-    },
-    Diff {
-        path: String,
-        start: usize,
-    },
-}
+pub use e_runtime::tool_data::PreviewSection as Section;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadImage {
@@ -434,8 +417,17 @@ pub enum ModelPreference {
     Effort(String),
 }
 
+pub struct RemoteBranch {
+    pub status: e_runtime::host_catalog::Branch,
+    pub mount: Option<e_client::directory::Mount>,
+}
+
 pub enum Command {
     Device(e_client::devices::DeviceCommand),
+    RemoteBranch(
+        e_client::directory::WorkspaceKey,
+        tokio::sync::oneshot::Sender<RemoteBranch>,
+    ),
     RemoteList(
         e_client::directory::WorkspaceKey,
         Option<e_runtime::host_catalog::ConversationCursor>,

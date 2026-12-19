@@ -1,4 +1,6 @@
 use super::*;
+use e_client::directory::WorkspaceKey;
+use e_runtime::host_catalog::Branch;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -9,77 +11,94 @@ pub(crate) struct Branches {
     paths: Vec<PathBuf>,
     values: HashMap<PathBuf, Branch>,
     refresh: Option<Task<()>>,
+    remote: HashMap<WorkspaceKey, RemoteWatch>,
 }
 
-#[derive(PartialEq)]
-struct Branch {
-    name: String,
-    dirty: bool,
-    behind: u64,
-    ahead: u64,
-}
-
-fn git_command(path: &Path) -> std::process::Command {
-    let mut command = e_runtime::background_process::command("git");
-    for key in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_PREFIX",
-        "GIT_NAMESPACE",
-    ] {
-        command.env_remove(key);
-    }
-    command
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .arg("-C")
-        .arg(path);
-    command
+struct RemoteWatch {
+    value: Option<crate::port::RemoteBranch>,
+    _task: Task<()>,
 }
 
 fn git(path: &Path, args: &[&str]) -> Option<String> {
-    let output = git_command(path).args(args).output().ok()?;
+    let output = Branch::command(path).args(args).output().ok()?;
     output
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-impl Branch {
-    fn read(path: &Path) -> Option<Self> {
-        let name = git(path, &["branch", "--show-current"]).filter(|s| !s.is_empty())?;
-        let (behind, ahead) = git(
-            path,
-            &["rev-list", "--left-right", "--count", "@{upstream}...HEAD"],
-        )
-        .and_then(|s| {
-            let mut counts = s.split_whitespace();
-            Some((counts.next()?.parse().ok()?, counts.next()?.parse().ok()?))
-        })
-        .unwrap_or_default();
-        let dirty = git_command(path)
-            .args(["diff-index", "--quiet", "HEAD", "--"])
-            .output()
-            .is_ok_and(|out| out.status.code() == Some(1));
-        Some(Self {
-            name,
-            dirty,
-            behind,
-            ahead,
-        })
-    }
+fn read(path: &Path) -> Option<Branch> {
+    let name = git(path, Branch::NAME).filter(|s| !s.is_empty())?;
+    let counts = git(path, Branch::DIVERGENCE);
+    let dirty = Branch::command(path)
+        .args(Branch::DIRTY)
+        .output()
+        .is_ok_and(|out| out.status.code() == Some(1));
+    Some(Branch::from_status(name, dirty, counts.as_deref()))
 }
 
 impl Branches {
     pub(crate) fn invalidate(&mut self) {
         self.refresh = None;
+        self.remote.clear();
+    }
+
+    pub(crate) fn retain_remote(&mut self, online: &std::collections::HashSet<WorkspaceKey>) {
+        self.remote.retain(|ws, _| online.contains(ws));
+    }
+
+    pub(super) fn watch_remote(
+        &mut self,
+        visible: Vec<WorkspaceKey>,
+        commands: &crate::port::Commands,
+        w: &Window,
+        cx: &mut Cx,
+    ) {
+        self.remote.retain(|ws, _| visible.contains(ws));
+        for ws in visible {
+            self.remote.entry(ws.clone()).or_insert_with(|| {
+                let commands = commands.clone();
+                let task = cx.spawn_in(w, async move |view, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                    loop {
+                        let (reply, response) = tokio::sync::oneshot::channel();
+                        let _ = commands.try_send(Command::RemoteBranch(ws.clone(), reply));
+                        let value = response.await.ok();
+                        if view
+                            .update(cx, |s, cx| {
+                                if let Some(watch) = s.branches.remote.get_mut(&ws) {
+                                    watch.value = value;
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_secs(15))
+                            .await;
+                        if !view
+                            .update_in(cx, |_, w, _| w.is_window_active())
+                            .unwrap_or(false)
+                        {
+                            break;
+                        }
+                    }
+                });
+                RemoteWatch {
+                    value: None,
+                    _task: task,
+                }
+            });
+        }
     }
 
     pub(super) fn watch(&mut self, paths: Vec<PathBuf>, w: &Window, cx: &mut Cx) {
         if paths.is_empty() {
-            self.invalidate();
+            self.refresh = None;
             return;
         }
         if self.refresh.is_some() && self.paths == paths {
@@ -97,7 +116,7 @@ impl Branches {
                     let dir = path.clone();
                     if let Some(branch) = cx
                         .background_executor()
-                        .spawn(async move { Branch::read(&dir) })
+                        .spawn(async move { read(&dir) })
                         .await
                     {
                         values.insert(path.clone(), branch);
@@ -127,7 +146,7 @@ impl Branches {
         }));
     }
 
-    pub(super) fn label(&self, path: &Path, over: f32, cx: &App) -> Div {
+    pub(super) fn label(&self, project: &ProjectKey, over: f32, cx: &App) -> Div {
         let colors = crate::theme::colors(cx);
         // Match the smaller label's baseline to the 13 px project title.
         let mut label = row()
@@ -140,7 +159,21 @@ impl Branches {
             .opacity(1. - over)
             .text_size(super::type_size(11.))
             .text_color(rgb(colors.text_muted));
-        if let Some(branch) = self.values.get(path) {
+        let branch = match project {
+            ProjectKey::Local(path) => self.values.get(path),
+            ProjectKey::Remote(ws) => self
+                .remote
+                .get(ws)
+                .and_then(|watch| watch.value.as_ref())
+                .filter(|value| {
+                    value
+                        .mount
+                        .as_ref()
+                        .is_none_or(|mount| mount.live() && mount.key() == ws)
+                })
+                .map(|value| &value.status),
+        };
+        if let Some(branch) = branch {
             let mut name = row()
                 .min_w_0()
                 .child(div().min_w_0().truncate().child(branch.name.clone()));

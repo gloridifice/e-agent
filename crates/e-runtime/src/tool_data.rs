@@ -1,5 +1,26 @@
 //! Structured tool observations; no terminal or layout state.
 
+/// Display semantics for a single, literal tool Preview section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum PreviewSection {
+    #[default]
+    Plain,
+    Name,
+    Path,
+    Json,
+    Command,
+    Terminal,
+    Source {
+        path: String,
+        start: usize,
+    },
+    Diff {
+        path: String,
+        start: usize,
+    },
+}
+
 /// A 1-based inclusive line window. `end: None` is open-ended (through EOF).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct LineSelection {
@@ -128,4 +149,21 @@ pub struct MutationHunk {
     pub old: Option<String>,
     pub new: Option<String>,
     pub anchor_line: Option<usize>,
+}
+
+impl MutationHunk {
+    pub fn display_diff(&self) -> String {
+        let mut result = String::new();
+        if let Some(path) = &self.path {
+            result.push_str(&format!("--- {path}\n+++ {path}\n"));
+        }
+        for (sign, text) in [('-', &self.old), ('+', &self.new)] {
+            for line in text.iter().flat_map(|text| text.lines()) {
+                result.push(sign);
+                result.push_str(line);
+                result.push('\n');
+            }
+        }
+        result
+    }
 }

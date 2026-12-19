@@ -115,6 +115,12 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     let visitor_root = tmp.path().join("visitor");
     let cwd = tmp.path().join("shared");
     std::fs::create_dir(&cwd)?;
+    let repo = e_runtime::host_catalog::Branch::command(&cwd)
+        .env("GIT_CONFIG_GLOBAL", "NUL")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["init", "-b", "inspection-host"])
+        .output()?;
+    assert!(repo.status.success());
     std::fs::write(cwd.join("host-only.txt"), "not part of a completion")?;
     let store = Store::open(Some(host_root.clone())).await?;
     let id = ConversationId::random()?;
@@ -171,7 +177,48 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
             },
         })
     };
-    let tool = conversation.append(read("example.txt", None)?).await?;
+    use e_runtime::{
+        agent::ActivityState,
+        tool_observation::{Targets, ToolCall, ToolResult},
+        tool_snapshot,
+    };
+    let call_id = RecordId::random()?;
+    let result_id = RecordId::random()?;
+    let invocation = ToolCall::Read {
+        targets: Targets::one(Some("example.txt")),
+        view: false,
+    }
+    .invoke("sample", ActivityState::Running);
+    tool_snapshot::write(
+        &host_root,
+        id.as_str(),
+        call_id.as_str(),
+        &invocation.fact(),
+    )?;
+    let result = ToolResult {
+        output: Some("captured source line".into()),
+        ..Default::default()
+    };
+    tool_snapshot::write_capture(
+        &host_root,
+        id.as_str(),
+        result_id.as_str(),
+        &result.project("sample".into(), ActivityState::Success, false),
+        Some(serde_json::json!({"native": "private adapter payload"})),
+    )?;
+    std::fs::write(cwd.join("example.txt"), "changed on disk")?;
+    let capture = tool_snapshot::ToolSnapshot {
+        conversation: id.as_str().into(),
+        call: Some(call_id.as_str().into()),
+        result: Some(result_id.as_str().into()),
+        raw_call: None,
+    };
+    let tool = conversation
+        .append(read(
+            "example.txt",
+            Some(("read".into(), Box::new(capture))),
+        )?)
+        .await?;
     let photo = cwd.join("host-gallery.png");
     image::DynamicImage::new_rgb8(512, 128).save(&photo)?;
     let call = RecordId::random()?;
@@ -221,6 +268,15 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     guest
         .devices(|d| d.projects.iter().any(|p| p.path.is_some()))
         .await?;
+    let (reply, status) = tokio::sync::oneshot::channel();
+    guest
+        .tx
+        .send(Command::RemoteBranch(key.clone(), reply))
+        .await?;
+    let branch = timeout(Duration::from_secs(6), status).await??;
+    assert_eq!(branch.status.name, "inspection-host");
+    let ticket = branch.mount.context("unfenced checkout status")?;
+    assert!(ticket.live() && ticket.key() == &key);
     guest
         .tx
         .send(Command::RemoteList(key.clone(), None, 72))
@@ -332,6 +388,7 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     })
     .await??;
     assert!(old_preview().await.is_none());
+    assert!(!ticket.live(), "checkout status survived remount");
     host.close().await?;
     handler.await??;
     guest
@@ -397,10 +454,26 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     )
     .await?
     .context("missing preview")?;
-    let detail = crate::live::remote_preview(&preview).context("invalid projected preview")?;
-    assert_eq!(detail.raw, "example.txt");
+    let detail = crate::live::remote_preview(&preview).map_err(anyhow::Error::msg)?;
+    assert!(
+        detail.raw.contains("captured source line"),
+        "{}",
+        detail.raw
+    );
+    assert!(detail.sections.iter().any(|(range, section)| {
+        matches!(section, crate::port::Section::Source { path, start: 1 } if path == "example.txt")
+            && &detail.raw[range.clone()] == "captured source line"
+    }));
     let preview = String::from_utf8(preview)?;
     assert!(preview.contains("example.txt") && !preview.contains("raw secret output"));
+    for forbidden in [
+        "changed on disk",
+        "private adapter payload",
+        call_id.as_str(),
+        result_id.as_str(),
+    ] {
+        assert!(!preview.contains(forbidden));
+    }
     assert!(
         media
             .read(occurrence.clone(), ResourceKind::ImagePng)
@@ -497,6 +570,8 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
             id.as_str(),
             "A-only title",
             "host message sentinel",
+            "captured source line",
+            "inspection-host",
             "example.txt",
             "host-only.txt",
             "host-gallery.png",

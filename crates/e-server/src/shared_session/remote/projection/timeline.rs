@@ -25,7 +25,15 @@ pub(super) fn history(entry: &HistoryEntry, receipts: Receipts<'_>) -> HistoryEn
                     .as_deref()
                     .is_some_and(|path| image::ImageFormat::from_path(path).is_ok());
             HistoryFact::Tool {
-                tool: if image { "Image" } else { "Tool" }.into(),
+                tool: if image {
+                    "Image"
+                } else {
+                    facts
+                        .operation
+                        .filter(|op| op.kind() == facts.kind)
+                        .map_or("Tool", Operation::key)
+                }
+                .into(),
                 summary: String::new(),
                 facts: ToolFacts {
                     operation: facts.operation.filter(|op| op.kind() == facts.kind),
@@ -43,11 +51,21 @@ pub(super) fn history(entry: &HistoryEntry, receipts: Receipts<'_>) -> HistoryEn
     }
 }
 
-pub(super) fn event(event: &TimelineEvent, receipts: Receipts<'_>) -> AgentEvent {
+pub(super) fn event(
+    event: &TimelineEvent,
+    receipts: Receipts<'_>,
+    sequence: Option<u64>,
+) -> AgentEvent {
     use TimelineEvent as T;
     AgentEvent::Timeline(match event {
         T::Append(item) => match record(item, receipts) {
-            Some(item) => T::Append(item),
+            Some(mut item) => {
+                if matches!(item.fact, F::ToolCall(_) | F::SubagentStarted { .. }) {
+                    // Native sequences can be absent or restart with each binding.
+                    item.sequence = sequence;
+                }
+                T::Append(item)
+            }
             None => return heartbeat(),
         },
         T::Snapshot { records, truncated } => T::Snapshot {
@@ -79,13 +97,25 @@ pub(super) fn record(item: &TimelineRecord, receipts: Receipts<'_>) -> Option<Ti
 
 fn activity(tool: &ToolActivity) -> ToolActivity {
     use ToolCapability as C;
+    let label = if crate::live_transcript::image_path(tool).is_some() {
+        "Image"
+    } else {
+        match tool.capability {
+            C::Read | C::SkillRead => "read",
+            C::View => "view",
+            C::Edit => "edit",
+            C::Insert => "insert",
+            C::Replace => "replace",
+            C::Create => "write",
+            C::Command => "command",
+            C::Search => "search",
+            C::Generic | C::Custom { .. } => "Tool",
+        }
+    };
     ToolActivity {
         id: tool.id.clone(),
         state: tool.state,
-        label: if matches!(tool.capability, C::Read | C::View)
-            && matches!(&tool.reference, Some(e_runtime::agent::ToolReference::Path { path }) if image::ImageFormat::from_path(path).is_ok()) {
-            "Image"
-        } else { "Tool" }.into(),
+        label: label.into(),
         summary: String::new(),
         capability: match tool.capability {
             C::Custom { .. } => C::Generic,
@@ -167,7 +197,13 @@ fn fact(value: &F, receipts: Receipts<'_>) -> Option<F> {
         },
         F::ToolCall(tool) => F::ToolCall(activity(tool)),
         F::ToolSnapshot { fact: inner, .. } => {
-            if !matches!(inner.as_ref(), F::ToolCall(_) | F::ToolResult { .. }) {
+            if !matches!(
+                inner.as_ref(),
+                F::ToolCall(_)
+                    | F::ToolResult { .. }
+                    | F::SubagentStarted { .. }
+                    | F::SubagentFinished { .. }
+            ) {
                 return None;
             }
             return fact(inner, receipts);

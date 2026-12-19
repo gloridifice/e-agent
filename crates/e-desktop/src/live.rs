@@ -529,6 +529,26 @@ async fn run(
                 remote::publish(fleet.as_ref(), event, &out).await?;
                 continue;
             }
+            Command::RemoteBranch(workspace, mut reply) => {
+                if let Some(mut changes) = fleet.as_ref().and_then(|f| f.workspace(&workspace))
+                    && lists.len() < 24
+                {
+                    let Some(mount) = changes.borrow_and_update().clone() else {
+                        continue;
+                    };
+                    lists.spawn(async move {
+                        tokio::select! {
+                            biased;
+                            _ = reply.closed() => (),
+                            _ = changes.changed() => (),
+                            result = mount.branch() => if let Ok(Some((ticket, status))) = result && mount.live() {
+                                let _ = reply.send(crate::port::RemoteBranch { status, mount: Some(ticket) });
+                            },
+                        }
+                    });
+                }
+                continue;
+            }
             Command::RemoteList(workspace, cursor, request) => {
                 if let Some(updates) = fleet.as_ref().and_then(|f| f.workspace(&workspace))
                     && lists.len() < 32

@@ -1,6 +1,8 @@
 //! Host-only publication. The broker owns one handle per conversation and checks
 //! membership on every operation; neither publication references nor paths are RPCs.
 mod files;
+#[cfg(feature = "lan")]
+pub(crate) mod inspection;
 #[cfg(test)]
 mod tests;
 mod uploads;

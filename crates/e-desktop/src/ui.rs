@@ -686,8 +686,29 @@ impl Desktop {
         let local = matches!(project, ProjectKey::Local(_));
         let online = local || remote.is_some_and(|p| self.online(p));
         let context_project = project.clone();
-        let project_icon =
+        let folder =
             glyph(Glyph::Folder, 15.).when(temporary, |icon| icon.path("temporary-session.svg"));
+        let project_icon = if local {
+            folder.into_any_element()
+        } else {
+            div()
+                .relative()
+                .flex_none()
+                .size(px(15.))
+                .child(folder)
+                .child(
+                    row()
+                        .absolute()
+                        .bottom(px(-1.))
+                        .right(px(-2.))
+                        .size(px(11.))
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(colors.background))
+                        .child(glyph(Glyph::Globe, 10.)),
+                )
+                .into_any_element()
+        };
         let name = match project {
             ProjectKey::Local(_) if temporary => tr("临时会话", "Temporary sessions").to_owned(),
             ProjectKey::Local(path) => path
@@ -749,7 +770,6 @@ impl Desktop {
                             .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
                     )
                     .child(project_icon)
-                    .when(!local, |row| row.child(glyph(Glyph::Globe, 10.)))
                     .child(
                         div()
                             .flex_1()
@@ -765,13 +785,16 @@ impl Desktop {
                     .map(|row| match project {
                         ProjectKey::Local(path) => {
                             let row = row.when(!temporary, |row| {
-                                row.child(self.branches.label(path, over, cx))
+                                row.child(self.branches.label(project, over, cx))
                             });
                             Source::Project(path.clone()).bind(row, !temporary && !filtered, cx)
                         }
                         ProjectKey::Remote(ws) => {
                             let ws = ws.clone();
-                            row.when_some(remote, |r, p| {
+                            row.when(online, |row| {
+                                row.child(self.branches.label(project, over, cx))
+                            })
+                            .when_some(remote, |r, p| {
                                 r.tooltip(e_desktop::components::tooltip(
                                     self.remote_project_tip(p),
                                 ))
@@ -967,6 +990,7 @@ impl Desktop {
         let child_height = effects::agent_row_height(w);
         let mut list = div().relative().size_full();
         let mut visible = Vec::new();
+        let mut mounted = Vec::new();
         let filtered = !self.search.read(cx).value().is_empty();
         for frame in frames {
             let temporary = frame.project.key.temporary();
@@ -983,10 +1007,14 @@ impl Desktop {
             if !temporary {
                 if branch_top > viewport.start {
                     group = group.child(self.project_header(&frame, filtered, w, cx));
-                    if frame.project.active
-                        && let ProjectKey::Local(path) = &frame.project.key
-                    {
-                        visible.push(path.clone());
+                    if frame.project.active {
+                        match &frame.project.key {
+                            ProjectKey::Local(path) => visible.push(path.clone()),
+                            ProjectKey::Remote(ws) if self.remote_online(ws) => {
+                                mounted.push(ws.clone())
+                            }
+                            _ => (),
+                        }
                     }
                 } else {
                     group = group.top(px(branch_top));
@@ -1303,6 +1331,7 @@ impl Desktop {
                 .child(rows);
             list = list.child(group.child(branch));
         }
+        self.branches.watch_remote(mounted, &self.commands, w, cx);
         self.branches.watch(visible, w, cx);
         list
     }

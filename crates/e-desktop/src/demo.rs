@@ -427,6 +427,23 @@ impl Demo {
                 batch.push(Event::PermissionLevel(Some(self.permission_level)))
             }
             Command::Device(command) => self.device_command(command, &mut batch),
+            Command::RemoteBranch(workspace, reply) => {
+                if self
+                    .devices
+                    .projects
+                    .iter()
+                    .any(|p| p.key == workspace && p.path.is_some())
+                {
+                    let _ = reply.send(crate::port::RemoteBranch {
+                        status: e_runtime::host_catalog::Branch::from_status(
+                            "main".into(),
+                            true,
+                            Some("1 2"),
+                        ),
+                        mount: None,
+                    });
+                }
+            }
             Command::RemoteList(workspace, _, request) => batch.push(Event::RemoteList {
                 workspace,
                 request,

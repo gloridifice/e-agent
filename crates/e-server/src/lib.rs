@@ -20,6 +20,7 @@ pub mod remote_resources;
 #[doc(hidden)]
 pub mod shared_session;
 pub mod storage;
+mod tool_privacy;
 pub mod usage;
 #[doc(hidden)]
 pub mod worktrees;

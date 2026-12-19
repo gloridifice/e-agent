@@ -1120,33 +1120,41 @@ impl SnapshotBody {
             },
         });
         let job = request.clone();
-        let remote = media.cloned().zip(detail.remote.clone());
+        let remote = media.is_some() || detail.remote.is_some();
+        let resource = media.cloned().zip(detail.remote.clone());
         let task = cx.spawn(async move |this, cx| {
             let wanted = job.clone();
             let (body, copy) = cx
                 .background_executor()
                 .spawn(async move {
-                    if let Some((media, occurrence)) = remote {
-                        let Some(mut detail) = media
+                    if !remote {
+                        return (job.load(), None);
+                    }
+                    let unavailable = tr("主机未提供预览", "Preview unavailable on host");
+                    let loaded = async {
+                        let (media, occurrence) = resource.ok_or(unavailable)?;
+                        let bytes = media
                             .read(
                                 occurrence,
                                 e_runtime::remote_resources::ResourceKind::Preview,
                             )
                             .await
-                            .and_then(|bytes| crate::live::remote_preview(&bytes))
-                        else {
-                            let unavailable = ToolDetail::from(
-                                tr("主机未提供预览", "Preview unavailable on host").to_owned(),
-                            );
-                            return (code::Listing::new(&job.label, &unavailable), None);
-                        };
-                        detail.facts.clone_from(&job.fallback.facts);
-                        (
-                            code::Listing::new(&job.label, &detail),
-                            Some((media, detail.raw)),
-                        )
-                    } else {
-                        (job.load(), None)
+                            .ok_or(unavailable)?;
+                        crate::live::remote_preview(&bytes).map(|detail| (media, detail))
+                    }
+                    .await;
+                    match loaded {
+                        Ok((media, mut detail)) => {
+                            detail.facts.clone_from(&job.fallback.facts);
+                            (
+                                code::Listing::new(&job.label, &detail),
+                                Some((media, detail.raw)),
+                            )
+                        }
+                        Err(message) => (
+                            code::Listing::new(&job.label, &ToolDetail::from(message.to_owned())),
+                            None,
+                        ),
                     }
                 })
                 .await;
