@@ -455,7 +455,7 @@ fn chat(
         container
             .overflow_y_scroll()
             .track_scroll(&c.viewport.scroll)
-            .child(frame.render(c, None, w, cx))
+            .child(w.with_element_namespace(("chat-row", k), |w| frame.render(c, None, w, cx)))
     };
     column()
         .id(("conversation", k))

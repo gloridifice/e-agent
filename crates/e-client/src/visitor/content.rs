@@ -1,16 +1,16 @@
 use super::*;
 use e_runtime::{
-    remote_resources::{Occurrence, Resource, ResourceKind, UploadKind},
+    remote_resources::{Occurrence, Resource, ResourceKind, UploadKind, UploadSource},
     session_client::{Intent, StagedFiles},
 };
-use std::{io, path::PathBuf};
+use std::io;
 
 impl RemoteWorkspace {
     pub fn stage_files(
         &self,
         client: &SessionClient,
         intent: Intent,
-        files: Vec<(u64, UploadKind, PathBuf)>,
+        files: Vec<(u64, UploadKind, UploadSource)>,
     ) -> impl std::future::Future<Output = io::Result<StagedFiles>> + Send + 'static {
         let upload = client.stage_files(&self.connection, &self.key().workspace, intent, files);
         let workspace = self.clone();

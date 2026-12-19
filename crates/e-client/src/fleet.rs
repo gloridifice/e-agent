@@ -7,8 +7,7 @@ use crate::{
 };
 use anyhow::{anyhow, ensure, Context, Result};
 use e_runtime::{
-    host_catalog::Workspace,
-    lan::{admission, discovery, Identity},
+    lan::{admission, discovery, streams::Listing, Identity},
     remote::{HostCommand, HostEvent, Peer},
 };
 use std::{
@@ -21,6 +20,9 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
+
+#[cfg(all(test, windows))]
+mod tests;
 
 /// The sender survives only authenticated continuation. Forgetting or removing
 /// the mount closes it even if the same workspace is immediately added back.
@@ -37,22 +39,31 @@ struct Node {
     retry: Option<RetryWindow>,
     token: Option<String>,
     visitor: Option<Visitor>,
-    available: Vec<Workspace>,
+    available: Vec<Listing>,
+    confirmed: HashMap<WorkspaceKey, u64>,
+    mount_queue: std::sync::Arc<tokio::sync::Semaphore>,
     joining: Option<tokio::task::AbortHandle>,
-    pending: HashMap<WorkspaceKey, bool>,
+    pending: HashMap<WorkspaceKey, MountIntent>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MountIntent {
+    Attach,
+    Remove,
+    Replace,
 }
 
 struct Joined {
     visitor: Visitor,
-    available: Vec<Workspace>,
+    available: Result<Vec<Listing>>,
     welcome: admission::Welcome,
 }
 
 enum Done {
     Joined(Link, Result<Joined>),
     Lost(Link, bool),
-    Mount(Link, WorkspaceKey, bool, bool),
-    Directory(Link, Vec<Workspace>),
+    Mount(Link, WorkspaceKey, Option<u64>, Result<u64>),
+    Directory(Link, Vec<Listing>),
     Discovery(Result<Vec<(Peer, std::net::SocketAddrV4)>>),
     Host(Box<HostEvent>),
     HostClosed,
@@ -72,7 +83,6 @@ pub struct Fleet {
     workspaces: HashMap<WorkspaceKey, watch::Sender<Option<RemoteWorkspace>>>,
     saving: bool,
     dirty: bool,
-    discovering: bool,
     closing: usize,
 }
 
@@ -93,7 +103,6 @@ impl Fleet {
             workspaces: HashMap::new(),
             saving: false,
             dirty: false,
-            discovering: false,
             closing: 0,
         };
         let automatic: Vec<_> = fleet
@@ -129,7 +138,11 @@ impl Fleet {
                 trusted: device.trusted,
                 connected: node.is_some_and(|n| n.visitor.is_some()),
                 reconnecting: node.is_some_and(|n| n.visitor.is_none()),
-                available: node.map(|n| n.available.clone()).unwrap_or_default(),
+                available: node
+                    .into_iter()
+                    .flat_map(|n| &n.available)
+                    .map(|row| row.workspace.clone())
+                    .collect(),
             });
         }
         for bookmark in saved.projects() {
@@ -167,7 +180,7 @@ impl Fleet {
                 .visitor
                 .as_ref()
                 .filter(|_| !node.pending.contains_key(key))
-                .and_then(|v| v.workspace(&self.directory, key));
+                .and_then(|v| v.workspace(&self.directory, key, *node.confirmed.get(key)?));
             if current.is_none() && node.retry.is_none() {
                 continue;
             }
@@ -209,6 +222,8 @@ impl Fleet {
                 token: None,
                 visitor: None,
                 available: vec![],
+                confirmed: HashMap::new(),
+                mount_queue: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
                 joining: None,
                 pending: HashMap::new(),
             },
@@ -224,19 +239,11 @@ impl Fleet {
         let deadline = node.retry.as_ref().map(RetryWindow::deadline);
         let device = node.device.clone();
         let root = self.local.state_dir().to_owned();
-        let mounts = self
-            .directory
-            .bookmarks()
-            .projects()
-            .iter()
-            .filter(|b| &b.key.server == server)
-            .map(|b| b.key.clone())
-            .collect();
         node.joining = Some(self.tasks.spawn(async move {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            let attempt = connect(root, device, password, token, link.clone(), mounts);
+            let attempt = connect(root, device, password, token, link.clone());
             let joined = match deadline {
                 Some(end) => tokio::time::timeout_at(end.into(), attempt)
                     .await
@@ -269,16 +276,7 @@ impl Fleet {
         let node = self.nodes.get_mut(server).unwrap();
         node.visitor = None;
         node.available.clear();
-        // connect() remounts every surviving bookmark. Only interrupted requests
-        // for unsaved or removed projects need a compensating unmount.
-        node.pending.retain(|key, _| {
-            !self
-                .directory
-                .bookmarks()
-                .projects()
-                .iter()
-                .any(|b| &b.key == key)
-        });
+        // Keep pending membership changes, not the old streams or their replies.
         let now = Instant::now();
         let next = node
             .retry
@@ -314,8 +312,8 @@ impl Fleet {
                     .map_err(|_| anyhow!("management unavailable"))?;
             }
             DeviceCommand::Discover => {
-                if !self.discovering {
-                    self.discovering = true;
+                if !self.devices.discovering {
+                    self.devices.discovering = true;
                     self.tasks
                         .spawn(async { Done::Discovery(discovery::discover().await) });
                 }
@@ -354,15 +352,16 @@ impl Fleet {
                 self.directory.forget(&server);
                 self.save();
             }
-            DeviceCommand::Attach(key) => self.set_mounted(key, true)?,
+            DeviceCommand::Attach(key) => self.set_mounted(key, MountIntent::Attach)?,
             DeviceCommand::Remove(key) => {
                 self.directory.remove(&key);
                 self.save();
                 if let Some(node) = self.nodes.get_mut(&key.server) {
+                    node.confirmed.remove(&key);
                     if node.visitor.is_some() {
-                        self.set_mounted(key, false)?;
+                        self.set_mounted(key, MountIntent::Remove)?;
                     } else {
-                        node.pending.insert(key, false);
+                        node.pending.insert(key, MountIntent::Remove);
                     }
                 }
             }
@@ -371,16 +370,55 @@ impl Fleet {
         Ok(())
     }
 
-    fn set_mounted(&mut self, key: WorkspaceKey, enabled: bool) -> Result<()> {
+    fn reconcile_mounts(&mut self, link: &Link) -> Result<()> {
+        let node = self.nodes.get_mut(link.server()).unwrap();
+        node.confirmed
+            .retain(|key, revision| share(&node.available, key) == Some(*revision));
+        let restore: Vec<_> = self
+            .directory
+            .bookmarks()
+            .projects()
+            .iter()
+            .map(|bookmark| &bookmark.key)
+            .filter(|key| &key.server == link.server() && !node.confirmed.contains_key(*key))
+            .cloned()
+            .collect();
+        for key in restore {
+            self.directory.retire(&key);
+            if share(&self.nodes[link.server()].available, &key).is_some() {
+                self.set_mounted(key, MountIntent::Attach)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_mounted(&mut self, key: WorkspaceKey, intent: MountIntent) -> Result<()> {
         let node = self.nodes.get_mut(&key.server).context("not connected")?;
         let visitor = node.visitor.clone().context("not connected")?;
-        if node.pending.insert(key.clone(), enabled).is_some() {
+        let enabled = intent == MountIntent::Attach;
+        if enabled && node.confirmed.contains_key(&key) {
             return Ok(());
         }
+        let Some(revision) = share(&node.available, &key) else {
+            ensure!(!enabled, "workspace unavailable");
+            return Ok(());
+        };
+        if let Some(pending) = node.pending.get_mut(&key) {
+            // A rapid re-add must still release the old controller first.
+            if intent == MountIntent::Remove {
+                *pending = MountIntent::Remove;
+            } else if *pending == MountIntent::Remove {
+                *pending = MountIntent::Replace;
+            }
+            return Ok(());
+        }
+        node.pending.insert(key.clone(), intent);
         let link = node.link.clone();
+        let queue = node.mount_queue.clone();
         self.tasks.spawn(async move {
-            let success = visitor.set_mounted(&key, enabled).await.is_ok();
-            Done::Mount(link, key, enabled, success)
+            let _permit = queue.acquire().await.unwrap();
+            let result = visitor.set_mounted(&key, revision, enabled).await;
+            Done::Mount(link, key, enabled.then_some(revision), result)
         });
         Ok(())
     }
@@ -453,7 +491,7 @@ impl Fleet {
                 HostEvent::Failed => return Ok(Some(Event::Failed)),
             },
             Done::Discovery(hints) => {
-                self.discovering = false;
+                self.devices.discovering = false;
                 self.devices.discovered = hints?;
             }
             Done::Joined(link, _)
@@ -472,7 +510,17 @@ impl Fleet {
                 node.joining = None;
                 node.device.name = joined.welcome.peer.name;
                 node.device.trusted = joined.welcome.remembered;
-                node.available = joined.available;
+                node.token = Some(joined.welcome.resume);
+                let Ok(available) = joined.available else {
+                    if joined.visitor.terminated() {
+                        return self.apply(Done::Lost(link, true));
+                    }
+                    joined.visitor.abandon();
+                    node.retry
+                        .get_or_insert_with(|| RetryWindow::new(Instant::now()));
+                    return Ok(Some(self.retry(link)));
+                };
+                node.available = available;
                 if self
                     .directory
                     .connected(&link, node.device.clone(), labels(&node.available))
@@ -482,12 +530,15 @@ impl Fleet {
                     return Ok(Some(Event::Failed));
                 }
                 node.retry = None;
-                node.token = Some(joined.welcome.resume);
                 node.visitor = Some(joined.visitor.clone());
-                let removed = std::mem::take(&mut node.pending);
-                for (key, _) in removed {
-                    self.set_mounted(key, false)?;
+                for (key, intent) in std::mem::take(&mut node.pending) {
+                    if intent != MountIntent::Attach
+                        || share(&self.nodes[link.server()].available, &key).is_some()
+                    {
+                        self.set_mounted(key, intent)?;
+                    }
                 }
+                self.reconcile_mounts(&link)?;
                 let updates = self.updates.clone();
                 self.tasks.spawn(async move {
                     let visitor = joined.visitor;
@@ -523,8 +574,19 @@ impl Fleet {
                     Some(RetryWindow::new(Instant::now()));
                 return Ok(Some(self.retry(link)));
             }
-            Done::Directory(link, rows) => {
+            Done::Directory(link, mut rows) => {
                 let node = self.nodes.get_mut(link.server()).unwrap();
+                // A directory read can finish after a newer unmount acknowledgement.
+                let known: HashMap<_, _> = node
+                    .available
+                    .iter()
+                    .map(|row| (&row.workspace.id, row.revision))
+                    .collect();
+                for row in &mut rows {
+                    if let Some(&revision) = known.get(&row.workspace.id) {
+                        row.revision = row.revision.max(revision);
+                    }
+                }
                 if node.available == rows {
                     return Ok(None);
                 }
@@ -532,43 +594,45 @@ impl Fleet {
                     self.disconnect(link.server());
                     return Ok(Some(Event::Failed));
                 }
-                let restore: Vec<_> = self
-                    .directory
-                    .bookmarks()
-                    .projects()
-                    .iter()
-                    .filter(|b| {
-                        &b.key.server == link.server()
-                            && rows.iter().any(|w| w.id.0 == b.key.workspace)
-                            && !node.available.iter().any(|w| w.id.0 == b.key.workspace)
-                    })
-                    .map(|b| b.key.clone())
-                    .collect();
                 node.available = rows;
-                for key in restore {
-                    self.set_mounted(key, true)?;
-                }
+                self.reconcile_mounts(&link)?;
             }
-            Done::Mount(link, key, enabled, success) => {
-                let desired = self
-                    .nodes
-                    .get_mut(link.server())
-                    .unwrap()
-                    .pending
-                    .remove(&key);
-                if desired == Some(!enabled) {
-                    self.set_mounted(key, !enabled)?;
+            Done::Mount(link, key, revision, result) => {
+                let node = self.nodes.get_mut(link.server()).unwrap();
+                if node.visitor.as_ref().is_some_and(Visitor::closed) {
+                    // Done::Lost owns recovery, regardless of which task finishes first.
                     return Ok(None);
                 }
-                if !success && (!enabled || self.directory.mount(&key).is_some()) {
-                    self.disconnect(link.server());
-                }
-                ensure!(success, "mount failed");
-                if enabled {
+                let Some(intent) = node.pending.remove(&key) else {
+                    return Ok(None);
+                };
+                let current = share(&node.available, &key);
+                if let Some(revision) = revision {
+                    if intent != MountIntent::Attach {
+                        self.set_mounted(key, intent)?;
+                        return Ok(None);
+                    }
+                    if current != Some(revision) {
+                        if current.is_some() {
+                            self.set_mounted(key, intent)?;
+                        }
+                        return Ok(None);
+                    }
+                    result?;
+                    node.confirmed.insert(key.clone(), revision);
                     self.directory
                         .attach(&link, &key.workspace)
                         .map_err(anyhow::Error::msg)?;
                     self.save();
+                } else if let Some(row) = node
+                    .available
+                    .iter_mut()
+                    .find(|row| row.workspace.id.0 == key.workspace)
+                {
+                    row.revision = row.revision.max(result?);
+                    if intent == MountIntent::Replace {
+                        self.set_mounted(key, MountIntent::Attach)?;
+                    }
                 }
             }
         }
@@ -576,9 +640,15 @@ impl Fleet {
     }
 }
 
-fn labels(rows: &[Workspace]) -> Vec<(String, String)> {
+fn share(rows: &[Listing], key: &WorkspaceKey) -> Option<u64> {
     rows.iter()
-        .map(|w| (w.id.0.clone(), w.name.clone()))
+        .find(|row| row.workspace.id.0 == key.workspace)
+        .map(|row| row.revision)
+}
+
+fn labels(rows: &[Listing]) -> Vec<(String, String)> {
+    rows.iter()
+        .map(|row| (row.workspace.id.0.clone(), row.workspace.name.clone()))
         .collect()
 }
 
@@ -588,7 +658,6 @@ async fn connect(
     password: Option<String>,
     token: Option<String>,
     link: Link,
-    mounts: Vec<WorkspaceKey>,
 ) -> Result<Joined> {
     let key = tokio::task::spawn_blocking(move || Identity::load_or_create(&root)).await??;
     ensure!(
@@ -604,12 +673,8 @@ async fn connect(
         .unwrap_or_else(|| "Desktop".into());
     let welcome = admission::join(&connection, name, password, device.trusted, token).await?;
     let visitor = Visitor::admitted(link, connection)?;
-    let available = visitor.directory().await?;
-    for mount in mounts {
-        if available.iter().any(|w| w.id.0 == mount.workspace) {
-            visitor.set_mounted(&mount, true).await?;
-        }
-    }
+    // Admission already rotated the single-use token, even if the directory is lost.
+    let available = visitor.directory().await;
     Ok(Joined {
         visitor,
         available,

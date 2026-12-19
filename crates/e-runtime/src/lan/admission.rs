@@ -81,6 +81,7 @@ struct Link {
     peer: Peer,
     id: String,
     token: Zeroizing<String>,
+    proposed: Option<Zeroizing<String>>,
     transport: Transport,
 }
 

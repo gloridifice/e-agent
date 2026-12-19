@@ -5,11 +5,12 @@ use e_runtime::host_catalog::{ConversationCursor, ConversationPage, Models};
 #[derive(Default)]
 pub(crate) struct RemoteProject {
     pub expanded: bool,
-    pub loading: Option<bool>,
+    pub loading: Option<(u64, bool)>,
     pub next: Option<ConversationCursor>,
     pub models: Option<Models>,
     pub error: Option<String>,
     pub keys: Vec<Key>,
+    pub(super) unverified: HashSet<Key>,
     held: Vec<(Key, Chat)>,
 }
 
@@ -59,6 +60,36 @@ impl Desktop {
         cx.notify();
     }
 
+    pub(super) fn search_remote(&mut self, cx: &App) {
+        if !self.loaded || self.search.read(cx).value().trim().is_empty() {
+            return;
+        }
+        let active = self.remote.values().filter(|p| p.loading.is_some()).count();
+        let pending: Vec<_> = self
+            .devices
+            .data
+            .projects
+            .iter()
+            .filter(|p| self.online(p))
+            .filter_map(|p| {
+                let page = self.remote.get(&p.key);
+                if page.is_some_and(|page| {
+                    page.loading.is_some()
+                        || page.error.is_some()
+                        || (page.models.is_some() && page.next.is_none())
+                }) {
+                    return None;
+                }
+                Some((p.key.clone(), page.is_some_and(|page| page.next.is_some())))
+            })
+            .take(4_usize.saturating_sub(active))
+            .collect();
+        for (workspace, append) in pending {
+            self.remote.entry(workspace.clone()).or_default();
+            self.load_remote(workspace, append);
+        }
+    }
+
     pub(crate) fn load_remote(&mut self, workspace: WorkspaceKey, append: bool) {
         if !self.remote_online(&workspace) {
             return;
@@ -70,9 +101,10 @@ impl Desktop {
             return;
         }
         let cursor = if append { page.next.clone() } else { None };
-        if self.dispatch(Command::RemoteList(workspace.clone(), cursor)) {
+        let request = self.alloc();
+        if self.dispatch(Command::RemoteList(workspace.clone(), cursor, request)) {
             let page = self.remote.get_mut(&workspace).unwrap();
-            page.loading = Some(append);
+            page.loading = Some((request, append));
             page.error = None;
         }
     }
@@ -80,7 +112,7 @@ impl Desktop {
     pub(super) fn remote_list(
         &mut self,
         workspace: WorkspaceKey,
-        append: bool,
+        request: u64,
         result: Result<(ConversationPage, Models), String>,
     ) {
         if !self.remote_online(&workspace) {
@@ -89,7 +121,10 @@ impl Desktop {
         let Some(page) = self.remote.get_mut(&workspace) else {
             return;
         };
-        if page.loading != Some(append) {
+        let Some((pending, append)) = page.loading else {
+            return;
+        };
+        if pending != request {
             return;
         }
         page.loading = None;
@@ -105,6 +140,13 @@ impl Desktop {
             page.error = Some(tr("主机没有可用的 Agent", "No agents available on host").into());
             return;
         };
+        if append
+            && let (Some(before), Some(next)) = (&page.next, &rows.next)
+            && (next.activity_unix_ms, &next.id) >= (before.activity_unix_ms, &before.id)
+        {
+            page.error = Some(tr("无法读取远程会话", "Cannot read remote sessions").into());
+            return;
+        }
         page.next = rows.next;
         if !append {
             page.keys.retain(|key| {
@@ -115,17 +157,25 @@ impl Desktop {
                 false
             });
         }
-        let mut known: HashSet<_> = page
+        let mut known: HashMap<_, _> = page
             .keys
             .iter()
-            .map(|k| self.chats[k].session.info.id.clone())
+            .map(|&k| (self.chats[&k].session.info.id.clone(), k))
             .collect();
         for row in rows.conversations {
-            if row.id.len() == 32
-                && row.id.bytes().all(|b| b.is_ascii_hexdigit())
-                && known.insert(row.id.clone())
-            {
-                self.remote_chat(&workspace, row.id, row.title, route.clone());
+            if row.id.len() != 32 || !row.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if let Some(&key) = known.get(&row.id) {
+                self.remote
+                    .get_mut(&workspace)
+                    .unwrap()
+                    .unverified
+                    .remove(&key);
+                self.chats.get_mut(&key).unwrap().session.info.title = row.title;
+            } else {
+                let key = self.remote_chat(&workspace, row.id.clone(), row.title, route.clone());
+                known.insert(row.id, key);
             }
         }
     }
@@ -190,9 +240,7 @@ impl Desktop {
                         && page.models.is_none()
                         && page.error.is_none())
                 {
-                    for (key, mut chat) in page.held.drain(..) {
-                        // The live driver resumes this subscription; activation must not attach twice.
-                        chat.session.error = None;
+                    for (key, chat) in page.held.drain(..) {
                         self.chats.insert(key, chat);
                     }
                     self.load_remote(workspace, false);
@@ -217,20 +265,19 @@ impl Desktop {
                 }
                 self.history.retain(|k| *k != key);
                 self.recent_chats.retain(|k| *k != key);
-                let mut chat = self.chats.remove(&key).unwrap();
+                let chat = self.chats.remove(&key).unwrap();
                 if reconnecting && chat.composer.editor.is_some() {
-                    chat.session
-                        .disconnected(tr("正在重连…", "Reconnecting…").into());
-                    chat.transcript.disconnected();
-                    chat.composer.pending = None;
-                    chat.composer.pending_upload = None;
-                    chat.media = None;
-                    chat.preview.selected = None;
-                    chat.preview.manual_preview = false;
-                    if let Some(edit) = &mut chat.composer.queue_edit {
-                        edit.saving = false;
+                    // Only the visitor's input survives. A live worker will supply a full snapshot;
+                    // a terminated worker must remain retryable when its row is reopened.
+                    let mut draft = Chat::new(chat.session.info, Status::Idle, chat.preview.prefs);
+                    draft.session.info.title.clear();
+                    draft.remote = chat.remote;
+                    if !chat.session.connected {
+                        draft.session.error = chat.session.error;
                     }
-                    page.held.push((key, chat));
+                    draft.composer = chat.composer;
+                    draft.composer.queue_edit = None;
+                    page.held.push((key, draft));
                 }
             }
             if reconnecting {
@@ -239,6 +286,12 @@ impl Desktop {
                     RemoteProject {
                         expanded: page.expanded,
                         keys: page.held.iter().map(|(k, _)| *k).collect(),
+                        unverified: page
+                            .held
+                            .iter()
+                            .filter(|(_, c)| !c.session.info.id.is_empty())
+                            .map(|(k, _)| *k)
+                            .collect(),
                         held: page.held,
                         ..Default::default()
                     },
@@ -246,9 +299,6 @@ impl Desktop {
             }
         }
         if lost {
-            if self.viewer.as_ref().is_some_and(|v| v.remote()) {
-                self.viewer = None;
-            }
             self.position = self.position.min(self.history.len().saturating_sub(1));
             self.navigation = None;
             self.paging = None;

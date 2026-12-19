@@ -18,11 +18,13 @@ use tokio::{
 pub enum Open {
     Observe {
         workspace: String,
+        revision: u64,
         conversation: String,
         cursor: Option<Cursor>,
     },
     Create {
         workspace: String,
+        revision: u64,
         route: Route,
     },
 }
@@ -31,6 +33,12 @@ impl Open {
     pub fn workspace(&self) -> &str {
         match self {
             Self::Observe { workspace, .. } | Self::Create { workspace, .. } => workspace,
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        match self {
+            Self::Observe { revision, .. } | Self::Create { revision, .. } => *revision,
         }
     }
 
@@ -139,11 +147,13 @@ impl SessionStream {
     pub async fn resume(
         self,
         workspace: String,
+        revision: u64,
         point: &ResumePoint,
     ) -> io::Result<(SessionClient, Attachment)> {
         let (client, attachment) = self
             .attach(Open::Observe {
                 workspace,
+                revision,
                 conversation: point.conversation.clone(),
                 cursor: point.cursor.clone(),
             })

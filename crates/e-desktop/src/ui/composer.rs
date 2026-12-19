@@ -55,6 +55,35 @@ impl InputHistory {
         let mut entry = Snapshot::capture(editor, attachments);
         entry.selection = editor.cursor()..editor.cursor();
         self.entries.push_back(entry);
+        if attachments
+            .files
+            .values()
+            .flatten()
+            .any(|file| file.clipboard.is_some())
+        {
+            let mut budget = 32 * 1024 * 1024_u64;
+            let keep = self
+                .entries
+                .iter()
+                .rev()
+                .take_while(|entry| {
+                    let size = entry
+                        .attachments
+                        .files
+                        .values()
+                        .flatten()
+                        .filter(|file| file.clipboard.is_some())
+                        .map(|file| file.bytes)
+                        .sum();
+                    let Some(left) = budget.checked_sub(size) else {
+                        return false;
+                    };
+                    budget = left;
+                    true
+                })
+                .count();
+            self.entries.drain(..self.entries.len() - keep);
+        }
         self.draft = None;
         self.navigation = Default::default();
     }

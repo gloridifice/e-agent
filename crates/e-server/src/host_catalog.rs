@@ -2,7 +2,7 @@
 mod files;
 mod models;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     path::{Path, PathBuf},
@@ -27,6 +27,15 @@ pub struct HostCatalog {
 }
 
 const DENIED: &str = "workspace or conversation unavailable";
+
+#[derive(Debug)]
+pub(crate) struct WorkspaceUnavailable;
+
+impl std::fmt::Display for WorkspaceUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(DENIED)
+    }
+}
 
 struct Registry {
     db: Connection,
@@ -101,7 +110,7 @@ impl Registry {
     }
 
     fn resolve(&self, id: &WorkspaceId) -> Result<PathBuf> {
-        self.locate(id, true)
+        self.locate(id, true).context(WorkspaceUnavailable)
     }
 
     fn locate(&self, id: &WorkspaceId, require_shared: bool) -> Result<PathBuf> {
@@ -150,7 +159,8 @@ impl HostCatalog {
         &self,
         f: impl FnOnce(Registry) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let permit = self.workers.clone().try_acquire_owned()?;
+        // A periodic identity check must queue behind other reads, not retire a busy mount.
+        let permit = self.workers.clone().acquire_owned().await?;
         let temporary = self.inspection.temporary_roots().await?;
         let state = self.state.clone();
         spawn_blocking(move || {
@@ -241,21 +251,47 @@ impl HostCatalog {
         .await
     }
 
+    #[cfg(feature = "lan")]
+    pub(crate) async fn check_publication(
+        &self,
+        workspace: &Path,
+        conversation: &ConversationId,
+    ) -> Result<()> {
+        let path = workspace.to_str().context(DENIED)?.to_owned();
+        self.registry(move |registry| {
+            let id = registry.db.query_row(
+                "SELECT id FROM workspaces WHERE path=?",
+                [&path],
+                |row| Ok(WorkspaceId(row.get(0)?)),
+            )?;
+            ensure!(registry.resolve(&id)? == Path::new(&path), DENIED);
+            Ok(())
+        })
+        .await?;
+        self.check_conversation(workspace, conversation.clone())
+            .await
+    }
+
+    async fn check_conversation(&self, path: &Path, id: ConversationId) -> Result<()> {
+        ensure!(
+            self.inspection
+                .host_picker_roots(Some(id))
+                .await?
+                .first()
+                .is_some_and(|root| root.as_os_str() == path.as_os_str()),
+            DENIED
+        );
+        Ok(())
+    }
+
     pub async fn resolve(&self, id: &WorkspaceId, conversation: Option<&str>) -> Result<PathBuf> {
         let workspace = id.clone();
         let path = self
             .registry(move |registry| registry.resolve(&workspace))
             .await?;
         if let Some(conversation) = conversation {
-            let id = ConversationId::parse(conversation)?;
-            ensure!(
-                self.inspection
-                    .host_picker_roots(Some(id))
-                    .await?
-                    .first()
-                    .is_some_and(|root| root.as_os_str() == path.as_os_str()),
-                DENIED
-            );
+            self.check_conversation(&path, ConversationId::parse(conversation)?)
+                .await?;
         }
         Ok(path)
     }

@@ -2,6 +2,8 @@ use super::*;
 use e_client::devices::{DeviceCommand as Device, Devices};
 use e_runtime::remote::HostCommand as Host;
 
+mod native;
+
 struct Driver {
     tx: Commands,
     events: Events,
@@ -52,6 +54,46 @@ impl Driver {
     }
 }
 
+async fn pair(host: &Driver, guest: &Driver) -> Result<Box<Devices>> {
+    host.send(Device::Host(Host::Start {
+        address: "127.0.0.1:0".parse()?,
+        name: "A".into(),
+    }))
+    .await?;
+    let started = host.devices(|d| d.host.listening.is_some()).await?.host;
+    host.send(Device::Host(Host::Issue { password: None }))
+        .await?;
+    let code = host
+        .until(|event| match event {
+            Event::PairingCode(code) => Some(code),
+            _ => None,
+        })
+        .await?;
+    guest
+        .send(Device::Connect {
+            address: started.listening.unwrap(),
+            fingerprint: started.identity.unwrap().fingerprint,
+            password: Some(code),
+            remember: false,
+        })
+        .await?;
+    let request = host
+        .devices(|d| !d.host.pending.is_empty())
+        .await?
+        .host
+        .pending[0]
+        .request;
+    host.send(Device::Host(Host::Decide {
+        request,
+        allow: true,
+    }))
+    .await?;
+    let devices = guest
+        .devices(|d| d.outgoing.iter().any(|n| n.connected))
+        .await?;
+    Ok(devices)
+}
+
 #[tokio::test]
 async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -62,7 +104,9 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     std::fs::write(cwd.join("host-only.txt"), "not part of a completion")?;
     let store = Store::open(Some(host_root.clone())).await?;
     let id = ConversationId::random()?;
-    let conversation = store.create(id.clone(), cwd, "A-only title".into()).await?;
+    let conversation = store
+        .create(id.clone(), cwd.clone(), "A-only title".into())
+        .await?;
     let binding = BindingId::random()?;
     conversation
         .add_binding(storage::Binding {
@@ -92,27 +136,48 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
         shared_session::{ToolFacts, ToolKind, ToolStatus},
         tool_observation::Operation,
     };
-    conversation
-        .append(Record {
+    let read = |operand: &str, preview| -> Result<Record> {
+        Ok(Record {
             id: RecordId::random()?,
-            binding,
+            binding: binding.clone(),
             run: Some(storage::RunId::random()?),
             native_item: None,
             attachments: vec![],
             content: RecordContent::ToolSummary {
                 tool: "Read".into(),
                 summary: "raw secret output".into(),
-                preview: None,
+                preview,
                 facts: ToolFacts {
                     operation: Some(Operation::Read),
                     kind: ToolKind::File,
                     status: ToolStatus::Completed,
-                    operand: Some("example.txt".into()),
+                    operand: Some(operand.into()),
                     shell: None,
                 },
             },
         })
+    };
+    let tool = conversation.append(read("example.txt", None)?).await?;
+    let photo = cwd.join("host-gallery.png");
+    image::DynamicImage::new_rgb8(512, 128).save(&photo)?;
+    let call = RecordId::random()?;
+    e_server::remote_resources::ConversationResources::open(&conversation)
+        .await?
+        .publish_image(call.as_str(), photo.clone())
         .await?;
+    let snapshot = e_runtime::tool_snapshot::ToolSnapshot {
+        conversation: id.as_str().into(),
+        call: Some(call.as_str().into()),
+        raw_call: None,
+        result: None,
+    };
+    conversation
+        .append(read(
+            "host-gallery.png",
+            Some(("read".into(), Box::new(snapshot))),
+        )?)
+        .await?;
+    std::fs::remove_file(photo)?;
     drop(conversation);
     let service = Service::new(store);
     let mut listener = Endpoint::new(&host_root)?.listen()?;
@@ -125,43 +190,8 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
         }
     });
     let host = Driver::start(host_root);
-    host.send(Device::Host(Host::Start {
-        address: "127.0.0.1:0".parse()?,
-        name: "A".into(),
-    }))
-    .await?;
-    let started = host.devices(|d| d.host.listening.is_some()).await?.host;
-    host.send(Device::Host(Host::Issue { password: None }))
-        .await?;
-    let code = host
-        .until(|event| match event {
-            Event::PairingCode(code) => Some(code),
-            _ => None,
-        })
-        .await?;
     let guest = Driver::start(visitor_root.clone());
-    guest
-        .send(Device::Connect {
-            address: started.listening.unwrap(),
-            fingerprint: started.identity.unwrap().fingerprint,
-            password: Some(code),
-            remember: false,
-        })
-        .await?;
-    let request = host
-        .devices(|d| !d.host.pending.is_empty())
-        .await?
-        .host
-        .pending[0]
-        .request;
-    host.send(Device::Host(Host::Decide {
-        request,
-        allow: true,
-    }))
-    .await?;
-    let devices = guest
-        .devices(|d| d.outgoing.iter().any(|n| n.connected))
-        .await?;
+    let devices = pair(&host, &guest).await?;
     assert!(devices.projects.is_empty());
     let node = &devices.outgoing[0];
     let key = e_client::directory::WorkspaceKey {
@@ -170,32 +200,90 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     };
     guest.send(Device::Attach(key.clone())).await?;
     guest.devices(|d| !d.projects.is_empty()).await?;
+    let attach = |chat| Command::RemoteAttach {
+        key: chat,
+        workspace: key.clone(),
+        route: Route {
+            backend: BackendId::Codex,
+            model: None,
+        },
+        existing: Some(id.as_str().into()),
+    };
+    guest.tx.send(attach(2)).await?;
+    let old_media = guest
+        .until(|event| match event {
+            Event::RemoteMedia(2, media) => Some(media),
+            _ => None,
+        })
+        .await?;
+    let old_preview = || {
+        old_media.read(
+            e_runtime::remote_resources::Occurrence::History(tool.sequence()),
+            ResourceKind::Preview,
+        )
+    };
+    assert!(old_preview().await.is_some());
+    // An entire exclusion can fit between two directory refreshes. The
+    // bookmark survives, but access must go offline until a fresh mount.
+    for enabled in [false, true] {
+        host.send(Device::Host(Host::Share {
+            workspace: node.available[0].id.clone(),
+            enabled,
+        }))
+        .await?;
+        host.devices(|d| {
+            d.host
+                .projects
+                .iter()
+                .any(|(w, shared)| w.id.0 == key.workspace && *shared == enabled)
+        })
+        .await?;
+    }
+    timeout(Duration::from_secs(16), async {
+        let (mut offline, mut remounted, mut retired) = (false, false, false);
+        while !remounted || !retired {
+            match guest.events.recv().await? {
+                Event::Disconnected(2, _) => retired = true,
+                Event::Error(_, error) => bail!(error),
+                Event::Devices(d) => {
+                    let project = d
+                        .projects
+                        .iter()
+                        .find(|p| p.key == key)
+                        .context("lost bookmark")?;
+                    assert!(!project.reconnecting && d.outgoing[0].connected);
+                    if project.path.is_none() {
+                        offline = true;
+                    } else if offline {
+                        remounted = true;
+                    }
+                }
+                _ => (),
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert!(old_preview().await.is_none());
     host.close().await?;
     handler.await??;
     guest
         .tx
-        .send(Command::RemoteList(key.clone(), None))
+        .send(Command::RemoteList(key.clone(), None, 73))
         .await?;
     let (page, _) = guest
         .until(|event| match event {
-            Event::RemoteList { result, .. } => Some(result),
+            Event::RemoteList {
+                request: 73,
+                result,
+                ..
+            } => Some(result),
             _ => None,
         })
         .await?
         .map_err(anyhow::Error::msg)?;
     assert_eq!(page.conversations[0].id, id.as_str());
-    guest
-        .tx
-        .send(Command::RemoteAttach {
-            key: 1,
-            workspace: key.clone(),
-            route: Route {
-                backend: BackendId::Codex,
-                model: None,
-            },
-            existing: Some(id.as_str().into()),
-        })
-        .await?;
+    guest.tx.send(attach(1)).await?;
     let mut screen = Screen::default();
     let mut observing = false;
     guest
@@ -249,10 +337,61 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
             .await
             .is_none()
     );
+    let image = screen
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Tool {
+                label,
+                detail,
+                snapshot: None,
+                ..
+            } if label == "Image" && detail.succeeded && item.read_images().is_empty() => {
+                detail.remote.clone()
+            }
+            _ => None,
+        })
+        .context("missing remote gallery entry")?;
+    for (kind, width) in [
+        (ResourceKind::ThumbnailPng, 256),
+        (ResourceKind::ImagePng, 512),
+    ] {
+        let bytes = media
+            .read(image.clone(), kind)
+            .await
+            .context("missing saved image")?;
+        assert_eq!(image::load_from_memory(&bytes)?.width(), width);
+    }
     guest.tx.send(Command::TakeControl(1)).await?;
     guest
         .until(|event| matches!(event, Event::Control(1, true)).then_some(()))
         .await?;
+    let attachment = tmp.path().join("vanished.txt");
+    std::fs::write(&attachment, "visitor-only file")?;
+    let file =
+        crate::attachments::File::inspect(attachment.clone(), None).map_err(anyhow::Error::msg)?;
+    std::fs::remove_file(attachment)?;
+    guest
+        .tx
+        .send(Command::RemoteSend(
+            1,
+            "unsent visitor draft".into(),
+            vec![(1, file)],
+            Route {
+                backend: BackendId::Codex,
+                model: None,
+            },
+            PromptDelivery::AfterTurn,
+        ))
+        .await?;
+    let rejected = guest
+        .until(|event| match event {
+            Event::Rejected(1, text, _) => Some(text),
+            Event::Accepted(1) => panic!("admitted a prompt without its missing attachment"),
+            _ => None,
+        })
+        .await?;
+    assert_eq!(rejected, "unsent visitor draft");
     guest.send(Device::Disconnect(key.server.clone())).await?;
     guest
         .devices(|d| {
@@ -281,9 +420,47 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
         })
         .await?;
     assert!(rows.is_empty());
-    assert!(
-        !std::fs::read_to_string(visitor_root.join("remote-workspaces-v1.json"))?
-            .contains(id.as_str())
-    );
-    restarted.close().await
+    restarted.close().await?;
+    check_private(
+        visitor_root,
+        &[
+            id.as_str(),
+            "A-only title",
+            "host message sentinel",
+            "example.txt",
+            "host-only.txt",
+            "host-gallery.png",
+            "unsent visitor draft",
+            "vanished.txt",
+        ],
+    )
+}
+
+fn check_private(visitor_root: PathBuf, markers: &[&str]) -> Result<()> {
+    let mut directories = vec![visitor_root];
+    while let Some(dir) = directories.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                directories.push(entry.path());
+                continue;
+            }
+            let bytes = std::fs::read(entry.path())?;
+            assert!(
+                !bytes.windows(8).any(|w| w == b"\x89PNG\r\n\x1a\n"),
+                "remote image persisted in {:?}",
+                entry.path()
+            );
+            for marker in markers {
+                assert!(
+                    !bytes
+                        .windows(marker.len())
+                        .any(|chunk| chunk == marker.as_bytes()),
+                    "remote data persisted in {:?}",
+                    entry.path()
+                );
+            }
+        }
+    }
+    Ok(())
 }

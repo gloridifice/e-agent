@@ -1,13 +1,14 @@
 use super::*;
 use crate::{
     remote_resources::{
-        Occurrence, Resource, ResourceKind, Upload, UploadKind, MAX_RESOURCE_BYTES, MAX_UPLOADS,
+        Occurrence, Resource, ResourceKind, Upload, UploadKind, UploadSource, MAX_RESOURCE_BYTES,
+        MAX_UPLOADS,
     },
     Binding,
 };
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::PathBuf};
+use std::{io::Read, sync::Arc};
 
 pub(super) const CONTENT: u8 = 3;
 const BULK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -107,7 +108,7 @@ pub(crate) async fn upload(
     id: u64,
     generation: u64,
     binding: Option<Binding>,
-    files: Vec<(u64, UploadKind, PathBuf)>,
+    files: Vec<(u64, UploadKind, UploadSource)>,
 ) -> Result<u64> {
     ensure!(
         (1..=MAX_UPLOADS).contains(&files.len()),
@@ -126,16 +127,23 @@ pub(crate) async fn upload(
             },
         )
         .await?;
-        for (index, kind, path) in files {
+        for (index, kind, source) in files {
             let (meta, data) = tokio::task::spawn_blocking(move || -> Result<_> {
-                ensure!(
-                    std::fs::symlink_metadata(&path)?.is_file(),
-                    "not a regular file"
-                );
-                let file = std::fs::File::open(path)?;
-                ensure!(file.metadata()?.is_file(), "not a regular file");
-                let mut data = Vec::new();
-                file.take(MAX_RESOURCE_BYTES + 1).read_to_end(&mut data)?;
+                let data: Arc<[u8]> = match source {
+                    UploadSource::Bytes(bytes) => bytes,
+                    UploadSource::File(path) => {
+                        ensure!(
+                            std::fs::symlink_metadata(&path)?.is_file(),
+                            "not a regular file"
+                        );
+                        let file = std::fs::File::open(path)?;
+                        ensure!(file.metadata()?.is_file(), "not a regular file");
+                        let mut data = Vec::new();
+                        file.take(MAX_RESOURCE_BYTES + 1).read_to_end(&mut data)?;
+                        ensure!(data.len() as u64 <= MAX_RESOURCE_BYTES, "oversized file");
+                        data.into()
+                    }
+                };
                 let length = data.len() as u64;
                 ensure!(length <= MAX_RESOURCE_BYTES, "oversized file");
                 let sha256 = Sha256::digest(&data).into();

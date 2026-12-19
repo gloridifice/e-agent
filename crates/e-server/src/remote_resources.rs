@@ -38,6 +38,8 @@ static WORKERS: Semaphore = Semaphore::const_new(3);
 struct Index {
     publications: BTreeMap<String, Publication>,
     accepted: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    prompt_bodies: BTreeMap<String, usize>,
 }
 
 #[derive(Clone)]
@@ -47,6 +49,8 @@ struct Owner {
     workspace: Directory,
     private: Directory,
     index: Mutex<Index>,
+    // Projection must not wait for file I/O under the index writer lock.
+    prompt_bodies: std::sync::RwLock<BTreeMap<String, usize>>,
     _writer: fs::File,
     _lease: Conversation,
 }
@@ -145,6 +149,15 @@ impl Index {
 }
 
 impl ConversationResources {
+    pub(crate) async fn has_index(lease: &Conversation) -> Result<bool> {
+        let path = lease
+            .store()
+            .root
+            .join("remote-resources")
+            .join(lease.id().as_str());
+        Ok(tokio::fs::try_exists(path.join("index.json")).await?)
+    }
+
     /// Share one owner across all authorized subscribers; retire it on workspace change.
     pub async fn open(lease: &Conversation) -> Result<Self> {
         let workspace = lease.info().await?.workspace;
@@ -160,6 +173,7 @@ impl ConversationResources {
             Ok(Self(Arc::new(Owner {
                 workspace,
                 private,
+                prompt_bodies: std::sync::RwLock::new(index.prompt_bodies.clone()),
                 index: Mutex::new(index),
                 _writer: writer,
                 _lease: lease,

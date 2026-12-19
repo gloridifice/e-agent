@@ -40,6 +40,7 @@ pub struct SessionState {
 pub struct Composer {
     pub selection: Option<Route>,
     pub pending: Option<String>,
+    pub(super) delivery_warning: Option<String>,
     pub(super) pending_upload: Option<Vec<(u64, std::sync::Arc<attachments::File>)>>,
     pub(super) cleared_send: bool,
     pub(super) draft_loading: bool,
@@ -254,6 +255,13 @@ impl Composer {
             crate::drafts::Draft::capture(field.content(), &self.attachments)
         };
         drafts.save(id, draft);
+    }
+
+    pub(super) fn rejected(&mut self, text: &str) {
+        if self.pending.as_deref() == Some(text) {
+            self.pending = None;
+            self.pending_upload = None;
+        }
     }
 
     pub(super) fn accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {

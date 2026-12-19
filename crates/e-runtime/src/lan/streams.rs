@@ -18,6 +18,15 @@ const MAX_REQUEST: usize = 8192;
 const MAX_REPLY: usize = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(8);
 
+/// The bookmark ID survives removal. Every scoped request echoes the revision
+/// of its mount on this link, including after transport recovery.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listing {
+    pub workspace: Workspace,
+    pub revision: u64,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -25,19 +34,24 @@ pub enum Request {
     Directory,
     Mount {
         workspace: WorkspaceId,
+        revision: u64,
     },
     Unmount {
         workspace: WorkspaceId,
+        revision: u64,
     },
     Conversations {
         workspace: WorkspaceId,
+        revision: u64,
         before: Option<ConversationCursor>,
     },
     Models {
         workspace: WorkspaceId,
+        revision: u64,
     },
     Complete {
         workspace: WorkspaceId,
+        revision: u64,
         query: String,
     },
     Disconnect,
@@ -53,7 +67,8 @@ pub enum Request {
 pub enum Reply {
     Ok,
     Unavailable,
-    Directory(Vec<Workspace>),
+    Unmounted { revision: u64 },
+    Directory(Vec<Listing>),
     Conversations(ConversationPage),
     Models(Models),
     Completions(Vec<String>),

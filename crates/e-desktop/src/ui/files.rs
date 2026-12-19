@@ -46,11 +46,11 @@ impl Desktop {
         let path = card.path.clone();
         if let Some(file) = &card.file {
             if file.image {
-                let original = path.clone();
-                let image = path.clone();
+                let original = file.clone();
+                let image = file.clone();
                 rows.push(
                     Entry::new(tr("查看原图", "View image"), move |s, w, cx| {
-                        s.open_image(original.clone(), w, cx)
+                        s.open_attachment(original.clone(), w, cx)
                     })
                     .icon(Glyph::Image),
                 );
@@ -71,6 +71,11 @@ impl Desktop {
                                 let result = cx
                                     .background_spawn(async move {
                                         use std::io::Read;
+                                        if let Some(bytes) = &file.clipboard {
+                                            return std::str::from_utf8(bytes)
+                                                .ok()
+                                                .map(str::to_owned);
+                                        }
                                         let mut text = String::new();
                                         std::fs::File::open(&file.path)
                                             .ok()?
@@ -99,21 +104,23 @@ impl Desktop {
                 );
             }
         }
-        rows.push(
-            Entry::copy(
-                tr("复制路径", "Copy path"),
-                path.to_string_lossy().into_owned(),
-            )
-            .icon(Glyph::Link),
-        );
-        if card.file.is_some() {
+        if path.is_absolute() {
             rows.push(
-                Entry::new(
-                    tr("在文件管理器中显示", "Show in file manager"),
-                    move |_, _, cx| cx.reveal_path(&path),
+                Entry::copy(
+                    tr("复制路径", "Copy path"),
+                    path.to_string_lossy().into_owned(),
                 )
-                .icon(Glyph::FolderOpen),
+                .icon(Glyph::Link),
             );
+            if card.file.is_some() {
+                rows.push(
+                    Entry::new(
+                        tr("在文件管理器中显示", "Show in file manager"),
+                        move |_, _, cx| cx.reveal_path(&path),
+                    )
+                    .icon(Glyph::FolderOpen),
+                );
+            }
         }
         if let Some(k) = draft
             && let Some(file) = card.file.clone()
@@ -619,11 +626,10 @@ impl Deck {
                     );
             }
             if let Some((k, _)) = draft
-                && image
+                && let Some(file) = item.file.clone().filter(|f| f.image)
                 && raised
                 && over > 0.5
             {
-                let path = item.path.clone();
                 let (view, highlight) =
                     w.with_element_namespace(k, |w| interactive(("view-image", id), w, cx));
                 card = card.child(
@@ -638,7 +644,9 @@ impl Deck {
                         .justify_center()
                         .aria_label(tr("查看原图", "View image"))
                         .child(glyph(Glyph::Maximize, 13.))
-                        .on_click(click(cx, move |s, w, cx| s.open_image(path.clone(), w, cx))),
+                        .on_click(click(cx, move |s, w, cx| {
+                            s.open_attachment(file.clone(), w, cx)
+                        })),
                 );
             }
             if let Some((k, _)) = draft

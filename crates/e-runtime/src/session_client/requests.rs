@@ -353,7 +353,11 @@ impl SessionClient {
         connection: &quinn::Connection,
         workspace: &str,
         intent: Intent,
-        files: Vec<(u64, crate::remote_resources::UploadKind, std::path::PathBuf)>,
+        files: Vec<(
+            u64,
+            crate::remote_resources::UploadKind,
+            crate::remote_resources::UploadSource,
+        )>,
         live: impl Fn() -> bool,
     ) -> Result<RequestKey, SendError> {
         let staged = self
@@ -374,7 +378,11 @@ impl SessionClient {
         connection: &quinn::Connection,
         workspace: &str,
         intent: Intent,
-        files: Vec<(u64, crate::remote_resources::UploadKind, std::path::PathBuf)>,
+        files: Vec<(
+            u64,
+            crate::remote_resources::UploadKind,
+            crate::remote_resources::UploadSource,
+        )>,
     ) -> impl std::future::Future<Output = io::Result<StagedFiles>> + Send + 'static {
         let start = self.ready().and_then(|_| {
             let session = self.remote_stream(connection, workspace)?;

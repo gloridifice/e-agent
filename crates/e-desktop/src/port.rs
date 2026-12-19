@@ -429,6 +429,7 @@ pub enum Command {
     RemoteList(
         e_client::directory::WorkspaceKey,
         Option<e_runtime::host_catalog::ConversationCursor>,
+        u64,
     ),
     RemoteAttach {
         key: Key,
@@ -577,7 +578,7 @@ pub enum Event {
     Devices(Box<e_client::devices::Devices>),
     RemoteList {
         workspace: e_client::directory::WorkspaceKey,
-        append: bool,
+        request: u64,
         result: Result<
             (
                 e_runtime::host_catalog::ConversationPage,
@@ -618,6 +619,7 @@ pub enum Event {
     Queue(Key, Vec<Arc<Queued>>),
     Edited(Key, Result<String, String>),
     Accepted(Key),
+    DeliveryUnknown(Key, String),
     TrustCanceled(Key, String),
     Rejected(Key, String, String),
     Error(Option<Key>, String),

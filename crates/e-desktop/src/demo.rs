@@ -1,3 +1,4 @@
+mod devices;
 mod gallery;
 
 use crate::{i18n::tr, live::Preferences, port::*};
@@ -162,6 +163,7 @@ impl View {
 }
 
 struct Demo {
+    devices: e_client::devices::Devices,
     prompts: e_runtime::prompt::Settings,
     views: HashMap<Key, View>,
     rows: Vec<Fixture>,
@@ -204,6 +206,7 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
         .name("desktop-fixture".into())
         .spawn(move || {
             let mut demo = Demo {
+                devices: Default::default(),
                 prompts: Default::default(),
                 rows,
                 samples: Default::default(),
@@ -340,8 +343,8 @@ impl Demo {
                 self.pending = self.pending.drain().map(|(i, n)| (indices[i], n)).collect();
                 batch.push(Event::ProjectDeleted(path, Ok(())));
             }
-            Command::Device(_)
-            | Command::RemoteList(..)
+            Command::Device(command) => self.device_command(command, &mut batch),
+            Command::RemoteList(..)
             | Command::RemoteAttach { .. }
             | Command::RemoteSend(..)
             | Command::ReadPermissions => (),

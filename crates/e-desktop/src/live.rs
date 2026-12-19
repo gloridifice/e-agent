@@ -434,15 +434,21 @@ async fn run(
                 remote::publish(fleet.as_ref(), event, &out).await?;
                 continue;
             }
-            Command::RemoteList(workspace, cursor) => {
+            Command::RemoteList(workspace, cursor, request) => {
                 if let Some(updates) = fleet.as_ref().and_then(|f| f.workspace(&workspace))
                     && lists.len() < 32
                 {
-                    lists.spawn(remote::list(updates, workspace, cursor, out.clone()));
+                    lists.spawn(remote::list(
+                        updates,
+                        workspace,
+                        cursor,
+                        request,
+                        out.clone(),
+                    ));
                 } else {
                     out.send(Event::RemoteList {
                         workspace,
-                        append: cursor.is_some(),
+                        request,
                         result: Err(tr("远程工作区不可用", "Remote workspace unavailable").into()),
                     })
                     .await?;
@@ -745,14 +751,15 @@ async fn drive(
             .as_ref()
             .is_some_and(|r| r.deciding || r.permission_edit.is_some())
         {
-            out.send(Event::Error(
-                Some(key),
-                tr(
-                    "连接中断，决定是否送达未知；不会重试，正在同步",
-                    "Disconnected. Decision delivery unknown; syncing without retry.",
-                )
-                .into(),
-            ))
+            let warning = tr(
+                "连接中断，决定是否送达未知；不会重试，正在同步",
+                "Disconnected. Decision delivery unknown; syncing without retry.",
+            );
+            out.send(if matches!(source, Source::Visitor(_)) {
+                Event::DeliveryUnknown(key, warning.into())
+            } else {
+                Event::Error(Some(key), warning.into())
+            })
             .await?;
         }
         drop(subscription);
@@ -769,6 +776,10 @@ async fn drive(
                 "连接中断，送达情况未知；请先检查会话，勿重复发送",
                 "Disconnected. Delivery unknown. Check the session before resending.",
             );
+            if matches!(source, Source::Visitor(_)) {
+                out.send(Event::DeliveryUnknown(key, warning.into()))
+                    .await?;
+            }
             out.send(if request.edit {
                 Event::Edited(key, Err(warning.into()))
             } else {
@@ -1249,7 +1260,7 @@ impl Client {
                     } else {
                         UploadKind::File
                     };
-                    uploads.push((index, kind, file.path.clone()));
+                    uploads.push((index, kind, file.upload_source()));
                 }
                 Command::Send(key, body, route, delivery)
             }

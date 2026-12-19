@@ -266,8 +266,29 @@ async fn lost_creator_recovers_only_its_link_until_local_reclaim_or_expiry() -> 
     tokio::time::resume();
     local.changed().await?;
     assert!(local.control.controller);
-    let late = host.attach(Some("a"), existing(&id)).await?;
+    let mut late = host.attach(Some("a"), existing(&id)).await?;
     assert!(!late.control.controller);
+    let generation = local.control.generation;
+    while other.control.generation < generation {
+        other.changed().await?;
+    }
+    let (a, b) = tokio::try_join!(
+        late.request(1, generation, None),
+        other.request(2, generation, None)
+    )?;
+    assert_ne!(a.is_none(), b.is_none());
+    assert_eq!(late.control.controller, a.is_none());
+    assert_eq!(other.control.controller, b.is_none());
+    local.changed().await?;
+    assert!(!local.control.controller);
+    assert!(local.request(2, generation, None).await?.is_some());
+    assert!(local
+        .request(3, local.control.generation, None)
+        .await?
+        .is_none());
+    late.changed().await?;
+    other.changed().await?;
+    assert!(local.control.controller && !late.control.controller && !other.control.controller);
     host.service.shutdown().await;
     Ok(())
 }

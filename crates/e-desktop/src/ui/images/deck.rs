@@ -53,7 +53,7 @@ impl CardImages {
                 cache.remove(oldest);
             }
             let file = file.clone();
-            let picture = cx.new(|cx| Picture::load_with(w, cx, move || photo(&file.path, tilt)));
+            let picture = cx.new(|cx| Picture::load_with(w, cx, move || photo(&file, tilt)));
             cx.observe(&picture, |_, _, cx| cx.notify()).detach();
             CachedPhoto {
                 file: key,
@@ -133,8 +133,8 @@ impl Asset for Sheet {
     }
 }
 
-fn photo(path: &Path, tilt: i32) -> Option<Arc<RenderImage>> {
-    let photo = cover(load_source(path)?, W, H);
+fn photo(file: &File, tilt: i32) -> Option<Arc<RenderImage>> {
+    let photo = cover(load_attachment(file)?, W, H);
     if tilt == 0 {
         return Some(render_image(photo));
     }

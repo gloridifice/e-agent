@@ -12,6 +12,9 @@ impl Actor {
         delivery: PromptDelivery,
     ) -> anyhow::Result<Option<ServerMessage>> {
         let entry = self.prepare_submission(text, route, delivery, None)?;
+        if owner.is_some_and(|(client, _)| self.subscriptions.scope(client).is_some()) {
+            self.remember_prompt(&entry.text, entry.text.len()).await?;
+        }
         if self.bindings.awaiting_send() {
             ensure!(
                 !self.native_children_unverified && !self.bindings.cleanup_unconfirmed(),
@@ -312,12 +315,34 @@ impl Actor {
         }
     }
 
-    pub(super) fn edit_submission(
+    pub(super) async fn edit_submission(
         &mut self,
+        client: u64,
         id: u64,
-        expected: String,
-        text: String,
+        mut expected: String,
+        mut text: String,
     ) -> anyhow::Result<()> {
+        use crate::shared_session::remote::{expand_edit, retained_body_len};
+        let current = self.scheduler.ordinary(id).filter(|entry| entry.editable());
+        let body_len = if self.subscriptions.scope(client).is_some() {
+            validate_prompt(&text)?;
+            let current = current.context("missing queued prompt")?;
+            let len = text.len();
+            expand_edit(
+                &current.text,
+                &mut expected,
+                &mut text,
+                self.resources.get(),
+            )?;
+            Some(len)
+        } else {
+            current
+                .filter(|entry| entry.text == expected)
+                .and_then(|entry| retained_body_len(&entry.text, &text, self.resources.get()))
+        };
+        if let Some(len) = body_len {
+            self.remember_prompt(&text, len).await?;
+        }
         let binding = self.binding();
         let undo = self.scheduler.edit(id, &expected, text, |entry, text| {
             if let Some(record) = &entry.record {

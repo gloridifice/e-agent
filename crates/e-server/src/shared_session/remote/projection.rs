@@ -11,7 +11,9 @@ mod decisions;
 mod tests;
 mod timeline;
 
-pub(in crate::shared_session) fn project(message: Wire) -> Option<Wire> {
+type Receipts<'a> = Option<&'a crate::remote_resources::ConversationResources>;
+
+pub(in crate::shared_session) fn project(message: Wire, receipts: Receipts<'_>) -> Option<Wire> {
     use ServerMessage as M;
     Some(Arc::new(match message.as_ref() {
         M::Attached {
@@ -55,10 +57,10 @@ pub(in crate::shared_session) fn project(message: Wire) -> Option<Wire> {
         },
         M::Update { sequence, update } => M::Update {
             sequence: *sequence,
-            update: live(update),
+            update: live(update, receipts),
         },
         M::SnapshotEvent { event } => M::SnapshotEvent {
-            event: agent(event),
+            event: agent(event, receipts),
         },
         M::SnapshotChildDecisions { decisions } => M::SnapshotChildDecisions {
             decisions: decisions::children(decisions),
@@ -71,11 +73,14 @@ pub(in crate::shared_session) fn project(message: Wire) -> Option<Wire> {
             callbacks_paused: *callbacks_paused,
         },
         M::SnapshotSubmissions { entries } => M::SnapshotSubmissions {
-            entries: queue(entries),
+            entries: queue(entries, receipts),
         },
         M::History { before, entries } => M::History {
             before: *before,
-            entries: entries.iter().map(timeline::history).collect(),
+            entries: entries
+                .iter()
+                .map(|entry| timeline::history(entry, receipts))
+                .collect(),
         },
         M::RecoveryRequired { id } => M::RecoveryRequired { id: *id },
         M::Reply { id, error } => M::Reply {
@@ -98,7 +103,84 @@ fn failure(error: &Option<String>) -> Option<String> {
     error.as_ref().map(|_| "Remote operation failed".into())
 }
 
-// A native attachment mapping is part of the submitted text, not a resource grant.
+fn parts<'a>(value: &'a str, receipts: Receipts<'_>) -> (&'a str, Option<&'a str>) {
+    if !value.contains("Attachments:\n[#") {
+        return (value, None);
+    }
+    if let Some(len) = receipts.and_then(|store| store.body_len(value)) {
+        if len == value.len() {
+            return (value, None);
+        }
+        if len == 0 {
+            return ("[Attachments]", Some(value));
+        }
+        if let Some((body, rest)) = value.split_at_checked(len) {
+            if let Some(mapping) = rest.strip_prefix("\n\n") {
+                return (body, Some(mapping));
+            }
+        }
+    }
+    // Local clients and older transcripts have no host upload receipt.
+    legacy_parts(value)
+}
+
+fn appendix(value: &str) -> Option<(&str, &str)> {
+    match value.rfind("\n\nAttachments:\n[#") {
+        Some(at) => Some((&value[..at], &value[at + 2..])),
+        None if value.starts_with("Attachments:\n[#") => Some(("", value)),
+        None => None,
+    }
+}
+
+// Local editors receive the full prompt. Carry the visitor's boundary only
+// across an unchanged appendix, never onto newly supplied local paths.
+pub(in crate::shared_session) fn retained_body_len(
+    current: &str,
+    replacement: &str,
+    receipts: Receipts<'_>,
+) -> Option<usize> {
+    let (before, appendix_before) = appendix(current)?;
+    let (after, appendix_after) = appendix(replacement)?;
+    if appendix_before != appendix_after {
+        return None;
+    }
+    match receipts?.body_len(current)? {
+        n if n == current.len() => Some(replacement.len()),
+        n if n == before.len() => Some(after.len()),
+        _ => None,
+    }
+}
+
+fn legacy_parts(value: &str) -> (&str, Option<&str>) {
+    let Some((body, suffix)) = appendix(value) else {
+        return (value, None);
+    };
+    let mapping = suffix.lines().skip(1).all(|line| {
+        line.strip_prefix("[#")
+            .and_then(|row| row.split_once("] "))
+            .is_some_and(|(index, path)| {
+                index.parse::<u64>().is_ok() && serde_json::from_str::<String>(path).is_ok()
+            })
+    });
+    if mapping {
+        (
+            if body.is_empty() {
+                "[Attachments]"
+            } else {
+                body
+            },
+            Some(suffix),
+        )
+    } else {
+        (value, None)
+    }
+}
+
+fn prompt(value: &str, receipts: Receipts<'_>) -> String {
+    parts(value, receipts).0.to_owned()
+}
+
+// Arbitrary output and titles can quote multiple prompts or truncate a mapping.
 fn text(value: &str) -> String {
     if value.starts_with("Attachments:\n[#") {
         return "[Attachments]".into();
@@ -107,6 +189,22 @@ fn text(value: &str) -> String {
         .split_once("\n\nAttachments:\n[#")
         .map_or(value, |(body, _)| body)
         .to_owned()
+}
+
+pub(in crate::shared_session) fn expand_edit(
+    current: &str,
+    expected: &mut String,
+    replacement: &mut String,
+    receipts: Receipts<'_>,
+) -> anyhow::Result<()> {
+    let (body, mapping) = parts(current, receipts);
+    anyhow::ensure!(body == expected, "queue entry changed");
+    if let Some(mapping) = mapping {
+        *expected = current.to_owned();
+        replacement.push_str("\n\n");
+        replacement.push_str(mapping);
+    }
+    Ok(())
 }
 
 fn valid_part(value: &str) -> bool {
@@ -141,7 +239,7 @@ fn route(value: &Route) -> Route {
     }
 }
 
-fn queue(entries: &[Submission]) -> Vec<Submission> {
+fn queue(entries: &[Submission], receipts: Receipts<'_>) -> Vec<Submission> {
     entries
         .iter()
         .map(|entry| Submission {
@@ -151,7 +249,7 @@ fn queue(entries: &[Submission]) -> Vec<Submission> {
             text: if entry.record.is_some() {
                 "[Local command]".into()
             } else {
-                text(&entry.text)
+                prompt(&entry.text, receipts)
             },
             record: None,
             phase: entry.phase,
@@ -178,20 +276,21 @@ fn child(task: &ChildTaskStatus) -> ChildTaskStatus {
     }
 }
 
-fn live(update: &Update) -> Update {
+fn live(update: &Update, receipts: Receipts<'_>) -> Update {
     match update {
         Update::Control(control) => Update::Control(*control),
         Update::Binding(binding) => Update::Binding(*binding),
         Update::Route(value) => Update::Route(route(value)),
         Update::Title(title) => Update::Title(text(title)),
-        Update::Agent(event) => Update::Agent(agent(event)),
-        Update::SubmissionEcho { submission, record } => timeline::record(record).map_or_else(
-            || Update::Agent(heartbeat()),
-            |record| Update::SubmissionEcho {
-                submission: *submission,
-                record,
-            },
-        ),
+        Update::Agent(event) => Update::Agent(agent(event, receipts)),
+        Update::SubmissionEcho { submission, record } => timeline::record(record, receipts)
+            .map_or_else(
+                || Update::Agent(heartbeat()),
+                |record| Update::SubmissionEcho {
+                    submission: *submission,
+                    record,
+                },
+            ),
         Update::ChildDecisions(items) => Update::ChildDecisions(decisions::children(items)),
         Update::WorktreeCount(count) => Update::WorktreeCount(*count),
         Update::ChildTask(task) => Update::ChildTask(child(task)),
@@ -204,7 +303,7 @@ fn live(update: &Update) -> Update {
             succeeded: *succeeded,
             first_line: None,
         },
-        Update::Submissions(entries) => Update::Submissions(queue(entries)),
+        Update::Submissions(entries) => Update::Submissions(queue(entries, receipts)),
         Update::Failure(_) => Update::Failure("Remote operation failed".into()),
         Update::SessionCreated(_) | Update::Workspace(_) | Update::Notice(_) => {
             Update::Agent(heartbeat())
@@ -216,9 +315,9 @@ fn heartbeat() -> AgentEvent {
     AgentEvent::Interaction(InteractionEvent::Heartbeat)
 }
 
-fn agent(event: &AgentEvent) -> AgentEvent {
+fn agent(event: &AgentEvent, receipts: Receipts<'_>) -> AgentEvent {
     match event {
-        AgentEvent::Timeline(event) => timeline::event(event),
+        AgentEvent::Timeline(event) => timeline::event(event, receipts),
         AgentEvent::Interaction(event) => decisions::interaction(event),
         AgentEvent::Session(event) => session(event),
         // The authorized directory, not a backend catalog, supplies selectable models.

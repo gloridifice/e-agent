@@ -1,4 +1,4 @@
-use super::{pairing::fingerprint, *};
+use super::{pairing::inline_fingerprint, *};
 use e_runtime::remote::Peer;
 
 fn device_label(peer: &Peer, remembered: bool, cx: &App) -> Div {
@@ -7,9 +7,7 @@ fn device_label(peer: &Peer, remembered: bool, cx: &App) -> Div {
     } else {
         tr("临时", "Temporary")
     };
-    let name = div().min_w_0().flex_1().truncate().child(peer.name.clone());
-    form::field(row().gap(px(8.)).child(name).child(status))
-        .child(fingerprint(&peer.fingerprint, cx))
+    inline_details(&peer.name, status, cx)
 }
 
 fn link_status(connected: bool, reconnecting: bool) -> &'static str {
@@ -32,6 +30,41 @@ impl Desktop {
         let data = &self.devices.data;
         let host = &data.host;
         let colors = crate::theme::colors(cx);
+        let visitors = !host.incoming.is_empty() || !host.trusted.is_empty();
+        if host.pending.is_empty() && data.outgoing.is_empty() && !visitors {
+            return body.child(
+                column()
+                    .flex_1()
+                    .min_h(px(144.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_color(rgb(colors.text_secondary))
+                            .child(glyph(Glyph::MonitorSmartphone, 30.)),
+                    )
+                    .child(tr("暂无设备", "No devices yet"))
+                    .child(
+                        form::description(
+                            tr(
+                                "连接过的主机和本机访客会显示在这里。",
+                                "Hosts and visitors will appear here.",
+                            ),
+                            cx,
+                        )
+                        .text_center(),
+                    )
+                    .child(action(
+                        "manage-connect",
+                        tr("连接设备", "Connect a device"),
+                        Variant::Primary,
+                        w,
+                        cx,
+                        |s, w, cx| s.device_page(Page::Connect, w, cx),
+                    )),
+            );
+        }
         for consent in &host.pending {
             let id = consent.request;
             let warning = tr(
@@ -40,7 +73,10 @@ impl Desktop {
             );
             body = body
                 .child(form::section(tr("连接请求", "Connection request"), cx))
-                .child(device_label(&consent.peer, consent.remember, cx))
+                .child(
+                    form::setting_row(device_label(&consent.peer, consent.remember, cx))
+                        .child(inline_fingerprint(&consent.peer.fingerprint, cx)),
+                )
                 .child(form::description(warning, cx))
                 .child(
                     controls()
@@ -72,15 +108,11 @@ impl Desktop {
                         )),
                 );
         }
-        body = body.child(form::section(tr("远程主机", "Remote hosts"), cx));
-        if data.outgoing.is_empty() {
-            body = body.child(form::description(
-                tr(
-                    "暂无主机，请先新建连接。",
-                    "No hosts yet. Start a new connection.",
-                ),
-                cx,
-            ));
+        if !data.outgoing.is_empty() {
+            if let Some(me) = &host.identity {
+                body = body.child(sharing::identity(me, w, cx));
+            }
+            body = body.child(form::section(tr("远程主机", "Remote hosts"), cx));
         }
         for visitor in &data.outgoing {
             let server = visitor.server.clone();
@@ -120,13 +152,46 @@ impl Desktop {
                 cx,
                 move || Device::Forget(forget.clone()),
             ));
-            body = body
-                .child(
-                    form::field(format!("{} · {status} · {kind}", visitor.name))
-                        .child(form::description(visitor.address.to_string(), cx))
-                        .child(fingerprint(visitor.server.fingerprint(), cx)),
+            let target = visitor.server.clone();
+            let collapsed = self
+                .devices
+                .panel
+                .as_ref()
+                .is_some_and(|p| p.collapsed.contains(&target));
+            body = body.child(
+                device_card(
+                    format!("device-details-{}", target.fingerprint()),
+                    &visitor.name,
+                    format!("{} · {kind}", visitor.address),
+                    w,
+                    cx,
                 )
-                .child(buttons);
+                .child(form::description(status, cx).flex_none())
+                .child(glyph(
+                    if collapsed {
+                        Glyph::ChevronRight
+                    } else {
+                        Glyph::ChevronDown
+                    },
+                    14.,
+                ))
+                .on_click(click(cx, move |s, _, _| {
+                    if let Some(p) = &mut s.devices.panel
+                        && !p.collapsed.remove(&target)
+                    {
+                        p.collapsed.insert(target.clone());
+                    }
+                })),
+            );
+            if collapsed {
+                continue;
+            }
+            body = body.child(
+                controls()
+                    .justify_between()
+                    .child(inline_fingerprint(visitor.server.fingerprint(), cx))
+                    .child(buttons),
+            );
             if !connected || visitor.reconnecting {
                 continue;
             }
@@ -149,34 +214,20 @@ impl Desktop {
                 };
                 let id = format!("mount-{}-{}", key.server.fingerprint(), key.workspace);
                 body = body.child(
-                    form::setting_row(
-                        form::field(workspace.name.clone())
-                            .child(form::description(workspace.path.clone(), cx)),
-                    )
-                    .child(command(
-                        id,
-                        label,
-                        if attached {
-                            Variant::Ghost
-                        } else {
-                            Variant::Default
-                        },
-                        w,
-                        cx,
-                        move || {
+                    controls()
+                        .child(inline_details(&workspace.name, workspace.path.clone(), cx).flex_1())
+                        .child(command(id, label, Variant::Default, w, cx, move || {
                             if attached {
                                 Device::Remove(key.clone())
                             } else {
                                 Device::Attach(key.clone())
                             }
-                        },
-                    )),
+                        })),
                 );
             }
         }
-        body = body.child(form::section(tr("本机访客", "Visitors to this device"), cx));
-        if host.incoming.is_empty() && host.trusted.is_empty() {
-            body = body.child(form::description(tr("暂无访客。", "No visitors."), cx));
+        if visitors {
+            body = body.child(form::section(tr("本机访客", "Visitors to this device"), cx));
         }
         for peer in host
             .incoming
@@ -215,7 +266,10 @@ impl Desktop {
             }
             let pin = peer.fingerprint.clone();
             body = body
-                .child(device_label(peer, remembered, cx))
+                .child(
+                    form::setting_row(device_label(peer, remembered, cx))
+                        .child(inline_fingerprint(&peer.fingerprint, cx)),
+                )
                 .child(buttons.child(command(
                     format!("revoke-{pin}"),
                     tr("撤销访问", "Revoke access"),
@@ -229,54 +283,33 @@ impl Desktop {
                     },
                 )));
         }
-        body = body.child(form::section(tr("共享本机项目", "Share local projects"),cx))
-            .child(form::description(tr("共享对所有已获准的访客生效。隐藏项目不会停止共享。", "Sharing applies to all authorized visitors. Hiding a project does not stop sharing."),cx));
-        for (project, enabled) in &host.projects {
-            let workspace = project.id.clone();
-            let shared = *enabled;
-            body = body.child(
-                Toggle::new(
-                    format!("share-{}", workspace.0),
-                    project.name.clone(),
-                    shared,
-                )
-                .content(
-                    form::field(project.name.clone())
-                        .child(form::description(project.path.clone(), cx)),
-                )
-                .on_toggle(
-                    w,
-                    cx,
-                    click(cx, move |s, _, _| {
-                        s.device_command(Device::Host(Host::Share {
-                            workspace: workspace.clone(),
-                            enabled: !shared,
-                        }))
-                    }),
-                )
-                .tab_index(0)
-                .focus_visible(move |b| b.bg(rgb(colors.hover))),
-            );
-        }
         body
     }
 
-    pub(in crate::ui) fn device_globe(&self, w: &mut Window, cx: &Cx) -> Stateful<Div> {
+    pub(in crate::ui) fn device_globe(&self, w: &mut Window, cx: &Cx) -> Div {
         let count = self.devices.count();
         let pending = !self.devices.data.host.pending.is_empty();
-        let c = crate::theme::colors(cx);
-        ghost_button(w, cx, "device-globe")
-            .tab_index(0)
-            .px(px(5.))
-            .gap(px(3.))
-            .child(glyph(Glyph::Globe, 13.))
-            .child(count.to_string())
-            .when(pending, |b| b.text_color(rgb(c.accent)))
-            .tooltip(tooltip(tr(
-                "新建连接 / 管理设备",
-                "New connection / Manage devices",
-            )))
-            .on_click(click(cx, Self::open_devices))
+        let label = tr("连接与管理设备", "Connect and manage devices");
+        row()
+            .flex_none()
+            .child(
+                sidebar_tool(w, cx, "device-globe", Glyph::Globe, label)
+                    .tab_index(0)
+                    .when(pending, |b| {
+                        b.text_color(rgb(crate::theme::colors(cx).accent))
+                    })
+                    .on_click(click(cx, Self::open_devices)),
+            )
+            .when(count != 0, |r| {
+                r.child(
+                    div()
+                        .id("device-count")
+                        .pr(px(3.))
+                        .child(count.to_string())
+                        .tooltip(tooltip(label))
+                        .on_click(click(cx, Self::open_devices)),
+                )
+            })
     }
 
     pub(in crate::ui) fn device_alert(&self, w: &mut Window, cx: &Cx) -> Stateful<Div> {

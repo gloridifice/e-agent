@@ -1,10 +1,117 @@
 use super::*;
+use crate::remote_resources::ConversationResources;
 use e_runtime::{
     shared_session::{ChildResponse, ChildReview},
     ApprovalScope,
 };
 
+#[cfg(feature = "lan")]
+pub(super) struct ImageCapture {
+    catalog: crate::host_catalog::HostCatalog,
+    workspace: PathBuf,
+    access: ResourceAccess,
+    prior: Option<(String, String)>,
+}
+
+#[cfg(feature = "lan")]
+impl ImageCapture {
+    pub(super) async fn publish(self, event: &RuntimeEvent) -> anyhow::Result<()> {
+        use e_runtime::agent::TimelineFact;
+        let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
+            &event.kind
+        else {
+            return Ok(());
+        };
+        let TimelineFact::ToolSnapshot { fact, snapshot } = &record.fact else {
+            return Ok(());
+        };
+        let (call, path) = match (fact.as_ref(), self.prior) {
+            (TimelineFact::ToolResult { .. }, Some(prior)) => prior,
+            (TimelineFact::ToolCall(tool), None) => (
+                snapshot.call.clone().context("missing call")?,
+                crate::live_transcript::image_path(tool)
+                    .context("no public image")?
+                    .to_owned(),
+            ),
+            _ => return Ok(()),
+        };
+        let lease = &self.access.lease;
+        self.catalog
+            .check_publication(&self.workspace, lease.id())
+            .await?;
+        let resources = self
+            .access
+            .store
+            .get_or_try_init(|| crate::remote_resources::ConversationResources::open(lease))
+            .await?;
+        resources.publish_image(&call, path.into()).await?;
+        Ok(())
+    }
+}
+
 impl Actor {
+    pub(super) async fn restore_prompt_boundaries(&self) -> anyhow::Result<()> {
+        if let Some(lease) = &self.lease {
+            if self.resources.get().is_none() && ConversationResources::has_index(lease).await? {
+                self.resources
+                    .get_or_try_init(|| ConversationResources::open(lease))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn remember_prompt(
+        &mut self,
+        text: &str,
+        body_len: usize,
+    ) -> anyhow::Result<()> {
+        if !text.contains("Attachments:\n[#") {
+            return Ok(());
+        }
+        validate_prompt(text)?;
+        self.reserve_lease().await?;
+        let lease = self.lease.as_ref().context("missing conversation")?;
+        self.resources
+            .get_or_try_init(|| ConversationResources::open(lease))
+            .await?
+            .remember_prompt(text, body_len)
+            .await
+    }
+
+    #[cfg(feature = "lan")]
+    pub(super) fn image_capture(&self, event: &RuntimeEvent) -> Option<ImageCapture> {
+        use e_runtime::agent::{ActivityState, TimelineFact};
+        if self.temporary || self.owned_scratch.is_some() {
+            return None;
+        }
+        let record = match &event.kind {
+            RuntimeEventKind::CapturedTool { record, .. }
+            | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
+                record
+            }
+            _ => return None,
+        };
+        let prior = match &record.fact {
+            TimelineFact::ToolResult {
+                state: ActivityState::Success,
+                activity_id,
+                ..
+            } => Some(self.log.as_ref()?.pending_image(activity_id)?),
+            TimelineFact::ToolCall(tool) if tool.state == ActivityState::Success => None,
+            _ => return None,
+        };
+        Some(ImageCapture {
+            catalog: self.registry.upgrade()?.gateway.get()?.publishing()?,
+            workspace: self.cwd.clone(),
+            access: ResourceAccess {
+                lease: self.lease.clone()?,
+                store: self.resources.clone(),
+            },
+            prior,
+        })
+    }
+
     #[cfg(feature = "lan")]
     pub(super) async fn remote_resources(
         &mut self,
@@ -43,7 +150,9 @@ impl Actor {
             | Action::AnswerQuestions { .. }
             | Action::CancelQuestions { .. } => true,
             Action::EditQueuedPrompt { submission, .. }
-            | Action::CancelQueuedPrompt { submission } => self.scheduler.ordinary(*submission),
+            | Action::CancelQueuedPrompt { submission } => {
+                self.scheduler.ordinary(*submission).is_some()
+            }
             Action::DecideApproval { key, .. } => {
                 let Some(AgentEvent::Interaction(InteractionEvent::Approval {
                     review: Some(review),

@@ -393,10 +393,14 @@ impl Directory {
             .is_some_and(|epoch| Weak::ptr_eq(&Arc::downgrade(epoch), &mount.epoch))
     }
 
-    pub fn remove(&mut self, key: &WorkspaceKey) {
+    pub(crate) fn retire(&mut self, key: &WorkspaceKey) {
         if let Some(link) = self.links.get_mut(&key.server) {
             link.mounted.remove(&key.workspace);
         }
+    }
+
+    pub fn remove(&mut self, key: &WorkspaceKey) {
+        self.retire(key);
         self.saved.projects.retain(|p| p.key != *key);
     }
 

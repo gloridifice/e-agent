@@ -29,12 +29,12 @@ pub(super) async fn list(
     mut changes: WorkspaceUpdates,
     workspace: WorkspaceKey,
     cursor: Option<ConversationCursor>,
+    request: u64,
     out: Sender<Event>,
 ) {
     let Some(mount) = changes.borrow_and_update().clone() else {
         return;
     };
-    let append = cursor.is_some();
     tokio::select! {
         biased;
         _ = changes.changed() => (),
@@ -42,7 +42,7 @@ pub(super) async fn list(
             let result = tokio::try_join!(mount.conversations(cursor), mount.models())
                 .map_err(|_| tr("无法读取远程会话", "Cannot read remote sessions").into());
             if mount.live() {
-                let _ = out.send(Event::RemoteList { workspace, append, result }).await;
+                let _ = out.send(Event::RemoteList { workspace, request, result }).await;
             }
         } => (),
     }

@@ -129,6 +129,46 @@ async fn loss_requires_one_use_token_and_same_key_even_without_host_ui() -> Resu
 }
 
 #[tokio::test]
+async fn interrupted_welcome_never_grants_access_or_strands_the_recovering_peer() -> Result<()> {
+    let host = Host::start().await?;
+    let visitor = device()?;
+    let (first, welcome, old, _client) = host.pair(&visitor, false).await?;
+    host.gate.absent();
+    host.gate.lost(&first.link, &old).await;
+    let mut token = welcome.resume;
+    for reply_received in [false, true] {
+        let (server, client) = host.sockets(&visitor).await?;
+        let (mut tx, mut rx) = client.open_bi().await?;
+        let hello =
+            serde_json::json!({"version":4, "name":"Visitor", "remember":false, "resume":token});
+        tx.write_all(&serde_json::to_vec(&hello)?).await?;
+        tx.finish()?;
+        let (result, lost) = tokio::join!(host.gate.accept(&server), async {
+            let reply: serde_json::Value = serde_json::from_slice(&rx.read_to_end(2048).await?)?;
+            if reply_received {
+                token = reply["resume"].as_str().context("missing rotation")?.into();
+            }
+            client.close(1u32.into(), b"lost before confirmation");
+            Ok::<_, anyhow::Error>(())
+        });
+        lost?;
+        assert!(result.is_err());
+        assert!(host.gate.retained(&first.link).await);
+        let (resumed, next, current, _peer) = host
+            .connect(&visitor, None, false, Some(token.clone()))
+            .await?;
+        assert!(resumed.resumed && resumed.link == first.link);
+        host.gate.lost(&first.link, &current).await;
+        assert!(host
+            .connect(&visitor, None, false, Some(token))
+            .await
+            .is_err());
+        token = next.resume;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn remembered_pin_survives_disconnect_but_not_revocation() -> Result<()> {
     let mut host = Host::start().await?;
     let visitor = device()?;
@@ -158,10 +198,12 @@ async fn trusted_device_still_needs_a_bounded_versioned_admission_frame() -> Res
     host.pair(&visitor, true).await?;
     host.gate.disconnect(visitor.fingerprint()).await;
     for frame in [
+        br#"{"version":1,"name":"Visitor","remember":true}"#.to_vec(),
         br#"{"version":2,"name":"Visitor","remember":true}"#.to_vec(),
-        br#"{"version":1,"name":"Visitor","remember":true,"host":"stop"}"#.to_vec(),
+        br#"{"version":3,"name":"Visitor","remember":true}"#.to_vec(),
+        br#"{"version":4,"name":"Visitor","remember":true,"host":"stop"}"#.to_vec(),
         format!(
-            r#"{{"version":1,"name":"Visitor","remember":true}}{}"#,
+            r#"{{"version":4,"name":"Visitor","remember":true}}{}"#,
             " ".repeat(4096)
         )
         .into_bytes(),

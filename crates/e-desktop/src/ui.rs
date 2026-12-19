@@ -202,6 +202,23 @@ fn status_icon(state: Status, cx: &App) -> Div {
     )
 }
 impl Desktop {
+    fn sidebar_dialog_size(&self, w: &Window) -> (Pixels, Pixels, Pixels, bool) {
+        let view = w.viewport_size();
+        let width = px(900.).min(view.width - px(24.)).max(px(0.));
+        let height = px(700.)
+            .min(view.height - self.key_hint_height(w) - px(24.))
+            .max(px(0.));
+        let compact = width < px(760.) || w.rem_size() > px(21.);
+        let rail = if compact {
+            px(58.)
+        } else if self.language == crate::i18n::Language::English {
+            px(72.) + w.rem_size() * 9.
+        } else {
+            px(200.)
+        };
+        (width, height, rail, compact)
+    }
+
     fn animated_title(&self, key: Key, title: SharedString, w: &Window) -> Div {
         if !self.reduced
             && !self.system_reduced
@@ -1385,6 +1402,7 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.retire_viewer(w, cx);
         self.message_clock.begin_frame(cx);
         self.picker_buttons.clear();
         self.card_images

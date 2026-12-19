@@ -2,11 +2,11 @@
 use crate::directory::{Directory, Link, Mount, ServerId, WorkspaceKey};
 use anyhow::{bail, ensure, Result};
 use e_runtime::{
-    host_catalog::{ConversationCursor, ConversationPage, Models, Workspace, WorkspaceId},
+    host_catalog::{ConversationCursor, ConversationPage, Models, WorkspaceId},
     lan::{
         peer_id,
         quinn::Connection,
-        streams::{self, call, Reply, Request},
+        streams::{self, call, Listing, Reply, Request},
     },
     session_client::{remote::Open, Attachment, ResumePoint, SessionClient},
     shared_session::Route,
@@ -26,11 +26,13 @@ pub struct Visitor {
 #[derive(Clone)]
 pub struct RemoteWorkspace {
     mount: Mount,
+    revision: u64,
     connection: Connection,
 }
 
 pub struct RemoteResume {
     workspace: WorkspaceKey,
+    revision: u64,
     point: ResumePoint,
 }
 
@@ -47,14 +49,19 @@ impl Visitor {
         })
     }
 
-    pub async fn directory(&self) -> Result<Vec<Workspace>> {
+    pub async fn directory(&self) -> Result<Vec<Listing>> {
         let Reply::Directory(items) = call(&self.connection, Request::Directory).await? else {
             bail!("directory unavailable")
         };
         Ok(items)
     }
 
-    pub fn workspace(&self, directory: &Directory, key: &WorkspaceKey) -> Option<RemoteWorkspace> {
+    pub(crate) fn workspace(
+        &self,
+        directory: &Directory,
+        key: &WorkspaceKey,
+        revision: u64,
+    ) -> Option<RemoteWorkspace> {
         if key.server != self.server
             || !directory
                 .available(&self.link)?
@@ -64,23 +71,38 @@ impl Visitor {
         }
         Some(RemoteWorkspace {
             mount: directory.mount(key)?,
+            revision,
             connection: self.connection.clone(),
         })
     }
 
-    pub async fn set_mounted(&self, key: &WorkspaceKey, enabled: bool) -> Result<()> {
+    pub(crate) async fn set_mounted(
+        &self,
+        key: &WorkspaceKey,
+        revision: u64,
+        enabled: bool,
+    ) -> Result<u64> {
         ensure!(key.server == self.server, "wrong execution host");
         let workspace = WorkspaceId(key.workspace.clone());
         let request = if enabled {
-            Request::Mount { workspace }
+            Request::Mount {
+                workspace,
+                revision,
+            }
         } else {
-            Request::Unmount { workspace }
+            Request::Unmount {
+                workspace,
+                revision,
+            }
         };
-        ensure!(
-            matches!(call(&self.connection, request).await?, Reply::Ok),
-            "workspace unavailable"
-        );
-        Ok(())
+        match call(&self.connection, request)
+            .await
+            .inspect_err(|_| self.abandon())?
+        {
+            Reply::Ok if enabled => Ok(revision),
+            Reply::Unmounted { revision: next } if !enabled && next >= revision => Ok(next),
+            _ => bail!("workspace unavailable"),
+        }
     }
 
     pub async fn disconnect(&self) {
@@ -94,6 +116,10 @@ impl Visitor {
 
     pub(crate) fn abandon(&self) {
         self.connection.close(1u32.into(), b"link unavailable");
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.connection.close_reason().is_some()
     }
 
     pub(crate) fn terminated(&self) -> bool {
@@ -154,6 +180,7 @@ impl RemoteWorkspace {
         match self
             .read(Request::Conversations {
                 workspace: self.id(),
+                revision: self.revision,
                 before,
             })
             .await?
@@ -167,6 +194,7 @@ impl RemoteWorkspace {
         match self
             .read(Request::Models {
                 workspace: self.id(),
+                revision: self.revision,
             })
             .await?
         {
@@ -179,6 +207,7 @@ impl RemoteWorkspace {
         match self
             .read(Request::Complete {
                 workspace: self.id(),
+                revision: self.revision,
                 query,
             })
             .await?
@@ -198,10 +227,15 @@ impl RemoteWorkspace {
         let request = match existing {
             Some(conversation) => Open::Observe {
                 workspace,
+                revision: self.revision,
                 conversation,
                 cursor: None,
             },
-            None => Open::Create { workspace, route },
+            None => Open::Create {
+                workspace,
+                revision: self.revision,
+                route,
+            },
         };
         let subscription = streams::session(&self.connection)
             .await?
@@ -214,18 +248,19 @@ impl RemoteWorkspace {
     pub fn checkpoint(&self, point: ResumePoint) -> RemoteResume {
         RemoteResume {
             workspace: self.key().clone(),
+            revision: self.revision,
             point,
         }
     }
 
     pub async fn resume(&self, saved: &RemoteResume) -> Result<(SessionClient, Attachment)> {
         ensure!(
-            self.live() && self.key() == &saved.workspace,
+            self.live() && self.key() == &saved.workspace && self.revision == saved.revision,
             "wrong or retired workspace"
         );
         let subscription = streams::session(&self.connection)
             .await?
-            .resume(self.key().workspace.clone(), &saved.point)
+            .resume(self.key().workspace.clone(), self.revision, &saved.point)
             .await?;
         ensure!(self.live(), "workspace retired");
         Ok(subscription)

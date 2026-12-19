@@ -2,9 +2,39 @@ use super::*;
 use crate::port::Media;
 use e_runtime::remote_resources::{Occurrence, ResourceKind};
 
-impl Viewer {
-    pub(crate) fn remote(&self) -> bool {
-        self.remote.is_some()
+#[derive(Clone)]
+pub(super) struct Origin {
+    key: Key,
+    source: crate::port::transcript::Source,
+    media: Media,
+}
+
+impl Origin {
+    pub(super) fn current(&self, desktop: &Desktop) -> bool {
+        !self.media.0.is_closed()
+            && desktop.chats.get(&self.key).is_some_and(|chat| {
+                chat.media
+                    .as_ref()
+                    .is_some_and(|m| m.0.same_channel(&self.media.0))
+                    && chat.transcript.index.current(self.source).is_some()
+            })
+    }
+}
+
+impl Desktop {
+    pub(in crate::ui) fn retire_viewer(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(origin) = self.viewer.as_ref().and_then(|v| v.remote.as_ref()) else {
+            return;
+        };
+        if !origin.current(self) {
+            self.context_menu = None;
+            self.context_origin = None;
+            if self.chats.contains_key(&origin.key) {
+                self.close_image(w, cx);
+            } else {
+                self.viewer = None;
+            }
+        }
     }
 }
 
@@ -55,30 +85,60 @@ impl Picture {
     }
 }
 
+struct Thumbnail {
+    media: Media,
+    source: crate::port::transcript::Source,
+    occurrence: Occurrence,
+    picture: Entity<Picture>,
+}
+
 pub(crate) fn remote_thumbnail(
+    key: Key,
     token: usize,
+    source: crate::port::transcript::Source,
     media: &Media,
     occurrence: &Occurrence,
     w: &mut Window,
     cx: &mut Cx,
 ) -> AnyElement {
-    let thumbnail = w.use_keyed_state(("remote-thumb", token), cx, |w, cx| {
-        Picture::remote(
-            media.clone(),
-            occurrence.clone(),
-            ResourceKind::ThumbnailPng,
-            w,
-            cx,
-        )
-    });
-    let Picture::Ready(image) = thumbnail.read(cx) else {
+    if media.0.is_closed() {
+        return div().into_any_element();
+    }
+    let load = |w: &mut Window, cx: &mut Context<Thumbnail>| Thumbnail {
+        media: media.clone(),
+        source,
+        occurrence: occurrence.clone(),
+        picture: cx.new(|cx| {
+            Picture::remote(
+                media.clone(),
+                occurrence.clone(),
+                ResourceKind::ThumbnailPng,
+                w,
+                cx,
+            )
+        }),
+    };
+    let thumbnail = w.use_keyed_state(("remote-thumb", token), cx, load);
+    let cached = thumbnail.read(cx);
+    if !cached.media.0.same_channel(&media.0)
+        || cached.source != source
+        || cached.occurrence != *occurrence
+    {
+        thumbnail.update(cx, |state, cx| *state = load(w, cx));
+    }
+    let Picture::Ready(image) = thumbnail.read(cx).picture.read(cx) else {
         return div().into_any_element();
     };
     let image = image.clone();
-    let media = media.clone();
+    let origin = Origin {
+        key,
+        source,
+        media: media.clone(),
+    };
     let occurrence = occurrence.clone();
     div()
         .id(("open-remote", token))
+        .debug_selector(|| "gallery-image".into())
         .w(px(224.))
         .h(px(160.))
         .max_w_full()
@@ -90,12 +150,12 @@ pub(crate) fn remote_thumbnail(
         )
         .cursor_pointer()
         .on_click(click(cx, move |s, w, cx| {
-            if media.0.is_closed() {
+            if !origin.current(s) {
                 return;
             }
             let picture = cx.new(|cx| {
                 Picture::remote(
-                    media.clone(),
+                    origin.media.clone(),
                     occurrence.clone(),
                     ResourceKind::ImagePng,
                     w,
@@ -104,7 +164,7 @@ pub(crate) fn remote_thumbnail(
             });
             s.show_picture(tr("远程图片", "Remote image").into(), picture, w, cx);
             if let Some(viewer) = &mut s.viewer {
-                viewer.remote = Some(media.clone());
+                viewer.remote = Some(origin.clone());
             }
         }))
         .into_any_element()

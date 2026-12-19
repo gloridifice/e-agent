@@ -7,6 +7,44 @@ use e_runtime::{
 };
 use std::{collections::HashSet, fs};
 
+#[cfg(all(windows, feature = "lan"))]
+pub(crate) async fn while_catalog_busy(
+    catalog: &HostCatalog,
+    workspace: &WorkspaceId,
+    check: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    use std::time::Duration;
+    let mut workers = tokio::task::JoinSet::new();
+    let mut release = Vec::new();
+    for _ in 0..catalog.workers.available_permits() {
+        let catalog = catalog.clone();
+        let id = workspace.clone();
+        let (ready, entered) = tokio::sync::oneshot::channel();
+        let (done, wait) = std::sync::mpsc::channel();
+        release.push(done);
+        workers.spawn(async move {
+            catalog
+                .registry(move |registry| {
+                    registry.resolve(&id)?;
+                    let _ = ready.send(());
+                    wait.recv_timeout(Duration::from_secs(10))?;
+                    Ok(())
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), entered).await??;
+    }
+    assert!(!release.is_empty() && catalog.workers.available_permits() == 0);
+    let result = check.await;
+    for done in release {
+        done.send(())?;
+    }
+    while let Some(joined) = workers.join_next().await {
+        joined??;
+    }
+    result
+}
+
 struct Host {
     _temp: tempfile::TempDir,
     base: PathBuf,
@@ -68,10 +106,13 @@ async fn empty_root_and_exclusion_survive_reopen_without_rebinding_history() -> 
     let catalog = host.catalog().await?;
     assert_eq!(catalog.register(project.clone()).await?, id);
     assert!(catalog.list_workspaces().await?.is_empty());
-    let managed = catalog.managed_workspaces().await?;
-    assert_eq!(managed.len(), 1);
-    assert_eq!(managed[0].0.id, id);
-    assert!(!managed[0].1);
+    #[cfg(feature = "lan")]
+    {
+        let managed = catalog.managed_workspaces().await?;
+        assert_eq!(managed.len(), 1);
+        assert_eq!(managed[0].0.id, id);
+        assert!(!managed[0].1);
+    }
     assert!(catalog.list_conversations(&id, None).await.is_err());
     assert!(catalog.resolve(&id, Some(saved.as_str())).await.is_err());
     catalog.set_shared(&id, true).await?;

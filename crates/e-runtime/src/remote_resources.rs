@@ -5,6 +5,13 @@ pub const MAX_RESOURCE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 pub const MAX_UPLOADS: usize = 32;
 
+/// Visitor-side input only. The wire carries a descriptor and bytes, never a path.
+#[cfg(feature = "lan")]
+pub enum UploadSource {
+    File(std::path::PathBuf),
+    Bytes(std::sync::Arc<[u8]>),
+}
+
 /// Selector for a projected occurrence, never a disk location or a storage identifier.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

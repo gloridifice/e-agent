@@ -91,7 +91,7 @@ async fn remote_substreams_cannot_request_local_launch_options_or_publish_legacy
     let (_, mut writer) = SessionStream::new(b).split();
     writer
         .send(&serde_json::json!({
-            "session": "observe", "workspace": "project", "conversation": "C", "cursor": null,
+            "session": "observe", "workspace": "project", "revision": 7, "conversation": "C", "cursor": null,
             "executable": "untrusted"
         }))
         .await?;
@@ -105,6 +105,7 @@ async fn remote_substreams_cannot_request_local_launch_options_or_publish_legacy
     let peer = async move {
         let request = server.accept().await?;
         assert_eq!(request.workspace(), "project");
+        assert_eq!(request.revision(), 7);
         let (_, mut writer) = server.split();
         let mut frame = header(AttachMode::Initial);
         if let ServerMessage::Attached { seed_draft, .. } = &mut frame {
@@ -116,6 +117,7 @@ async fn remote_substreams_cannot_request_local_launch_options_or_publish_legacy
     let (result, sent) = tokio::join!(
         SessionStream::new(b).attach(Open::Observe {
             workspace: "project".into(),
+            revision: 7,
             conversation: "C".into(),
             cursor: None,
         }),

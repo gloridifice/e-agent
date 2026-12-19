@@ -132,6 +132,17 @@ cargo test --locked -p e-agent --no-default-features --test claude_native -- --r
 
 The first command launches the actual local service and a deterministic stdio peer. The second runs the [qualified native CLI](../specs/runtime-and-adapters.md#claude-code-native-binding) through the same service with an isolated home, workspace and loopback Anthropic Messages fixture. It checks context, streamed text, a native write review, interruption and unauthenticated diagnostics. Neither command needs a real credential or verifies hosted responses. Use the native executable (`.exe` on Windows), not a shell wrapper. Never send real prompts or credentials to the fixture.
 
+On Windows, run the remote checks with the same isolated Messages fixture and a qualified Claude Code executable. Build the sibling service in the same Cargo profile as the Desktop test. Set the executable path for this test shell only.
+
+```powershell
+$env:EAGENT_CLAUDE_EXECUTABLE = 'C:\path\to\claude.exe'
+cargo test --locked -p e-agent --no-default-features --test claude_native -- --real-claude-lan $env:EAGENT_CLAUDE_EXECUTABLE
+cargo build --locked -p e-agent --bin e-server
+cargo test --locked -p e-desktop --bin e-desktop -- desktop_native_gallery --ignored --test-threads=1
+```
+
+The first test interrupts QUIC during an approval and after a write but before the visitor reads its acknowledgement. The Desktop tests run two drivers through the live command and event interfaces. While a write awaits approval, the host takes control and edits the first line of a queued message. The visitor takes control back and edits it again. Both must preserve a trailing literal attachment example, with and without a real upload. They approve the write, verify the resulting native prompt, delete the source of a gallery image, then restart the service and both drivers to check paged history and visitor storage. These tests use loopback. They do not exercise native window input, discovery or the [two-device LAN setup](development.md#lan-workspaces-on-windows).
+
 ## Cursor compatibility gate
 
 ```powershell

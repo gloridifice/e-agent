@@ -33,6 +33,13 @@ impl Default for ImageBudget {
     }
 }
 
+fn load_attachment(file: &crate::attachments::File) -> Option<DynamicImage> {
+    match &file.clipboard {
+        Some(bytes) => decode_limited(bytes, 8192, 16 * 1024 * 1024),
+        None => load_source(&file.path),
+    }
+}
+
 fn load_source(path: &Path) -> Option<DynamicImage> {
     if !path.is_absolute() {
         return None;
@@ -158,7 +165,7 @@ impl Picture {
 
 #[derive(Clone)]
 pub(crate) struct Viewer {
-    remote: Option<crate::port::Media>,
+    remote: Option<remote::Origin>,
     name: String,
     picture: Entity<Picture>,
     zoom: Option<f32>,
@@ -240,8 +247,25 @@ impl Desktop {
         .detach();
     }
 
-    pub(super) fn copy_image_file(&mut self, path: PathBuf, cx: &mut Cx) {
-        self.export_image(move || load_source(&path), None, cx);
+    pub(super) fn copy_image_file(&mut self, file: Arc<crate::attachments::File>, cx: &mut Cx) {
+        self.export_image(move || load_attachment(&file), None, cx);
+    }
+
+    pub(super) fn open_attachment(
+        &mut self,
+        file: Arc<crate::attachments::File>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let name = file
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let picture = cx
+            .new(|cx| Picture::load_with(w, cx, move || load_attachment(&file).map(render_image)));
+        self.show_picture(name, picture, w, cx);
     }
 
     fn viewer_context(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -325,7 +349,11 @@ impl Desktop {
         let colors = crate::theme::colors(cx);
         let (viewer, t, active) =
             effects::presence("viewer-motion", self.viewer.clone(), 150., w, cx)?;
-        if viewer.remote.as_ref().is_some_and(|m| m.0.is_closed()) {
+        if viewer
+            .remote
+            .as_ref()
+            .is_some_and(|origin| !origin.current(self))
+        {
             return None;
         }
         let picture = viewer.picture.read(cx);

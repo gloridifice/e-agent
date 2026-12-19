@@ -23,10 +23,38 @@ struct Call {
     label: String,
     blob: Option<String>,
     raw_blob: Option<String>,
+    #[cfg(feature = "lan")]
+    image: Option<String>,
     started: std::time::Instant,
 }
 
+#[cfg(feature = "lan")]
+pub(crate) fn image_path(call: &e_runtime::agent::ToolActivity) -> Option<&str> {
+    use e_runtime::{
+        agent::{ToolCapability, ToolReference},
+        tool_observation::{sensitive, PROTECTED_DETAIL},
+    };
+    let Some(ToolReference::Path { path }) = &call.reference else {
+        return None;
+    };
+    (matches!(call.capability, ToolCapability::Read | ToolCapability::View)
+        && ![&call.label, &call.summary, path]
+            .iter()
+            .any(|s| sensitive(s) || s.contains(PROTECTED_DETAIL))
+        && image::ImageFormat::from_path(path).is_ok())
+    .then_some(path)
+}
+
 impl Activities {
+    #[cfg(feature = "lan")]
+    pub(super) fn pending_image(&self, id: &str, run: &RunId) -> Option<(String, String)> {
+        if self.run.as_ref() != Some(run) || id.len() > 256 {
+            return None;
+        }
+        let call = self.calls.get(&Key::Tool(id.to_owned()))?;
+        Some((call.blob.clone()?, call.image.clone()?))
+    }
+
     pub(super) fn link(&self, fact: &mut TimelineFact, run: Option<&RunId>) {
         if self.run.as_ref() != run {
             return;
@@ -98,6 +126,8 @@ impl Activities {
                         label: call.label.clone(),
                         blob: snapshot.and_then(|s| s.call.clone()),
                         raw_blob,
+                        #[cfg(feature = "lan")]
+                        image: image_path(call).map(str::to_owned),
                         started: prior.map_or_else(std::time::Instant::now, |c| c.started),
                     },
                 );

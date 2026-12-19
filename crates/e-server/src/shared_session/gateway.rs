@@ -20,7 +20,7 @@ use tokio::{
 };
 
 #[cfg(all(test, windows))]
-mod tests;
+pub(super) mod tests;
 
 pub(super) struct Gateway {
     manager: Semaphore,
@@ -86,6 +86,16 @@ impl Service {
 }
 
 impl Gateway {
+    pub(super) fn publishing(&self) -> Option<HostCatalog> {
+        let listening = self
+            .listener
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|l| l.enabled);
+        (listening || !self.links.lock().unwrap().is_empty()).then(|| self.catalog.clone())
+    }
+
     async fn open(service: &Service) -> Result<Arc<Self>> {
         let root = service.0.store.root.clone();
         let config = storage::config_root()
@@ -208,7 +218,7 @@ impl Gateway {
                 if !enabled {
                     let links: Vec<_> = self.links.lock().unwrap().values().cloned().collect();
                     for link in links {
-                        link.remove(&workspace).await;
+                        link.exclude(&workspace).await;
                     }
                 }
             }

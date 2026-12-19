@@ -8,7 +8,7 @@ use e_runtime::{
     host_catalog::WorkspaceId,
     lan::{
         quinn::Connection,
-        streams::{self, Incoming, Reply, Request},
+        streams::{self, Incoming, Listing, Reply, Request},
     },
 };
 use std::{
@@ -26,12 +26,25 @@ struct Mounted {
     hold: RemoteHold,
 }
 
+#[derive(Default)]
+struct Mounts {
+    active: HashMap<WorkspaceId, Mounted>,
+    revisions: HashMap<WorkspaceId, u64>,
+    closed: bool,
+}
+
+impl Mounts {
+    fn revision(&self, id: &WorkspaceId) -> u64 {
+        self.revisions.get(id).copied().unwrap_or_default()
+    }
+}
+
 /// Lives for the admitted link, not the current QUIC connection. Each mount
 /// has a distinct cancellation channel so unmount never affects another root.
 pub(crate) struct Link {
     service: Service,
     catalog: HostCatalog,
-    mounts: Mutex<HashMap<WorkspaceId, Mounted>>,
+    mounts: Mutex<Mounts>,
     _hold: RemoteHold,
 }
 
@@ -46,21 +59,39 @@ impl Link {
         }))
     }
 
-    fn scope(&self, id: &WorkspaceId) -> Result<(Arc<Scope>, String)> {
+    fn scope(&self, id: &WorkspaceId, revision: u64) -> Result<(Arc<Scope>, String)> {
         let mounts = self.mounts.lock().unwrap();
-        let mount = mounts.get(id).context("not attached")?;
+        ensure!(mounts.revision(id) == revision, "mount retired");
+        let mount = mounts.active.get(id).context("not attached")?;
         Ok((mount.scope.clone(), mount.hold.name.clone()))
     }
 
-    pub async fn remove(&self, id: &WorkspaceId) {
-        let removed = self.mounts.lock().unwrap().remove(id);
+    pub async fn exclude(&self, id: &WorkspaceId) {
+        self.retire(id, None).await;
+    }
+
+    async fn retire(&self, id: &WorkspaceId, expected: Option<u64>) -> u64 {
+        let (removed, revision) = {
+            let mut mounts = self.mounts.lock().unwrap();
+            let current = mounts.revision(id);
+            if expected.is_some_and(|r| r != current || !mounts.active.contains_key(id)) {
+                return current;
+            }
+            mounts.revisions.insert(id.clone(), current + 1);
+            (mounts.active.remove(id), current + 1)
+        };
         if let Some(mount) = removed {
             self.service.release_remote(&mount.hold.name).await;
         }
+        revision
     }
 
     pub async fn close(&self) {
-        let mounts = std::mem::take(&mut *self.mounts.lock().unwrap());
+        let mounts = {
+            let mut mounts = self.mounts.lock().unwrap();
+            mounts.closed = true;
+            std::mem::take(&mut mounts.active)
+        };
         for mount in mounts.values() {
             self.service.release_remote(&mount.hold.name).await;
         }
@@ -68,40 +99,115 @@ impl Link {
 
     async fn request(&self, request: Request) -> Result<Reply> {
         match request {
-            Request::Directory => Ok(Reply::Directory(self.catalog.list_workspaces().await?)),
-            Request::Mount { workspace } => {
-                let scope = Scope::open(self.catalog.clone(), workspace.clone()).await?;
+            Request::Directory => {
+                let (before, active) = {
+                    let mounts = self.mounts.lock().unwrap();
+                    (
+                        mounts.revisions.clone(),
+                        mounts.active.keys().cloned().collect::<Vec<_>>(),
+                    )
+                };
+                let rows = self.catalog.list_workspaces().await?;
+                for id in active {
+                    if !rows.iter().any(|row| row.id == id) {
+                        self.retire(&id, Some(before.get(&id).copied().unwrap_or_default()))
+                            .await;
+                    }
+                }
+                let mounts = self.mounts.lock().unwrap();
+                let listings = rows
+                    .into_iter()
+                    .filter_map(|workspace| {
+                        let revision = mounts.revision(&workspace.id);
+                        (before.get(&workspace.id).copied().unwrap_or_default() == revision)
+                            .then_some(Listing {
+                                workspace,
+                                revision,
+                            })
+                    })
+                    .collect();
+                Ok(Reply::Directory(listings))
+            }
+            Request::Mount {
+                workspace,
+                revision,
+            } => {
+                let result = Scope::open(self.catalog.clone(), workspace.clone()).await;
+                let scope = self.checked(&workspace, revision, result).await?;
                 let mut mounts = self.mounts.lock().unwrap();
-                if !mounts.contains_key(&workspace) {
-                    ensure!(mounts.len() < 128, "too many mounts");
+                ensure!(
+                    !mounts.closed && mounts.revision(&workspace) == revision,
+                    "share retired"
+                );
+                if !mounts.active.contains_key(&workspace) {
+                    ensure!(mounts.active.len() < 128, "too many mounts");
                     let name = ConversationId::random()?;
                     let hold = self.service.hold_remote(name.as_str())?;
-                    mounts.insert(workspace, Mounted { scope, hold });
+                    mounts.active.insert(workspace, Mounted { scope, hold });
                 }
                 Ok(Reply::Ok)
             }
-            Request::Unmount { workspace } => {
-                self.remove(&workspace).await;
-                Ok(Reply::Ok)
+            Request::Unmount {
+                workspace,
+                revision,
+            } => Ok(Reply::Unmounted {
+                revision: self.retire(&workspace, Some(revision)).await,
+            }),
+            Request::Conversations {
+                workspace,
+                revision,
+                before,
+            } => {
+                self.scoped(&workspace, revision, async {
+                    Ok(Reply::Conversations(
+                        self.catalog.list_conversations(&workspace, before).await?,
+                    ))
+                })
+                .await
             }
-            Request::Conversations { workspace, before } => {
-                self.scope(&workspace)?;
-                Ok(Reply::Conversations(
-                    self.catalog.list_conversations(&workspace, before).await?,
-                ))
+            Request::Models {
+                workspace,
+                revision,
+            } => {
+                self.scoped(&workspace, revision, async {
+                    Ok(Reply::Models(self.catalog.models(&workspace).await?))
+                })
+                .await
             }
-            Request::Models { workspace } => {
-                self.scope(&workspace)?;
-                Ok(Reply::Models(self.catalog.models(&workspace).await?))
-            }
-            Request::Complete { workspace, query } => {
-                self.scope(&workspace)?;
-                Ok(Reply::Completions(
-                    self.catalog.complete(&workspace, &query).await?,
-                ))
+            Request::Complete {
+                workspace,
+                revision,
+                query,
+            } => {
+                self.scoped(&workspace, revision, async {
+                    Ok(Reply::Completions(
+                        self.catalog.complete(&workspace, &query).await?,
+                    ))
+                })
+                .await
             }
             Request::Ping | Request::Disconnect => anyhow::bail!("not a directory request"),
         }
+    }
+
+    async fn scoped(
+        &self,
+        id: &WorkspaceId,
+        revision: u64,
+        read: impl std::future::Future<Output = Result<Reply>>,
+    ) -> Result<Reply> {
+        self.scope(id, revision)?;
+        let result = read.await;
+        self.scope(id, revision)?;
+        self.checked(id, revision, result).await
+    }
+
+    async fn checked<T>(&self, id: &WorkspaceId, revision: u64, result: Result<T>) -> Result<T> {
+        if matches!(&result, Err(error) if error.is::<crate::host_catalog::WorkspaceUnavailable>())
+        {
+            self.retire(id, Some(revision)).await;
+        }
+        result
     }
 
     async fn subscribe(
@@ -110,18 +216,31 @@ impl Link {
         streams: Streams,
     ) -> Result<()> {
         let open = stream.accept().await?;
-        let (scope, link) = self.scope(&WorkspaceId(open.workspace().to_owned()))?;
-        let target = scope.target(open).await?;
-        let registration = streams.register(stream.index().context("missing stream")?);
-        self.service
-            .serve_remote(
-                stream.split(),
-                target,
-                link,
-                scope,
-                Some(registration.content.clone()),
-            )
+        let revision = open.revision();
+        let (scope, link) = self.scope(&WorkspaceId(open.workspace().to_owned()), revision)?;
+        let target = self
+            .checked(&scope.id, revision, scope.target(open).await)
             .await?;
+        self.scope(&scope.id, revision)?;
+        let registration = streams.register(stream.index().context("missing stream")?);
+        let session = self.service.serve_remote(
+            stream.split(),
+            target,
+            link,
+            scope.clone(),
+            Some(registration.content.clone()),
+        );
+        tokio::select! {
+            result = session => result?,
+            _ = async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    if scope.check(None).await.is_err() { break; }
+                }
+            } => {
+                self.retire(&scope.id, Some(revision)).await;
+            }
+        }
         Ok(())
     }
 

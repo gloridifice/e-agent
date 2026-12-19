@@ -213,7 +213,10 @@ impl Desktop {
         let search = cx.new(|cx| InputState::new(window, cx));
         let rename = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&search, window, |this, _, ev, w, cx| match ev {
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                this.search_remote(cx);
+                cx.notify();
+            }
             InputEvent::PressEnter { .. } => {
                 let q = this.search.read(cx).value();
                 let key = this.chats.keys().copied().find(|k| this.matches(*k, &q));
@@ -556,6 +559,13 @@ impl Desktop {
     pub fn matches(&self, key: Key, q: &str) -> bool {
         let chat = &self.chats[&key];
         let hay = if let Some(ws) = &chat.remote {
+            if self
+                .remote
+                .get(ws)
+                .is_some_and(|page| page.unverified.contains(&key))
+            {
+                return false;
+            }
             let Some(project) = self
                 .devices
                 .data
@@ -1139,7 +1149,7 @@ impl Desktop {
             let attach = c.composer.editor.is_none();
             let restore = c.session.settled.is_some();
             let retry = !attach
-                && !self.is_open_chat(key)
+                && (c.remote.is_some() || !self.is_open_chat(key))
                 && !c.session.connected
                 && c.session.error.is_some();
             let cwd = c.session.info.cwd.clone();
@@ -1586,6 +1596,7 @@ impl Desktop {
         if self.dispatch(command) {
             let c = self.chats.get_mut(&k).unwrap();
             c.session.error = None;
+            c.composer.delivery_warning = None;
             c.motion.flight = (!slash && !cx.reduce_motion() && c.viewport.at_end())
                 .then(|| crate::content::SendFlight::new(&text, &c.transcript.items));
             c.composer.pending_upload = upload;
@@ -1620,12 +1631,22 @@ impl Desktop {
             Devices(state) => {
                 self.update_devices(*state);
                 self.reconcile_remote(w, cx);
+                self.search_remote(cx);
             }
             RemoteList {
                 workspace,
-                append,
+                request,
                 result,
-            } => self.remote_list(workspace, append, result),
+            } => {
+                self.remote_list(workspace, request, result);
+                self.search_remote(cx);
+            }
+            DeliveryUnknown(k, warning) => {
+                if let Some(c) = self.attachment_owner(k).filter(|c| c.remote.is_some()) {
+                    c.composer.delivery_warning = Some(warning.clone());
+                    c.session.error = Some(warning);
+                }
+            }
             RemoteMedia(k, media) => {
                 if let Some(chat) = self.chats.get_mut(&k).filter(|c| c.remote.is_some()) {
                     chat.media = Some(media);
@@ -1724,7 +1745,11 @@ impl Desktop {
                         {
                             return;
                         }
-                        c.session.error = None;
+                        c.session.error.clone_from(&c.composer.delivery_warning);
+                        if let Some(page) = c.remote.as_ref().and_then(|ws| self.remote.get_mut(ws))
+                        {
+                            page.unverified.remove(&k);
+                        }
                     }
                     if info.title.trim().is_empty()
                         || info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE
@@ -1772,6 +1797,18 @@ impl Desktop {
                     _ => unreachable!(),
                 };
                 let Some(c) = self.chats.get_mut(&k) else {
+                    if let Some(held) = self.attachment_owner(k) {
+                        match other {
+                            Accepted(_) => held.composer.accepted(w, cx),
+                            Rejected(_, text, _) => held.composer.rejected(&text),
+                            Disconnected(_, error) => {
+                                held.composer.pending = None;
+                                held.composer.pending_upload = None;
+                                held.session.disconnected(error);
+                            }
+                            _ => (),
+                        }
+                    }
                     return;
                 };
                 let failed = matches!(other, Error(..) | Disconnected(..) | Rejected(..));
@@ -1977,10 +2014,7 @@ impl Desktop {
                     Rejected(_, text, err) => {
                         c.motion.flight = None;
                         c.session.error = Some(err);
-                        if c.composer.pending.as_ref() == Some(&text) {
-                            c.composer.pending = None;
-                            c.composer.pending_upload = None;
-                        }
+                        c.composer.rejected(&text);
                     }
                     Disconnected(_, err) => {
                         c.media = None;

@@ -1,0 +1,184 @@
+use super::*;
+use e_runtime::{
+    host_catalog::{Workspace, WorkspaceId},
+    lan::{
+        admission::Gate,
+        quinn::{Connection, Endpoint},
+        streams::{incoming, Incoming, Reply, Request, Responder},
+    },
+    local_ipc,
+    prompt::Frontend,
+};
+
+async fn rpc(connection: &Connection) -> Result<(Request, Responder)> {
+    loop {
+        let Incoming::Rpc(request, response) = incoming(connection.accept_bi().await?).await?
+        else {
+            anyhow::bail!("unexpected subscription");
+        };
+        if matches!(request, Request::Ping) {
+            response.reply(&Reply::Ok).await?;
+        } else {
+            return Ok((request, response));
+        }
+    }
+}
+
+async fn accept(listener: &Endpoint, gate: &Gate, resumed: bool) -> Result<(Connection, String)> {
+    let connection = listener.accept().await.unwrap().await?;
+    let admission = gate.accept(&connection).await?;
+    assert_eq!(admission.resumed, resumed);
+    let (request, response) = rpc(&connection).await?;
+    assert!(matches!(request, Request::Directory));
+    let listings = ["keep", "remove", "add"]
+        .into_iter()
+        .map(|id| Listing {
+            workspace: Workspace {
+                id: WorkspaceId(id.into()),
+                name: id.into(),
+                path: format!("D:/{id}"),
+            },
+            revision: u64::from(resumed && id == "add"),
+        })
+        .collect();
+    response.reply(&Reply::Directory(listings)).await?;
+    Ok((connection, admission.link))
+}
+
+#[tokio::test]
+async fn interrupted_mounts_reconcile_without_losing_another_workspace() -> Result<()> {
+    timeout(Duration::from_secs(15), async {
+        let root = tempfile::tempdir()?;
+        let guest = root.path().join("guest");
+        let host = Identity::load_or_create(root.path())?;
+        let listener = host.listen("127.0.0.1:0".parse()?)?;
+        let gate = Gate::open(root.path().into()).await?;
+        gate.present(Peer {
+            name: "Host".into(),
+            fingerprint: host.fingerprint().into(),
+        })
+        .await;
+        let mut fleet = Fleet::open(LocalHost::new(
+            local_ipc::Endpoint::new(&guest)?,
+            Frontend::Desktop,
+            |_| Ok(vec![]),
+        ))
+        .await?;
+        fleet.command(DeviceCommand::Connect {
+            address: listener.local_addr()?.to_string().parse()?,
+            fingerprint: host.fingerprint().into(),
+            password: gate.issue(None).await?,
+            remember: false,
+        })?;
+        let (first, link) = tokio::try_join!(accept(&listener, &gate, false), async {
+            loop {
+                if let Some(consent) = gate.status().await.pending.pop() {
+                    break gate.decide(consent.request, true).await;
+                }
+                tokio::task::yield_now().await;
+            }
+        })?
+        .0;
+        gate.absent();
+        assert!(matches!(fleet.next().await, Event::Changed));
+        let key = |name: &str| WorkspaceKey {
+            server: host.fingerprint().parse().unwrap(),
+            workspace: name.into(),
+        };
+        for name in ["keep", "remove"] {
+            fleet.command(DeviceCommand::Attach(key(name)))?;
+            let (request, response) = rpc(&first).await?;
+            assert!(matches!(request, Request::Mount { workspace, .. } if workspace.0 == name));
+            response.reply(&Reply::Ok).await?;
+            assert!(matches!(fleet.next().await, Event::Changed));
+        }
+        let keep = fleet.workspace(&key("keep")).unwrap();
+        let old = keep.borrow().clone().unwrap();
+        fleet.command(DeviceCommand::Remove(key("remove")))?;
+        let (request, response) = rpc(&first).await?;
+        assert!(matches!(request, Request::Unmount { workspace, revision: 0 } if workspace.0 == "remove"));
+        fleet.command(DeviceCommand::Attach(key("add")))?;
+        // The removal reply stream ends before the heartbeat notices any loss.
+        drop(response);
+        assert!(
+            matches!(fleet.next().await, Event::Changed),
+            "removal discarded the device"
+        );
+        assert!(fleet.view().outgoing[0].reconnecting);
+        assert!(keep.borrow().is_none() && !old.live());
+        first.closed().await;
+        gate.lost(&link, &first).await;
+        // Admission rotated the continuation credential, but its directory never arrived.
+        let partial = listener.accept().await.unwrap().await?;
+        let grant = gate.accept(&partial).await?;
+        assert!(grant.resumed && grant.link == link);
+        let (request, _response) = rpc(&partial).await?;
+        assert!(matches!(request, Request::Directory));
+        partial.close(1u32.into(), b"lost");
+        gate.lost(&link, &partial).await;
+        assert!(matches!(fleet.next().await, Event::Changed));
+        assert!(fleet.view().outgoing[0].reconnecting && keep.borrow().is_none());
+        let (second, resumed) = accept(&listener, &gate, true).await?;
+        assert_eq!(resumed, link);
+        assert!(matches!(fleet.next().await, Event::Changed));
+        assert!(keep.borrow().as_ref().is_some_and(RemoteWorkspace::live));
+        let mut removed = false;
+        let mut added = false;
+        for _ in 0..2 {
+            let (request, response) = rpc(&second).await?;
+            let reply = match request {
+                Request::Unmount { workspace, revision: 0 } if workspace.0 == "remove" => {
+                    removed = true;
+                    Reply::Unmounted { revision: 1 }
+                }
+                Request::Mount {
+                    workspace,
+                    revision: 1,
+                } if workspace.0 == "add" => {
+                    assert!(fleet.workspace(&key("add")).is_none());
+                    added = true;
+                    Reply::Ok
+                }
+                _ => anyhow::bail!("unexpected mount reconciliation"),
+            };
+            response.reply(&reply).await?;
+            assert!(matches!(fleet.next().await, Event::Changed));
+        }
+        assert!(removed && added && !old.live());
+        assert_eq!(fleet.view().projects.len(), 2);
+        assert!(fleet.workspace(&key("remove")).is_none());
+        let original = fleet.workspace(&key("add")).unwrap().borrow().clone().unwrap();
+        assert!(original.live());
+        fleet.command(DeviceCommand::Remove(key("add")))?;
+        fleet.command(DeviceCommand::Attach(key("add")))?;
+        assert!(!original.live());
+        let (request, response) = rpc(&second).await?;
+        assert!(matches!(request, Request::Unmount { workspace, revision: 1 } if workspace.0 == "add"));
+        response.reply(&Reply::Unmounted { revision: 2 }).await?;
+        assert!(matches!(fleet.next().await, Event::Changed));
+        assert!(fleet.workspace(&key("add")).is_none());
+        let (request, response) = rpc(&second).await?;
+        assert!(matches!(request, Request::Mount { workspace, revision: 2 } if workspace.0 == "add"));
+        response.reply(&Reply::Ok).await?;
+        assert!(matches!(fleet.next().await, Event::Changed));
+        assert!(fleet.workspace(&key("add")).unwrap().borrow().as_ref().unwrap().live());
+        let ((), closed) = tokio::join!(fleet.shutdown(), async {
+            let (request, response) = rpc(&second).await?;
+            assert!(matches!(request, Request::Disconnect));
+            response.reply(&Reply::Ok).await
+        });
+        closed?;
+        let saved = Directory::load(&guest)?;
+        assert_eq!(
+            saved
+                .bookmarks()
+                .projects()
+                .iter()
+                .map(|b| &b.key)
+                .collect::<Vec<_>>(),
+            [&key("keep"), &key("add")]
+        );
+        Ok(())
+    })
+    .await?
+}

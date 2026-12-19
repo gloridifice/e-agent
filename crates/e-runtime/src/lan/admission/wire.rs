@@ -2,7 +2,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 4;
 const FRAME: usize = 2048;
 
 #[derive(Serialize, Deserialize)]
@@ -81,6 +81,7 @@ pub async fn join(
         Ok::<_, anyhow::Error>(rx)
     })
     .await??;
+    let resuming = hello.resume.is_some();
     drop(hello);
     let mut reply: Reply = timeout(CONSENT + IO * 3, receive(&mut rx)).await??;
     ensure!(
@@ -90,6 +91,16 @@ pub async fn join(
             && reply.resume.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid admission reply"
     );
+    if resuming {
+        timeout(IO, async {
+            let (mut confirm, _rx) = connection.open_bi().await?;
+            ensure!(confirm.id().index() == 1, "unexpected continuation stream");
+            confirm.write_all(reply.resume.as_bytes()).await?;
+            confirm.finish()?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+    }
     Ok(Welcome {
         peer: Peer {
             fingerprint,
@@ -106,6 +117,7 @@ struct Reservation<'a> {
     request: u64,
     connection: &'a Connection,
     committed: bool,
+    recover_until: Option<Instant>,
 }
 
 impl Drop for Reservation<'_> {
@@ -113,7 +125,16 @@ impl Drop for Reservation<'_> {
         let mut state = self.gate.state();
         state.attempts.remove(&self.request);
         if !self.committed {
-            state.links.retain(|_, item| !matches!(&item.transport, Transport::Live(c) if c.stable_id() == self.connection.stable_id()));
+            state.links.retain(|_, item| {
+                if !matches!(&item.transport, Transport::Live(c) if c.stable_id() == self.connection.stable_id()) {
+                    return true;
+                }
+                if let Some(end) = self.recover_until {
+                    item.transport = Transport::Lost(end);
+                    return true;
+                }
+                false
+            });
         }
     }
 }
@@ -140,6 +161,7 @@ impl Gate {
             request,
             connection,
             committed: false,
+            recover_until: None,
         };
         let peer = Peer {
             fingerprint,
@@ -183,12 +205,20 @@ impl Gate {
             let remembered = state.trusted.contains_key(&pin);
             let admission = if let Some(resume) = resume {
                 let link = state.links.get_mut(&pin).context("no recovery")?;
-                ensure!(
-                    matches!(link.transport, Transport::Lost(_))
-                        && bool::from(link.token.as_bytes().ct_eq(resume.as_bytes())),
-                    "no recovery"
-                );
-                link.token = Zeroizing::new(token.clone());
+                let Transport::Lost(end) = link.transport else {
+                    anyhow::bail!("no recovery")
+                };
+                let current = bool::from(link.token.as_bytes().ct_eq(resume.as_bytes()));
+                let proposed = link
+                    .proposed
+                    .as_ref()
+                    .is_some_and(|next| bool::from(next.as_bytes().ct_eq(resume.as_bytes())));
+                ensure!(current | proposed, "no recovery");
+                // Until confirmed, loss can strand either side of the rotation. Neither
+                // candidate grants workspace access without finishing a new handshake.
+                reservation.recover_until = Some(end);
+                link.token = resume;
+                link.proposed = Some(Zeroizing::new(token.clone()));
                 link.transport = Transport::Live(connection.clone());
                 Admission {
                     peer: link.peer.clone(),
@@ -209,6 +239,7 @@ impl Gate {
                         peer: peer.clone(),
                         id: id.clone(),
                         token: Zeroizing::new(token.clone()),
+                        proposed: None,
                         transport: Transport::Live(connection.clone()),
                     },
                 );
@@ -229,7 +260,33 @@ impl Gate {
             )
         };
         timeout(IO, send(&mut tx, &reply)).await??;
-        ensure!(self.retained(&admission.link).await, "link disconnected");
+        if let Some(deadline) = reservation.recover_until {
+            tokio::time::timeout_at(deadline.min(Instant::now() + IO), async {
+                let (_tx, mut rx) = connection.accept_bi().await?;
+                ensure!(rx.id().index() == 1, "unexpected continuation stream");
+                let received = Zeroizing::new(rx.read_to_end(64).await?);
+                ensure!(
+                    bool::from(received.as_slice().ct_eq(reply.resume.as_bytes())),
+                    "unconfirmed continuation"
+                );
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+            let mut state = self.state();
+            let link = state
+                .links
+                .get_mut(&admission.peer.fingerprint)
+                .context("link disconnected")?;
+            ensure!(
+                Instant::now() < deadline
+                    && link.id == admission.link
+                    && matches!(&link.transport, Transport::Live(c) if c.stable_id() == connection.stable_id()),
+                "link disconnected"
+            );
+            link.token = link.proposed.take().context("missing rotation")?;
+        } else {
+            ensure!(self.retained(&admission.link).await, "link disconnected");
+        }
         reservation.committed = true;
         Ok(admission)
     }

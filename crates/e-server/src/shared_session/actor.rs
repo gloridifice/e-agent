@@ -79,7 +79,6 @@ struct Actor {
     epoch: u64,
     operation: u64,
     lease: Option<Conversation>,
-    #[cfg(feature = "lan")]
     resources: super::ResourceStore,
     backend: BackendId,
     cwd: PathBuf,
@@ -397,11 +396,7 @@ pub(super) async fn run(
                 {
                     observed.observe(&record.fact, &actor.cwd, &actor.store, &actor.id, None);
                 }
-                let root = actor.store.root.clone();
-                let conversation = actor.id.as_str().to_owned();
-                pending = Some(tokio::task::spawn_blocking(move || {
-                    tool_preview::publish(root, conversation, event)
-                }));
+                pending = tool_preview::start(&actor, event);
                 continue;
             }
             Event::Native(Some(event)) | Event::Published(Some(event)) => {
@@ -675,7 +670,6 @@ impl Actor {
             text: text::Jobs::load(lease.as_ref()).await?,
             native_compaction: None,
             history_access: Default::default(),
-            #[cfg(feature = "lan")]
             resources: Default::default(),
             lease,
             backend,
@@ -737,7 +731,7 @@ impl Actor {
         frontend: Option<crate::prompts::Registration>,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
-    ) -> anyhow::Result<Vec<Wire>> {
+    ) -> anyhow::Result<super::Joined> {
         use subscriptions::{Join, Start};
         if let Some(visitor) = &remote {
             ensure!(
@@ -745,6 +739,7 @@ impl Actor {
                 "Workspace unavailable"
             );
             visitor.scope.check(None).await?;
+            self.restore_prompt_boundaries().await?;
             if visitor.creating {
                 visitor.scope.created(self.id.as_str())?;
             }
@@ -869,9 +864,10 @@ impl Actor {
                 self.prompts.publish(registration)?;
             }
         }
+        let visitor = remote.as_ref().map(|_| self.resources.clone());
         self.subscriptions
             .register(client, remote, frontend, out, before);
-        Ok(initial)
+        Ok(super::Joined { initial, visitor })
     }
 
     fn broadcast(&mut self, update: Update) -> anyhow::Result<()> {
@@ -1002,7 +998,10 @@ impl Actor {
                             submission,
                             expected,
                             text,
-                        } => self.edit_submission(submission, expected, text),
+                        } => {
+                            self.edit_submission(client, submission, expected, text)
+                                .await
+                        }
                         Action::CancelQueuedPrompt { submission } => {
                             self.cancel_submission(submission).await
                         }
@@ -1162,10 +1161,7 @@ impl Actor {
         self.status = AgentStatus::Idle;
         self.pi_decision_ids.clear();
         self.update_subscriptions(SubscriptionSet::workspace_changed);
-        #[cfg(feature = "lan")]
-        {
-            self.resources = Default::default();
-        }
+        self.resources = Default::default();
         self.previous_workspace = Some(std::mem::replace(&mut self.cwd, target.clone()));
         self.checkout.as_mut().expect("validated checkout").root = target.clone();
         self.broadcast(Update::Binding(None))?;

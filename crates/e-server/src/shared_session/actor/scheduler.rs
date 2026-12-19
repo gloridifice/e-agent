@@ -144,10 +144,10 @@ impl Scheduler {
             .collect()
     }
 
-    pub fn ordinary(&self, id: u64) -> bool {
+    pub fn ordinary(&self, id: u64) -> Option<&Submission> {
         self.queue
             .iter()
-            .any(|entry| entry.id == id && entry.record.is_none())
+            .find(|entry| entry.id == id && entry.record.is_none())
     }
 
     pub fn has_unsent_record(&self) -> bool {

@@ -4,8 +4,9 @@ use e_client::{
     directory::{ServerId, WorkspaceKey},
 };
 use e_desktop::components::{
-    action::{Variant, button_with},
+    action::{Variant, button_with, sized_button},
     form::{self, Toggle},
+    surface::ControlSize,
     tooltip,
 };
 use e_runtime::remote::HostCommand as Host;
@@ -14,6 +15,26 @@ use yummy_gpui::kit::component::input::InputState;
 
 mod connected;
 mod pairing;
+mod sharing;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Connect,
+    Share,
+    Manage,
+}
+
+impl Page {
+    const ALL: [Self; 3] = [Self::Connect, Self::Share, Self::Manage];
+
+    fn item(self) -> (Glyph, &'static str) {
+        match self {
+            Self::Connect => (Glyph::Globe, tr("连接设备", "Connect")),
+            Self::Share => (Glyph::MonitorUp, tr("共享本机", "Share this PC")),
+            Self::Manage => (Glyph::MonitorSmartphone, tr("设备管理", "Devices")),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct DeviceState {
@@ -47,7 +68,9 @@ impl DeviceState {
 struct Panel {
     focus: FocusHandle,
     opened: Instant,
-    connected: bool,
+    page: Page,
+    entering: bool,
+    collapsed: std::collections::HashSet<ServerId>,
     scroll: ScrollHandle,
     name: Entity<InputState>,
     listen: Entity<InputState>,
@@ -84,6 +107,33 @@ impl Panel {
 
 fn controls() -> Div {
     row().flex_none().flex_wrap().gap(px(8.))
+}
+
+fn inline_details(name: &str, detail: impl Into<SharedString>, cx: &App) -> Div {
+    row()
+        .min_w_0()
+        .flex_wrap()
+        .gap_x(px(10.))
+        .gap_y(px(2.))
+        .child(div().max_w_full().child(name.to_owned()))
+        .child(form::description(detail, cx).max_w_full())
+}
+
+fn device_card(
+    id: impl Into<ElementId>,
+    name: &str,
+    detail: String,
+    w: &mut Window,
+    cx: &Cx,
+) -> Stateful<Div> {
+    sized_button(w, cx, id, Variant::Default, ControlSize::Large)
+        .tab_index(0)
+        .w_full()
+        .justify_start()
+        .py(px(9.))
+        .gap(px(10.))
+        .child(glyph(Glyph::Monitor, 17.))
+        .child(inline_details(name, detail, cx).flex_1())
 }
 
 fn action(
@@ -173,9 +223,19 @@ impl Desktop {
         self.devices.panel = Some(Panel {
             focus,
             opened: Instant::now(),
-            connected: !d.host.pending.is_empty()
+            page: if !d.host.pending.is_empty()
                 || self.devices.count() > 0
-                || !d.projects.is_empty(),
+                || !d.projects.is_empty()
+                || !d.outgoing.is_empty()
+            {
+                Page::Manage
+            } else if d.host.listening.is_some() {
+                Page::Share
+            } else {
+                Page::Connect
+            },
+            entering: false,
+            collapsed: Default::default(),
             scroll: ScrollHandle::new(),
             name: cx.new(|cx| {
                 InputState::new(w, cx).default_value(
@@ -183,10 +243,19 @@ impl Desktop {
                         .identity
                         .as_ref()
                         .map(|p| p.name.clone())
-                        .unwrap_or_default(),
+                        .unwrap_or_else(|| {
+                            if self.demo {
+                                "Studio-PC".into()
+                            } else {
+                                std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop".into())
+                            }
+                        }),
                 )
             }),
-            listen: cx.new(|cx| InputState::new(w, cx)),
+            listen: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(sharing::listen_hint(d.host.listening, self.demo))
+            }),
             custom: secret(w, cx),
             code: None,
             waiting_code: false,
@@ -199,6 +268,14 @@ impl Desktop {
             error: None,
         });
         self.register_local_projects();
+        if self
+            .devices
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.page == Page::Connect)
+        {
+            self.device_command(Device::Discover);
+        }
     }
 
     fn close_devices(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -206,19 +283,23 @@ impl Desktop {
         w.focus(&self.focus, cx);
     }
 
-    fn device_page(&mut self, connected: bool, w: &mut Window, cx: &mut Cx) {
+    fn device_page(&mut self, page: Page, w: &mut Window, cx: &mut Cx) {
         let Some(panel) = self.devices.panel.as_mut() else {
             return;
         };
-        if panel.connected == connected {
+        if panel.page == page {
             return;
         }
-        panel.connected = connected;
+        panel.page = page;
+        panel.entering = false;
         panel.scroll = ScrollHandle::new();
         panel.clear_code();
         panel.custom = secret(w, cx);
         panel.reset_target(w, cx);
         w.focus(&panel.focus, cx);
+        if page == Page::Connect {
+            self.device_command(Device::Discover);
+        }
     }
 
     pub(crate) fn device_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Cx) {
@@ -228,7 +309,11 @@ impl Desktop {
         let m = event.keystroke.modifiers;
         match event.keystroke.key.as_str() {
             "escape" => self.close_devices(w, cx),
-            "tab" if m.control => self.device_page(!panel.connected, w, cx),
+            "tab" if m.control => {
+                let pages = Page::ALL;
+                let delta = if m.shift { pages.len() - 1 } else { 1 };
+                self.device_page(pages[(panel.page as usize + delta) % pages.len()], w, cx);
+            }
             "tab" => {
                 if m.shift {
                     w.focus_prev(cx);
@@ -257,43 +342,67 @@ impl Desktop {
     pub(super) fn device_panel(&self, w: &mut Window, cx: &Cx) -> Div {
         let p = self.devices.panel.as_ref().unwrap();
         let colors = crate::theme::colors(cx);
-        let size = w.viewport_size();
-        let width = (size.width - px(24.)).min(rems(40.).to_pixels(w.rem_size()));
-        let height = (size.height - px(64.)).min(px(720.));
-        let t = e_desktop::components::motion::entrance(Some(p.opened), 150., w, cx);
         let pending = self.devices.data.host.pending.len();
-        let tabs = form::Segments::new("device-tabs", usize::from(p.connected), w);
-        let connected = tr("已连接", "Connected");
+        let (width, height, rail, compact) = self.sidebar_dialog_size(w);
+        let hint_height = self.key_hint_height(w);
+        let t = e_desktop::components::motion::entrance(Some(p.opened), 150., w, cx);
+        let nav = column()
+            .flex_none()
+            .w(rail)
+            .p(px(if compact { 8. } else { 12. }))
+            .bg(rgb(colors.panel))
+            .rounded_l(px(crate::theme::radius(cx).xl.into()))
+            .when(!compact, |nav| {
+                nav.child(
+                    div()
+                        .mx(px(9.))
+                        .mt(px(6.))
+                        .mb(px(18.))
+                        .text_size(type_size(16.))
+                        .child(tr("局域网", "Local network")),
+                )
+            })
+            .child(e_desktop::components::navigation::navigation(
+                "device-nav",
+                Page::ALL.map(Page::item),
+                p.page as usize,
+                compact,
+                w,
+                cx,
+                cx.listener(|s, index: &usize, w, cx| {
+                    cx.stop_propagation();
+                    s.device_page(Page::ALL[*index], w, cx);
+                    cx.notify();
+                }),
+            ))
+            .when(self.demo && !compact, |nav| {
+                nav.child(div().flex_1()).child(
+                    form::description(tr("模拟模式 · 不联网", "Demo · Offline"), cx)
+                        .p(px(8.))
+                        .text_size(type_size(12.)),
+                )
+            });
         let header = row()
-            .w_full()
             .flex_none()
             .gap(px(6.))
             .child(
-                tabs.container(cx)
+                div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        tabs.item(0, "connection-new", tr("新建连接", "New connection"), cx)
-                            .tab_index(0)
-                            .focus_visible(move |b| b.bg(rgb(colors.hover)))
-                            .on_click(click(cx, |s, w, cx| s.device_page(false, w, cx))),
-                    )
-                    .child(
-                        tabs.item(
-                            1,
-                            "connection-list",
-                            if pending > 0 {
-                                format!("{connected} · {pending} !")
-                            } else {
-                                connected.into()
-                            },
-                            cx,
-                        )
-                        .tab_index(0)
-                        .focus_visible(move |b| b.bg(rgb(colors.hover)))
-                        .on_click(click(cx, |s, w, cx| s.device_page(true, w, cx))),
-                    ),
+                    .truncate()
+                    .text_size(type_size(18.))
+                    .child(p.page.item().1),
             )
+            .when(pending > 0 && p.page != Page::Manage, |r| {
+                r.child(action(
+                    "device-pending",
+                    tr("查看请求", "Requests"),
+                    Variant::Primary,
+                    w,
+                    cx,
+                    |s, w, cx| s.device_page(Page::Manage, w, cx),
+                ))
+            })
             .child(
                 ghost_button(w, cx, "devices-close")
                     .tab_index(0)
@@ -302,54 +411,32 @@ impl Desktop {
                     .on_click(click(cx, Self::close_devices)),
             );
         let mut body = column()
-            .id(("devices-page", usize::from(p.connected)))
+            .id(("devices-page", p.page as usize))
             .flex_1()
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&p.scroll)
-            .gap(px(10.))
+            .gap(px(8.))
             .pb(px(8.));
-        if self.demo {
+        if self.demo && compact {
             body = body.child(form::description(
-                tr(
-                    "模拟模式不会连接网络。",
-                    "Demo mode does not use the network.",
-                ),
+                tr("模拟模式 · 不联网", "Demo · Offline"),
                 cx,
             ));
         }
-        if let Some(me) = &self.devices.data.host.identity {
-            let pin = me.fingerprint.clone();
-            body = body
-                .child(
-                    form::setting_row(tr("本机指纹", "This device’s fingerprint")).child(action(
-                        "device-copy-pin",
-                        tr("复制指纹", "Copy fingerprint"),
-                        Variant::Ghost,
-                        w,
-                        cx,
-                        move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(pin.clone()));
-                        },
-                    )),
-                )
-                .child(pairing::fingerprint(&me.fingerprint, cx));
-        }
-        body = if p.connected {
-            self.connected_panel(body, w, cx)
-        } else {
-            self.pairing_panel(body, p, w, cx)
+        body = match p.page {
+            Page::Connect => self.pairing_panel(body, p, w, cx),
+            Page::Share => self.sharing_panel(body, p, w, cx),
+            Page::Manage => self.connected_panel(body, w, cx),
         };
-        let mut panel = form::dialog(width, height, t, cx)
-            .id("devices")
-            .track_focus(&p.focus)
-            .tab_group()
-            .tab_stop(false)
-            .occlude()
-            .flex_col()
-            .p(px(14.))
-            .gap(px(12.))
+        let mut panel = column()
+            .flex_1()
+            .min_w_0()
+            .px(px(if compact { 14. } else { 24. }))
+            .py(px(16.))
+            .gap(px(14.))
+            .text_size(type_size(14.))
             .child(header);
         if let Some(msg) = &self.error {
             panel = panel.child(
@@ -371,15 +458,32 @@ impl Desktop {
         row()
             .absolute()
             .inset_0()
+            .pb(hint_height)
             .justify_center()
-            .child(form::dialog_backdrop(t).occlude().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| {
-                    cx.stop_propagation();
-                    s.close_devices(w, cx);
-                    cx.notify();
-                }),
-            ))
-            .child(panel.child(body).child(form::dialog_stroke(cx)))
+            .child(
+                form::dialog_backdrop(t)
+                    .bottom(hint_height)
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.close_devices(w, cx);
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                form::dialog(width, height, t, cx)
+                    .items_stretch()
+                    .id("devices")
+                    .track_focus(&p.focus)
+                    .tab_group()
+                    .tab_stop(false)
+                    .occlude()
+                    .child(nav)
+                    .child(panel.child(body))
+                    .child(form::dialog_stroke(cx)),
+            )
     }
 }

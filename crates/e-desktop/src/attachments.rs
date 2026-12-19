@@ -9,9 +9,10 @@ use std::{
 pub const LIMIT: usize = 32;
 const HEADER: &str = "Attachments:\n";
 
-#[derive(Debug)]
 pub struct File {
+    /// A display name only for memory-backed pastes.
     pub path: PathBuf,
+    pub clipboard: Option<Arc<[u8]>>,
     pub bytes: u64,
     pub lines: Option<usize>,
     pub image: bool,
@@ -23,6 +24,31 @@ pub fn image_format(format: image::ImageFormat) -> bool {
 }
 
 impl File {
+    pub fn paste(data: Vec<u8>, lines: Option<usize>) -> Result<Arc<Self>, String> {
+        let image = lines.is_none();
+        let bytes = data.len() as u64;
+        if bytes > e_runtime::remote_resources::MAX_RESOURCE_BYTES
+            || (!image && bytes > 8 * 1024 * 1024)
+        {
+            return Err(tr("粘贴内容过大", "Paste too large").into());
+        }
+        Ok(Arc::new(Self {
+            path: if image { "clipboard.png" } else { "paste.txt" }.into(),
+            clipboard: Some(data.into()),
+            bytes,
+            lines,
+            image,
+        }))
+    }
+
+    pub fn upload_source(&self) -> e_runtime::remote_resources::UploadSource {
+        use e_runtime::remote_resources::UploadSource;
+        match &self.clipboard {
+            Some(bytes) => UploadSource::Bytes(bytes.clone()),
+            None => UploadSource::File(self.path.clone()),
+        }
+    }
+
     pub fn inspect(path: PathBuf, lines: Option<usize>) -> Result<Arc<Self>, String> {
         if !path.is_absolute()
             || path
@@ -40,6 +66,7 @@ impl File {
         let image = image::ImageFormat::from_path(&path).is_ok_and(image_format);
         Ok(Arc::new(Self {
             path,
+            clipboard: None,
             bytes: meta.len(),
             lines,
             image,
@@ -67,6 +94,9 @@ impl Draft {
         text.push_str(HEADER);
         for (i, (id, file)) in self.files.iter().enumerate() {
             let file = file.as_ref()?;
+            if file.clipboard.is_some() {
+                return None;
+            }
             if i > 0 {
                 text.push('\n');
             }

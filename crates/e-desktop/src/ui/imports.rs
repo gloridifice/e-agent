@@ -30,10 +30,11 @@ impl Desktop {
             self.import_paths(k, paths, w, cx);
             return;
         }
+        let remote = self.remote_workspace(k).is_some();
         let text = item.text();
         for entry in item.into_entries() {
             if let ClipboardEntry::Image(image) = entry {
-                self.import_file(k, w, cx, move || save_image(image.bytes));
+                self.import_file(k, w, cx, move || import_image(image.bytes, remote));
                 return;
             }
         }
@@ -52,7 +53,12 @@ impl Desktop {
             if raw.len() > threshold {
                 let raw = raw.into_owned();
                 self.import_file(k, w, cx, move || {
-                    File::inspect(temp_paste::save_text(&raw)?, Some(raw.lines().count()))
+                    let lines = Some(raw.lines().count());
+                    if remote {
+                        File::paste(raw.into_bytes(), lines)
+                    } else {
+                        File::inspect(temp_paste::save_text(&raw)?, lines)
+                    }
                 });
                 return;
             }
@@ -126,7 +132,7 @@ fn source_text<'a>(
     Some(text.into())
 }
 
-fn save_image(bytes: Vec<u8>) -> Result<Arc<File>, String> {
+fn import_image(bytes: Vec<u8>, remote: bool) -> Result<Arc<File>, String> {
     let image = images::decode_bytes(bytes).ok_or_else(|| {
         tr(
             "剪贴板图片过大或格式不支持",
@@ -138,5 +144,9 @@ fn save_image(bytes: Vec<u8>) -> Result<Arc<File>, String> {
     image
         .write_to(&mut png, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    File::inspect(temp_paste::save_png(png.get_ref())?, None)
+    if remote {
+        File::paste(png.into_inner(), None)
+    } else {
+        File::inspect(temp_paste::save_png(png.get_ref())?, None)
+    }
 }

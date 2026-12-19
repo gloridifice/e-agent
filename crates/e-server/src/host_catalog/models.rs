@@ -82,7 +82,7 @@ impl Preferences {
 
 impl HostCatalog {
     async fn load_models(&self) -> Result<(Models, Option<String>)> {
-        let _permit = self.workers.try_acquire()?;
+        let _permit = self.workers.acquire().await?;
         let file = self.config_file.clone();
         let prefs = tokio::task::spawn_blocking(move || -> Result<Preferences> {
             match fs::read_to_string(file) {

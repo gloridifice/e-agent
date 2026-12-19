@@ -9,7 +9,7 @@ use e_runtime::{
         Identity,
     },
     prompt_queue::PromptDelivery,
-    remote_resources::{Occurrence, ResourceKind, UploadKind},
+    remote_resources::{Occurrence, ResourceKind, UploadKind, UploadSource},
     session_client::{remote::Open, Intent, RequestKey, SendError, SessionClient},
     shared_session::{Action, Route, ServerMessage, ToolFacts, ToolKind, ToolStatus, Update},
     tool_observation::Operation,
@@ -24,11 +24,18 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
     let guest = Identity::load_or_create(visitor.path())?;
     let listener = host.listen("127.0.0.1:0".parse()?)?;
     let addr = listener.local_addr()?;
-    let (server, client) = tokio::join!(
-        async { listener.accept().await.unwrap().await },
-        guest.connect(addr, host.fingerprint())
-    );
-    let (server, client) = (server?, client?);
+    let connect = async |link: &Arc<Link>| -> Result<_> {
+        let (server, client) = tokio::join!(
+            async { listener.accept().await.unwrap().await },
+            guest.connect(addr, host.fingerprint())
+        );
+        let server = server?;
+        let link = link.clone();
+        Ok((
+            client?,
+            tokio::spawn(async move { link.run(&server).await }),
+        ))
+    };
     let state = root.path().join("state");
     let store = Store::open(Some(state.clone())).await?;
     let workspace = root.path().join("project");
@@ -37,49 +44,59 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
     std::fs::create_dir(&foreign)?;
     let hidden = ConversationId::random()?;
     store
-        .create(hidden.clone(), foreign, "private".into())
+        .create(hidden.clone(), foreign.clone(), "private".into())
         .await?;
     let catalog = HostCatalog::open(Some(state), root.path().join("config.toml")).await?;
     let id = catalog.register(workspace.clone()).await?;
     let service = Service::new(store);
     let link = Link::new(service.clone(), catalog.clone(), "admitted")?;
-    let handler = tokio::spawn({
-        let link = link.clone();
-        async move { link.run(&server).await }
-    });
-    let list = || Request::Conversations {
+    let (client, handler) = connect(&link).await?;
+    let list = |revision| Request::Conversations {
         workspace: id.clone(),
+        revision,
         before: None,
     };
-    assert!(
-        matches!(call(&client, Request::Directory).await?, Reply::Directory(items) if items.len() == 2)
-    );
-    assert!(matches!(call(&client, list()).await?, Reply::Unavailable));
+    let Reply::Directory(items) = call(&client, Request::Directory).await? else {
+        anyhow::bail!("missing directory");
+    };
+    assert_eq!(items.len(), 2);
+    let revision = items
+        .iter()
+        .find(|row| row.workspace.id == id)
+        .unwrap()
+        .revision;
+    assert!(matches!(
+        call(&client, list(revision)).await?,
+        Reply::Unavailable
+    ));
     assert!(matches!(
         call(
             &client,
             Request::Mount {
-                workspace: id.clone()
+                workspace: id.clone(),
+                revision
             }
         )
         .await?,
         Reply::Ok
     ));
     assert!(
-        matches!(call(&client, list()).await?, Reply::Conversations(page) if page.conversations.is_empty())
+        matches!(call(&client, list(revision)).await?, Reply::Conversations(page) if page.conversations.is_empty())
     );
-    let observe = |conversation: String| Open::Observe {
+    let observe = |conversation: String, revision| Open::Observe {
         workspace: id.0.clone(),
+        revision,
         conversation,
         cursor: None,
     };
     assert!(session(&client)
         .await?
-        .attach(observe(hidden.as_str().into()))
+        .attach(observe(hidden.as_str().into(), revision))
         .await
         .is_err());
     let create = Open::Create {
         workspace: id.0.clone(),
+        revision,
         route: Route {
             backend: BackendId::Pi,
             model: None,
@@ -87,9 +104,78 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
     };
     let (mut subscription, attached) = session(&client).await?.attach(create).await?;
     assert!(attached.control.controller);
+    let other = items.iter().find(|row| row.workspace.id != id).unwrap();
+    let other_root = &other.workspace.id;
+    assert!(matches!(
+        call(
+            &client,
+            Request::Mount {
+                workspace: other_root.clone(),
+                revision: other.revision,
+            }
+        )
+        .await?,
+        Reply::Ok
+    ));
+    crate::host_catalog::tests::while_catalog_busy(&catalog, other_root, async {
+        let deadline = Instant::now() + Duration::from_millis(3500);
+        while let Ok(event) = tokio::time::timeout_at(deadline, subscription.next()).await {
+            let event = event.context("catalog saturation dropped an unrelated subscription")?;
+            if let ServerMessage::Update {
+                update: Update::Control(control),
+                ..
+            } = &event.message
+            {
+                assert!(control.controller);
+                assert_eq!(control.generation, attached.control.generation);
+            }
+            subscription.commit(event.token)?;
+        }
+        Ok(())
+    })
+    .await?;
+    assert!(
+        matches!(
+            call(&client, list(revision)).await?,
+            Reply::Conversations(_)
+        ),
+        "catalog saturation retired an unrelated mount"
+    );
+    let other_list = || Request::Conversations {
+        workspace: other_root.clone(),
+        revision: other.revision,
+        before: None,
+    };
+    assert!(matches!(
+        call(&client, other_list()).await?,
+        Reply::Conversations(_)
+    ));
+    let moved = root.path().join("other-moved");
+    std::fs::rename(&foreign, &moved)?;
+    assert!(matches!(
+        call(&client, other_list()).await?,
+        Reply::Unavailable
+    ));
+    std::fs::rename(moved, &foreign)?;
+    assert!(matches!(
+        call(&client, other_list()).await?,
+        Reply::Unavailable
+    ));
+    assert!(matches!(
+        call(&client, list(revision)).await?,
+        Reply::Conversations(_)
+    ));
+    let stop = subscription
+        .request(Intent::Act(Action::StopAll))
+        .await
+        .unwrap();
+    assert!(
+        reply(&mut subscription, stop, None).await?,
+        "unrelated mount lost control"
+    );
     let file = visitor.path().join("client-only.txt");
     std::fs::write(&file, b"visitor bytes")?;
-    let files = || vec![(7, UploadKind::Text, file.clone())];
+    let files = || vec![(7, UploadKind::Text, UploadSource::File(file.clone()))];
     let send = |text: &str| {
         Intent::Act(Action::Submit {
             text: text.into(),
@@ -112,7 +198,6 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
         )
         .await
         .unwrap();
-    let next_id = key.id() + 1;
     assert!(!reply(&mut subscription, key, None).await?);
     let private = service.0.store.root.join("remote-resources");
     let attachments = |chat: &str| -> Result<Vec<_>> {
@@ -127,44 +212,6 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
             .collect())
     };
     assert!(attachments(&attached.conversation)?.is_empty());
-
-    // Hold the second body open. A controller command must finish and cancel
-    // the first staged file without waiting for either upload deadline.
-    let (mut slow, _response) = client.open_bi().await?;
-    let request = streams::TransferRequest::Upload {
-        session: subscription.remote_stream(&client, &id.0)?,
-        id: next_id,
-        generation: attached.control.generation,
-        binding: attached.binding,
-        count: 2,
-    };
-    use sha2::{Digest, Sha256};
-    let meta = e_runtime::remote_resources::Upload {
-        index: 1,
-        kind: UploadKind::Text,
-        length: 3,
-        sha256: Sha256::digest(b"one").into(),
-    };
-    slow.write_all(&[3]).await?;
-    for header in [serde_json::to_vec(&request)?, serde_json::to_vec(&meta)?] {
-        slow.write_all(&(header.len() as u16).to_be_bytes()).await?;
-        slow.write_all(&header).await?;
-    }
-    slow.write_all(b"one").await?;
-    timeout(Duration::from_secs(4), async {
-        while attachments(&attached.conversation)?.is_empty() {
-            assert!(matches!(call(&client, Request::Ping).await?, Reply::Ok));
-        }
-        let key = subscription.request(Intent::TakeControl).await.unwrap();
-        assert!(reply(&mut subscription, key, None).await?);
-        assert!(slow.stopped().await?.is_some());
-        // A filesystem write already on a blocking worker may still be unwinding.
-        while !attachments(&attached.conversation)?.is_empty() {
-            assert!(matches!(call(&client, Request::Ping).await?, Reply::Ok));
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await??;
 
     let saved = ConversationId::random()?;
     let lease = service
@@ -220,39 +267,62 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
             },
         })
     };
+    for _ in 0..130 {
+        lease.append(record(None)?).await?;
+    }
     let sequence = lease.append(record(None)?).await?.sequence();
     let published = lease
         .append(record(Some(("read".into(), Box::new(snapshot))))?)
         .await?
         .sequence();
     drop(lease);
-    // Never invoke an installed native worker in a transport test.
+    // Hold startup before dispatch so the queue is cancellable across a transport loss.
+    let worker = root.path().join("pending.cmd");
+    std::fs::write(
+        &worker,
+        "@echo off\r\n:read\r\nset /p line= || exit /b\r\ngoto read\r\n",
+    )?;
     service.0.start_branch(
         saved.clone(),
         BranchLaunch {
-            executable: Some((BackendId::Pi, root.path().join("missing.exe"))),
+            executable: Some((BackendId::Pi, worker)),
             ..Default::default()
         },
     )?;
     let (mut other, opened) = session(&client)
         .await?
-        .attach(observe(saved.as_str().into()))
+        .attach(observe(saved.as_str().into(), revision))
         .await?;
     let stream = other.remote_stream(&client, &id.0)?;
-    let preview = |session| {
+    let preview = async |client: &Connection, session| {
         streams::download(
-            &client,
+            client,
             session,
             Occurrence::History(sequence),
             ResourceKind::Preview,
         )
+        .await
     };
-    let (_, bytes) = preview(stream).await?;
+    while other.can_page() {
+        other.older().await?;
+        loop {
+            let delivery = timeout(Duration::from_secs(3), other.next()).await??;
+            other.commit(delivery.token)?;
+            if matches!(delivery.message, ServerMessage::History { .. }) {
+                break;
+            }
+        }
+    }
+    let (_, bytes) = preview(&client, stream)
+        .await
+        .context("paged history evicted a visible preview")?;
     let text = String::from_utf8(bytes)?;
     assert!(text.contains("photo.png") && !text.contains("private output"));
-    assert!(preview(subscription.remote_stream(&client, &id.0)?)
-        .await
-        .is_err());
+    assert!(
+        preview(&client, subscription.remote_stream(&client, &id.0)?)
+            .await
+            .is_err()
+    );
     assert!(streams::download(
         &client,
         stream,
@@ -289,37 +359,236 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
         attachments(saved.as_str())?.is_empty(),
         "abandoned batch survived a control change"
     );
-    let key = other
-        .request_files(&client, &id.0, send("check this"), files(), || true)
+    let key = other.request(send("check this")).await.unwrap();
+    assert!(reply(&mut other, key, Some("check this")).await?);
+    // Lose the reply after the host has admitted a second prompt.
+    other
+        .request_files(
+            &client,
+            &id.0,
+            send("once only"),
+            vec![(
+                7,
+                UploadKind::Text,
+                UploadSource::Bytes(b"visitor bytes".as_slice().into()),
+            )],
+            || true,
+        )
         .await
         .unwrap();
-    assert!(reply(&mut other, key, Some("check this")).await?);
+    let queued = queue_pair(&mut other).await?;
     let accepted = attachments(saved.as_str())?;
     assert_eq!(accepted.len(), 1);
     assert_eq!(std::fs::read(&accepted[0])?, b"visitor bytes");
+
+    let mut point = other.resume_point();
+    point.require_snapshot();
+    client.close(1u32.into(), b"transport lost");
+    assert!(!handler.await?);
+    let (client, handler) = connect(&link).await?;
+    let (mut subscription, restored) = session(&client)
+        .await?
+        .resume(id.0.clone(), revision, &point)
+        .await?;
+    assert!(restored.control.controller);
+    assert_eq!(queue_pair(&mut subscription).await?, queued);
+    let stream = subscription.remote_stream(&client, &id.0)?;
+    preview(&client, stream).await?;
+
+    let edit = || {
+        Intent::Act(Action::EditQueuedPrompt {
+            submission: queued[1],
+            expected: "once only".into(),
+            text: "updated body".into(),
+        })
+    };
+    let key = subscription.request(edit()).await.unwrap();
+    let mut updated = false;
+    loop {
+        let delivery = timeout(Duration::from_secs(4), subscription.next()).await??;
+        subscription.commit(delivery.token)?;
+        match delivery.message {
+            ServerMessage::Update {
+                update: Update::Submissions(queue),
+                ..
+            } => {
+                updated = queue
+                    .iter()
+                    .any(|entry| entry.id == queued[1] && entry.text == "updated body");
+            }
+            ServerMessage::Reply { error, .. } if delivery.request.as_ref() == Some(&key) => {
+                assert_eq!(error, None, "editing a waiting attachment failed");
+                assert!(updated);
+                break;
+            }
+            _ => (),
+        }
+    }
+    let stale = subscription.request(edit()).await.unwrap();
+    assert!(!reply(&mut subscription, stale, None).await?);
+    // Leave a second body outstanding while stopping both queued prompts.
+    let (mut slow, _response) = client.open_bi().await?;
+    let request = streams::TransferRequest::Upload {
+        session: stream,
+        id: 3,
+        generation: restored.control.generation,
+        binding: restored.binding,
+        count: 2,
+    };
+    use sha2::{Digest, Sha256};
+    let meta = e_runtime::remote_resources::Upload {
+        index: 1,
+        kind: UploadKind::Text,
+        length: 3,
+        sha256: Sha256::digest(b"one").into(),
+    };
+    slow.write_all(&[3]).await?;
+    for header in [serde_json::to_vec(&request)?, serde_json::to_vec(&meta)?] {
+        slow.write_all(&(header.len() as u16).to_be_bytes()).await?;
+        slow.write_all(&header).await?;
+    }
+    slow.write_all(b"one").await?;
+    timeout(Duration::from_secs(5), async {
+        while attachments(saved.as_str())?.len() < 2 {
+            assert!(matches!(call(&client, Request::Ping).await?, Reply::Ok));
+        }
+        let key = subscription
+            .request(Intent::Act(Action::StopAll))
+            .await
+            .unwrap();
+        let mut cleared = false;
+        loop {
+            let delivery = subscription.next().await?;
+            subscription.commit(delivery.token)?;
+            match delivery.message {
+                ServerMessage::Update {
+                    update: Update::Submissions(queue),
+                    ..
+                } => {
+                    assert!(queue.len() <= 2);
+                    cleared = queue.is_empty();
+                }
+                ServerMessage::Reply { error, .. } if delivery.request.as_ref() == Some(&key) => {
+                    assert_eq!(error, None);
+                    assert!(cleared);
+                    break;
+                }
+                _ => (),
+            }
+        }
+        assert!(slow.stopped().await?.is_some());
+        while attachments(saved.as_str())?.len() > 1 {
+            assert!(matches!(call(&client, Request::Ping).await?, Reply::Ok));
+        }
+        assert_eq!(attachments(saved.as_str())?, accepted);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
     assert!(matches!(
         call(
             &client,
             Request::Unmount {
-                workspace: id.clone()
+                workspace: id.clone(), revision
             }
         )
         .await?,
-        Reply::Ok
+        Reply::Unmounted { revision: next } if next > revision
     ));
     timeout(Duration::from_secs(3), async {
-        while subscription.next().await.is_ok() {}
+        while let Ok(event) = subscription.next().await {
+            subscription.commit(event.token).unwrap();
+        }
     })
     .await?;
     assert!(session(&client)
         .await?
-        .attach(observe(attached.conversation))
+        .attach(observe(restored.conversation, revision))
         .await
         .is_err());
-    assert!(preview(stream).await.is_err());
+    assert!(preview(&client, stream).await.is_err());
+    let current = async || -> Result<u64> {
+        let Reply::Directory(rows) = call(&client, Request::Directory).await? else {
+            anyhow::bail!("missing directory")
+        };
+        Ok(rows
+            .into_iter()
+            .find(|r| r.workspace.id == id)
+            .context("workspace missing")?
+            .revision)
+    };
+    let mount = async |revision| -> Result<()> {
+        assert!(matches!(
+            call(
+                &client,
+                Request::Mount {
+                    workspace: id.clone(),
+                    revision
+                }
+            )
+            .await?,
+            Reply::Ok
+        ));
+        Ok(())
+    };
+    let previous = current().await?;
+    mount(previous).await?;
+    let moved = root.path().join("temporarily-moved");
+    std::fs::rename(&workspace, &moved)?;
+    assert!(matches!(
+        call(&client, list(previous)).await?,
+        Reply::Unavailable
+    ));
+    std::fs::rename(&moved, &workspace)?;
+    assert!(
+        matches!(call(&client, list(previous)).await?, Reply::Unavailable),
+        "a failed scoped read left the mount reusable"
+    );
+    let previous = current().await?;
+    mount(previous).await?;
+    let (mut opened, _) = session(&client)
+        .await?
+        .attach(observe(saved.as_str().into(), previous))
+        .await?;
+    std::fs::rename(&workspace, &moved)?;
+    timeout(Duration::from_secs(6), async {
+        while let Ok(event) = opened.next().await {
+            opened.commit(event.token).unwrap();
+        }
+    })
+    .await?;
+    std::fs::rename(moved, &workspace)?;
+    let renewed = current().await?;
+    assert_ne!(
+        renewed, previous,
+        "expired scope still advertised as mounted"
+    );
+    mount(renewed).await?;
+    assert!(matches!(
+        call(&client, list(previous)).await?,
+        Reply::Unavailable
+    ));
+    assert!(session(&client)
+        .await?
+        .attach(observe(saved.as_str().into(), previous))
+        .await
+        .is_err());
+    assert!(
+        matches!(call(&client, Request::Unmount { workspace: id.clone(), revision: previous }).await?, Reply::Unmounted { revision } if revision == renewed)
+    );
+    session(&client)
+        .await?
+        .attach(observe(saved.as_str().into(), renewed))
+        .await?;
     catalog.set_shared(&id, false).await?;
     assert!(matches!(
-        call(&client, Request::Mount { workspace: id }).await?,
+        call(
+            &client,
+            Request::Mount {
+                workspace: id,
+                revision: renewed
+            }
+        )
+        .await?,
         Reply::Unavailable
     ));
     client.close(0u32.into(), b"test complete");
@@ -328,6 +597,31 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
     drop(link);
     service.shutdown().await;
     Ok(())
+}
+
+async fn queue_pair(client: &mut SessionClient) -> Result<[u64; 2]> {
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let delivery = client.next().await?;
+            client.commit(delivery.token)?;
+            match delivery.message {
+                ServerMessage::Update {
+                    update: Update::Submissions(queue),
+                    ..
+                } if queue.len() >= 2 => {
+                    assert_eq!(queue.len(), 2);
+                    assert_eq!(queue[0].text, "check this");
+                    assert_eq!(queue[1].text, "once only");
+                    return Ok([queue[0].id, queue[1].id]);
+                }
+                ServerMessage::Reply { error, .. } => {
+                    anyhow::bail!("unexpected prompt reply: {error:?}")
+                }
+                _ => (),
+            }
+        }
+    })
+    .await?
 }
 
 async fn reply(

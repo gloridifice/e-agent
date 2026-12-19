@@ -87,8 +87,12 @@ struct Session {
 
 type Wire = Arc<ServerMessage>;
 
-#[cfg(feature = "lan")]
 type ResourceStore = Arc<tokio::sync::OnceCell<crate::remote_resources::ConversationResources>>;
+
+struct Joined {
+    initial: Vec<Wire>,
+    visitor: Option<ResourceStore>,
+}
 
 #[cfg(feature = "lan")]
 struct ResourceAccess {
@@ -110,7 +114,7 @@ enum Command {
         frontend: Option<crate::prompts::Registration>,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
-        reply: oneshot::Sender<Result<Vec<Wire>, String>>,
+        reply: oneshot::Sender<Result<Joined, String>>,
     },
     Message {
         client: u64,
@@ -496,8 +500,11 @@ impl Service {
             attachment: Some(attachment),
             explicit: false,
         };
-        let initial = match joined.await.map_err(closed)? {
-            Ok(initial) => initial,
+        let Joined {
+            initial,
+            visitor: projection,
+        } = match joined.await.map_err(closed)? {
+            Ok(joined) => joined,
             Err(message) => {
                 return timeout(WRITE_TIMEOUT, writer.send(&error_message(message))).await?
             }
@@ -513,7 +520,7 @@ impl Service {
                     };
                     #[cfg(feature = "lan")]
                     if let Some(content) = &content { content.observe(&message); }
-                    write_update(&mut writer, message, visitor).await?;
+                    write_update(&mut writer, message, projection.as_ref()).await?;
                 }
                 Ok(())
             } => result,
@@ -585,10 +592,10 @@ impl Service {
 async fn write_update(
     writer: &mut e_runtime::local_ipc::Writer,
     message: Wire,
-    visitor: bool,
+    visitor: Option<&ResourceStore>,
 ) -> io::Result<()> {
-    let message = if visitor {
-        let Some(projected) = remote::project(message) else {
+    let message = if let Some(resources) = visitor {
+        let Some(projected) = remote::project(message, resources.get()) else {
             return Ok(());
         };
         projected

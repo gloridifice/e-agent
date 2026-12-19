@@ -45,6 +45,7 @@ pub struct ProjectView {
 #[derive(Clone, Default)]
 pub struct Devices {
     pub host: HostStatus,
+    pub discovering: bool,
     pub discovered: Vec<(Peer, SocketAddrV4)>,
     pub outgoing: Vec<VisitorView>,
     pub projects: Vec<ProjectView>,

@@ -549,7 +549,13 @@ pub fn transcript(
                     );
                     if label == "Image" && detail.succeeded {
                         stack = stack.child(crate::ui::remote_thumbnail(
-                            token, media, occurrence, window, cx,
+                            key,
+                            token,
+                            chat.transcript.index.source(at),
+                            media,
+                            occurrence,
+                            window,
+                            cx,
                         ));
                     }
                     continue;
@@ -896,12 +902,20 @@ pub(crate) fn preview_frame(
         let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
             SnapshotBody::start(owner, label, detail, snapshot, media, window, cx)
         });
-        if state.read(cx).request.owner != owner {
+        let current = state.read(cx);
+        let same_subscription = match (&current.media, media) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.0.same_channel(&new.0),
+            _ => false,
+        };
+        if current.request.owner != owner || !same_subscription {
             state.update(cx, |state, cx| {
                 *state = SnapshotBody::start(owner, label, detail, snapshot, media, window, cx);
             });
         }
-        next.listing = state.read(cx).body.clone();
+        if !media.is_some_and(|m| m.0.is_closed()) {
+            next.listing = state.read(cx).body.clone();
+        }
         pending = next.listing.is_none();
     }
     window.with_global_id(("displayed-preview", key).into(), |id, window| {
@@ -1006,6 +1020,7 @@ impl PreviewRequest {
 
 // Only the visible Preview owns a job and its bounded, styled rows.
 struct SnapshotBody {
+    media: Option<crate::port::Media>,
     request: Arc<PreviewRequest>,
     body: Option<Rc<code::Listing>>,
     _task: Task<()>,
@@ -1076,6 +1091,7 @@ impl SnapshotBody {
             }
         });
         Self {
+            media: media.cloned(),
             request,
             body: None,
             _task: task,

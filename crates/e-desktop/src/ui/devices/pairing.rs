@@ -1,6 +1,6 @@
 use super::*;
 
-fn address(input: &Entity<InputState>, cx: &App) -> Option<SocketAddrV4> {
+pub(super) fn address(input: &Entity<InputState>, cx: &App) -> Option<SocketAddrV4> {
     input
         .read(cx)
         .value()
@@ -10,32 +10,88 @@ fn address(input: &Entity<InputState>, cx: &App) -> Option<SocketAddrV4> {
         .filter(|a| a.ip().is_private() && a.port() != 0)
 }
 
-fn input(input: &Entity<InputState>, label: &'static str, cx: &App) -> Div {
-    form::field(form::description(label, cx)).child(text_input(
-        input,
-        label,
-        InputSize::Medium,
-        cx,
-        |i| i.tab_index(0),
-    ))
+pub(super) fn input(
+    input: &Entity<InputState>,
+    label: &'static str,
+    hint: &'static str,
+    cx: &App,
+) -> Div {
+    controls()
+        .child(
+            form::description(label, cx)
+                .flex_none()
+                .min_w(type_size(94.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(type_size(200.))
+                .max_w_full()
+                .child(text_input(input, hint, InputSize::Medium, cx, |i| {
+                    i.tab_index(0)
+                })),
+        )
 }
 
 pub(super) fn fingerprint(pin: &str, cx: &App) -> Div {
-    let mut value = String::new();
-    for (i, c) in pin.chars().enumerate() {
-        if i != 0 && i % 8 == 0 {
-            value.push(' ');
-        }
-        value.push(c);
-    }
-    div()
-        .flex_none()
+    let mut groups = row()
+        .min_w_0()
+        .max_w_full()
+        .flex_wrap()
+        .gap_x(px(7.))
         .font(mono_font(cx))
-        .text_size(mono(cx, 12.))
-        .child(value)
+        .text_size(mono(cx, 12.));
+    for half in pin.as_bytes().chunks(32) {
+        let value = half
+            .chunks(8)
+            .map(String::from_utf8_lossy)
+            .collect::<Vec<_>>()
+            .join(" ");
+        groups = groups.child(div().max_w_full().child(value));
+    }
+    groups
+}
+
+pub(super) fn inline_fingerprint(pin: &str, cx: &App) -> Div {
+    // Reserve one 32-digit half, including group spaces, before wrapping adjacent controls.
+    fingerprint(pin, cx)
+        .flex_basis(mono(cx, 256.))
+        .flex_grow(1.)
 }
 
 impl Desktop {
+    fn enter_target(&mut self, addr: Option<SocketAddrV4>, w: &mut Window, cx: &mut Cx) {
+        let Some(p) = self.devices.panel.as_mut() else {
+            return;
+        };
+        p.reset_target(w, cx);
+        p.entering = true;
+        p.scroll = ScrollHandle::new();
+        p.address.update(cx, |field, cx| {
+            field.set_value(addr.map(|a| a.to_string()).unwrap_or_default(), w, cx);
+            if addr.is_none() {
+                field.focus(w, cx);
+            }
+        });
+        let mut example = String::new();
+        if self.demo
+            && let Some((peer, _)) = self
+                .devices
+                .data
+                .discovered
+                .iter()
+                .find(|(_, a)| Some(*a) == addr)
+        {
+            example = peer.fingerprint.clone();
+        }
+        p.pin.update(cx, |field, cx| {
+            field.set_value(example, w, cx);
+            if addr.is_some() {
+                field.focus(w, cx);
+            }
+        });
+    }
+
     fn verify_target(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(panel) = self.devices.panel.as_mut() else {
             return;
@@ -61,7 +117,8 @@ impl Desktop {
         };
         panel.error = None;
         panel.verified = Some((addr, id));
-        w.focus(&panel.focus, cx);
+        panel.scroll = ScrollHandle::new();
+        panel.password.update(cx, |field, cx| field.focus(w, cx));
     }
 
     fn connect_device(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -88,61 +145,8 @@ impl Desktop {
         panel.password = secret(w, cx);
         panel.error = None;
         if self.dispatch(Command::Device(command)) {
-            self.device_page(true, w, cx);
+            self.device_page(Page::Manage, w, cx);
         }
-    }
-
-    fn start_host(&mut self, _: &mut Window, cx: &mut Cx) {
-        let Some(panel) = self.devices.panel.as_mut() else {
-            return;
-        };
-        let Some(address) = address(&panel.listen, cx) else {
-            panel.error = Some(tr(
-                "请输入本机私有 IPv4 地址和端口。",
-                "Enter this device’s private IPv4 address and port.",
-            ));
-            return;
-        };
-        let name = panel.name.read(cx).value().trim().to_owned();
-        if name.is_empty() {
-            panel.error = Some(tr("请输入设备名。", "Enter a device name."));
-            return;
-        }
-        self.device_command(Device::Host(Host::Start { address, name }));
-    }
-
-    fn issue(&mut self, custom: bool, w: &mut Window, cx: &mut Cx) {
-        let Some(panel) = self.devices.panel.as_mut() else {
-            return;
-        };
-        let password = custom.then(|| panel.custom.read(cx).value().to_string());
-        if password.as_ref().is_some_and(String::is_empty) {
-            panel.error = Some(tr("请输入自定义密码。", "Enter a custom password."));
-            return;
-        }
-        panel.custom = secret(w, cx);
-        panel.clear_code();
-        panel.waiting_code = true;
-        self.device_command(Device::Host(Host::Issue { password }));
-    }
-
-    pub(crate) fn show_pairing_code(&mut self, code: String, cx: &mut Cx) {
-        let Some(panel) = self.devices.panel.as_mut().filter(|p| p.waiting_code) else {
-            return;
-        };
-        panel.waiting_code = false;
-        panel.code = Some(code);
-        panel.expiry = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(60))
-                .await;
-            let _ = view.update(cx, |s, cx| {
-                if let Some(panel) = &mut s.devices.panel {
-                    panel.code = None;
-                    cx.notify();
-                }
-            });
-        }));
     }
 
     pub(super) fn pairing_panel(
@@ -153,18 +157,82 @@ impl Desktop {
         cx: &Cx,
     ) -> Stateful<Div> {
         let data = &self.devices.data;
-        let colors = crate::theme::colors(cx);
-        body = body.child(form::section(
-            tr("访问其他设备", "Visit another device"),
-            cx,
-        ));
+        let c = crate::theme::colors(cx);
+        if !p.entering {
+            let refresh = button(w, cx, "device-discover")
+                .tab_index(0)
+                .child(glyph(Glyph::RefreshCw, 14.))
+                .child(if data.discovering {
+                    tr("正在查找…", "Searching…")
+                } else {
+                    tr("刷新", "Refresh")
+                })
+                .on_click(click(cx, |s, _, _| s.device_command(Device::Discover)));
+            body = body.child(
+                form::setting_row(form::description(tr("局域网中的设备", "LAN devices"), cx))
+                    .child(
+                        controls()
+                            .child(
+                                button(w, cx, "device-manual")
+                                    .tab_index(0)
+                                    .child(glyph(Glyph::Plus, 14.))
+                                    .child(tr("手动输入地址", "Enter address"))
+                                    .on_click(click(cx, |s, w, cx| s.enter_target(None, w, cx))),
+                            )
+                            .child(refresh),
+                    ),
+            );
+            if data.discovered.is_empty() {
+                body = body.child(column().flex_1().min_h(px(100.)).items_center().justify_center().gap(px(8.))
+                    .text_color(rgb(c.text_secondary)).child(glyph(Glyph::Radar, 26.))
+                    .child(if data.discovering { tr("正在查找附近的设备…", "Looking for devices…") } else { tr("未发现设备", "No devices found") })
+                    .child(form::description(tr("请确认对方已在同一局域网开启共享。", "Check that sharing is on and both devices are on the same network."), cx).text_center()));
+            }
+            for (i, (peer, addr)) in data.discovered.iter().enumerate() {
+                let addr = *addr;
+                body = body.child(
+                    device_card(("device-use", i), &peer.name, addr.to_string(), w, cx)
+                        .child(
+                            row()
+                                .flex_none()
+                                .gap(px(4.))
+                                .text_size(type_size(13.))
+                                .text_color(rgb(c.accent))
+                                .child(tr("连接", "Connect"))
+                                .child(glyph(Glyph::ChevronRight, 14.)),
+                        )
+                        .on_click(click(cx, move |s, w, cx| s.enter_target(Some(addr), w, cx))),
+                );
+            }
+            return body;
+        }
+        let back = button(w, cx, "device-back")
+            .tab_index(0)
+            .child(glyph(Glyph::ArrowLeft, 14.))
+            .child(if p.verified.is_some() {
+                tr("更改目标", "Change target")
+            } else {
+                tr("返回设备列表", "Back to devices")
+            })
+            .on_click(click(cx, |s, w, cx| {
+                if let Some(p) = &mut s.devices.panel {
+                    p.entering = p.verified.is_some();
+                    p.reset_target(w, cx);
+                    p.scroll = ScrollHandle::new();
+                    w.focus(&p.focus, cx);
+                }
+            }));
         if let Some((addr, id)) = &p.verified {
-            body = body
-                .child(addr.to_string())
+            body.child(form::setting_row(addr.to_string()).child(back))
                 .child(fingerprint(id.fingerprint(), cx))
                 .child(input(
                     &p.password,
-                    tr("主机配对密码", "Host pairing password"),
+                    tr("配对密码", "Pairing password"),
+                    if self.demo {
+                        tr("仅输入模拟密码", "Use a dummy password only")
+                    } else {
+                        tr("输入主机提供的密码", "Password from the host")
+                    },
                     cx,
                 ))
                 .child(
@@ -181,94 +249,55 @@ impl Desktop {
                         cx,
                         click(cx, |s, _, _| {
                             if let Some(p) = &mut s.devices.panel {
-                                p.remember = !p.remember
+                                p.remember = !p.remember;
                             }
                         }),
                     )
                     .tab_index(0)
-                    .focus_visible(move |b| b.bg(rgb(colors.hover))),
+                    .focus_visible(move |b| b.bg(rgb(c.hover))),
                 )
-                .child(
-                    controls()
-                        .child(action(
-                            "device-connect",
-                            tr("连接", "Connect"),
-                            Variant::Primary,
-                            w,
-                            cx,
-                            Self::connect_device,
-                        ))
-                        .child(action(
-                            "device-back",
-                            tr("更改目标", "Change target"),
-                            Variant::Default,
-                            w,
-                            cx,
-                            |s, w, cx| {
-                                if let Some(p) = &mut s.devices.panel {
-                                    p.reset_target(w, cx)
-                                }
-                            },
-                        )),
-                );
+                .child(controls().child(action(
+                    "device-connect",
+                    tr("连接", "Connect"),
+                    Variant::Primary,
+                    w,
+                    cx,
+                    Self::connect_device,
+                )))
         } else {
-            body = body.child(controls().child(command(
-                "device-discover",
-                tr("发现局域网设备", "Discover LAN devices"),
-                Variant::Default,
-                w,
-                cx,
-                || Device::Discover,
-            )));
-            for (i, (peer, addr)) in data.discovered.iter().enumerate() {
-                let addr = *addr;
-                body = body.child(
-                    row()
-                        .flex_none()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!("{} · {addr}", peer.name)),
-                        )
-                        .child(action(
-                            ("device-use", i),
-                            tr("填入地址", "Use address"),
-                            Variant::Default,
-                            w,
-                            cx,
-                            move |s, w, cx| {
-                                if let Some(p) = &mut s.devices.panel {
-                                    p.reset_target(w, cx);
-                                    p.address.update(cx, |field, cx| {
-                                        field.set_value(addr.to_string(), w, cx)
-                                    });
-                                    p.pin.update(cx, |field, cx| {
-                                        field.set_value("", w, cx);
-                                        field.focus(w, cx);
-                                    });
-                                }
-                            },
-                        )),
-                );
-            }
-            let warning = tr(
-                "发现结果不可信。请通过其他渠道向主机本人核对指纹，确认无误后再输入密码。",
-                "Discovery is unverified. Check the fingerprint directly with the host over another channel before entering a password.",
-            );
-            body = body
+            let warning = if self.demo {
+                tr(
+                    "此处使用模拟指纹和密码，不会连接真实设备。",
+                    "Use a dummy fingerprint and password. No real connection is made.",
+                )
+            } else {
+                tr(
+                    "发现结果未经验证。请通过其他渠道向主机本人核对指纹，再输入密码。",
+                    "Discovery is unverified. Check the fingerprint directly with the host over another channel before entering a password.",
+                )
+            };
+            body.child(controls().child(back))
                 .child(input(
                     &p.address,
-                    tr(
-                        "主机 IPv4:端口（如 192.168.1.5:8443）",
-                        "Host IPv4:port (e.g. 192.168.1.5:8443)",
-                    ),
+                    tr("主机地址", "Host address"),
+                    "192.168.1.5:8443",
                     cx,
                 ))
+                .child(
+                    form::field(form::description(tr("主机指纹", "Host fingerprint"), cx)).child(
+                        text_input(
+                            &p.pin,
+                            tr(
+                                "粘贴完整的 64 位指纹",
+                                "Paste the full 64-digit fingerprint",
+                            ),
+                            InputSize::Medium,
+                            cx,
+                            |i| i.tab_index(0),
+                        ),
+                    ),
+                )
                 .child(form::description(warning, cx))
-                .child(input(&p.pin, tr("主机指纹", "Host fingerprint"), cx))
                 .child(controls().child(action(
                     "device-verify",
                     tr("已独立核对指纹", "I verified the fingerprint"),
@@ -276,92 +305,7 @@ impl Desktop {
                     w,
                     cx,
                     Self::verify_target,
-                )));
+                )))
         }
-        body = body.child(form::section(tr("在本机托管", "Host on this device"), cx));
-        if let Some(addr) = data.host.listening {
-            let name = data.host.identity.as_ref().map_or("", |p| p.name.as_str());
-            body = body.child(form::setting_row(format!("{name} · {addr}")).child(action(
-                "device-stop",
-                tr("停止托管", "Stop hosting"),
-                Variant::Danger,
-                w,
-                cx,
-                |s, _, _| {
-                    if let Some(p) = &mut s.devices.panel {
-                        p.clear_code();
-                    }
-                    s.device_command(Device::Host(Host::Stop));
-                },
-            )));
-            if let Some(code) = &p.code {
-                body = body.child(
-                    form::setting_row(div().font(mono_font(cx)).child(code.clone())).child(action(
-                        "device-hide",
-                        tr("隐藏密码", "Hide password"),
-                        Variant::Ghost,
-                        w,
-                        cx,
-                        |s, _, _| {
-                            if let Some(p) = &mut s.devices.panel {
-                                p.clear_code()
-                            }
-                        },
-                    )),
-                );
-            }
-            if data.host.challenge_active {
-                body = body.child(form::description(
-                    tr(
-                        "密码有效。请私下告知访客。",
-                        "Password active. Share it privately with the visitor.",
-                    ),
-                    cx,
-                ));
-            }
-            body = body
-                .child(input(&p.custom, tr("自定义密码", "Custom password"), cx))
-                .child(
-                    controls()
-                        .child(action(
-                            "device-generate",
-                            tr("生成一次性密码", "Generate one-time password"),
-                            Variant::Primary,
-                            w,
-                            cx,
-                            |s, w, cx| s.issue(false, w, cx),
-                        ))
-                        .child(action(
-                            "device-custom",
-                            tr("使用自定义密码", "Use custom password"),
-                            Variant::Default,
-                            w,
-                            cx,
-                            |s, w, cx| s.issue(true, w, cx),
-                        )),
-                );
-        } else {
-            let warning = tr(
-                "普通本地项目默认共享。请先在“已连接”中检查共享范围。访客可通过 Agent 在本机执行命令，项目不是沙箱。",
-                "Local projects are shared by default. Review sharing in Connected first. Visitors can run commands through agents on this device. Projects are not sandboxes.",
-            );
-            body = body
-                .child(form::description(warning, cx))
-                .child(input(&p.name, tr("本机设备名", "Device name"), cx))
-                .child(input(
-                    &p.listen,
-                    tr("本机私有 IPv4:端口", "Local private IPv4:port"),
-                    cx,
-                ))
-                .child(controls().child(action(
-                    "device-host",
-                    tr("开启局域网托管", "Start LAN hosting"),
-                    Variant::Default,
-                    w,
-                    cx,
-                    Self::start_host,
-                )));
-        }
-        body
     }
 }

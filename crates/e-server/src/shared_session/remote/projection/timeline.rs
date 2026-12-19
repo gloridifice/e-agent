@@ -1,4 +1,4 @@
-use super::{failure, heartbeat, text};
+use super::{failure, heartbeat, prompt, text, Receipts};
 use e_runtime::{
     agent::{
         TimelineEvent, TimelineFact as F, TimelineRecord, ToolActivity, ToolCapability, TurnStop,
@@ -8,9 +8,9 @@ use e_runtime::{
     AgentEvent,
 };
 
-pub(super) fn history(entry: &HistoryEntry) -> HistoryEntry {
+pub(super) fn history(entry: &HistoryEntry, receipts: Receipts<'_>) -> HistoryEntry {
     let fact = match &entry.fact {
-        HistoryFact::User(body) => HistoryFact::User(text(body)),
+        HistoryFact::User(body) => HistoryFact::User(prompt(body, receipts)),
         HistoryFact::Assistant(body) => HistoryFact::Assistant(text(body)),
         HistoryFact::Notice(_) => HistoryFact::Notice("Session update".into()),
         HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. } => {
@@ -41,31 +41,37 @@ pub(super) fn history(entry: &HistoryEntry) -> HistoryEntry {
     }
 }
 
-pub(super) fn event(event: &TimelineEvent) -> AgentEvent {
+pub(super) fn event(event: &TimelineEvent, receipts: Receipts<'_>) -> AgentEvent {
     use TimelineEvent as T;
     AgentEvent::Timeline(match event {
-        T::Append(item) => match record(item) {
+        T::Append(item) => match record(item, receipts) {
             Some(item) => T::Append(item),
             None => return heartbeat(),
         },
         T::Snapshot { records, truncated } => T::Snapshot {
-            records: records.iter().filter_map(record).collect(),
+            records: records
+                .iter()
+                .filter_map(|item| record(item, receipts))
+                .collect(),
             truncated: *truncated,
         },
         T::History { records, has_more } => T::History {
-            records: records.iter().filter_map(record).collect(),
+            records: records
+                .iter()
+                .filter_map(|item| record(item, receipts))
+                .collect(),
             has_more: *has_more,
         },
     })
 }
 
-pub(super) fn record(item: &TimelineRecord) -> Option<TimelineRecord> {
+pub(super) fn record(item: &TimelineRecord, receipts: Receipts<'_>) -> Option<TimelineRecord> {
     Some(TimelineRecord {
         sequence: item.sequence,
         time_ms: item.time_ms,
         surface: item.surface.clone(),
         source_sequences: item.source_sequences.clone(),
-        fact: fact(&item.fact)?,
+        fact: fact(&item.fact, receipts)?,
     })
 }
 
@@ -99,7 +105,7 @@ fn activity(tool: &ToolActivity) -> ToolActivity {
     }
 }
 
-fn fact(value: &F) -> Option<F> {
+fn fact(value: &F, receipts: Receipts<'_>) -> Option<F> {
     Some(match value {
         F::UserMessage {
             text: body,
@@ -114,7 +120,7 @@ fn fact(value: &F) -> Option<F> {
                 return None;
             }
             F::UserMessage {
-                text: text(body),
+                text: prompt(body, receipts),
                 source_kind: source_kind.clone(),
                 content: Vec::new(),
                 source: Default::default(),
@@ -162,7 +168,7 @@ fn fact(value: &F) -> Option<F> {
             if !matches!(inner.as_ref(), F::ToolCall(_) | F::ToolResult { .. }) {
                 return None;
             }
-            return fact(inner);
+            return fact(inner, receipts);
         }
         F::ToolResult {
             activity_id,

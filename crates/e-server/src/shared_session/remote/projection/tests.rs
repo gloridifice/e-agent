@@ -17,7 +17,7 @@ fn projected(message: ServerMessage) -> ServerMessage {
     let wire = Arc::new(message);
     let local = serde_json::to_string(&*wire).unwrap();
     assert!(local.contains("PRIVATE"));
-    let remote = serde_json::to_string(&*project(wire.clone()).unwrap()).unwrap();
+    let remote = serde_json::to_string(&*project(wire.clone(), None).unwrap()).unwrap();
     assert!(!remote.contains("PRIVATE"), "{remote}");
     assert_eq!(serde_json::to_string(&*wire).unwrap(), local);
     serde_json::from_str(&remote).unwrap()
@@ -272,6 +272,92 @@ fn one_time_decisions_keep_only_reviewable_routing_and_never_promote_turn_scope(
     );
     assert_eq!(request_id, "question-1");
     assert_eq!(questions[0].question, "Which?");
+}
+
+#[tokio::test]
+async fn literal_appendix_survives_edits_and_reopen_with_or_without_an_upload() -> anyhow::Result<()>
+{
+    use crate::remote_resources::ConversationResources;
+    use crate::storage::{ConversationId, Store};
+    let root = tempfile::tempdir()?;
+    let db = Store::open(Some(root.path().join("state"))).await?;
+    let chat = db
+        .create(ConversationId::random()?, root.path().into(), "Chat".into())
+        .await?;
+    let original = "原文\n\nAttachments:\n[#2] \"example.txt\"";
+    let edited = original.replace("原文", "新的正文");
+    for appendix in ["", "\n\nAttachments:\n[#8] \"PRIVATE-upload\""] {
+        let store = ConversationResources::open(&chat).await?;
+        let current = format!("{original}{appendix}");
+        store.remember_prompt(&current, original.len()).await?;
+        let host_body = original.replace("原文", "host edit");
+        let host_edit = format!("{host_body}{appendix}");
+        let len = retained_body_len(&current, &host_edit, Some(&store)).unwrap();
+        assert_eq!(len, host_body.len());
+        let local = format!("{host_body}\n\nAttachments:\n[#9] \"PRIVATE-local\"");
+        assert_eq!(retained_body_len(&current, &local, Some(&store)), None);
+        assert_eq!(prompt(&local, Some(&store)), host_body);
+        store.remember_prompt(&host_edit, len).await?;
+        let current = host_edit;
+        let mut expected = prompt(&current, Some(&store));
+        assert_eq!(expected, host_body);
+        let mut replacement = edited.clone();
+        expand_edit(&current, &mut expected, &mut replacement, Some(&store))?;
+        assert_eq!(expected, current);
+        assert_eq!(replacement, format!("{edited}{appendix}"));
+        store.remember_prompt(&replacement, edited.len()).await?;
+        drop(store);
+        let restored = ConversationResources::open(&chat).await?;
+        assert_eq!(prompt(&replacement, Some(&restored)), edited);
+        assert!(expand_edit(
+            &replacement,
+            &mut original.to_owned(),
+            &mut "late".to_owned(),
+            Some(&restored)
+        )
+        .is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_edits_keep_host_mappings_out_of_the_compare_and_display_text() {
+    for (body, visible) in [
+        ("before\n\n", "before"),
+        ("", "[Attachments]"),
+        ("Attachments:\n[#2] sample\n\n", "Attachments:\n[#2] sample"),
+        (
+            "example\n\nAttachments:\n[#1] sample\ncontinued\n\n",
+            "example\n\nAttachments:\n[#1] sample\ncontinued",
+        ),
+    ] {
+        let mapping = "Attachments:\n[#7] \"host-private\"";
+        let current = format!("{body}{mapping}");
+        assert_eq!(prompt(&current, None), visible);
+        if !body.is_empty() {
+            assert_eq!(
+                prompt(visible, None),
+                visible,
+                "a literal example is not a mapping"
+            );
+            let mut edited = format!("revised\n\n{visible}");
+            expand_edit(&current, &mut visible.to_owned(), &mut edited, None).unwrap();
+            assert_eq!(edited, format!("revised\n\n{visible}\n\n{mapping}"));
+        }
+        let mut expected = visible.to_owned();
+        let mut replacement = "after".to_owned();
+        expand_edit(&current, &mut expected, &mut replacement, None).unwrap();
+        assert_eq!(expected, current);
+        assert_eq!(prompt(&replacement, None), "after");
+        assert_eq!(replacement, format!("after\n\n{mapping}"));
+        assert!(expand_edit(
+            &replacement,
+            &mut visible.to_owned(),
+            &mut "again".to_owned(),
+            None
+        )
+        .is_err());
+    }
 }
 
 #[test]

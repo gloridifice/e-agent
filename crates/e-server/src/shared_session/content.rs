@@ -1,14 +1,14 @@
-use super::Command;
+use super::{Command, ResourceAccess};
 use crate::remote_resources::{ConversationResources, PendingSubmission, StagedUpload};
+use crate::storage::{Conversation, LocalRecord, RecordContent, Watermark};
 use anyhow::{ensure, Context, Result};
 use e_runtime::{
     agent::{
         ActivityState, TimelineEvent, TimelineFact, TimelineRecord, ToolActivity, ToolCapability,
-        ToolReference,
     },
     lan::streams::{Transfer, TransferRequest},
     remote_resources::{Occurrence, Publication, ResourceKind, MAX_UPLOADS},
-    shared_session::{Action, ClientMessage, HistoryFact, ServerMessage, ToolStatus, Update},
+    shared_session::{Action, ClientMessage, ServerMessage, ToolStatus, Update},
     tool_data::{ToolPreview, ToolPreviewPrimary},
     tool_observation::{sensitive, Operation, PROTECTED_DETAIL},
     AgentEvent, Binding,
@@ -63,6 +63,7 @@ pub(super) struct Content {
     closed: watch::Receiver<()>,
     batch: Mutex<Option<Batch>>,
     cancel: watch::Sender<()>,
+    history: Mutex<Option<(u64, u64)>>,
     tools: Mutex<VecDeque<Observed>>,
 }
 
@@ -74,6 +75,7 @@ impl Streams {
             closed,
             batch: Mutex::default(),
             cancel: watch::channel(()).0,
+            history: Mutex::default(),
             tools: Mutex::default(),
         });
         self.0.lock().unwrap().insert(index, content.clone());
@@ -121,7 +123,7 @@ impl Content {
         drop(abandoned);
     }
 
-    async fn owner(&self, upload: Option<Fence>) -> Result<ConversationResources> {
+    async fn access(&self, upload: Option<Fence>) -> Result<ResourceAccess> {
         let (client, tx) = self.actor.get().context("unbound stream")?;
         let (reply, receive) = oneshot::channel();
         tx.upgrade()
@@ -132,7 +134,10 @@ impl Content {
                 reply,
             })
             .map_err(|_| anyhow::anyhow!("conversation busy"))?;
-        let access = receive.await?;
+        Ok(receive.await?)
+    }
+
+    async fn resources(access: &ResourceAccess) -> Result<ConversationResources> {
         let resources = access
             .store
             .get_or_try_init(|| ConversationResources::open(&access.lease))
@@ -177,7 +182,7 @@ impl Content {
                     "invalid upload count"
                 );
                 let fence = (id, generation, binding);
-                let resources = self.owner(Some(fence)).await?;
+                let resources = Self::resources(&self.access(Some(fence)).await?).await?;
                 let mut files = Vec::new();
                 let mut indices = std::collections::HashSet::new();
                 for _ in 0..count {
@@ -190,7 +195,7 @@ impl Content {
                     );
                 }
                 stream.body.read_to_end(0).await?;
-                self.owner(Some(fence)).await?;
+                self.access(Some(fence)).await?;
                 let index = stream.body.id().index();
                 let (claimed, wait) = oneshot::channel();
                 {
@@ -218,22 +223,28 @@ impl Content {
                 ..
             } => {
                 stream.body.read_to_end(0).await?;
-                let Observed { tool, call, .. } = self
-                    .tools
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .rev()
-                    .find(|entry| &entry.occurrence == occurrence)
-                    .cloned()
-                    .context("unknown occurrence")?;
-                let resources = self.owner(None).await?;
-                use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-                use sha2::{Digest, Sha256};
-                let revision = URL_SAFE_NO_PAD
-                    .encode(Sha256::digest(serde_json::to_vec(&(occurrence, &tool))?));
+                let access = self.access(None).await?;
+                let Observed { tool, call, .. } = match occurrence {
+                    Occurrence::History(sequence) => {
+                        self.history_tool(&access.lease, *sequence).await?
+                    }
+                    Occurrence::Timeline { .. } => self
+                        .tools
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .rev()
+                        .find(|entry| &entry.occurrence == occurrence)
+                        .cloned()
+                        .context("unknown occurrence")?,
+                };
+                let resources = Self::resources(&access).await?;
                 let resource = match kind {
                     ResourceKind::Preview => {
+                        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+                        use sha2::{Digest, Sha256};
+                        let revision = URL_SAFE_NO_PAD
+                            .encode(Sha256::digest(serde_json::to_vec(&(occurrence, &tool))?));
                         let Publication::Preview(preview) = resources
                             .publish_preview(&format!("preview:{revision}"), &tool)
                             .await?
@@ -251,24 +262,9 @@ impl Content {
                                 ),
                             "not a successful image read"
                         );
-                        let image = match occurrence {
-                            Occurrence::History(_) => {
-                                resources
-                                    .saved_image(call.as_deref().context("no saved call")?)
-                                    .await?
-                            }
-                            Occurrence::Timeline { .. } => {
-                                let Some(ToolReference::Path { path }) = tool.reference else {
-                                    anyhow::bail!("missing image")
-                                };
-                                ensure!(
-                                    !sensitive(&path) && !path.contains(PROTECTED_DETAIL),
-                                    "private reference"
-                                );
-                                let key = call.unwrap_or_else(|| format!("image:{revision}"));
-                                resources.publish_image(&key, path.into()).await?
-                            }
-                        };
+                        let image = resources
+                            .saved_image(call.as_deref().context("no saved call")?)
+                            .await?;
                         let Publication::Image { full, thumbnail } = image else {
                             anyhow::bail!("not an image")
                         };
@@ -280,10 +276,63 @@ impl Content {
                     }
                 };
                 let bytes = resources.read(resource.key).await?;
-                self.owner(None).await?;
+                self.access(None).await?;
                 stream.finish(Some((resource, bytes))).await
             }
         }
+    }
+
+    async fn history_tool(&self, lease: &Conversation, sequence: u64) -> Result<Observed> {
+        ensure!(
+            self.history
+                .lock()
+                .unwrap()
+                .is_some_and(|(low, high)| (low..=high).contains(&sequence)),
+            "unseen history"
+        );
+        let before = sequence
+            .checked_add(1)
+            .and_then(Watermark::from_sequence)
+            .context("invalid sequence")?;
+        let (mark, LocalRecord::Captured(record)) = lease
+            .recent_records(Some(before))
+            .await?
+            .entries
+            .pop()
+            .context("missing history")?
+        else {
+            anyhow::bail!("not a captured tool")
+        };
+        let RecordContent::ToolSummary { facts, preview, .. } = record.content else {
+            anyhow::bail!("not a tool")
+        };
+        ensure!(
+            mark.sequence() == sequence
+                && facts.valid()
+                && facts.operation == Some(Operation::Read)
+                && facts.status == ToolStatus::Completed,
+            "not a completed read"
+        );
+        let path = facts.operand.context("missing operand")?;
+        Ok(Observed {
+            occurrence: Occurrence::History(sequence),
+            call: preview.and_then(|(_, snapshot)| snapshot.call),
+            tool: ToolActivity {
+                metadata: None,
+                id: sequence.to_string(),
+                capability: ToolCapability::Read,
+                label: "read".into(),
+                summary: String::new(),
+                state: ActivityState::Success,
+                reference: None,
+                items: vec![],
+                preview: Some(ToolPreview {
+                    name: "read".into(),
+                    primary: ToolPreviewPrimary::Location { path, lines: None },
+                    secondary: None,
+                }),
+            },
+        })
     }
 
     // Only compact calls that have a corresponding projected timeline record qualify.
@@ -298,46 +347,13 @@ impl Content {
                 return;
             }
             ServerMessage::History { entries, .. } => {
-                for entry in entries {
-                    let (HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. }) =
-                        &entry.fact
-                    else {
-                        continue;
-                    };
-                    if facts.valid()
-                        && facts.operation == Some(Operation::Read)
-                        && facts.status == ToolStatus::Completed
-                    {
-                        let Some(path) = facts.operand.as_ref() else {
-                            continue;
-                        };
-                        // A history operand is display text. It cannot grant an image read.
-                        self.remember(Observed {
-                            occurrence: Occurrence::History(entry.sequence),
-                            call: match &entry.fact {
-                                HistoryFact::ToolSnapshot { snapshot, .. } => snapshot.call.clone(),
-                                _ => None,
-                            },
-                            tool: ToolActivity {
-                                metadata: None,
-                                id: entry.sequence.to_string(),
-                                capability: ToolCapability::Read,
-                                label: "read".into(),
-                                summary: String::new(),
-                                state: ActivityState::Success,
-                                reference: None,
-                                items: vec![],
-                                preview: Some(ToolPreview {
-                                    name: "read".into(),
-                                    primary: ToolPreviewPrimary::Location {
-                                        path: path.clone(),
-                                        lines: None,
-                                    },
-                                    secondary: None,
-                                }),
-                            },
-                        });
-                    }
+                // Older pages follow the server-owned cursor. Retain the delivered range,
+                // not every tool body, and resolve only immutable records from this lease.
+                if let (Some(first), Some(last)) = (entries.first(), entries.last()) {
+                    let mut history = self.history.lock().unwrap();
+                    let (low, high) = history.get_or_insert((first.sequence, last.sequence));
+                    *low = (*low).min(first.sequence);
+                    *high = (*high).max(last.sequence);
                 }
                 return;
             }

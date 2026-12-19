@@ -106,7 +106,7 @@ impl Service {
         let evict = Arc::new(tokio::sync::Notify::new());
         let remote = Remote {
             link: active.clone(),
-            scope: scope.clone(),
+            scope,
             #[cfg(feature = "lan")]
             content,
             creating,
@@ -116,15 +116,6 @@ impl Service {
             biased;
             _ = active.changed() => Ok(()),
             _ = evict.notified() => Ok(()),
-            _ = async {
-                loop {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    if scope.check(None).await.is_err() { break; }
-                }
-            } => {
-                self.release_remote(&link).await;
-                Ok(())
-            },
             result = self.subscribe(stream, target, None, Some(remote)) => result,
         }
     }
@@ -158,4 +149,4 @@ impl Service {
 }
 
 mod projection;
-pub(super) use projection::project;
+pub(super) use projection::{expand_edit, project, retained_body_len};

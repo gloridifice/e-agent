@@ -24,6 +24,7 @@ pub struct StagedUpload {
 /// Move into the actor with the request, not into a task waiting for its reply.
 pub struct PendingSubmission {
     message: String,
+    body_len: usize,
     uploads: Vec<StagedUpload>,
 }
 
@@ -46,18 +47,59 @@ impl PendingSubmission {
                     .context("missing file")?;
                 ensure!(next.accepted.insert(name.to_owned()), "duplicate upload");
             }
-            next.persist(&owner.private)?;
+            owner.commit_prompt(&mut index, next, &self.message, self.body_len)?;
             for file in &mut self.uploads {
                 file.path.disable_cleanup(true);
             }
-            *index = next;
             Ok(self.message)
         })
         .await
     }
 }
 
+impl Owner {
+    fn commit_prompt(
+        &self,
+        index: &mut Index,
+        mut next: Index,
+        message: &str,
+        body_len: usize,
+    ) -> Result<()> {
+        let key = hex(&hash(message.as_bytes()));
+        ensure!(
+            next.prompt_bodies
+                .insert(key.clone(), body_len)
+                .is_none_or(|n| n == body_len),
+            "conflicting prompt boundary"
+        );
+        next.persist(&self.private)?;
+        *index = next;
+        self.prompt_bodies.write().unwrap().insert(key, body_len);
+        Ok(())
+    }
+}
+
 impl ConversationResources {
+    pub(crate) fn body_len(&self, message: &str) -> Option<usize> {
+        let key = hex(&hash(message.as_bytes()));
+        self.0.prompt_bodies.read().unwrap().get(&key).copied()
+    }
+
+    pub(crate) async fn remember_prompt(&self, message: &str, body_len: usize) -> Result<()> {
+        if let Some(saved) = self.body_len(message) {
+            ensure!(saved == body_len, "conflicting prompt boundary");
+            return Ok(());
+        }
+        let owner = self.0.clone();
+        let message = message.to_owned();
+        blocking(move || {
+            let mut index = owner.index.lock().unwrap();
+            let next = index.clone();
+            owner.commit_prompt(&mut index, next, &message, body_len)
+        })
+        .await
+    }
+
     /// A dedicated, finite stream per attachment. Require FIN, not just a matching prefix.
     pub async fn stage(
         &self,
@@ -135,6 +177,7 @@ impl ConversationResources {
         );
         let owner = self.0.clone();
         blocking(move || {
+            let body_len = body.len();
             if !body.is_empty() {
                 body.push_str("\n\n");
             }
@@ -155,6 +198,7 @@ impl ConversationResources {
             ensure!(body.len() <= MAX_TEXT_BYTES, "message too long");
             Ok(PendingSubmission {
                 message: body,
+                body_len,
                 uploads,
             })
         })
