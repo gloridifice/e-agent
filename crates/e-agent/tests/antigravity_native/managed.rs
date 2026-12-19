@@ -58,6 +58,13 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
     if let Some(agy) = &live {
         cmd.env("E_TEST_MANAGED_AGY_LAUNCHER", agy);
     } else {
+        let level = if settled { "automatic" } else { "manual" };
+        fs::write(
+            temp.path().join("config.toml"),
+            format!("[permissions]\nlevel = \"{level}\"\n"),
+        )
+        .unwrap();
+        cmd.env("EAGENT_CONFIG_DIR", temp.path());
         cmd.env("EAGENT_EXPERIMENTAL_DSH_ACP", "1").env(
             "EAGENT_DSH_ACP_EXECUTABLE",
             std::env::current_exe().unwrap(),

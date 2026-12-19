@@ -150,7 +150,7 @@ function registerApplicationDelegation(pi) {
       shell: { type: "string", description: "Lowercase shell name, e.g. bash, pwsh, powershell, or unknown" },
       before: sequence, after: sequence, through: sequence, order: { type: "string", enum: ["asc", "desc"] }, limit: { type: "integer", minimum: 1, maximum: 32 },
     }, []);
-    tool("e_history_read", "history_read", "Page a historical record by ID. To request a one-time controller review, select exactly one raw field at offset zero. On approval use the returned grant and next_offset for the same field.", {
+    tool("e_history_read", "history_read", "Page a historical record by ID. Request one raw field (arguments or result) at offset zero. Full access grants it automatically; other levels require controller approval. Continue with the returned grant and next_offset for the same field until there is no next_offset.", {
       id, field: { type: "string", enum: ["message", "arguments", "result", "all"] }, offset: sequence, bytes: { type: "integer", minimum: 4, maximum: 8192 }, grant: id,
     }, ["id"]);
     tool("e_command", "command", "Run a native Bash command in the background. Continue independent work; do not poll. Completion wakes this session unless paused by the user.", {

@@ -30,6 +30,7 @@ async function startPi(ctx) {
   const titles = [];
   const summaries = [];
   const expected = [];
+  let snapshotPrefix;
   const server = http.createServer(async (req, res) => {
     try {
       assert.equal(req.url, '/v1/chat/completions');
@@ -71,20 +72,31 @@ async function startPi(ctx) {
           assert.equal(records.length, 1);
           assert(!Object.hasOwn(records[0], 'text'));
           name = 'e_history_read';
-          args = records[0].kind === 'user' ? { id: records[0].id } : { id: records[0].id, field: 'result' };
+          args = records[0].kind === 'user' ? { id: records[0].id } : { id: records[0].id, field: 'result', bytes: 4 };
         } else if (last.tool_call_id === 'call_read') {
           assert.match(text, /PI_LOCAL_SNAPSHOT_MARKER/);
         } else {
-          assert.equal(last.tool_call_id, 'call_history_read');
+          assert.match(text, /^\{/, 'History read failed: ' + text.slice(0, 120));
           const data = JSON.parse(text);
-          if (data.message) assert.equal(data.message.text, 'first turn');
-          else {
+          if (requests.at(-1)[1] === 'lookup the first turn') {
+            assert.equal(data.message.text, 'first turn');
+          } else if (last.tool_call_id === 'call_history_read_tail') {
             assert.equal(data.result.status, 'available');
-            assert.match(data.result.text, /PI_LOCAL_SNAPSHOT_MARKER/);
+            assert.equal(data.result.offset, 4);
+            assert.equal(data.result.next_offset, null);
+            assert.match(snapshotPrefix + data.result.text, /PI_LOCAL_SNAPSHOT_MARKER/);
+          } else {
+            assert.equal(last.tool_call_id, 'call_history_read');
+            assert.equal(data.result.status, 'available');
+            assert.equal(data.result.next_offset, 4);
+            assert(data.result.grant);
+            snapshotPrefix = data.result.text;
+            name = 'e_history_read';
+            args = { id: data.record.id, field: 'result', grant: data.result.grant, offset: data.result.next_offset };
           }
         }
         if (name) {
-          const id = `call_${name.replace(/^e_/, '')}`;
+          const id = `call_${name.replace(/^e_/, '')}${args.grant ? '_tail' : ''}`;
           const tool_calls = [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }];
           res.writeHead(200, { 'content-type': 'text/event-stream' });
           for (const stop of [false, true]) {
@@ -176,11 +188,11 @@ prompt_macros = [{ id = "alternate", model = "acceptance/temporary", prompt = "t
   async function send(input, model = 'baseline', body = input) {
     expected.push([model, body]);
     await ctx.submit(input);
-    if (input === 'review saved tool result') {
-      await ctx.expect('Historical tool data (application permission)');
-      ctx.key('y');
-    }
-    await ctx.expect(`Receipt-${expected.length}-${model}`);
+    const receipt = `Receipt-${expected.length}-${model}`;
+    await ctx.until(text => {
+      assert(!text.includes('Historical tool data (application permission)'), 'Unexpected history review in Full access');
+      return text.includes(receipt);
+    }, receipt);
     await ctx.until(() => titles.length > 0, 'isolated first-turn title request');
     assert.deepEqual(titles, [['baseline', 'first turn']]);
     assert.deepEqual(requests, expected);
@@ -230,5 +242,5 @@ export async function route(ctx) {
   await send('lookup the first turn');
   await send('record a tool snapshot');
   await send('review saved tool result');
-  ctx.step('Controller approved one saved raw result through the installed Pi companion');
+  ctx.step('Full access returned both pages of a saved result through the installed Pi companion without a prompt');
 }

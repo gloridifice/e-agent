@@ -34,10 +34,8 @@ struct Scope {
 }
 
 struct Pending {
-    scope: Scope,
     key: ApprovalKey,
-    source: SnapshotField,
-    bytes: Option<usize>,
+    request: Box<FieldRequest>,
     reply: oneshot::Sender<Response>,
 }
 
@@ -59,7 +57,7 @@ impl Access {
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.pending
             .as_ref()
-            .map(|p| p.scope.expires)
+            .map(|p| p.request.scope.expires)
             .or_else(|| self.pager.as_ref().map(|p| p.scope.expires))
     }
 }
@@ -80,7 +78,7 @@ impl Actor {
             .history_access
             .pending
             .as_ref()
-            .is_some_and(|p| p.reply.is_closed() || !self.valid_history_scope(&p.scope))
+            .is_some_and(|p| p.reply.is_closed() || !self.valid_history_scope(&p.request.scope))
         {
             self.withdraw_history_access("expired");
         } else if self
@@ -99,9 +97,10 @@ impl Actor {
             let _ = self.broadcast(Update::Agent(AgentEvent::Interaction(
                 InteractionEvent::ApprovalWithdrawn { key: pending.key },
             )));
-            let _ = pending
-                .reply
-                .send(Response::ok(field_status(pending.scope.field, status)));
+            let _ = pending.reply.send(Response::ok(field_status(
+                pending.request.scope.field,
+                status,
+            )));
         }
     }
 
@@ -119,19 +118,11 @@ impl Actor {
             Err(error) => {
                 let _ = reply.send(Response::error(409, error));
             }
-            Ok(ReadAction::Ask(request)) => {
-                let ReviewRequest {
-                    review,
-                    scope,
-                    source,
-                    bytes,
-                } = *request;
-                let key = review.key.clone();
+            Ok(ReadAction::Grant(request)) => self.release_history_field(*request, reply).await,
+            Ok(ReadAction::Ask(request, review)) => {
                 self.history_access.pending = Some(Pending {
-                    scope,
-                    key,
-                    source,
-                    bytes,
+                    key: review.key.clone(),
+                    request,
                     reply,
                 });
                 if self.broadcast(Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
@@ -233,6 +224,14 @@ impl Actor {
             field,
             expires: Instant::now() + ACCESS_TIME,
         };
+        let request = Box::new(FieldRequest {
+            scope,
+            source,
+            bytes: read.bytes,
+        });
+        if self.allows_history_field() {
+            return Ok(ReadAction::Grant(request));
+        }
         let review = ApprovalReview {
             automation: None,
             key: ApprovalKey {
@@ -244,7 +243,7 @@ impl Actor {
             fields: vec![
                 ApprovalField {
                     label: "Conversation record".into(),
-                    value: scope.record.as_str().into(),
+                    value: request.scope.record.as_str().into(),
                 },
                 ApprovalField {
                     label: "Field".into(),
@@ -258,12 +257,21 @@ impl Actor {
             reason: None,
             child_task: None,
         };
-        Ok(ReadAction::Ask(Box::new(ReviewRequest {
-            review,
-            scope,
-            source,
-            bytes: read.bytes,
-        })))
+        Ok(ReadAction::Ask(request, review))
+    }
+
+    fn allows_history_field(&self) -> bool {
+        crate::permissions::Broker::for_session(self.id.as_str()).allows_history_field()
+    }
+
+    pub(super) async fn refresh_history_access(&mut self) -> anyhow::Result<()> {
+        if self.history_access.reviewing() && self.allows_history_field() {
+            self.expire_history_access();
+            if let Some(pending) = self.history_access.pending.take() {
+                self.approve_history_review(pending).await?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn decide_history_access(
@@ -284,13 +292,46 @@ impl Actor {
             return Ok(());
         }
         let pending = self.history_access.pending.take().expect("owned review");
+        self.approve_history_review(pending).await
+    }
+
+    async fn approve_history_review(&mut self, pending: Pending) -> anyhow::Result<()> {
         self.broadcast(Update::Agent(AgentEvent::Interaction(
-            InteractionEvent::ApprovalWithdrawn { key },
+            InteractionEvent::ApprovalWithdrawn { key: pending.key },
         )))?;
+        self.release_history_field(*pending.request, pending.reply)
+            .await;
+        Ok(())
+    }
+
+    async fn release_history_field(
+        &mut self,
+        request: FieldRequest,
+        reply: oneshot::Sender<Response>,
+    ) {
+        let response = match self.open_history_field(request, &reply).await {
+            Ok(value) => Response::ok(value),
+            Err(error) => Response::error(409, error),
+        };
+        if reply.send(response).is_err() {
+            self.history_access.pager = None;
+        }
+    }
+
+    async fn open_history_field(
+        &mut self,
+        request: FieldRequest,
+        reply: &oneshot::Sender<Response>,
+    ) -> anyhow::Result<Value> {
+        let FieldRequest {
+            scope,
+            source,
+            bytes,
+        } = request;
         let root = self.store.root.clone();
         let conversation = self.id.as_str().to_owned();
-        let field = pending.scope.field;
-        let snapshot = pending.source.snapshot;
+        let field = scope.field;
+        let snapshot = source.snapshot;
         let payload = tokio::task::spawn_blocking(move || {
             let (fact, raw) = snapshot
                 .load_field(&root, &conversation, field == Field::Result)
@@ -328,19 +369,19 @@ impl Actor {
         .await
         .ok()
         .flatten();
-        let response = if pending.reply.is_closed() || !self.valid_history_scope(&pending.scope) {
+        let response = if reply.is_closed() || !self.valid_history_scope(&scope) {
             field_status(field, "expired")
         } else if let Some((text, truncated, encoding)) = payload {
             let mut pager = Pager {
-                scope: pending.scope,
-                entry: serde_json::to_value(pending.source.record)?,
+                scope,
+                entry: serde_json::to_value(source.record)?,
                 text,
                 truncated,
                 encoding,
                 token: RecordId::random()?,
                 next: 0,
             };
-            let (value, next) = pager.page(0, pending.bytes)?;
+            let (value, next) = pager.page(0, bytes)?;
             if let Some(next) = next {
                 pager.next = next;
                 self.history_access.pager = Some(pager);
@@ -349,22 +390,19 @@ impl Actor {
         } else {
             field_status(field, "unavailable")
         };
-        if pending.reply.send(Response::ok(response)).is_err() {
-            self.history_access.pager = None;
-        }
-        Ok(())
+        Ok(response)
     }
 }
 
-struct ReviewRequest {
-    review: ApprovalReview,
+struct FieldRequest {
     scope: Scope,
     source: SnapshotField,
     bytes: Option<usize>,
 }
 
 enum ReadAction {
-    Ask(Box<ReviewRequest>),
+    Grant(Box<FieldRequest>),
+    Ask(Box<FieldRequest>, ApprovalReview),
     Reply(Value),
 }
 

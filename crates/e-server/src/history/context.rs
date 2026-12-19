@@ -184,7 +184,7 @@ impl View<'_> {
             });
             if self.retrieval {
                 index["search"] = serde_json::json!({"tool":"e_history_search", "arguments":{"after":after.sequence(), "through":omitted.sequence()}});
-                index["read"] = "Use e_history_read with a returned record id; continue with next_offset. Tool details require approval.".into();
+                index["read"] = "Use e_history_read with a returned record id; continue with next_offset. Request tool arguments or results one field at a time.".into();
             } else {
                 index["read"] = "This agent has no application history tools.".into();
             }

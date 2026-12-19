@@ -468,6 +468,13 @@ async fn run(tmp: &tempfile::TempDir) {
     // Force a fresh binding after restart rather than relying on a sealed Pi file.
     fs::remove_file(fs::read_to_string(cwd.join("return-session")).unwrap()).unwrap();
     fs::write(cwd.join("small-window"), []).unwrap();
+    fs::write(
+        tmp.path().join("config/config.toml"),
+        format!(
+            "[context]\nfallback_turns = 4\n[permissions.sessions]\n{conversation} = \"manual\"\n"
+        ),
+    )
+    .unwrap();
     let mut server = start();
     let mut client = connect(&endpoint, &mut server).await;
     client
@@ -496,7 +503,8 @@ async fn run(tmp: &tempfile::TempDir) {
         })
         .await
         .unwrap();
-    let mut reviewed = false;
+    let mut reviewed = None;
+    let mut withdrawn = false;
     loop {
         let message = next(&mut client).await;
         let public = serde_json::to_string(&message).unwrap();
@@ -514,26 +522,30 @@ async fn run(tmp: &tempfile::TempDir) {
                     })),
                 ..
             } => {
-                assert!(!reviewed && review.key.request_id.starts_with("e-history-once-"));
+                assert!(reviewed.is_none() && review.key.request_id.starts_with("e-history-once-"));
                 assert!(review
                     .fields
                     .iter()
                     .any(|f| f.label == "Field" && f.value == "arguments"));
-                reviewed = true;
-                assert_eq!(
-                    act(
-                        &mut client,
-                        control.generation,
-                        2,
-                        review.key.binding,
-                        Action::DecideApproval {
-                            key: review.key,
-                            decision: e_runtime::ApprovalDecision::Approve
-                        }
-                    )
-                    .await,
-                    None
-                );
+                reviewed = Some(review.key.clone());
+                client
+                    .send(&ClientMessage::Act {
+                        generation: control.generation,
+                        id: 2,
+                        binding: Some(review.key.binding),
+                        action: Action::SetSessionPermission { level: None },
+                    })
+                    .await
+                    .unwrap();
+            }
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })),
+                ..
+            } => {
+                assert_eq!(reviewed.as_ref(), Some(&key));
+                assert!(!withdrawn);
+                withdrawn = true;
             }
             ServerMessage::Update {
                 update:
@@ -541,11 +553,14 @@ async fn run(tmp: &tempfile::TempDir) {
                         e_runtime::agent::AgentStatus::Idle,
                     ))),
                 ..
-            } if reviewed => break,
+            } if reviewed.is_some() => break,
             _ => (),
         }
     }
-    assert!(reviewed);
+    assert!(
+        withdrawn,
+        "restoring Full must retire the pending history review"
+    );
     let cold = fs::read_to_string(cwd.join("pi-inherited")).unwrap();
     assert!(cold.starts_with("inspect omitted tools\n\n<historical-reference>"));
     assert!(cold.contains(SUMMARY) && cold.contains("history_omitted"));
@@ -848,6 +863,12 @@ fn lookup_omitted(session: &Path, prompt: &str) {
         bridge.ok(request)["arguments"]["status"],
         "permission_spent"
     );
+    let result =
+        bridge.ok(json!({"action":"history_read","id":edits["records"][0]["id"],"field":"result"}));
+    assert!(result["result"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("PRIVATE_TAIL_OUTPUT"));
 }
 
 pub(super) fn native_codex() {

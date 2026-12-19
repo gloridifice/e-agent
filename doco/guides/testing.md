@@ -105,7 +105,7 @@ The runner builds both debug executables with the locked workspace dependencies.
 | Modules | What a pass establishes |
 | --- | --- |
 | `settings` | Help opens, Behavior navigation works, and unsupported application retry is absent. |
-| `pi-handled`, `pi-command`, `pi-route` | Installed Pi handles local input, distinguishes registered and unknown commands, and routes a typed macro to a temporary model before returning to baseline. `pi-route` also checks tool-free checkpoint inference and one approved snapshot read, using the actual HTTP requests and rendered answers. |
+| `pi-handled`, `pi-command`, `pi-route` | Installed Pi handles local input, distinguishes registered and unknown commands, and routes a typed macro to a temporary model before returning to baseline. `pi-route` also checks tool-free checkpoint inference and a two-page Full access snapshot read without a prompt, using the actual HTTP requests and rendered answers. |
 | `codex` | Installed Codex app-server completes two Responses API turns and the TUI displays both unique replies. |
 | `antigravity-tui`, `dsh-tui` | Real TUI and service with compiled ACP peers, not installed agents. Check streamed progress and tool display, or reject an approval and send again. DSH ACP requires Windows. |
 | `pi-ipc`, `codex-ipc`, `antigravity`, `dsh-acp` | Protocol fixtures exercise the session layer, including replacement snapshots, control transfer, native task handoff and recovery. |

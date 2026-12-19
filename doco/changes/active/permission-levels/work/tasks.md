@@ -26,6 +26,9 @@
   - Acceptance: The resolved tree passes joint regression without losing either branch's behavior or uncommitted main-checkout changes. Resolve the Desktop menu conflict on an integration branch and verify permissions alongside setup, context menus, completion and shortcut handling.
   - Repeat affected client and service workflows, architecture checks, formatting and Clippy on the resolved tree. Return any behavioral changes to S for requalification. Do not merge with unresolved failures or complete or archive either change as part of this handoff.
 
+- [x] 2.3 Apply the effective level to single-field history requests and reconsider pending reviews.
+  - Acceptance: Full releases arguments and results without prompting. Automatic and Manual retain explicit review. Verify switching back to inherited Full, one-time grants, paging and controller changes, then obtain independent S acceptance.
+
 ## Verification
 
 1.1: `cargo test -p e-server --lib permission` (3 passed), `cargo test -p e-runtime --lib session_client` (7 passed). The e-agent fixture binaries passed: `pi_shared receipts`, `codex_native permissions`, `codex_native shared-children`, `codex_native background`, `antigravity_native`, `cursor_native`, `claude_native`, `dsh_shared`. The shared ACP fixture checks the missing cwd and a pending approval released by restoring inheritance. Codex covers concurrent parent and child reevaluation and stale answers. `cargo fmt --all -- --check` passed. `cargo clippy -p e-server -p e-runtime --all-targets` passed with warnings; an additional `-D warnings` check stopped on runtime lints. No hosted credentials or live native agents were used.
@@ -53,5 +56,9 @@ Approved adjustment: the user accepted S's reconstructed 72-case matrix in place
 2.1 / 2.2: S issued **Go** for both changes and integrated behavior on `ee23560` (Windows). Visible Desktop and ConPTY TUI used one service and conversation. Both performed Full reads without prompting, observed default and override changes in both directions, restored inheritance and approved and denied real Pi reads after reconnect. Setup, context menus, permissions, completion and shortcuts passed. The observer saw decision hints but could not answer until takeover. The matrix passed nine runs of 72/72; Cursor passed 76 cases with 268 reopens. See REPORT.md in the external permission-dev-qa/S directory.
 
 After the protocol-only product change, S requalified IPC as above. A separate live v45 run with the `2cc01c6` binaries confirmed shared history, Full reads from each client, control transfer, Desktop Manual override visible in TUI, and denial followed by successful approval after TUI restart. See smoke.log and captures in permission-dev-qa/live45. This run supplements the independent verdict, not a new S sign-off on a later SHA.
+
+2.3: The initial Full `pi-route` run reproduced the unwanted prompt. S found that the next Pi tool hook invalidated an issued cursor (No-go). A two-page `result` request reproduced this with Pi 1.10.0 and a loopback model. After limiting supersession to pending reviews, the [terminal runner](../../../../../tools/accept.mjs) with `--only pi-route --no-build` passed with the standalone debug binaries (`e-accept-m0NGvH`). Separate Automatic and Manual runs each required one history review and completed both pages. `pi_shared checkpoints` passed the live Manual-to-inherited-Full switch, withdrawal and subsequent unprompted read; `antigravity_native managed` passed approval, denial, takeover and grant checks. Server permission, scoped history, architecture, Pi registration and formatting checks passed; library Clippy reported existing warnings.
+
+2.3 requalification: S issued **Go** after independently reviewing the revised candidate on `2185faf`, the two-page Pi loopback trace and IPC test evidence. S verified expiry and the separation from trust and authentication by source inspection, not by live interaction.
 
 Blocked: none

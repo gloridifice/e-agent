@@ -1392,6 +1392,7 @@ impl Actor {
         self.broadcast(Update::Permissions(crate::permissions::current(
             self.id.as_str(),
         )))?;
+        self.refresh_history_access().await?;
         self.sync_child_decisions()?;
         if let Some(key) = self
             .approval
@@ -1625,7 +1626,8 @@ impl Actor {
         match &event.kind {
             RuntimeEventKind::Agent(AgentEvent::Interaction(
                 InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },
-            )) => {
+            )) if self.history_access.reviewing() => {
+                // Native prompts supersede a pending review, not a granted page cursor.
                 self.withdraw_history_access("superseded");
             }
             RuntimeEventKind::Error(error)

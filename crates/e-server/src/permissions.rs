@@ -143,6 +143,9 @@ impl Broker {
     pub(crate) fn for_session(id: &str) -> Self {
         Self(current(id).effective())
     }
+    pub(crate) fn allows_history_field(&self) -> bool {
+        self.0 == Level::Full
+    }
     pub(crate) fn decide(&self, operation: Option<&ToolOperation>) -> Option<ApprovalDecision> {
         match (self.0, operation?) {
             (Level::Full, _) => Some(ApprovalDecision::Approve),
