@@ -56,7 +56,7 @@ def resources(app, build, stage):
     for size in (16, 32, 128, 256, 512):
         for scale, suffix in [(1, ''), (2, '@2x')]:
             width = str(size * scale)
-            run('sips', '-z', width, width, ROOT / 'readme/logo.png', '--out',
+            run('sips', '-z', width, width, ROOT / 'tools/macos/icon.png', '--out',
                 icons / f'icon_{size}x{size}{suffix}.png', stdout=subprocess.DEVNULL)
     run('iconutil', '-c', 'icns', icons, '-o', res / 'e.icns')
     info = {
@@ -131,6 +131,8 @@ def check_pins(binaries, pins):
 
 
 def smoke(stage, tarball, dmg, pins, identity, build):
+    from . import finder
+
     cli = stage / 'extracted'
     cli.mkdir()
     run('tar', '-xzf', tarball, '-C', cli)
@@ -142,6 +144,7 @@ def smoke(stage, tarball, dmg, pins, identity, build):
     run('hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, dmg)
     try:
         app = mount / app_name(build)
+        finder.verify(mount, app)
         verify_signature(app, identity)
         run('codesign', '--verify', '--deep', '--strict', '--verbose=2', app)
         licenses = app / 'Contents/Resources/licenses'
@@ -178,6 +181,8 @@ def packages(directory, build):
 
 
 def package(args, build, stage, out, binaries, pins):
+    from . import finder
+
     volume = stage / 'volume'
     app = volume / app_name(build)
     (app / 'Contents').mkdir(parents=True)
@@ -203,7 +208,7 @@ def package(args, build, stage, out, binaries, pins):
         shutil.copyfile(path, cli / path.name)
     tarball, dmg = packages(stage, build)
     run('tar', '-czf', tarball, '-C', cli, '.', env={**os.environ, 'COPYFILE_DISABLE': '1'})
-    run('hdiutil', 'create', '-volname', 'e Desktop', '-fs', 'HFS+', '-format', 'UDZO', '-srcfolder', volume, dmg)
+    finder.create(stage, volume, app, dmg)
     sign(dmg, args)
     if args.identity:
         notarize(dmg, dmg, args)

@@ -12,7 +12,6 @@ on:
       - 'LICENSE-*'
       - 'bridge/**'
       - 'crates/**'
-      - 'readme/logo.png'
       - 'tools/package.py'
       - 'tools/distribution/**'
       - 'tools/macos/**'
@@ -64,6 +63,9 @@ jobs:
           xcrun --find metal
           xcrun --find metallib
           [[ "$MACOS_SIGNING_MODE" == adhoc || "$MACOS_SIGNING_MODE" == developer-id ]]
+      - &finder
+        name: Install Finder layout dependencies
+        run: python3 -m pip install --only-binary ':all:' --require-hashes -r tools/macos/requirements.txt
       - name: Build and smoke-test ad hoc packages
         if: env.MACOS_SIGNING_MODE == 'adhoc'
         run: python3 -I tools/package.py --mode "$MODE"
@@ -189,6 +191,7 @@ jobs:
     steps:
       - *checkout
       - *python
+      - *finder
       - *signed-helpers
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -232,6 +235,7 @@ jobs:
     steps:
       - *checkout
       - *python
+      - *finder
       - *signed-helpers
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:

@@ -71,6 +71,14 @@ target/debug/e-desktop --mock
 
 Run `target/debug/e pi` or `target/debug/e-desktop` for a live session. Both need the sibling `e-server`. They share an [isolated development environment](../specs/configuration-and-storage.md#macos-environment-selection), not the installed app's state. Finder launches do not source interactive shell profiles; install agents in a [discoverable location](../specs/runtime-and-adapters.md#host-discovery-and-process-ownership).
 
+For the native DMG layout, install the pinned Finder metadata tools in a virtual environment:
+
+```sh
+python3 -m venv target/macos-packaging
+source target/macos-packaging/bin/activate
+python3 -m pip install --only-binary=:all: --require-hashes -r tools/macos/requirements.txt
+```
+
 Run `python3 tools/package.py` to build both speech helpers, the CLI pair and Desktop. Add `--variant preview` for an optimized Preview DMG with the device entry or `--variant debug` for Debug. The local macOS compatibility command `python3 tools/macos/package.py` accepts `--preview` or `--debug`, never both; these overrides are unavailable to publication jobs. `--helpers-dir DIR` can reuse trusted arm64 helpers locally. The packager signs helpers before embedding their digests and verifies the extracted CLI and mounted DMG. Find the CLI tarball, app and DMG under `target/packages/macos-arm64/<variant>/`. Install the whole app for microphone access, or extract both CLI binaries together. Local and manual **macOS packages** builds use ad hoc signatures, not notarization.
 
 ## Windows speech engines
