@@ -1064,6 +1064,8 @@ async fn failure_cases() {
     for case in [
         "missing",
         "model",
+        "usage-only-version",
+        "version-mismatch",
         "wrong-echo",
         "unknown-system",
         "foreign-thinking",
@@ -1077,7 +1079,11 @@ async fn failure_cases() {
         let cwd = root.join(case);
         fs::create_dir(&cwd).unwrap();
         let endpoint = Endpoint::new(root.join("state")).unwrap();
-        let mut server_process = server(&root, &endpoint).spawn().unwrap();
+        let mut command = server(&root, &endpoint);
+        if case == "usage-only-version" {
+            command.env("CLAUDE_FIXTURE_VERSION", "2.1.330");
+        }
+        let mut server_process = command.spawn().unwrap();
         let connection = connect(&endpoint, &mut server_process).await;
         let exe = if case == "missing" {
             root.join("missing.exe")
@@ -1107,6 +1113,7 @@ async fn failure_cases() {
             let needle = match case {
                 "missing" => "executable not found",
                 "model" => "did not confirm the exact model",
+                "usage-only-version" => "Unsupported Claude Code CLI",
                 "auth" => "authentication failed",
                 "process-loss" => "closed or stopped responding",
                 _ => "unexpected streaming message",
@@ -1114,12 +1121,15 @@ async fn failure_cases() {
             wire.contains(needle).then_some(())
         })
         .await;
+        if case == "usage-only-version" {
+            assert!(!cwd.join("starts").exists());
+        }
         assert_eq!(
             fs::read_to_string(cwd.join("sends"))
                 .unwrap_or_default()
                 .lines()
                 .count(),
-            if matches!(case, "missing" | "model") {
+            if matches!(case, "missing" | "model" | "usage-only-version") {
                 0
             } else {
                 1
@@ -1127,7 +1137,12 @@ async fn failure_cases() {
         );
         if matches!(
             case,
-            "wrong-echo" | "unknown-system" | "foreign-thinking" | "bad-frame" | "process-loss"
+            "version-mismatch"
+                | "wrong-echo"
+                | "unknown-system"
+                | "foreign-thinking"
+                | "bad-frame"
+                | "process-loss"
         ) {
             let _ = find(&mut client.connection, |m| match m {
                 ServerMessage::Update {

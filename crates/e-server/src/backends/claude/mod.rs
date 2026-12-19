@@ -14,7 +14,7 @@ mod transport;
 pub(crate) use session::{discover_models, usage};
 pub(crate) use transport::MAX_FRAME as MAX_CONTEXT_FRAME;
 
-const VERSION: &str = "2.1.185";
+const QUALIFIED_VERSIONS: &[&str] = &["2.1.185", "2.1.197"];
 const PROVIDER: &str = "claude";
 const CONTROL_LIMIT: Duration = Duration::from_secs(8);
 

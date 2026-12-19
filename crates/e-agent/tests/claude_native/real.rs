@@ -140,5 +140,5 @@ pub(super) async fn run(executable: &Path, remote: bool) {
     drop(client);
     server_process.kill().await.unwrap();
     gateway.tasks.shutdown().await;
-    println!("Claude Code 2.1.185 + local e-server: loopback context, streaming, native write approval, interruption and isolated no-auth passed");
+    println!("Claude Code + local e-server: loopback context, streaming, native write approval, interruption and isolated no-auth passed");
 }

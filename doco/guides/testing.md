@@ -133,6 +133,10 @@ node tools/acceptance/observe.mjs <run-directory> --module pi-route --follow --f
 
 The observer writes JSON lines with the rendered text in `screen`. Without `--frames` it omits intermediate repaints; without `--follow` it reads the existing evidence once. `--module` filters the view, not the overall exit status. Inspect the specific failed step and compare it with the module log before repeating. The evidence contains local paths and synthetic transcripts; review it before sharing and delete the run directory when finished. Do not treat this as hosted-model, installed Antigravity, deployed DSH or physical keyboard qualification.
 
+## Pi detached model discovery
+
+Run `node --test crates/e-server/tests/pi_model_discovery.mjs` with Node.js 24 or newer. The fixture verifies offline SDK discovery without launching Pi. Run it on macOS for the managed POSIX launcher and on Windows for the npm and managed command shims. No installed CLI or credentials are needed.
+
 ## Claude Code compatibility gate
 
 ```powershell
@@ -140,7 +144,7 @@ cargo test --locked -p e-agent --no-default-features --test claude_native
 cargo test --locked -p e-agent --no-default-features --test claude_native -- --real-claude <absolute-path-to-claude>
 ```
 
-The first command launches the actual local service and a deterministic stdio peer. The second runs the [qualified native CLI](../specs/runtime-and-adapters.md#claude-code-native-binding) through the same service with an isolated home, workspace and loopback Anthropic Messages fixture. It checks context, streamed text, a native write review, interruption and unauthenticated diagnostics. Neither command needs a real credential or verifies hosted responses. Use the native executable (`.exe` on Windows), not a shell wrapper. Never send real prompts or credentials to the fixture.
+The first command launches the actual local service and a deterministic stdio peer. The second runs a [qualified native CLI](../specs/runtime-and-adapters.md#claude-code-native-binding) through the same service with an isolated home, workspace and loopback Anthropic Messages fixture. It checks context, streamed text, a native write review, interruption and unauthenticated diagnostics. Neither command needs a real credential or verifies hosted responses. Use the native executable (`.exe` on Windows), not a shell wrapper. Never send real prompts or credentials to the fixture.
 
 On Windows, run the remote checks with the same isolated Messages fixture and a qualified Claude Code executable. Build the sibling service in the same Cargo profile as the Desktop test. Set the executable path for this test shell only.
 

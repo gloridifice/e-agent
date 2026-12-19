@@ -1,5 +1,5 @@
-import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { accessSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const PACKAGE = "@earendil-works/pi-coding-agent";
@@ -14,18 +14,46 @@ function readText(path, limit) {
     const bytes = Buffer.alloc(stat.size + 1);
     const length = readSync(fd, bytes, 0, bytes.length, null);
     if (length > stat.size) throw new Error("file changed during read");
-    return bytes.toString("utf8", 0, length).replace(/^\uFEFF/, "");
+    return bytes.toString("utf8", 0, length);
   } finally {
     closeSync(fd);
   }
 }
 
-function manifest(root) {
-  const data = JSON.parse(readText(join(root, "package.json"), 64 * 1024));
-  if (data.name !== PACKAGE) throw new Error("not Pi");
+function manifest(root, version) {
+  const data = JSON.parse(readText(join(root, "package.json"), 64 * 1024).replace(/^\uFEFF/, ""));
+  if (data.name !== PACKAGE || (version !== undefined && data.version !== version)) throw new Error("not Pi");
   const bin = typeof data.bin === "string" ? data.bin : data.bin?.pi;
-  if (!bin || !statSync(resolve(root, bin)).isFile()) throw new Error("missing Pi entry");
+  if (typeof bin !== "string" || !bin || !statSync(resolve(root, bin)).isFile()) throw new Error("missing Pi entry");
   return bin;
+}
+
+const validRelease = version => /^[0-9A-Za-z._+-]+$/.test(version) && version !== "." && version !== "..";
+
+function rootForManagedPosix(path, shim) {
+  const dir = dirname(path);
+  const lines = shim.split("\n");
+  if (basename(path) !== "pi" || basename(dir) !== "bin" || lines[0] !== "#!/bin/sh" ||
+      !shim.trimEnd().endsWith('\nexec "$pi_release_bin" "$@"') || ![
+        'pi_bin_dir=${pi_launcher%/*}',
+        'pi_agent_dir=${pi_bin_dir%/*}',
+        'pi_current_file=$pi_agent_dir/install/current-version',
+        'pi_release_dir=$pi_agent_dir/install/releases/$pi_current_version',
+        'pi_release_bin=$pi_release_dir/node_modules/.bin/pi',
+      ].every(line => lines.includes(line))) return;
+
+  // The shim identifies a layout; no value or command from it is followed.
+  const install = join(dirname(dir), "install");
+  const [version, end, extra] = readText(join(install, "current-version"), 256).split("\n");
+  if (!validRelease(version) || end !== "" || extra !== undefined) throw new Error("invalid managed release");
+  const modules = join(install, "releases", version, "node_modules");
+  const root = join(modules, PACKAGE);
+  if (realpathSync(root) !== root) throw new Error("redirected managed release");
+  const bin = realpathSync(resolve(root, manifest(root, version)));
+  const entry = join(modules, ".bin", "pi");
+  if (!bin.startsWith(root + sep) || realpathSync(entry) !== bin) throw new Error("unrecognized managed entry");
+  accessSync(entry, constants.X_OK);
+  return root;
 }
 
 function rootForEntry(entry) {
@@ -44,11 +72,16 @@ function rootForLauncher(entry) {
   try {
     return rootForEntry(entry);
   } catch {
-    // Windows npm and managed Pi installations can expose a text shim.
+    // A managed or npm installation can expose a text shim.
   }
   const path = realpathSync(entry);
   const dir = dirname(path);
-  const shim = readText(path, 32 * 1024).replaceAll("\\", "/");
+  const text = readText(path, 32 * 1024);
+  if (process.platform !== "win32") {
+    const root = rootForManagedPosix(path, text);
+    if (root) return root;
+  }
+  const shim = text.replaceAll("\\", "/");
   if (/(?:%~dp0|\$basedir\/)pi-launcher\.js["\s]/.test(shim)) {
     const launcher = readText(join(dir, "pi-launcher.js"), 32 * 1024);
     if (!launcher.includes(`"${PACKAGE}"`) || !launcher.includes('"current-version"')) {
@@ -56,7 +89,7 @@ function rootForLauncher(entry) {
     }
     const install = join(dir, "..", "install");
     const version = readText(join(install, "current-version"), 256).trim();
-    if (!/^[0-9A-Za-z._+-]+$/.test(version) || version === "." || version === "..") {
+    if (!validRelease(version)) {
       throw new Error("invalid managed release");
     }
     const root = join(install, "releases", version, "node_modules", PACKAGE);
@@ -91,7 +124,7 @@ async function modelDefault(sdk, root, dir) {
         const settingsDir = scope === "global" ? dir : join(cwd, sdk.CONFIG_DIR_NAME);
         let contents;
         try {
-          contents = readText(join(settingsDir, "settings.json"), MAX_FRAME);
+          contents = readText(join(settingsDir, "settings.json"), MAX_FRAME).replace(/^\uFEFF/, "");
         } catch (error) {
           if (error.code !== "ENOENT") throw error;
         }

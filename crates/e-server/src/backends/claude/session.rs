@@ -20,7 +20,7 @@ use super::{
     allowed_tools, error, invalid, request_id, route_error,
     tools::{self, text},
     transport::{self, Transport},
-    valid_id, valid_route, CONTROL_LIMIT, PROVIDER, VERSION,
+    valid_id, valid_route, CONTROL_LIMIT, PROVIDER,
 };
 
 const ADMISSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
@@ -137,7 +137,9 @@ pub(super) async fn run(
     if *endpoint.shutdown.borrow() {
         return Ok(());
     }
-    transport::check_version(&exe, &mut endpoint.shutdown).await?;
+    let Some(version) = transport::check_version(&exe, &mut endpoint.shutdown).await? else {
+        return Ok(());
+    };
     if *endpoint.shutdown.borrow() {
         return Ok(());
     }
@@ -153,7 +155,7 @@ pub(super) async fn run(
     let outcome = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(()),
-        outcome = serve(&mut pipe, &mut endpoint, launch, session) => outcome,
+        outcome = serve(&mut pipe, &mut endpoint, launch, session, version) => outcome,
     };
     pipe.close().await?;
     outcome
@@ -177,6 +179,7 @@ async fn serve(
     endpoint: &mut RuntimeEndpoint,
     launch: LaunchRequest,
     session: String,
+    version: &'static str,
 ) -> Result<()> {
     let model = initialize(pipe, &session, &launch.system_guidance.join("\n\n")).await?;
     if launch
@@ -192,6 +195,7 @@ async fn serve(
         cwd: launch.cwd,
         session,
         model,
+        version,
         turn: 0,
         active: None,
         approvals: HashSet::new(),
@@ -328,6 +332,7 @@ struct Session {
     cwd: PathBuf,
     session: String,
     model: String,
+    version: &'static str,
     turn: u64,
     active: Option<Active>,
     // Native approval IDs cannot be reused anywhere in this binding.
@@ -650,7 +655,7 @@ impl Session {
                 let cwd = text(frame, "cwd").ok_or_else(invalid)?;
                 let tools = frame["tools"].as_array().ok_or_else(invalid)?;
                 if text(frame, "model") != Some(&self.model)
-                    || text(frame, "claude_code_version") != Some(VERSION)
+                    || text(frame, "claude_code_version") != Some(self.version)
                     || !std::fs::canonicalize(cwd).is_ok_and(|reported| reported == self.cwd)
                 {
                     return Err(invalid());

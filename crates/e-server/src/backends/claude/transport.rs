@@ -17,15 +17,16 @@ use tokio::{
 
 use crate::native_process::{OwnedProcess, ProcessError};
 
-use super::{error, invalid, CONTROL_LIMIT, VERSION};
+use super::{error, invalid, CONTROL_LIMIT, QUALIFIED_VERSIONS};
 
 pub(crate) const MAX_FRAME: usize = 2 * 1024 * 1024;
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
 
 fn missing() -> RuntimeError {
-    RuntimeError::new(RuntimeErrorKind::Rejected, format!(
-        "Claude Code {VERSION} executable not found or could not start; install the native CLI or set EAGENT_CLAUDE_EXECUTABLE to its absolute path"
-    ))
+    error(
+        RuntimeErrorKind::Rejected,
+        "Claude Code executable not found or could not start; install a qualified native CLI or set EAGENT_CLAUDE_EXECUTABLE to its absolute path",
+    )
 }
 
 fn spawn(cmd: Command) -> Result<OwnedProcess, RuntimeError> {
@@ -69,7 +70,7 @@ fn command(exe: &Path) -> Command {
 pub(super) async fn check_version(
     exe: &Path,
     shutdown: &mut watch::Receiver<bool>,
-) -> Result<(), RuntimeError> {
+) -> Result<Option<&'static str>, RuntimeError> {
     check_probe_version(exe, shutdown, false).await
 }
 
@@ -77,7 +78,7 @@ pub(super) async fn check_probe_version(
     exe: &Path,
     shutdown: &mut watch::Receiver<bool>,
     usage_only: bool,
-) -> Result<(), RuntimeError> {
+) -> Result<Option<&'static str>, RuntimeError> {
     let mut cmd = command(exe);
     cmd.arg("--version");
     let mut process = spawn(cmd)?;
@@ -96,20 +97,31 @@ pub(super) async fn check_probe_version(
     };
     process.close().await.map_err(|_| cleanup_error())?;
     let Some(result) = result else {
-        return Ok(());
+        return Ok(None);
     };
-    if !matches!(result, Ok(Ok(true)))
-        || std::str::from_utf8(&output)
+    if matches!(result, Ok(Ok(true))) {
+        if let Some(version) = std::str::from_utf8(&output)
             .ok()
             .and_then(|text| text.trim().strip_suffix(" (Claude Code)"))
-            .is_none_or(|version| version != VERSION && !(usage_only && version == "2.1.330"))
-    {
-        return Err(RuntimeError::new(
-            RuntimeErrorKind::Unsupported,
-            format!("Unsupported Claude Code CLI; use the qualified native release {VERSION}"),
-        ));
+        {
+            if let Some(&qualified) = QUALIFIED_VERSIONS
+                .iter()
+                .find(|&&allowed| version == allowed)
+            {
+                return Ok(Some(qualified));
+            }
+            if usage_only && version == "2.1.330" {
+                return Ok(Some("2.1.330"));
+            }
+        }
     }
-    Ok(())
+    Err(RuntimeError::new(
+        RuntimeErrorKind::Unsupported,
+        format!(
+            "Unsupported Claude Code CLI; use a qualified native release ({})",
+            QUALIFIED_VERSIONS.join(", ")
+        ),
+    ))
 }
 
 pub(super) struct Transport {

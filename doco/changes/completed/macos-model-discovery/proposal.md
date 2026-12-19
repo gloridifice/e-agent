@@ -1,5 +1,5 @@
 <!-- doco:change mode=proposal-only -->
-<!-- doco:lifecycle v=1 created-at=2026-12-19T11:28:00Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-19T11:28:00Z completed-at=2026-12-19T11:41:35Z archived-at=- -->
 # macos-model-discovery
 
 ## Purpose
@@ -12,4 +12,11 @@ Mac Desktop finds the installed launchers but fails to populate two enabled prov
 - No changes to provider registration, retry budgets, model cache format, credentials, routing, unrelated LAN delivery or the meaning of a successful probe. This is a distinct native compatibility fix, not a reopening of the original provider-picker experiment.
 
 ## Result
-Pending — not completed.
+Detached Pi discovery now resolves the installed managed POSIX launcher without running it. Claude Code 2.1.197 is qualified alongside 2.1.185; a live initialization frame must still match the version detected at launch. The 2.1.330 usage-only exception remains separate.
+
+## Verification
+- On Apple Silicon macOS 14.7.4, Desktop's live driver started with fresh application state, a temporary home linked to the installed Pi 1.10.0 launcher, a minimal GUI-style PATH, and synthetic auth only. Its 16 Pi models matched the installed release's offline SDK catalog for that profile. Installed Homebrew Claude Code 2.1.197 returned one confirmed idle model. The GPUI test window selected an exact model for each backend with arrow keys and Enter, without submitting a prompt or changing the attached session route.
+- The [Claude compatibility gate](../../../guides/testing.md#claude-code-compatibility-gate) passed with `--real-claude` against the installed Homebrew CLI and isolated loopback service: context, streaming, one-time write review, interruption, and no-auth diagnostics. The deterministic gate passed on macOS and Windows, including refusal of the usage-only version for live launch and of a different qualified version in a live init frame.
+- The [Pi discovery test](../../../guides/testing.md#pi-detached-model-discovery) reproduced the POSIX failure before the fix and passed after it on macOS. Direct entry and npm/managed Windows shim cases also passed on Windows.
+
+No live provider calls, real credentials, or changes to installed software or user settings. Picker coverage used a GPUI test window, not the running Preview app, a Finder launch, or physical input. The Mac used Homebrew Node; an installer-managed-Node-only environment was not tested.

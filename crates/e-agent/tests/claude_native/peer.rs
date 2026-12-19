@@ -17,7 +17,8 @@ pub(super) fn descendant() -> ! {
 
 pub(super) fn run(args: &[String]) {
     if args == ["--version"] {
-        println!("2.1.185 (Claude Code)");
+        let version = env::var("CLAUDE_FIXTURE_VERSION").unwrap_or_else(|_| "2.1.185".into());
+        println!("{version} (Claude Code)");
         return;
     }
     let session = args.windows(2).find(|p| p[0] == "--session-id").unwrap()[1].clone();
@@ -184,8 +185,13 @@ pub(super) fn run(args: &[String]) {
                 if input.starts_with("reopened") || input.starts_with("return to Claude") {
                     assert!(input.len() > "reopened".len());
                 }
+                let version = if scenario == "version-mismatch" {
+                    "2.1.197"
+                } else {
+                    "2.1.185"
+                };
                 emit(
-                    json!({"type":"system", "subtype":"init", "claude_code_version":"2.1.185", "model":model,
+                    json!({"type":"system", "subtype":"init", "claude_code_version":version, "model":model,
                     "cwd":cwd,"tools":if scenario == "read-only" { json!(["Read","Glob","Grep"]) } else { json!(["Read","Glob","Grep","Edit","Write"]) },"mcp_servers":[]}),
                 );
                 if scenario == "bad-frame" {
