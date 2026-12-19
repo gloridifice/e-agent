@@ -232,9 +232,7 @@ impl Desktop {
         let Some(chat) = self.chats.get(&key) else {
             return;
         };
-        if chat.composer.editor.as_ref() != Some(editor)
-            || !editor.read(cx).focus_handle(cx).is_focused(w)
-        {
+        if chat.input_editor() != Some(editor) || !editor.read(cx).focus_handle(cx).is_focused(w) {
             return;
         }
         let Some(query) = query_at(editor.read(cx))
@@ -434,7 +432,7 @@ impl Desktop {
         {
             return None;
         }
-        let editor = chat.composer.editor.as_ref()?;
+        let editor = chat.input_editor()?;
         (chat.session.info.cwd == session.cwd
             && editor.entity_id() == session.editor
             && editor.read(cx).focus_handle(cx).is_focused(w))

@@ -64,6 +64,8 @@ Use Up/Down and Enter to choose an action. Escape dismisses the menu before affe
 
 ## Desktop sessions
 
+When observing a connected session on this PC or another device, choose **Take control** to start composing. Desktop waits for the server to grant control before restoring the editor and focusing it in the active conversation. A failed request leaves the session read-only and can be retried. Losing control hides the current draft and attachments without clearing them. Composer shortcuts and file drops cannot edit the hidden draft.
+
 ### Remote workspaces
 
 The Projects globe is available in Debug and Preview on live Windows and Apple Silicon macOS desktops and in desktop fixtures. Standard Release compiles out the globe and its optional count, even in fixtures, without moving the folder action. Hiding the entry does not disable LAN, suppress connection requests, remove bookmarks or change remote project indicators. When present, the count shows connected devices, not projects. The dialog sidebar offers **Connect**, **Share this PC** and **Devices**. Connect offers manual address entry and lists only new nearby hosts. It groups discovery hints by normalized device fingerprint, not by name or address. Any host still managed in Devices stays off this list, including offline, reconnecting and temporary hosts. A still-advertised host can reappear once forgotten or otherwise no longer managed. Discovery hints never establish trust.

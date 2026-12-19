@@ -639,6 +639,7 @@ pub enum Event {
     Efforts(Vec<(Route, Vec<String>)>),
     Attached(Key, Session),
     Control(Key, bool),
+    TakeoverFailed(Key, String),
     Directory(Key, Option<Arc<Directory>>),
     ContextUsage(Key, Option<String>),
     Responding(Key, bool),

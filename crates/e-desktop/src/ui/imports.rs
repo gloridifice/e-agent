@@ -8,7 +8,8 @@ impl Desktop {
         let Some(editor) = self
             .chats
             .get(&k)
-            .and_then(|chat| chat.composer.editor.clone())
+            .and_then(|chat| chat.input_editor())
+            .cloned()
         else {
             return;
         };

@@ -14,6 +14,14 @@ pub struct Chat {
     pub motion: Motion,
 }
 
+#[derive(Default)]
+pub(crate) enum Takeover {
+    #[default]
+    Idle,
+    Pending,
+    Failed(String),
+}
+
 pub struct SessionState {
     pub info: Session,
     pub status: Status,
@@ -30,6 +38,7 @@ pub struct SessionState {
     pub responding: bool,
     pub connected: bool,
     pub controller: bool,
+    pub(crate) takeover: Takeover,
     pub error: Option<String>,
     pub decision: Option<(u64, crate::port::DecisionReview)>,
     pub review_scroll: ScrollHandle,
@@ -114,6 +123,7 @@ impl Chat {
                 responding: false,
                 connected: false,
                 controller: false,
+                takeover: Takeover::Idle,
                 error: None,
                 decision: None,
                 review_scroll: ScrollHandle::new(),
@@ -174,6 +184,13 @@ impl Chat {
         next
     }
 
+    pub(crate) fn input_editor(&self) -> Option<&Entity<TextareaState>> {
+        self.composer
+            .editor
+            .as_ref()
+            .filter(|_| !self.session.observing())
+    }
+
     pub fn route(&self) -> &Route {
         self.composer
             .selection
@@ -191,6 +208,10 @@ impl Chat {
 }
 
 impl SessionState {
+    pub(crate) fn observing(&self) -> bool {
+        self.connected && !self.controller
+    }
+
     pub(super) fn set_status(&mut self, status: Status) {
         if self.status == status {
             return;
@@ -230,6 +251,7 @@ impl SessionState {
         self.error = Some(error);
         self.decision = None;
         self.controller = false;
+        self.takeover = Takeover::Idle;
         self.connected = false;
         self.responding = false;
         self.directory = None;

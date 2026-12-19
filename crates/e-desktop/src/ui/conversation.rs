@@ -2,13 +2,14 @@ use super::dictation::VoicePreview;
 use super::*;
 use crate::{
     content,
-    desktop::{Chat, PanelTab},
+    desktop::{Chat, PanelTab, Takeover},
 };
 use crate::{i18n::tr, port::DecisionReview};
 pub(super) use e_desktop::components::action::{TOOL_HEIGHT, composer_button};
 use e_desktop::components::{
-    action::{TOOL_INSET, icon_button},
+    action::{TOOL_INSET, Variant, icon_button, sized_button},
     input::hinted_textarea,
+    surface::ControlSize,
 };
 use yummy_gpui::kit::base::{ElementExt, TextSelection, TextSelectionScopeId};
 
@@ -1004,27 +1005,8 @@ impl ChatFrame {
                     .child(msg.clone()),
             );
         }
-        if c.session.connected && !c.session.controller {
-            stack = stack.child(
-                row()
-                    .gap(px(8.))
-                    .text_color(rgb(colors.text_secondary))
-                    .child(if c.remote.is_some() {
-                        tr("远程 · 只读", "Remote · Read-only")
-                    } else {
-                        tr(
-                            "只读 · 另一个客户端正在控制会话",
-                            "Read-only · Another client controls this session",
-                        )
-                    })
-                    .child(
-                        button(w, cx, ("control", k))
-                            .child(tr("接管", "Take control"))
-                            .on_click(click(cx, move |s, _, _| {
-                                s.dispatch(Command::TakeControl(k));
-                            })),
-                    ),
-            );
+        if let Takeover::Failed(reason) = &c.session.takeover {
+            stack = stack.child(div().text_color(rgb(colors.error)).child(reason.clone()));
         }
         stack.child(
             column()
@@ -1033,7 +1015,11 @@ impl ChatFrame {
                 .gap(px(6.))
                 .children(queue::strip(k, c, w, cx))
                 .children(child_rows(k, c, w, cx))
-                .child(composer(k, c, deck, &self.composer, w, cx))
+                .child(if c.session.observing() {
+                    takeover_bar(k, &c.session.takeover, w, cx)
+                } else {
+                    composer(k, c, deck, &self.composer, w, cx)
+                })
                 .when(self.reading_history, |footer| {
                     // A focused composer re-entering after resize asks to reveal its caret.
                     // Retrying list prepaint would register the same accessibility nodes twice.
@@ -1263,6 +1249,28 @@ fn toolbar_emphasis(k: Key, active: bool, w: &mut Window, cx: &App) -> f32 {
             (1. - (1. - phase).powi(2), (active, phase, now))
         })
     })
+}
+
+fn takeover_bar(k: Key, state: &Takeover, w: &mut Window, cx: &Cx) -> Div {
+    let size = ControlSize::Large;
+    let bar = row().composer(cx).justify_center().py(px(TOOL_INSET));
+    if matches!(state, Takeover::Pending) {
+        bar.child(
+            size.apply(row(), cx)
+                .gap(px(6.))
+                .text_color(rgb(crate::theme::colors(cx).text_secondary))
+                .child(glyph(Glyph::LoaderCircle, 16.))
+                .child(tr("接管中…", "Taking control…")),
+        )
+    } else {
+        bar.child(
+            sized_button(w, cx, ("control", k), Variant::Ghost, size)
+                .tab_index(0)
+                .child(glyph(Glyph::MousePointerClick, 16.))
+                .child(tr("接管会话", "Take control"))
+                .on_click(click(cx, move |s, w, cx| s.take_control(k, w, cx))),
+        )
+    }
 }
 
 fn composer(

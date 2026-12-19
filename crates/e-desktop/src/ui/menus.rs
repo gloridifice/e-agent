@@ -376,6 +376,14 @@ impl Desktop {
         self.popup_at(m, w.mouse_position(), w, cx);
     }
     pub(crate) fn popup_at(&mut self, m: Menu, anchor: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
+        if let Some(k) = m.picker_key()
+            && self
+                .chats
+                .get(&k)
+                .is_some_and(|chat| chat.session.observing())
+        {
+            return;
+        }
         let m = match m {
             Menu::Models(k) | Menu::Effort(k) if self.remote_workspace(k).is_some() => {
                 Menu::RemoteModels(k, matches!(m, Menu::Effort(_)))
@@ -541,7 +549,7 @@ impl Desktop {
             if self.picker.return_to_editor
                 && self.focus.is_focused(w)
                 && self.current == k
-                && let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.as_ref())
+                && let Some(editor) = self.chats.get(&k).and_then(|c| c.input_editor())
             {
                 cx.focus_view(editor, w);
             }

@@ -375,7 +375,7 @@ impl Desktop {
             return false;
         }
         let k = self.current;
-        let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.clone()) else {
+        let Some(editor) = self.chats.get(&k).and_then(|c| c.input_editor()).cloned() else {
             return false;
         };
         if !editor.read(cx).focus_handle(cx).is_focused(w)
@@ -406,7 +406,7 @@ impl Desktop {
     }
     pub(crate) fn voice_space_up(&mut self, w: &mut Window, cx: &mut Cx) {
         if let Some((k, _)) = self.voice.space.take()
-            && let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.clone())
+            && let Some(editor) = self.chats.get(&k).and_then(|c| c.input_editor()).cloned()
             && editor.read(cx).focus_handle(cx).is_focused(w)
         {
             editor.update(cx, |ed, cx| ed.replace(" ", w, cx));
@@ -427,6 +427,9 @@ impl Desktop {
                 return;
             }
         }
+        let Some(editor) = self.chats.get(&k).and_then(|c| c.input_editor()).cloned() else {
+            return;
+        };
         let config = self.voice.settings(cx);
         if !self.demo
             && (!config.ready(&self.voice.dir)
@@ -457,9 +460,6 @@ impl Desktop {
             cx.notify();
             return;
         }
-        let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.clone()) else {
-            return;
-        };
         if editor.update(cx, |ed, cx| ed.marked_text_range(w, cx).is_some()) {
             return;
         }
