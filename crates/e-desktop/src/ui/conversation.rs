@@ -12,7 +12,7 @@ use e_desktop::components::{
 };
 use yummy_gpui::kit::base::{ElementExt, TextSelection, TextSelectionScopeId};
 
-fn selection_pane(
+pub(super) fn selection_pane(
     view: Div,
     pane: TextSelectionScopeId,
     owner: Option<TextSelectionScopeId>,
@@ -26,6 +26,9 @@ fn selection_pane(
         TextSelectionScopeId::default()
     };
     let begin = cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+        if s.attachment_peek.covers_other_pane(pane, e.position) {
+            return;
+        }
         if e.modifiers.shift && s.selection_owner != Some(pane) {
             TextSelection::clear(w, cx);
         }

@@ -3,7 +3,7 @@ use crate::{content, port::transcript::Source};
 use base::{TextSelection, TextSelectionScopeId};
 
 impl Desktop {
-    fn copy_selection(
+    pub(in crate::ui) fn copy_selection(
         &self,
         pane: TextSelectionScopeId,
         w: &mut Window,

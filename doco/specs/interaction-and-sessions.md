@@ -58,7 +58,7 @@ Text editors offer undo, redo, cut, copy, paste and select all. Copy and cut req
 
 Right-clicking a tab, project or conversation does not activate it. Tab actions apply to the clicked tab. Group closes affect only conversation tabs in that dock. They never hide conversations, delete temporary workspaces or close independent terminal tabs. Resolve queue edits first and confirm stopping busy embedded terminals. The project tab and Tool Preview cannot close. Right-click a strip for workspace actions or a terminal tab to move or close it. Sidebar management actions retain the [session rules](#desktop-sessions).
 
-Right-click a gallery image to view it, copy it at original resolution or copy its path. The viewer can copy or save a PNG. Attachment menus offer paths, file reveal and applicable image or pasted-text actions. Only draft cards can insert a reference or remove an attachment.
+Right-click a gallery image to view it, copy it at original resolution or copy its path. The viewer can copy or save a PNG. Right-click an attachment card or its hover preview for the same file actions. Copy the name or available path, reveal a local file, copy selected text or the full text, or view, copy or save the original image as PNG. Only draft cards can insert a reference or remove an attachment.
 
 Use Up/Down and Enter to choose an action. Escape dismisses the menu before affecting its editor, dialog or viewer. A click outside dismisses it; a right-click on another target opens that menu directly.
 
@@ -135,6 +135,10 @@ Desktop records submitted inputs before attachment mapping. In the focused deskt
 In the desktop composer, Ctrl+V and Paste accept clipboard images as temporary PNGs. Ordinary text pastes above `paste_file_bytes` become temporary TXT files; 0 disables conversion. Shorter text and command input stay inline. Add existing files with `+` or drop them into a conversation. These stay at their original paths.
 
 Each open draft numbers its files independently. Adding a file inserts an atomic `[#1]`-style reference at the caret. Click its card to insert another reference. Removing a reference leaves the card; removing the card removes its references without renumbering the others or deleting files. A pending import blocks sending. A failed import reports the error and removes its provisional references.
+
+Hover an image or recognized text card in a draft or authorized sent message for 500 ms to preview it. Inline references only highlight their cards. Allow 500 ms to reach the panel or another card. Retarget an open panel immediately. Keep it open while reading, selecting or using its menu. Escape dismisses the menu before the preview.
+
+Read up to 8 KiB of UTF-8 text initially. Only scrolling down near the end requests another chunk. Switching cards starts at the top and ignores late results. Copying the whole text is a separate explicit action. Use only the resolved attachment, never a path inferred from a message.
 
 Ordinary sends can contain just attachments. The submitted text includes the references and a trailing `Attachments:` list mapping each number to one quoted absolute path, even if its inline references were removed. The service does not upload files or grant access. A remote or sandboxed agent may not be able to read them. Slash commands cannot carry attachments. Send errors preserve the draft; acceptance must not clear edits made after submission.
 

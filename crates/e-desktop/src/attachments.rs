@@ -41,6 +41,64 @@ impl File {
         }))
     }
 
+    pub fn text_candidate(&self) -> bool {
+        if self.image {
+            return false;
+        }
+        const TEXT: &str = "txt md markdown mdx rst log csv tsv json jsonl jsonc yaml yml toml \
+            ini cfg conf env xml svg html htm css scss less sql rs py pyi js mjs cjs jsx ts tsx \
+            vue svelte go c h cc cpp hpp cs java kt swift rb php lua dart sh bash zsh bat cmd ps1 \
+            diff patch tex lock gitignore gradle r scala zig ex exs clj hs m mm psm1";
+        self.lines.is_some()
+            || self.path.extension().is_none_or(|ext| {
+                ext.to_str().is_some_and(|ext| {
+                    TEXT.split_ascii_whitespace()
+                        .any(|t| ext.eq_ignore_ascii_case(t))
+                })
+            })
+    }
+
+    pub fn text_chunk(&self, offset: u64) -> Option<String> {
+        self.read_text(offset, 8192)
+    }
+
+    pub fn full_text(&self) -> Option<String> {
+        self.read_text(0, self.bytes)
+    }
+
+    fn read_text(&self, offset: u64, limit: u64) -> Option<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let remaining = self.bytes.checked_sub(offset)?;
+        let length = remaining.min(limit);
+        let mut buf = Vec::new();
+        if let Some(bytes) = &self.clipboard {
+            let start = offset as usize;
+            buf.extend_from_slice(bytes.get(start..start + length as usize)?);
+        } else {
+            let mut file = std::fs::File::open(&self.path).ok()?;
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() || meta.len() != self.bytes {
+                return None;
+            }
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            file.take(length).read_to_end(&mut buf).ok()?;
+            if buf.len() as u64 != length {
+                return None;
+            }
+        }
+        if buf.contains(&0) {
+            return None;
+        }
+        // Resume at the first incomplete scalar, not at the end of the read buffer.
+        if let Err(e) = std::str::from_utf8(&buf) {
+            if e.error_len().is_some() || buf.len() as u64 == remaining {
+                return None;
+            }
+            buf.truncate(e.valid_up_to());
+        }
+        String::from_utf8(buf).ok()
+    }
+
     pub fn upload_source(&self) -> e_runtime::remote_resources::UploadSource {
         use e_runtime::remote_resources::UploadSource;
         match &self.clipboard {
@@ -183,6 +241,25 @@ pub fn restore(mapping: &str, lines: &[Option<usize>]) -> Option<Vec<Card>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_resumes_at_a_split_scalar_without_reading_the_invalid_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        let text = format!("{}🌊岸{}", "a".repeat(8191), "b".repeat(8200));
+        std::fs::write(&path, format!("{text}\0")).unwrap();
+        for file in [
+            File::inspect(path, None).unwrap(),
+            File::paste(format!("{text}\0").into_bytes(), Some(1)).unwrap(),
+        ] {
+            let first = file.text_chunk(0).unwrap();
+            let next = file.text_chunk(first.len() as u64).unwrap();
+            assert_eq!(format!("{first}{next}"), text[..16383]);
+            assert!(file.text_chunk(16383).is_none());
+        }
+        let truncated = File::paste(vec![0xe4, 0xb8], Some(1)).unwrap();
+        assert!(truncated.text_chunk(0).is_none());
+    }
 
     #[test]
     fn repeated_references_and_attachment_only_sends_reopen_only_local_mappings() {

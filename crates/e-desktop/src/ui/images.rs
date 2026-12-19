@@ -127,7 +127,7 @@ fn decode_image(
     Some(source)
 }
 
-enum Picture {
+pub(super) enum Picture {
     Loading { _task: Task<()> },
     Ready(Arc<RenderImage>),
     Unavailable,
@@ -160,7 +160,7 @@ impl Picture {
         Self::Loading { _task: load }
     }
 
-    fn placeholder(&self, cx: &App) -> Div {
+    pub(super) fn placeholder(&self, cx: &App) -> Div {
         let colors = crate::theme::colors(cx);
         row()
             .size_full()
@@ -259,8 +259,27 @@ impl Desktop {
         .detach();
     }
 
-    pub(super) fn copy_image_file(&mut self, file: Arc<crate::attachments::File>, cx: &mut Cx) {
-        self.export_image(move || load_attachment(&file), None, cx);
+    pub(super) fn export_attachment(
+        &mut self,
+        file: Arc<crate::attachments::File>,
+        save: bool,
+        cx: &mut Cx,
+    ) {
+        let name = file
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.export_image(move || load_attachment(&file), save.then_some(&name), cx);
+    }
+
+    pub(super) fn attachment_picture(
+        file: Arc<crate::attachments::File>,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> Entity<Picture> {
+        cx.new(|cx| Picture::load_with(w, cx, move || load_attachment(&file).map(render_image)))
     }
 
     pub(super) fn open_attachment(
@@ -275,9 +294,7 @@ impl Desktop {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let picture = cx
-            .new(|cx| Picture::load_with(w, cx, move || load_attachment(&file).map(render_image)));
-        self.show_picture(name, picture, w, cx);
+        self.show_picture(name, Self::attachment_picture(file, w, cx), w, cx);
     }
 
     fn viewer_context(&mut self, w: &mut Window, cx: &mut Cx) {

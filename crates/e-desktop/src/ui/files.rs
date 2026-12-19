@@ -6,7 +6,13 @@ use crate::{
     settings::AttachmentStyle,
 };
 use std::{rc::Rc, sync::Arc};
-use yummy_gpui::kit::component::input::{InlineToken, InputContent};
+use yummy_gpui::kit::{
+    base::ElementExt,
+    component::input::{InlineToken, InputContent},
+};
+
+mod peek;
+pub(crate) use peek::AttachmentPeek;
 
 pub(super) fn reference(token: &InlineToken) -> Option<u64> {
     token.id().strip_prefix("attachment:")?.parse().ok()
@@ -41,85 +47,73 @@ impl Desktop {
         Some((id, import))
     }
 
-    fn attachment_context(&mut self, card: &Card, draft: Option<Key>, w: &mut Window, cx: &mut Cx) {
-        let mut rows = Vec::new();
+    fn attachment_context(&mut self, target: &peek::Target, w: &mut Window, cx: &mut Cx) {
+        let card = &target.card;
+        let draft = target.draft;
+        let mut rows = self.peek_menu(target, w, cx);
         let path = card.path.clone();
         if let Some(file) = &card.file {
             if file.image {
                 let original = file.clone();
-                let image = file.clone();
-                rows.push(
-                    Entry::new(tr("查看原图", "View image"), move |s, w, cx| {
-                        s.open_attachment(original.clone(), w, cx)
-                    })
-                    .icon(Glyph::Image),
-                );
-                rows.push(
-                    Entry::new(tr("复制图片", "Copy image"), move |s, _, cx| {
-                        s.copy_image_file(image.clone(), cx)
-                    })
-                    .icon(Glyph::Copy),
-                );
-            } else if file.lines.is_some() {
+                rows.push(Entry::new(
+                    tr("查看原图", "View image"),
+                    move |s, w, cx| s.open_attachment(original.clone(), w, cx),
+                ));
+                for (label, save) in [
+                    (tr("复制图片", "Copy image"), false),
+                    (tr("保存图片…", "Save image…"), true),
+                ] {
+                    let image = file.clone();
+                    rows.push(
+                        Entry::new(label, move |s, _, cx| {
+                            s.export_attachment(image.clone(), save, cx)
+                        })
+                        .icon(if save {
+                            Glyph::Save
+                        } else {
+                            Glyph::Copy
+                        }),
+                    );
+                }
+            } else if file.text_candidate() {
                 let file = file.clone();
-                rows.push(
-                    Entry::new(
-                        tr("复制文本内容", "Copy text contents"),
-                        move |_, _, cx| {
-                            let file = file.clone();
-                            cx.spawn(async move |view, cx| {
-                                let result = cx
-                                    .background_spawn(async move {
-                                        use std::io::Read;
-                                        if let Some(bytes) = &file.clipboard {
-                                            return std::str::from_utf8(bytes)
-                                                .ok()
-                                                .map(str::to_owned);
-                                        }
-                                        let mut text = String::new();
-                                        std::fs::File::open(&file.path)
-                                            .ok()?
-                                            .take(file.bytes.saturating_add(1))
-                                            .read_to_string(&mut text)
-                                            .ok()?;
-                                        (text.len() as u64 == file.bytes).then_some(text)
-                                    })
-                                    .await;
-                                let _ = view.update(cx, |s, cx| {
-                                    if let Some(text) = result {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                    } else {
-                                        s.error = Some(
-                                            tr("无法读取粘贴文本", "Could not read pasted text")
-                                                .into(),
-                                        );
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .detach();
-                        },
-                    )
-                    .icon(Glyph::FileText),
-                );
+                rows.push(Entry::new(
+                    tr("复制文本内容", "Copy text contents"),
+                    move |_, _, cx| {
+                        let file = file.clone();
+                        cx.spawn(async move |view, cx| {
+                            let result = cx.background_spawn(async move { file.full_text() }).await;
+                            let _ = view.update(cx, |s, cx| {
+                                if let Some(text) = result {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                } else {
+                                    s.error =
+                                        Some(tr("无法读取文本", "Could not read text").into());
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    },
+                ));
             }
         }
+        if let Some(name) = path.file_name() {
+            rows.push(Entry::copy(
+                tr("复制文件名", "Copy file name"),
+                name.to_string_lossy().into_owned(),
+            ));
+        }
         if path.is_absolute() {
-            rows.push(
-                Entry::copy(
-                    tr("复制路径", "Copy path"),
-                    path.to_string_lossy().into_owned(),
-                )
-                .icon(Glyph::Link),
-            );
+            rows.push(Entry::copy(
+                tr("复制路径", "Copy path"),
+                path.to_string_lossy().into_owned(),
+            ));
             if card.file.is_some() {
-                rows.push(
-                    Entry::new(
-                        tr("在文件管理器中显示", "Show in file manager"),
-                        move |_, _, cx| cx.reveal_path(&path),
-                    )
-                    .icon(Glyph::FolderOpen),
-                );
+                rows.push(Entry::new(
+                    tr("在文件管理器中显示", "Show in file manager"),
+                    move |_, _, cx| cx.reveal_path(&path),
+                ));
             }
         }
         if let Some(k) = draft
@@ -144,11 +138,7 @@ impl Desktop {
                         }
                     }
                 });
-                rows.push(if remove {
-                    entry.danger()
-                } else {
-                    entry.icon(Glyph::TextCursor)
-                });
+                rows.push(if remove { entry.danger() } else { entry });
             }
         }
         self.open_context(rows, w, cx);
@@ -236,6 +226,7 @@ impl Desktop {
     }
 
     fn remove_attachment(&mut self, k: Key, id: u64, w: &mut Window, cx: &mut Cx) {
+        self.attachment_peek.removing(k, id);
         let Some(c) = self.attachment_owner(k) else {
             return;
         };
@@ -468,7 +459,7 @@ impl Deck {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let scale = (f32::from(w.rem_size()) / 16.).max(1.);
-        let unit = |v| px(v * scale);
+        let unit = move |v| px(v * scale);
         let count = slots.iter().map(|s| s.extent).sum::<f32>();
         let width = if draft.is_some() {
             self.width
@@ -505,38 +496,53 @@ impl Deck {
             let file = item.file.as_deref();
             let image = file.is_some_and(|f| f.image);
             let mut card = column().id(("attachment", id));
+            let target = peek::Target::new(&item, draft.map(|(k, _)| k), w);
+            let previewable = target.previewable();
+            let held = active && target.held();
             if active {
-                let target = item.clone();
-                let owner = draft.map(|(k, _)| k);
+                let menu = target.clone();
                 card = card.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
-                        s.attachment_context(&target, owner, w, cx);
+                        s.attachment_context(&menu, w, cx);
                     }),
                 );
             }
             let raised = if let Some((k, draft)) = draft {
                 if active {
-                    card =
-                        card.cursor_pointer()
-                            .on_hover(cx.listener(move |s, over: &bool, _, cx| {
-                                s.hover_file(k, id, *over, cx)
-                            }))
-                            .on_click(click(cx, move |s, w, cx| {
-                                if s.chats
-                                    .get(&k)
-                                    .is_some_and(|c| c.composer.attachments.files.contains_key(&id))
-                                {
-                                    s.insert_reference(k, id, w, cx);
-                                }
-                            }));
+                    let hover = target.clone();
+                    card = card
+                        .cursor_pointer()
+                        .on_hover(cx.listener(move |s, over: &bool, w, cx| {
+                            s.hover_file(k, id, *over, cx);
+                            s.hover_attachment(&hover, *over, w, cx);
+                        }))
+                        .on_click(click(cx, move |s, w, cx| {
+                            if s.chats
+                                .get(&k)
+                                .is_some_and(|c| c.composer.attachments.files.contains_key(&id))
+                            {
+                                s.insert_reference(k, id, w, cx);
+                            }
+                        }));
                 }
-                active && draft.hover == Some(id)
+                if held {
+                    over = 1.;
+                }
+                active && (held || draft.hover == Some(id))
             } else {
                 let (hovered, change) = effects::hover_state(&("sent-hover", id).into(), w);
+                let hovered = hovered || held;
                 over = effects::fade(("sent-lift", id), hovered, HOVER_MS, w, cx);
-                card = card.on_hover(change);
+                let hover = target.clone();
+                let listen = cx.listener(move |s, over: &bool, w, cx| {
+                    s.hover_attachment(&hover, *over, w, cx)
+                });
+                card = card.on_hover(move |over, w, cx| {
+                    change(over, w, cx);
+                    listen(over, w, cx);
+                });
                 if image {
                     let path = item.path.clone();
                     card = card
@@ -565,6 +571,11 @@ impl Deck {
                 .h(unit(HEIGHT.max(lift)))
                 .w(unit(WIDTH))
                 .opacity(opacity)
+                .when(active && previewable, |card| {
+                    card.on_prepaint(move |bounds, w, _| {
+                        target.measure(bounds, unit(lift * opacity), w);
+                    })
+                })
                 .text_size(type_size(12.))
                 .child(
                     div()
@@ -604,7 +615,7 @@ impl Deck {
                     .unwrap_or_else(|| tr("文件不可用", "Unavailable").into());
                 let tip = format!("{title} · {summary}");
                 card = card
-                    .when(active, |card| {
+                    .when(active && !previewable, |card| {
                         card.tooltip(e_desktop::components::tooltip(tip))
                     })
                     .child(

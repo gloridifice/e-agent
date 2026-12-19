@@ -39,7 +39,7 @@ macro_rules! primary_key {
 
 mod branches;
 mod files;
-pub(crate) use files::Deck;
+pub(crate) use files::{AttachmentPeek, Deck};
 pub(crate) use images::deck::CardImages;
 mod images;
 mod imports;
@@ -1738,6 +1738,9 @@ impl Render for Desktop {
             root = root.child(self.overlay(menu, point, progress, w, cx));
         } else if let Some(popup) = self.completion_overlay(w, cx) {
             root = root.child(popup);
+        }
+        if let Some(overlay) = self.attachment_overlay(w, cx) {
+            root = root.child(overlay);
         }
         if let Some(overlay) = self.image_overlay(w, cx) {
             root = root.child(overlay);

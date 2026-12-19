@@ -734,6 +734,12 @@ impl Desktop {
         }
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
+        if key == "escape" && !m.modified() && self.attachment_peek.dismiss() {
+            w.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.active_menu() == Some(Menu::Setup) {
             if !m.modified() && !e.is_held {
                 match key {
