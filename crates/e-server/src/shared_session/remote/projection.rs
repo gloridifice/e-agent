@@ -92,8 +92,7 @@ pub(in crate::shared_session) fn project(message: Wire, receipts: Receipts<'_>) 
         M::Error { .. } => M::Error {
             message: "Remote session unavailable".into(),
         },
-        M::Refined { .. }
-        | M::Mcp { .. }
+        M::Mcp { .. }
         | M::BranchChoices { .. }
         | M::Branched { .. }
         | M::WorkspaceTrustRequired { .. }

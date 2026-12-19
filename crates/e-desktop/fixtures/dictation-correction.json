@@ -1,0 +1,19 @@
+{
+  "dictation": "success",
+  "sessions": [
+    {
+      "id": "dictation-alpha",
+      "cwd": "D:/Fixtures/dictation",
+      "title": "Dictation Alpha",
+      "route": {"backend": "pi", "model": null},
+      "items": [{"Answer": "Tokio and Redis are independent services."}]
+    },
+    {
+      "id": "dictation-beta",
+      "cwd": "D:/Fixtures/dictation",
+      "title": "Dictation Beta",
+      "route": {"backend": "pi", "model": null},
+      "items": [{"Answer": "This draft belongs to a different conversation."}]
+    }
+  ]
+}

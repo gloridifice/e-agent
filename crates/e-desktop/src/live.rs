@@ -357,6 +357,26 @@ async fn run(
                 }
                 continue;
             }
+            Command::ReadDictationContext(id, reply) => {
+                let inspection = inspection.clone();
+                lists.spawn(async move {
+                    use e_server::storage::{ContextKind, ContextQuery, ContextRange};
+                    let query = ContextQuery {
+                        kinds: vec![ContextKind::User, ContextKind::Assistant],
+                        range: ContextRange::RecentTurns(3),
+                        character_budget: Some(6_000),
+                    };
+                    let mut reply = reply;
+                    tokio::select! {
+                        biased;
+                        _ = reply.closed() => {}
+                        result = inspection.select_context(id, query) => {
+                            let _ = reply.send(result.unwrap_or_default());
+                        }
+                    }
+                });
+                continue;
+            }
             Command::ReadPrompts => {
                 let value = host.prompt_settings().await.map_err(|e| e.to_string());
                 out.send(Event::Prompts(value)).await?;
@@ -640,7 +660,6 @@ async fn run(
                 continue;
             }
             Command::Rename(key, _)
-            | Command::Refine(key, ..)
             | Command::TakeControl(key)
             | Command::Older(key)
             | Command::Resync(key, _)
@@ -752,7 +771,6 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
         Command::Send(_, text, ..)
         | Command::RemoteSend(_, text, ..)
         | Command::Native(_, text, ..) => Event::Rejected(key, text, reason.into()),
-        Command::Refine(_, id, _) => Event::Refined(key, id, None),
         Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
         _ => Event::Error(Some(key), reason.into()),
@@ -1392,7 +1410,6 @@ impl Client {
                     }),
             ),
             Command::Rename(_, title) => Some(Action::Rename { title }),
-            Command::Refine(_, request, text) => Some(Action::Refine { request, text }),
             Command::TakeControl(_) => None,
             Command::SavePrompts(_, edit) => Some(Action::SavePrompts { edit }),
             Command::SetPermissionLevel(_, level) => Some(Action::SetPermissionLevel { level }),
@@ -1426,10 +1443,6 @@ impl Client {
             Some(Action::DecideWorkspaceTrust { key, trust: false }) => Some(key.submission),
             _ => None,
         };
-        let refinement = match &action {
-            Some(Action::Refine { request, .. }) => Some(*request),
-            _ => None,
-        };
         let intent =
             confirmation.unwrap_or_else(|| action.map_or(Intent::TakeControl, Intent::Act));
         if let Origin::Visitor(mount) = &self.origin
@@ -1459,8 +1472,6 @@ impl Client {
                     Event::Edited(self.key, Err(reason.into()))
                 } else if let Some(text) = text {
                     Event::Rejected(self.key, text, reason.into())
-                } else if let Some(id) = refinement {
-                    Event::Refined(self.key, id, None)
                 } else {
                     Event::Error(Some(self.key), reason.into())
                 };
@@ -1548,11 +1559,6 @@ impl Client {
 
     async fn inbound(&mut self, message: ServerMessage) -> Result<()> {
         match message {
-            ServerMessage::Refined { request, text } => {
-                self.out
-                    .send(Event::Refined(self.key, request, text))
-                    .await?
-            }
             ServerMessage::History { before, entries } => {
                 self.history_remaining = self.history_remaining.saturating_sub(entries.len());
                 self.transcript.history(entries, before.is_some());

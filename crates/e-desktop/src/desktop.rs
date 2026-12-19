@@ -243,6 +243,7 @@ impl Desktop {
             } else {
                 s.cancel();
                 s.cancel_voice();
+                s.voice.clear_key(w, cx);
                 s.pressed.clear();
                 s.navigation = None;
                 s.shortcuts.capture = None;
@@ -621,7 +622,7 @@ impl Desktop {
             .all(|word| hay.contains(&word.to_lowercase()))
     }
     pub fn dispatch(&mut self, cmd: Command) -> bool {
-        if matches!(&cmd, Command::Rename(k, _) | Command::Refine(k, ..) | Command::SavePrompts(k, _) | Command::SetPermissionLevel(k, _) | Command::SetSessionPermission(k, _) | Command::Native(k, ..) if self.remote_workspace(*k).is_some())
+        if matches!(&cmd, Command::Rename(k, _) | Command::SavePrompts(k, _) | Command::SetPermissionLevel(k, _) | Command::SetSessionPermission(k, _) | Command::Native(k, ..) if self.remote_workspace(*k).is_some())
         {
             return false;
         }
@@ -1014,6 +1015,7 @@ impl Desktop {
                     state.marked_text_range(w, cx).is_some(),
                 )
             });
+            this.validate_voice_editor(key, &editor, w, cx);
             if next != selection {
                 if next.1 != selection.1 {
                     this.composer_activity.composition(key, next.1, cx);
@@ -1031,6 +1033,7 @@ impl Desktop {
             }
             match event {
                 InputEvent::Change => {
+                    this.cancel_voice_for_editor(key, editor);
                     if let Some(c) = this.chats.get_mut(&key) {
                         c.composer.cleared_send = false;
                         c.composer.draft_loading = false;
@@ -1039,9 +1042,7 @@ impl Desktop {
                     this.refresh_completion(key, editor, w, cx);
                 }
                 InputEvent::Blur => {
-                    if this.voice.active() == Some(key) {
-                        this.cancel_voice();
-                    }
+                    this.cancel_voice_for_editor(key, editor);
                     this.dismiss_completion(key, cx);
                 }
                 _ => return,
@@ -1212,6 +1213,9 @@ impl Desktop {
                 self.position = self.history.len() - 1;
             }
             self.current = key;
+        }
+        if self.voice.active().is_some_and(|active| active != key) {
+            self.cancel_voice();
         }
         self.layout.open(key, destination);
         if let Some(d) = self.layout.dock(self.layout.focused())
@@ -1705,7 +1709,8 @@ impl Desktop {
                     chat.session.info.title = title;
                 }
             }
-            Refined(k, request, text) => self.refined(k, request, text, w, cx),
+            DictationFixture(fixture) if self.demo => self.voice.set_fixture(fixture),
+            DictationFixture(_) => {}
             PermissionLevel(value) => {
                 self.permission_level = value;
                 if let Some(global) = value {

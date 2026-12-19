@@ -4,6 +4,7 @@
 mod profile;
 mod attachments;
 mod content;
+mod correction;
 mod crash;
 mod demo;
 mod desktop;

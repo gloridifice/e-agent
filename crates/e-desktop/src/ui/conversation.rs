@@ -131,6 +131,7 @@ impl Desktop {
             let held = matches!(&self.drag, Some(Drag::Thumb(d)) if d.key == k);
             let composer = ComposerFrame {
                 voice: self.voice.preview(k),
+                voice_notice: self.voice.notice(k),
                 active: self.composer_activity.is_active(k),
             };
             let transcript = chat(frame, c, chat_width, deck, composer, w, cx);
@@ -794,6 +795,7 @@ fn chat_inset(width: f32) -> f32 {
 
 struct ComposerFrame {
     voice: Option<VoicePreview>,
+    voice_notice: Option<&'static str>,
     active: bool,
 }
 
@@ -1419,47 +1421,43 @@ fn composer(
             }),
         )
         .child(div().flex_1())
-        .when(c.remote.is_none(), |tools| {
-            tools.child(
-                div()
-                    .size(px(TOOL_HEIGHT))
-                    .flex_shrink_0()
-                    .when(voice.is_none(), secondary)
-                    .child(
-                        icon_button(w, cx, ("dictate", k))
-                            .aria_label(mic_label.clone())
-                            .tooltip(e_desktop::components::tooltip(mic_label))
-                            .child(
-                                svg()
-                                    .path(mic.path())
-                                    .size(px(16.))
-                                    .text_color(rgb(if voice.is_some() {
-                                        colors.link_hover
-                                    } else {
-                                        colors.text_secondary
-                                    }))
-                                    .when(processing && !cx.reduce_motion(), |icon| {
-                                        icon.with_timed_transformation(
-                                            TimedTransformation::rotation(
-                                                Duration::from_millis(1200),
-                                                Transformation::default(),
-                                            ),
-                                        )
-                                    }),
-                            )
-                            .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                                w.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .when(processing, |button| button.cursor_default())
-                            .when(!processing, |button| {
-                                button.on_click(click(cx, move |s, w, cx| {
-                                    s.toggle_voice(k, false, w, cx)
+        .child(
+            div()
+                .size(px(TOOL_HEIGHT))
+                .flex_shrink_0()
+                .when(voice.is_none(), secondary)
+                .child(
+                    icon_button(w, cx, ("dictate", k))
+                        .aria_label(mic_label.clone())
+                        .tooltip(e_desktop::components::tooltip(mic_label))
+                        .child(
+                            svg()
+                                .path(mic.path())
+                                .size(px(16.))
+                                .text_color(rgb(if voice.is_some() {
+                                    colors.link_hover
+                                } else {
+                                    colors.text_secondary
                                 }))
-                            }),
-                    ),
-            )
-        })
+                                .when(processing && !cx.reduce_motion(), |icon| {
+                                    icon.with_timed_transformation(TimedTransformation::rotation(
+                                        Duration::from_millis(1200),
+                                        Transformation::default(),
+                                    ))
+                                }),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .when(processing, |button| button.cursor_default())
+                        .when(!processing, |button| {
+                            button.on_click(click(cx, move |s, w, cx| {
+                                s.toggle_voice(k, false, w, cx)
+                            }))
+                        }),
+                ),
+        )
         .child(
             send.relative()
                 .when(voice_blocks_send, |button| {
@@ -1510,6 +1508,15 @@ fn composer(
         .composer(cx)
         .px(size.input_px())
         .py(px(TOOL_INSET))
+        .when_some(frame.voice_notice, |el, notice| {
+            el.child(
+                div()
+                    .mx(size.input_px())
+                    .text_size(type_size(12.))
+                    .text_color(rgb(colors.text_secondary))
+                    .child(notice),
+            )
+        })
         .when_some(voice, |el, v| {
             el.child(v.strip(k, w, cx))
                 .when(editor.read(cx).text().len() > 0, |el| {

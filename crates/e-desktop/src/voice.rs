@@ -34,7 +34,7 @@ pub struct Config {
     pub key_env: String,
     pub vocabulary: String,
     pub hold_space: bool,
-    pub refine: bool,
+    pub correction: crate::correction::Settings,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -48,7 +48,7 @@ impl Default for Config {
             key_env: "OPENAI_API_KEY".into(),
             vocabulary: String::new(),
             hold_space: true,
-            refine: false,
+            correction: Default::default(),
         }
     }
 }
@@ -267,7 +267,7 @@ impl Job {
     pub fn stop(&self) {
         self.control.stop.store(true, Relaxed);
     }
-    pub fn preview(sample: &'static str) -> Self {
+    pub fn preview(sample: &'static str, insert: bool) -> Self {
         Self::start(move |worker| {
             let start = Instant::now();
             let mut shown = false;
@@ -283,7 +283,15 @@ impl Job {
                 std::thread::sleep(METER_INTERVAL);
             }
             worker.emit(Event::Transcribing);
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(if insert {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs(2)
+            });
+            worker.check()?;
+            if insert {
+                worker.emit(Event::Final(sample.into()));
+            }
             Ok(())
         })
     }

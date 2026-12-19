@@ -2360,6 +2360,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "resvg 0.46.0",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.11.0",

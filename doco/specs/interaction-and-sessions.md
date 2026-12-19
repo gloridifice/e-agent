@@ -32,7 +32,13 @@ In Voice, choose Whisper, SenseVoice or Cloud API. Selection alone neither downl
 
 One download can run at a time. Closing Settings leaves it running. The title bar links to its settings, shows progress and speed, and collapses the completion notice to a check mark after ten seconds. The detailed view shows bytes and an estimated time remaining. Speed below 1 MB/s is highlighted, below 100 KB/s more strongly, and sustained stalls in the error color. Pause and application exit retain unfinished data. Resume is explicit. Cancel removes the task's temporary files; only successful cleanup may be reported as such, with retry offered on failure.
 
-For cloud recognition configure a full OpenAI-compatible transcription URL, model and API key environment variable (optional for loopback). Cloud recognition sends audio and vocabulary to that endpoint on stop. Optional refinement sends recognized text to the connected model even after local recognition; it defaults off and falls back to the transcript on failure.
+For cloud recognition configure a full OpenAI-compatible transcription URL, model and API key environment variable (optional for loopback). Cloud recognition sends audio and vocabulary to that endpoint on stop.
+
+**Voice Input → Dictation correction** is off by default and must be enabled explicitly. When enabled, Desktop sends the recognized text, vocabulary and optional correction rules to the official DeepSeek API, even after offline recognition. It uses Flash with thinking disabled and never starts or queries an agent. The connection test sends only a built-in example. See [credential storage](configuration-and-storage.md#desktop-state).
+
+With **Include recent dialogue and draft** on (the default when opting in), Desktop also sends the current local conversation’s finalized user and assistant text from the last three turns, including committed dialogue from an active turn. It spends up to 6,000 Unicode characters newest first and sends the selected text in chronological order. A bounded excerpt of the draft near the selection is a read-only reference. No audio, live deltas, summaries, tool output, reasoning, attachment contents or file reads enter correction. Turning context off omits both references. Missing local history does not prevent correction. Remote conversations use recognition only.
+
+Desktop waits up to five seconds from final recognition. It inserts the correction once at the captured selection, or the raw recognition on failure or timeout. It never inserts provisional text or submits the result. Escape, a chat switch, editor replacement, focus loss, or a changed draft, selection or IME composition discards the result. Cancellation prevents insertion and abandons pending work; it does not recall a request the provider already received.
 
 ## Desktop terminals
 

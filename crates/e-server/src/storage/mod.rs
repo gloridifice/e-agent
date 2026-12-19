@@ -3,6 +3,7 @@ mod access;
 mod config_edit;
 pub use config_edit::ConfigEdit;
 pub(crate) mod context;
+pub use context::{ContextKind, ContextMessage, ContextQuery, ContextRange};
 mod db;
 mod environment;
 pub(crate) mod error;

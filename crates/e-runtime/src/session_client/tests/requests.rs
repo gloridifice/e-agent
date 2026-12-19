@@ -268,39 +268,7 @@ async fn reused_wire_id_cannot_confirm_or_release_a_new_owners_request() -> io::
 }
 
 #[tokio::test]
-async fn stale_refinement_and_unexpected_reply_class_are_not_delivered() -> io::Result<()> {
-    let (mut client, mut peer) = session().await?;
-    client
-        .request(Intent::Act(Action::Refine {
-            request: 80,
-            text: "draft".into(),
-        }))
-        .await
-        .unwrap();
-    deliver(
-        &mut client,
-        &mut peer,
-        ServerMessage::Reply { id: 1, error: None },
-    )
-    .await?;
-    deliver(
-        &mut client,
-        &mut peer,
-        ServerMessage::Update {
-            sequence: 1,
-            update: Update::Binding(Some(Binding {
-                instance: 1,
-                epoch: 5,
-            })),
-        },
-    )
-    .await?;
-    peer.send(&ServerMessage::Refined {
-        request: 80,
-        text: Some("retired".into()),
-    })
-    .await?;
-    assert!(client.next().await.is_err());
+async fn unexpected_reply_class_is_not_delivered() -> io::Result<()> {
     let (mut client, mut peer) = session().await?;
     client.request(submit()).await.unwrap();
     peer.send(&ServerMessage::BranchChoices {

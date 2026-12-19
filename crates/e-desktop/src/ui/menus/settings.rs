@@ -635,7 +635,7 @@ impl Desktop {
                     cx.stop_propagation();
                     w.focus(&s.focus, cx);
                     s.shortcuts.capture = None;
-                    s.select_settings_page(*i);
+                    s.select_settings_page(*i, w, cx);
                     cx.notify();
                 }),
             ));

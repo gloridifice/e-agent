@@ -1,4 +1,5 @@
 use super::*;
+mod correction_settings;
 use crate::{
     ui::dictation::size,
     voice::{
@@ -319,14 +320,9 @@ impl Desktop {
             body = body.child(self.local_settings(w, cx));
         }
         let hold = tr("输入框内长按空格说话", "Hold Space in the composer to talk");
-        let refine = tr("使用当前模型润色", "Refine with current model");
         let shortcut = self
             .shortcuts
             .hint(e_frontend::key_mapping::Action::ToggleVoice);
-        let notice = tr(
-            "润色会将识别文本发送给当前模型，即使使用离线识别。仅已连接的 Pi 和 DSH WebSocket 支持；不可用时保留原文。使用系统默认麦克风，每次最多 2 分钟。",
-            "Refinement sends text to the current model even with offline recognition. It requires a live Pi or DSH WebSocket session. Otherwise the original text is kept. Uses the default microphone, up to 2 minutes.",
-        );
         let edit = button(w, cx, "voice-key")
             .child(format!("{}  {shortcut}", tr("编辑快捷键", "Edit shortcut")))
             .on_click(click(cx, |s, w, cx| {
@@ -349,29 +345,32 @@ impl Desktop {
             ),
         )
         .child(setting_row(tr("开始或停止听写", "Toggle dictation")).child(edit))
-        .when(config.cloud || !config.sensevoice, |el| {
-            el.child(
-                field(tr(
-                    "自定义词典（用逗号分隔）",
-                    "Vocabulary (comma-separated)",
-                ))
-                .child(
-                    input(&self.voice.fields[3], cx)
-                        .context_menu(text_context(cx, self.voice.fields[3].clone())),
-                ),
-            )
-        })
+        .child(secondary_label(
+            tr(
+                "使用系统默认麦克风，每次最多录制 2 分钟。",
+                "Uses the default microphone, up to two minutes per recording.",
+            ),
+            cx,
+        ))
         .child(
-            field(
-                Toggle::new("voice-refine", refine, config.refine).on_toggle(
-                    w,
-                    cx,
-                    click(cx, |s, _, _| {
-                        s.voice.config.refine = !s.voice.config.refine;
-                    }),
-                ),
+            field(tr(
+                "自定义词典（用逗号分隔）",
+                "Vocabulary (comma-separated)",
+            ))
+            .child(
+                input(&self.voice.fields[3], cx)
+                    .context_menu(text_context(cx, self.voice.fields[3].clone())),
             )
-            .child(description(notice, cx)),
+            .when(config.sensevoice && !config.cloud, |f| {
+                f.child(description(
+                    tr(
+                        "SenseVoice 识别不使用词典；校正仍可使用。",
+                        "SenseVoice recognition ignores vocabulary. Correction can still use it.",
+                    ),
+                    cx,
+                ))
+            }),
         )
+        .child(self.correction_settings(w, cx))
     }
 }

@@ -979,10 +979,6 @@ impl Actor {
                             crate::permissions::save(Some(self.id.as_str()), level)
                         }
                         Action::Rename { title } => self.rename(title).await,
-                        Action::Refine { request, text } => {
-                            self.refine(client, request, text);
-                            Ok(())
-                        }
                         Action::Submit {
                             text,
                             route,
@@ -1284,7 +1280,6 @@ impl Actor {
             | Action::SetPermissionLevel { .. }
             | Action::SetSessionPermission { .. }
             | Action::Rename { .. }
-            | Action::Refine { .. }
             | Action::AcquireLocalShell
             | Action::Branch { .. }
             | Action::BranchChoices

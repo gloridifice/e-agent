@@ -8,17 +8,56 @@ use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{BindingId, Conversation, Error, RecordId, Result, Watermark};
+use super::{
+    BindingId, Conversation, ConversationId, Error, Inspection, RecordId, Result, Store, Watermark,
+};
 
 const PAGE: u32 = 32;
 const READ_BYTES: usize = 8 * 1024;
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Kind {
+pub enum ContextKind {
     User,
     Assistant,
     ToolSummary,
+}
+
+impl ContextKind {
+    const ALL: [Self; 3] = [Self::User, Self::Assistant, Self::ToolSummary];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::ToolSummary => "tool_summary",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ContextRange {
+    All,
+    /// Exclusive lower bound and inclusive upper bound.
+    SequenceRange {
+        after: u64,
+        through: u64,
+    },
+    RecentMessages(u32),
+    RecentTurns(u32),
+}
+
+pub struct ContextQuery {
+    pub kinds: Vec<ContextKind>,
+    pub range: ContextRange,
+    /// Unicode scalar values, spent from newest to oldest.
+    pub character_budget: Option<usize>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ContextMessage {
+    pub kind: ContextKind,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -41,7 +80,7 @@ enum Order {
 #[serde(deny_unknown_fields)]
 pub struct Search {
     keyword: Option<String>,
-    kind: Option<Kind>,
+    kind: Option<ContextKind>,
     tool: Option<String>,
     operation: Option<e_runtime::tool_observation::Operation>,
     shell: Option<String>,
@@ -170,6 +209,147 @@ fn sequence(value: Option<u64>) -> Result<Option<i64>> {
         .map_err(|_| Error::Invalid("invalid history sequence"))
 }
 
+const FILTER: &str = "seq > ?2 AND seq <= ?3 AND kind IN (?4, ?5, ?6)";
+
+struct Selection {
+    after: i64,
+    through: i64,
+    kinds: [Option<&'static str>; 3],
+    limit: i64,
+    newest_first: bool,
+}
+
+impl Selection {
+    fn new(range: ContextRange, kinds: &[ContextKind]) -> Result<Self> {
+        let mut selection = Self {
+            after: 0,
+            through: i64::MAX,
+            kinds: ContextKind::ALL.map(|kind| kinds.contains(&kind).then(|| kind.name())),
+            limit: -1,
+            newest_first: true,
+        };
+        match range {
+            ContextRange::All => {}
+            ContextRange::SequenceRange { after, through } if after <= through => {
+                selection.after = sequence(Some(after))?.unwrap_or_default();
+                selection.through = sequence(Some(through))?.unwrap_or_default();
+            }
+            ContextRange::RecentMessages(count) if count > 0 => selection.limit = i64::from(count),
+            ContextRange::RecentTurns(count) if count > 0 => {}
+            _ => return Err(Error::Invalid("invalid context selection range")),
+        }
+        Ok(selection)
+    }
+
+    fn prepare<'a>(
+        &self,
+        sql: &'a rusqlite::Connection,
+        projection: &str,
+    ) -> Result<rusqlite::Statement<'a>> {
+        let order = if self.newest_first { "DESC" } else { "ASC" };
+        Ok(sql.prepare(&format!(
+            "{SOURCE} SELECT {projection} FROM history
+            WHERE {FILTER} ORDER BY seq {order} LIMIT ?7"
+        ))?)
+    }
+
+    fn parameters<'a>(&'a self, id: &'a ConversationId) -> [&'a dyn rusqlite::ToSql; 7] {
+        [
+            id,
+            &self.after,
+            &self.through,
+            &self.kinds[0],
+            &self.kinds[1],
+            &self.kinds[2],
+            &self.limit,
+        ]
+    }
+
+    fn recent_turns(
+        &mut self,
+        sql: &rusqlite::Connection,
+        id: &ConversationId,
+        count: u32,
+    ) -> Result<()> {
+        let last_end = sql.query_row("SELECT coalesce(max(through_seq), 0) FROM conversation_turn_ends WHERE conversation = ?", [id], |r| r.get(0))?;
+        self.after = last_end;
+        self.limit = 1;
+        let active = self.prepare(sql, "seq")?.exists(self.parameters(id))?;
+        self.limit = -1;
+        self.after = sql
+            .query_row(
+                "SELECT through_seq FROM conversation_turn_ends WHERE conversation = ?1
+             ORDER BY through_seq DESC LIMIT 1 OFFSET ?2",
+                params![id, count - u32::from(active)],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        Ok(())
+    }
+}
+
+impl Inspection {
+    /// Select original finalized context without opening a conversation lease.
+    pub async fn select_context(
+        &self,
+        id: ConversationId,
+        query: ContextQuery,
+    ) -> Result<Vec<ContextMessage>> {
+        let mut selection = Selection::new(query.range, &query.kinds)?;
+        if query.character_budget == Some(0) {
+            return Err(Error::Invalid("context character budget must be positive"));
+        }
+        if query.kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read(move |db, version| {
+            // Older stores cannot prove these exclusions and turn boundaries without migration.
+            if version < 20 {
+                return Ok(Vec::new());
+            }
+            let tx = db.sql.unchecked_transaction()?;
+            if !tx.query_row("SELECT EXISTS (SELECT 1 FROM conversations WHERE id = ? AND deleted = 0 AND saved = 1)", [&id], |r| r.get::<_, bool>(0))? {
+                return Ok(Vec::new());
+            }
+            if let ContextRange::RecentTurns(count) = query.range {
+                selection.recent_turns(&tx, &id, count)?;
+            }
+            let mut statement = selection.prepare(&tx, "kind, text")?;
+            let mut rows = statement.query(selection.parameters(&id))?;
+            let mut messages = Vec::new();
+            let mut remaining = query.character_budget.unwrap_or(usize::MAX);
+            while remaining > 0 {
+                let Some(row) = rows.next()? else { break };
+                let name: String = row.get(0)?;
+                let kind = ContextKind::ALL.into_iter().find(|kind| kind.name() == name)
+                    .ok_or(Error::Invalid("invalid context record kind"))?;
+                let text: String = row.get(1)?;
+                let start = if query.character_budget.is_some() {
+                    let mut chars = text.char_indices().rev();
+                    remaining -= chars.by_ref().take(remaining).count();
+                    chars.next().map_or(0, |(offset, ch)| offset + ch.len_utf8())
+                } else {
+                    0
+                };
+                messages.push(ContextMessage { kind, text: if start == 0 { text } else { text[start..].to_owned() } });
+            }
+            messages.reverse();
+            Ok(messages)
+        }).await
+    }
+}
+
+impl Store {
+    pub async fn select_context(
+        &self,
+        id: ConversationId,
+        query: ContextQuery,
+    ) -> Result<Vec<ContextMessage>> {
+        self.inspection().select_context(id, query).await
+    }
+}
+
 impl Conversation {
     pub(crate) async fn context_records(
         &self,
@@ -177,13 +357,19 @@ impl Conversation {
         through: Watermark,
     ) -> Result<Vec<ContextRecord>> {
         self.request(move |db, id| {
-            let mut query = db.sql.prepare(&format!(
-                "{SOURCE}
-                SELECT seq,id,agent,kind,tool,status,text,NULL AS operation,NULL AS shell FROM history
-                WHERE seq > ?2 AND seq <= ?3 ORDER BY seq LIMIT ?4"
-            ))?;
+            let selection = Selection {
+                after: after.0,
+                through: through.0,
+                kinds: ContextKind::ALL.map(|kind| Some(kind.name())),
+                limit: i64::from(PAGE),
+                newest_first: false,
+            };
+            let mut query = selection.prepare(
+                &db.sql,
+                "seq,id,agent,kind,tool,status,text,NULL AS operation,NULL AS shell",
+            )?;
             let records = query
-                .query_map(params![id, after.0, through.0, PAGE], |row| {
+                .query_map(selection.parameters(id), |row| {
                     Ok(ContextRecord {
                         entry: entry(row)?,
                         body: row.get(6)?,
@@ -215,7 +401,7 @@ impl Conversation {
             }
             let descending = !matches!(search.order, Some(Order::Asc));
             let order = if descending { "DESC" } else { "ASC" };
-            let kind = search.kind.map(|k| match k { Kind::User => "user", Kind::Assistant => "assistant", Kind::ToolSummary => "tool_summary" });
+            let kind = search.kind.map(ContextKind::name);
             let mut query = db.sql.prepare(&format!("{SOURCE}
                 SELECT seq,id,agent,kind,tool,status,operation,shell FROM history
                  WHERE seq > ?2 AND seq <= ?3 AND (?4 IS NULL OR seq < ?4)

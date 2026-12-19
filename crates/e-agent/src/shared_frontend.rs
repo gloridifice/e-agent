@@ -1461,7 +1461,6 @@ impl Client {
             | ServerMessage::SnapshotSubmissions { .. } => {
                 bail!("Unexpected shared session attachment state")
             }
-            ServerMessage::Refined { .. } => bail!("Unexpected desktop dictation reply"),
             ServerMessage::Error { message } => bail!("e-server: {message}"),
             ServerMessage::History { before, entries } => self.history(before, entries)?,
             ServerMessage::Mcp { event, .. } => self.apply_mcp(event),

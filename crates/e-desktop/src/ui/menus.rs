@@ -510,7 +510,10 @@ impl Desktop {
             self.menu.map(|(menu, _)| menu)
         }
     }
-    fn select_settings_page(&mut self, page: usize) {
+    fn select_settings_page(&mut self, page: usize, w: &mut Window, cx: &mut Cx) {
+        if page != self.menu_index {
+            self.voice.clear_key(w, cx);
+        }
         self.menu_index = page;
         self.prompts.discard = false;
         if page == settings::PROMPTS && self.prompts.saved.is_none() {
@@ -519,6 +522,7 @@ impl Desktop {
     }
     fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.active_menu() == Some(Menu::Settings) {
+            self.voice.clear_key(w, cx);
             if self.prompts.saving {
                 return;
             }
@@ -801,6 +805,8 @@ impl Desktop {
                     self.select_settings_page(
                         (self.menu_index + if key == "up" || m.shift { count - 1 } else { 1 })
                             % count,
+                        w,
+                        cx,
                     );
                 }
                 "enter" if self.menu_index == 2 && !e.is_held && !m.modified() => {

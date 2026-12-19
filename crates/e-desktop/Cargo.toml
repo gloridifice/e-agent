@@ -60,6 +60,7 @@ block2 = "0.6"
 image = { version = "0.25", default-features = false, features = ["tiff"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSString"] }
+security-framework = "3"
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3", default-features = false }
@@ -67,7 +68,7 @@ futures-channel = "0.3"
 # The DirectX scene readback is gated separately from the core GPUI test API.
 gpui-pre-windows = { version = "=0.3.14", default-features = false, features = ["test-support"] }
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 e-server = { workspace = true, features = ["lan"] }

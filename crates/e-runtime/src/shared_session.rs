@@ -146,10 +146,6 @@ pub enum Action {
     Rename {
         title: Option<String>,
     },
-    Refine {
-        request: u64,
-        text: String,
-    },
     Mcp {
         request: crate::mcp::McpRequest,
     },
@@ -406,10 +402,6 @@ pub enum ChildReview {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServerMessage {
-    Refined {
-        request: u64,
-        text: Option<String>,
-    },
     Attached {
         conversation: String,
         backend: BackendId,

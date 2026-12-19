@@ -47,7 +47,6 @@ enum Expected {
     Branch,
     Choices,
     Shell,
-    Refine(u64),
     Mcp {
         local: String,
         continuation: bool,
@@ -79,7 +78,6 @@ pub(super) struct Requests {
     recovery: Option<u64>,
     workspace_trust: Option<WorkspaceTrustKey>,
     shell: Option<(u64, u64)>,
-    refinement: Option<u64>,
     mcp: Option<String>,
 }
 
@@ -94,7 +92,6 @@ impl Requests {
             recovery: None,
             workspace_trust: None,
             shell: None,
-            refinement: None,
             mcp: None,
         }
     }
@@ -179,12 +176,6 @@ impl Requests {
                 return Err(invalid("local shell already held"))
             }
             Some(Action::AcquireLocalShell) => Expected::Shell,
-            Some(Action::Refine { request, .. }) => {
-                if self.refinement.is_some() {
-                    return Err(invalid("refinement pending"));
-                }
-                Expected::Refine(*request)
-            }
             _ => Expected::Ordinary,
         };
         let message = match action {
@@ -221,7 +212,6 @@ impl Requests {
         if changed {
             self.recovery = None;
             self.workspace_trust = None;
-            self.refinement = None;
             self.mcp = None;
         }
     }
@@ -249,10 +239,6 @@ impl Requests {
                 if self.workspace_trust == Some(*key) {
                     self.workspace_trust = None;
                 }
-                return Ok(None);
-            }
-            ServerMessage::Refined { request, .. } if self.refinement == Some(*request) => {
-                self.refinement = None;
                 return Ok(None);
             }
             ServerMessage::Mcp { binding, event }
@@ -293,9 +279,6 @@ impl Requests {
             {
                 ()
             }
-            (ServerMessage::Reply { error: Some(_), .. }, Expected::Refine(_)) => {
-                self.refinement = None
-            }
             (ServerMessage::Reply { error: Some(_), .. }, _) => (),
             (ServerMessage::Reply { .. }, Expected::Shell) if current => {
                 self.shell = Some((request.generation, id))
@@ -314,10 +297,7 @@ impl Requests {
                     self.mcp = Some(local);
                 }
             }
-            (
-                ServerMessage::Reply { .. },
-                Expected::Ordinary | Expected::Submit | Expected::Refine(_),
-            ) => (),
+            (ServerMessage::Reply { .. }, Expected::Ordinary | Expected::Submit) => (),
             _ => return Err(invalid("wrong session reply class or owner")),
         }
         Ok(Some(self.key(id)))
@@ -464,9 +444,6 @@ impl SessionClient {
             }
         ) {
             self.requests.workspace_trust = None;
-        }
-        if let Expected::Refine(id) = request.expected {
-            self.requests.refinement = Some(id);
         }
         self.requests.replies.push(request);
         Ok(key)

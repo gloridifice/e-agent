@@ -29,7 +29,7 @@ impl Inspection {
         Self { root }
     }
 
-    async fn read<T: Default + Send + 'static>(
+    pub(super) async fn read<T: Default + Send + 'static>(
         &self,
         query: impl FnOnce(&Database, i64) -> Result<T> + Send + 'static,
     ) -> Result<T> {

@@ -188,7 +188,22 @@ struct Demo {
 }
 
 pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, Status>)> {
-    let mut rows: Vec<Fixture> = serde_json::from_str(source)?;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Source {
+        Rows(Vec<Fixture>),
+        Dictation {
+            sessions: Vec<Fixture>,
+            dictation: crate::correction::Fixture,
+        },
+    }
+    let (mut rows, dictation) = match serde_json::from_str(source)? {
+        Source::Rows(rows) => (rows, None),
+        Source::Dictation {
+            sessions,
+            dictation,
+        } => (sessions, Some(dictation)),
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis() as u64;
@@ -213,6 +228,9 @@ pub fn start(source: &str) -> anyhow::Result<(Commands, Events, HashMap<String, 
     );
     let (tx, rx) = async_channel::bounded(64);
     let (out, events) = async_channel::bounded(128);
+    if let Some(fixture) = dictation {
+        out.try_send(Event::DictationFixture(fixture))?;
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;
@@ -286,7 +304,9 @@ impl Demo {
         match command {
             Command::Rename(key, Some(title)) => batch.push(Event::Title(key, title)),
             Command::Rename(_, None) => {}
-            Command::Refine(key, request, _) => batch.push(Event::Refined(key, request, None)),
+            Command::ReadDictationContext(_, reply) => {
+                let _ = reply.send(Vec::new());
+            }
             Command::CreateTemporary(root, route, dock) => {
                 let mut id = format!("demo-temp-{}", self.rows.len());
                 while self.rows.iter().any(|r| r.info.id == id) {

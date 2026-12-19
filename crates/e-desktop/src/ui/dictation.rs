@@ -1,12 +1,54 @@
 use super::*;
 mod preview;
+use crate::correction::{self, Error as CorrectionError, Fixture, Request, Worker};
 use crate::voice::{
     Config, Event, Job,
     downloads::{Action, Manager, Phase, Progress},
 };
 pub(super) use preview::VoicePreview;
-use std::{ops::Range, path::PathBuf};
+use std::{
+    future::{Future, poll_fn},
+    ops::Range,
+    path::PathBuf,
+    pin::pin,
+    task::Poll,
+};
 use yummy_gpui::kit::component::input::{InputState, TextareaState};
+
+pub(super) async fn correction_reply<T>(
+    reply: async_channel::Receiver<Result<T, CorrectionError>>,
+    timer: impl Future<Output = ()>,
+) -> Result<T, CorrectionError> {
+    let mut timer = pin!(timer);
+    let mut result = pin!(reply.recv());
+    poll_fn(|cx| {
+        if timer.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(CorrectionError::Timeout));
+        }
+        result
+            .as_mut()
+            .poll(cx)
+            .map(|r| r.unwrap_or(Err(CorrectionError::Busy)))
+    })
+    .await
+}
+
+fn draft_excerpt(draft: &str, cursor: usize) -> Option<String> {
+    let cursor = draft.floor_char_boundary(cursor.min(draft.len()));
+    let before = &draft[..cursor];
+    let after = &draft[cursor..];
+    let start = before
+        .char_indices()
+        .rev()
+        .nth(999)
+        .map_or(0, |(offset, _)| offset);
+    let end = after
+        .char_indices()
+        .nth(1000)
+        .map_or(after.len(), |(offset, _)| offset);
+    let excerpt = &draft[start..cursor + end];
+    (!excerpt.trim().is_empty()).then(|| excerpt.to_owned())
+}
 
 pub(super) fn size(bytes: u64) -> String {
     if bytes >= 1_000_000 {
@@ -67,6 +109,13 @@ impl Progress {
 pub(crate) struct Dictation {
     pub config: Config,
     pub fields: [Entity<InputState>; 5],
+    pub rules: Entity<TextareaState>,
+    pub correction_key: Entity<InputState>,
+    pub correction_worker: Option<Worker>,
+    pub correction_status: Option<&'static str>,
+    pub correction_busy: bool,
+    fixture: bool,
+    notice: Option<(Key, &'static str)>,
     pub dir: PathBuf,
     pub downloads: Manager,
     pub acknowledged: Option<Instant>,
@@ -79,11 +128,12 @@ pub(crate) struct Dictation {
 struct Session {
     key: Key,
     held: bool,
+    conversation: String,
     editor: Entity<TextareaState>,
     original: String,
     selection: Range<usize>,
     job: Job,
-    raw: Option<String>,
+    correction: Option<Task<()>>,
     preview: VoicePreview,
 }
 impl Dictation {
@@ -122,6 +172,17 @@ impl Dictation {
         ]
         .map(|value| cx.new(|cx| InputState::new(w, cx).default_value(value.clone())));
         Self {
+            rules: cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .auto_grow(1, 4)
+                    .default_value(config.correction.rules.clone())
+            }),
+            correction_key: cx.new(|cx| InputState::new(w, cx).masked(true)),
+            correction_worker: (!demo).then(|| Worker::start(None)),
+            correction_status: None,
+            correction_busy: false,
+            fixture: false,
+            notice: None,
             config,
             fields,
             dir,
@@ -153,8 +214,26 @@ impl Dictation {
             key_env,
             vocabulary,
             mirror,
+            correction: correction::Settings {
+                rules: self.rules.read(cx).value().trim().to_owned(),
+                ..self.config.correction.clone()
+            },
             ..self.config.clone()
         }
+    }
+    pub(crate) fn clear_key(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.correction_key.read(cx).value().is_empty() {
+            self.correction_key = cx.new(|cx| InputState::new(w, cx).masked(true));
+        }
+    }
+    pub(crate) fn set_fixture(&mut self, fixture: Fixture) {
+        self.fixture = true;
+        self.correction_worker = Some(Worker::start(Some(fixture)));
+    }
+    pub(super) fn notice(&self, key: Key) -> Option<&'static str> {
+        self.notice
+            .filter(|(owner, _)| *owner == key)
+            .map(|(_, label)| label)
     }
     pub fn space_pending(&self) -> bool {
         self.space.is_some()
@@ -179,6 +258,46 @@ impl Desktop {
     pub(crate) fn cancel_voice(&mut self) {
         self.voice.space = None;
         self.voice.session = None;
+    }
+    pub(crate) fn cancel_voice_for_editor(&mut self, key: Key, editor: &Entity<TextareaState>) {
+        if self
+            .voice
+            .session
+            .as_ref()
+            .is_some_and(|session| session.key == key && &session.editor == editor)
+        {
+            self.cancel_voice();
+        }
+    }
+    pub(crate) fn validate_voice_editor(
+        &mut self,
+        key: Key,
+        editor: &Entity<TextareaState>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.voice.session.as_ref().is_some_and(|session| {
+            session.key == key
+                && &session.editor == editor
+                && !self.voice_editor_valid(session, w, cx)
+        }) {
+            self.cancel_voice();
+            cx.notify();
+        }
+    }
+    fn voice_editor_valid(&self, session: &Session, w: &mut Window, cx: &mut Cx) -> bool {
+        self.current == session.key
+            && (self.demo || w.is_window_active())
+            && self.chats.get(&session.key).is_some_and(|chat| {
+                chat.session.info.id == session.conversation
+                    && chat.composer.editor.as_ref() == Some(&session.editor)
+            })
+            && session.editor.read(cx).focus_handle(cx).is_focused(w)
+            && session.editor.update(cx, |editor, cx| {
+                editor.value().as_ref() == session.original
+                    && editor.selected_range() == session.selection
+                    && editor.marked_text_range(w, cx).is_none()
+            })
     }
     pub(crate) fn voice_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) -> bool {
         let key = e.keystroke.key.as_str();
@@ -253,12 +372,15 @@ impl Desktop {
         }
     }
     pub(crate) fn toggle_voice(&mut self, k: Key, held: bool, w: &mut Window, cx: &mut Cx) {
-        if self.remote_workspace(k).is_some() {
-            return;
-        }
-        if self.voice.session.is_some() {
+        if self.voice.active() == Some(k) {
             self.stop_voice(cx);
             return;
+        }
+        if self.current != k {
+            self.activate(k, None, w, cx);
+            if self.current != k {
+                return;
+            }
         }
         let config = self.voice.settings(cx);
         if !self.demo
@@ -298,24 +420,33 @@ impl Desktop {
         }
         cx.focus_view(&editor, w);
         let job = if self.demo {
-            Job::preview(tr(
-                "模拟听写：请帮我总结一下这个项目最近的改动。",
-                "Simulated dictation: Summarize the recent changes to this project.",
-            ))
+            Job::preview(
+                if self.voice.fixture {
+                    Fixture::RAW
+                } else {
+                    tr(
+                        "模拟听写：请帮我总结一下这个项目最近的改动。",
+                        "Simulated dictation: Summarize the recent changes to this project.",
+                    )
+                },
+                self.voice.fixture,
+            )
         } else {
             Job::record(config, self.voice.dir.clone())
         };
         let events = job.events.clone();
         self.voice.serial += 1;
+        self.voice.notice = None;
         let id = self.voice.serial;
         self.voice.session = Some(Session {
             key: k,
             held,
+            conversation: self.chats[&k].session.info.id.clone(),
             original: editor.read(cx).value().to_string(),
             selection: editor.read(cx).selected_range(),
             editor,
             job,
-            raw: None,
+            correction: None,
             preview: VoicePreview::new(self.demo),
         });
         cx.notify();
@@ -342,15 +473,15 @@ impl Desktop {
         if self.voice.serial != id {
             return false;
         }
-        let Some(session) = self.voice.session.as_mut() else {
+        let Some(session) = self.voice.session.as_ref() else {
             return false;
         };
-        let k = session.key;
-        if !session.editor.read(cx).focus_handle(cx).is_focused(w) || !w.is_window_active() {
+        if !self.voice_editor_valid(session, w, cx) {
             self.cancel_voice();
             cx.notify();
             return false;
         }
+        let session = self.voice.session.as_mut().unwrap();
         match event {
             Event::Level(level) if session.preview.recording() => session.preview.level(level),
             Event::Partial(text) if session.preview.recording() => session.preview.partial(text),
@@ -362,20 +493,7 @@ impl Desktop {
                 return false;
             }
             Event::Final(text) => {
-                session.raw = Some(text.clone());
-                session.preview.refining();
-                if self.voice.config.refine && self.dispatch(Command::Refine(k, id, text)) {
-                    cx.notify();
-                    cx.spawn_in(w, async move |view, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_secs(11))
-                            .await;
-                        let _ = view.update_in(cx, |s, w, cx| s.refined(k, id, None, w, cx));
-                    })
-                    .detach();
-                } else {
-                    self.refined(k, id, None, w, cx);
-                }
+                self.correct_voice(id, text, w, cx);
                 return false;
             }
             _ => return true,
@@ -383,38 +501,113 @@ impl Desktop {
         cx.notify();
         true
     }
-    pub(crate) fn refined(
+    fn correct_voice(&mut self, id: u64, raw: String, w: &mut Window, cx: &mut Cx) {
+        let deadline = Instant::now() + correction::DEADLINE;
+        let session = self.voice.session.as_ref().unwrap();
+        let config = self.voice.settings(cx);
+        if raw.trim().is_empty()
+            || !config.correction.enabled
+            || self.remote_workspace(session.key).is_some()
+        {
+            self.finish_voice(id, raw, None, w, cx);
+            return;
+        }
+        let Some(worker) = self.voice.correction_worker.as_ref() else {
+            self.finish_voice(id, raw, None, w, cx);
+            return;
+        };
+        let (draft, history) = if config.correction.use_context {
+            let draft = draft_excerpt(&session.original, session.selection.start);
+            let history = e_server::storage::ConversationId::parse(&session.conversation)
+                .ok()
+                .and_then(|conversation| {
+                    if self.demo {
+                        return None;
+                    }
+                    let (reply, history) = tokio::sync::oneshot::channel();
+                    self.commands
+                        .try_send(Command::ReadDictationContext(conversation, reply))
+                        .ok()?;
+                    Some(history)
+                });
+            (draft, history)
+        } else {
+            (None, None)
+        };
+        let request = Request {
+            utterance: raw.clone(),
+            draft,
+            vocabulary: config.vocabulary,
+            rules: config.correction.rules,
+        };
+        let result = match worker.correct(request, history, deadline) {
+            Ok(result) => result,
+            Err(error) => {
+                self.finish_voice(id, raw, Some(error), w, cx);
+                return;
+            }
+        };
+        let session = self.voice.session.as_mut().unwrap();
+        session.preview.correcting();
+        session.correction = Some(cx.spawn_in(w, async move |view, cx| {
+            let result = correction_reply(
+                result,
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
+            let _ = view.update_in(cx, |s, w, cx| match result {
+                Ok(text) => s.finish_voice(id, text, None, w, cx),
+                Err(error) => s.finish_voice(id, raw, Some(error), w, cx),
+            });
+        }));
+        cx.notify();
+    }
+    fn finish_voice(
         &mut self,
-        k: Key,
         id: u64,
-        text: Option<String>,
+        text: String,
+        failed: Option<CorrectionError>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if self.voice.serial != id || self.voice.active() != Some(k) {
+        if self.voice.serial != id {
             return;
         }
         let Some(session) = self.voice.session.take() else {
             return;
         };
-        let Some(c) = self.chats.get_mut(&k) else {
-            return;
-        };
         cx.notify();
-        let Some(raw) = session.raw else { return };
-        if c.composer.editor.as_ref() != Some(&session.editor)
-            || !session.editor.read(cx).focus_handle(cx).is_focused(w)
-        {
+        if text.trim().is_empty() || !self.voice_editor_valid(&session, w, cx) {
             return;
         }
-        session.editor.update(cx, |editor, cx| {
-            if editor.value().as_ref() == session.original
-                && editor.selected_range() == session.selection
-                && editor.marked_text_range(w, cx).is_none()
-            {
-                editor.replace(text.unwrap_or(raw), w, cx);
-            }
-        });
+        session
+            .editor
+            .update(cx, |editor, cx| editor.replace(text, w, cx));
+        if let Some(error) = failed {
+            let label = if error == CorrectionError::Timeout {
+                tr(
+                    "校正超时，已插入原始听写",
+                    "Correction timed out. Inserted the original dictation.",
+                )
+            } else {
+                tr(
+                    "校正失败，已插入原始听写",
+                    "Correction failed. Inserted the original dictation.",
+                )
+            };
+            self.voice.notice = Some((session.key, label));
+            cx.spawn_in(w, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let _ = view.update_in(cx, |s, _, cx| {
+                    if s.voice.serial == id {
+                        s.voice.notice = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
     pub(super) fn voice_indicator(&self, w: &mut Window, cx: &Cx) -> Option<impl IntoElement> {
         let p = self.voice.downloads.snapshot()?;

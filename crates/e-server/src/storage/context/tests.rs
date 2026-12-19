@@ -6,6 +6,180 @@ use e_runtime::{
 };
 
 #[tokio::test]
+async fn read_only_selection_uses_finalized_turns_and_filters_before_budget() -> anyhow::Result<()>
+{
+    use ContextKind::{Assistant, ToolSummary, User};
+    use ContextRange::{All, RecentMessages, RecentTurns, SequenceRange};
+    let tmp = tempfile::tempdir()?;
+    let store = Store::open(Some(tmp.path().join("state"))).await?;
+    let chat = store
+        .create(
+            ConversationId::random()?,
+            tmp.path().into(),
+            "Selected".into(),
+        )
+        .await?;
+    let other = store
+        .create(ConversationId::random()?, tmp.path().into(), "Other".into())
+        .await?;
+    let binding = |agent: &str| -> Result<Binding> {
+        Ok(Binding {
+            id: BindingId::random()?,
+            agent_instance: agent.into(),
+            compatibility: "test".into(),
+            native: None,
+        })
+    };
+    let record = |binding: &Binding, content| -> Result<Record> {
+        Ok(Record {
+            id: RecordId::random()?,
+            binding: binding.id.clone(),
+            run: Some(crate::storage::RunId::random()?),
+            native_item: None,
+            content,
+            attachments: vec![],
+        })
+    };
+    let user = |text: &str| RecordContent::User {
+        text: text.to_owned(),
+    };
+    let answer = |text: &str| RecordContent::Assistant {
+        text: text.to_owned(),
+    };
+    let tool = || RecordContent::ToolSummary {
+        tool: "lookup".into(),
+        summary: "tool text".into(),
+        facts: Default::default(),
+        preview: None,
+    };
+    let origin = binding("pi")?;
+    let current = binding("codex")?;
+    let foreign = binding("pi")?;
+    chat.add_binding(origin.clone()).await?;
+    chat.activate(None, origin.id.clone(), RecordId::random()?)
+        .await?;
+    other.add_binding(foreign.clone()).await?;
+    other
+        .activate(None, foreign.id.clone(), RecordId::random()?)
+        .await?;
+    let first = chat.append(record(&origin, user("first turn"))?).await?;
+    let second = chat.append(record(&origin, user("second turn"))?).await?;
+    chat.add_binding(current.clone()).await?;
+    chat.activate(
+        Some(origin.id.clone()),
+        current.id.clone(),
+        RecordId::random()?,
+    )
+    .await?;
+    let third = chat.append(record(&current, user("third turn"))?).await?;
+    let only_tool = chat.append(record(&current, tool())?).await?;
+    other
+        .append(record(&foreign, user("foreign dialogue"))?)
+        .await?;
+    chat.request(move |db, id| {
+        for end in [first, second, third] {
+            db.sql.execute("INSERT INTO conversation_turn_ends VALUES (?, ?)", params![id, end.0])?;
+        }
+        db.sql.execute("INSERT INTO conversation_checkpoints(conversation, covered, observed, summary) VALUES (?, ?, ?, 'private summary')", params![id, second.0, third.0])?;
+        Ok(())
+    }).await?;
+    let read = |kinds: &[ContextKind], range, character_budget| {
+        store.select_context(
+            chat.id().clone(),
+            ContextQuery {
+                kinds: kinds.to_vec(),
+                range,
+                character_budget,
+            },
+        )
+    };
+    let msg = |kind, text: &str| ContextMessage {
+        kind,
+        text: text.into(),
+    };
+    assert_eq!(
+        read(&[User, Assistant], RecentTurns(3), None).await?,
+        [
+            msg(User, "first turn"),
+            msg(User, "second turn"),
+            msg(User, "third turn")
+        ]
+    );
+    let utterance = chat.append(record(&current, user("prefix雪🙂"))?).await?;
+    let intermediate = chat.append(record(&current, answer("中"))?).await?;
+    chat.append(record(&current, tool())?).await?;
+    let excluded = chat
+        .append(record(&current, answer("internal callback"))?)
+        .await?;
+    chat.request(move |db, id| {
+        db.sql.execute(
+            "UPDATE records SET context_excluded = 1 WHERE conversation = ? AND seq = ?",
+            params![id, excluded.0],
+        )?;
+        Ok(())
+    })
+    .await?;
+    chat.append(record(&current, answer("end"))?).await?;
+    assert_eq!(
+        read(&[User, Assistant], RecentTurns(3), None).await?,
+        [
+            msg(User, "second turn"),
+            msg(User, "third turn"),
+            msg(User, "prefix雪🙂"),
+            msg(Assistant, "中"),
+            msg(Assistant, "end")
+        ]
+    );
+    assert_eq!(
+        read(&[User, Assistant], RecentMessages(3), Some(6)).await?,
+        [
+            msg(User, "雪🙂"),
+            msg(Assistant, "中"),
+            msg(Assistant, "end")
+        ]
+    );
+    assert_eq!(
+        read(
+            &[ToolSummary, Assistant],
+            SequenceRange {
+                after: third.sequence(),
+                through: intermediate.sequence()
+            },
+            None
+        )
+        .await?,
+        [msg(ToolSummary, "tool text"), msg(Assistant, "中")]
+    );
+    assert_eq!(
+        read(&[ToolSummary], All, None).await?,
+        [msg(ToolSummary, "tool text"), msg(ToolSummary, "tool text")]
+    );
+    assert!(read(&[], All, None).await?.is_empty());
+    for range in [
+        RecentTurns(0),
+        RecentMessages(0),
+        SequenceRange {
+            after: utterance.sequence(),
+            through: only_tool.sequence(),
+        },
+        SequenceRange {
+            after: 0,
+            through: u64::MAX,
+        },
+    ] {
+        assert!(matches!(
+            read(&[User], range, None).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        read(&[User], All, Some(0)).await,
+        Err(Error::Invalid(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn history_pages_are_scoped_and_do_not_authorize_snapshot_access() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let store = Store::open(Some(tmp.path().join("state"))).await?;

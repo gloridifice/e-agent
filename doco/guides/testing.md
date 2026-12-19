@@ -27,6 +27,16 @@ Before committing Rust changes, `cargo fmt --all --check` must pass.
 
 Tests must not depend on external configuration or theme files. Do not add tests for theme styling.
 
+## Desktop dictation correction
+
+Use the [hidden Desktop fixture](development.md#hidden-windows-fixtures) for the composer and settings. To verify the actual direct adapter against DeepSeek, inject an authorized temporary key as `DEEPSEEK_API_KEY` into the test process environment without printing it. Then run:
+
+```powershell
+cargo test --locked -p e-desktop --bin e-desktop correction::tests::deepseek_live_synthetic -- --ignored --exact
+```
+
+This opt-in case sends only synthetic dialogue and dictation to the official API. It exercises the implemented adapter, not a separate HTTP client, and neither starts an agent nor reads the OS credential store. It checks contextual spelling, timing language and negation without printing the result. It does not test microphone permissions or capture.
+
 ## Bridge
 
 Bridge tests use `node:test` and live under `bridge/test/`:

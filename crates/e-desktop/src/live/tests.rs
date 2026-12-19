@@ -566,6 +566,15 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     let (commands, inbox) = bounded(8);
     let (out, events) = bounded(8);
     let driver = tokio::spawn(run(root, prefs, inbox, out, None, false));
+    let (reply, dialogue) = tokio::sync::oneshot::channel();
+    commands
+        .send(Command::ReadDictationContext(id.clone(), reply))
+        .await?;
+    let dialogue = timeout(Duration::from_secs(5), dialogue).await??;
+    assert_eq!(
+        dialogue.last().map(|message| message.text.as_str()),
+        Some("59")
+    );
     commands.send(Command::List).await?;
     let Event::Models(routes) = next(&events).await else {
         panic!("missing routes")
@@ -786,25 +795,6 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         }
     }
     let catalog = catalog.expect("Pi catalog");
-    commands
-        .send(Command::Refine(1, 81, "dictation".into()))
-        .await?;
-    let Some(ClientMessage::Act {
-        id,
-        action: Action::Refine { request: 81, .. },
-        ..
-    }) = timeout(Duration::from_secs(5), ipc.recv()).await??
-    else {
-        panic!("expected a private refinement")
-    };
-    ipc.send(&ServerMessage::Refined {
-        request: 81,
-        text: Some("revised".into()),
-    })
-    .await?;
-    ipc.send(&ServerMessage::Reply { id, error: None }).await?;
-    assert!(matches!(next(&events).await, Event::Refined(1, 81, Some(s)) if s == "revised"));
-    // Gate on a later update, not on the private result which can precede its acknowledgment.
     ipc.send(&ServerMessage::Update {
         sequence: 1,
         update: Update::Submissions(vec![e_runtime::shared_session::Submission {

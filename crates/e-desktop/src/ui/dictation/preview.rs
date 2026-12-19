@@ -50,9 +50,9 @@ impl VoicePreview {
         self.label = tr("正在识别…", "Transcribing…").into();
     }
 
-    pub(super) fn refining(&mut self) {
+    pub(super) fn correcting(&mut self) {
         self.processing = true;
-        self.label = tr("正在润色…", "Refining…").into();
+        self.label = tr("正在校正…", "Correcting dictation…").into();
     }
 
     pub(in crate::ui) fn strip(&self, k: Key, w: &mut Window, cx: &Cx) -> Div {

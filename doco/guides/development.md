@@ -94,7 +94,7 @@ cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop
 .\target\debug\e-desktop.exe --fixture .\crates\e-desktop\src\demo.json
 ```
 
-In `--mock` or `--fixture`, click the composer microphone to preview dictation with simulated levels and partial text. Click again to see the transcription state for two seconds, or press Escape to cancel. The preview never opens the microphone, calls a recognizer or changes the draft.
+In `--mock` or an ordinary `--fixture`, click the composer microphone to preview dictation with simulated levels and partial text. Click again to see the transcription state for two seconds, or press Escape to cancel. This preview never opens the microphone, calls a recognizer or changes the draft. Use the dedicated correction fixture below to exercise insertion.
 
 Run `.\target\debug\e-desktop.exe --fixture .\crates\e-desktop\fixtures\approval.json` to preview a pending command review. Click Deny or Allow once to dismiss it. Neither choice runs the command. Restart the fixture to repeat. To try a longer request, edit a copy of the fixture and add lines to the command value; use Up/Down or Page Up/Page Down to review it.
 
@@ -132,6 +132,7 @@ To replay two visual checks after building the client, run `node .agents/skills/
 
 - [Preview privacy](../../crates/e-desktop/fixtures/preview-privacy.json): the example configuration starts masked with no copy button. Clicking reveals the synthetic value and copy button. Selecting the Cargo row shows its version; returning to the protected row hides the details again.
 - [Sidebar agents](../../crates/e-desktop/fixtures/sidebar-agents.json): compare a working parent with a session running only child tasks. Select the second session. Check the shared selection background, three worktrees and retry indicator. Hovering Keyboard replaces `fix/keyboard` with its action; moving away restores the branch.
+- [Dictation correction](../../crates/e-desktop/fixtures/dictation-correction.json): enable correction in Settings → Voice Input, try the synthetic connection test, then dictate over a selection. No text enters the draft until correction finishes. For fallback, change the fixture’s `dictation` value to `failure` or `timeout`. Press Esc, edit the draft or switch chats while correction is pending to check that nothing is inserted. This fixture simulates a final recognition event without opening the microphone; no fixture uses the network or credential store.
 
 Read the initial line with `"event":"ready"` before sending commands. It reports `pid`, `hidden`, `width`, `height` and `scale`. Write one UTF-8 JSON object per line (up to 64 KiB including the newline). Read one line per request. Success includes `"ok":true`. Command errors include `"ok":false` and an `error` message. Startup and transport failures exit with a nonzero code. Diagnostics go to stderr. Treat input success as dispatch and check the next frame for the intended result.
 
