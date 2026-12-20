@@ -44,6 +44,10 @@ pub enum ClientMessage {
         conversations: Vec<String>,
     },
     ReadPermissionLevel,
+    #[cfg(feature = "local")]
+    LocalCatalog {
+        request: crate::local_catalog::Request,
+    },
     ManageHost,
     VisitHost,
     VisitStream,

@@ -62,7 +62,13 @@ async fn local_ipc_uses_one_listener_for_canonical_aliases_and_multiple_connecti
 }
 
 #[tokio::test]
-async fn local_ipc_rejects_a_peer_on_a_different_protocol_version() {
+async fn local_ipc_rejects_v51_and_future_clients_before_dispatch() {
+    for version in [51, super::PROTOCOL_VERSION + 1] {
+        assert_client_rejected(version).await;
+    }
+}
+
+async fn assert_client_rejected(version: u32) {
     let root = tempfile::tempdir().unwrap();
     let endpoint = Endpoint::new(root.path().join("state")).unwrap();
     let mut listener = endpoint.listen().unwrap();
@@ -74,16 +80,13 @@ async fn local_ipc_rejects_a_peer_on_a_different_protocol_version() {
             .negotiate()
             .await
             .err()
-            .unwrap();
+            .expect("service accepted an incompatible client");
         assert_eq!(err.kind(), ErrorKind::InvalidData);
         assert!(err.to_string().contains("incompatible session protocol"));
     };
     let peer = async {
         let mut stream = endpoint.platform.connect().await.unwrap();
-        let hello = format!(
-            r#"{{"type":"hello","version":{}}}"#,
-            super::PROTOCOL_VERSION + 1
-        );
+        let hello = format!(r#"{{"type":"hello","version":{version}}}"#);
         stream
             .write_all(&(hello.len() as u32).to_be_bytes())
             .await
@@ -103,6 +106,40 @@ async fn local_ipc_rejects_a_peer_on_a_different_protocol_version() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn local_ipc_rejects_v51_service_without_sending_an_application_frame() {
+    for reply in ["incompatible", "welcome"] {
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::new(root.path().join("state")).unwrap();
+        let mut listener = endpoint.listen().unwrap();
+        let service = async {
+            let mut peer = Connection::new(listener.accept().await.unwrap().stream);
+            assert_eq!(
+                peer.recv::<Value>().await.unwrap(),
+                Some(json!({"type": "hello", "version": super::PROTOCOL_VERSION}))
+            );
+            peer.send(&json!({"type": reply, "version": 51}))
+                .await
+                .unwrap();
+            assert_eq!(peer.recv::<Value>().await.unwrap(), None);
+        };
+        let client = async {
+            let err = endpoint
+                .connect_or_launch()
+                .await
+                .err()
+                .expect("client accepted a v51 service");
+            assert_eq!(err.kind(), ErrorKind::InvalidData);
+            assert!(err.to_string().contains("peer version 51"));
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(service, client);
+        })
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]

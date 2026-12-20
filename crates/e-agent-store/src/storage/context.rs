@@ -15,25 +15,7 @@ use super::{
 const PAGE: u32 = 32;
 const READ_BYTES: usize = 8 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextKind {
-    User,
-    Assistant,
-    ToolSummary,
-}
-
-impl ContextKind {
-    const ALL: [Self; 3] = [Self::User, Self::Assistant, Self::ToolSummary];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Assistant => "assistant",
-            Self::ToolSummary => "tool_summary",
-        }
-    }
-}
+pub use e_runtime::{ContextKind, ContextMessage};
 
 #[derive(Clone, Copy, Debug)]
 pub enum ContextRange {
@@ -52,12 +34,6 @@ pub struct ContextQuery {
     pub range: ContextRange,
     /// Unicode scalar values, spent from newest to oldest.
     pub character_budget: Option<usize>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct ContextMessage {
-    pub kind: ContextKind,
-    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

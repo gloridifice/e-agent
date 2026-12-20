@@ -448,8 +448,8 @@ pub enum Command {
     ),
     Rename(Key, Option<String>),
     ReadDictationContext(
-        e_server::storage::ConversationId,
-        tokio::sync::oneshot::Sender<Vec<e_server::storage::ContextMessage>>,
+        String,
+        tokio::sync::oneshot::Sender<Vec<e_runtime::ContextMessage>>,
     ),
     List,
     Preference(Route, ModelPreference),
@@ -622,7 +622,10 @@ pub enum Event {
     SetupScanFailed(std::time::Instant),
     SetupSaved(Result<(), String>),
     Discovery(e_runtime::BackendId, Discovery),
-    Usage(e_runtime::BackendId, Option<Vec<e_server::usage::Window>>),
+    Usage(
+        e_runtime::BackendId,
+        Option<Vec<e_runtime::local_catalog::Window>>,
+    ),
     Preferences(Option<Route>, Vec<(char, Route)>),
     PasteLimit(usize),
     PermissionLevel(Option<e_runtime::PermissionLevel>),

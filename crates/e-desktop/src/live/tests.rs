@@ -324,6 +324,99 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn local_probes_cancel_native_reads_and_resume_on_registration() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    const CHILD: &str = "EAGENT_TEST_CATALOG_ROOT";
+    let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else {
+        let tmp = tempfile::tempdir()?;
+        let agy = tmp.path().join("agy");
+        fs::write(
+            &agy,
+            r#"#!/bin/sh
+if [ -f hold ]; then
+    : > "started-$1"
+    exec /bin/sleep 30
+fi
+case "$*" in
+    models) printf 'sample\tSample\n' ;;
+    'usage --json') echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Trial","buckets":[{"window":"5h","remaining_fraction":0.42,"reset_time":"2026-12-23T01:59:29Z"}]}]}}}' ;;
+    *) exit 1 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(&agy, fs::Permissions::from_mode(0o700))?;
+        let result = std::process::Command::new(std::env::current_exe()?)
+            .arg("local_probes_cancel_native_reads_and_resume_on_registration")
+            .env_clear()
+            .env(CHILD, tmp.path())
+            .env("PATH", tmp.path())
+            .env("HOME", tmp.path())
+            .env("EAGENT_CONFIG_DIR", tmp.path().join("config"))
+            .output()?;
+        assert!(result.status.success(), "{result:?}");
+        assert!(tmp.path().join("started-usage").exists());
+        return Ok(());
+    };
+    let root = dir.join("state");
+    let service = Service::new(Store::open(Some(root.clone())).await?);
+    let mut listener = Endpoint::new(&root)?.listen()?;
+    let host = local_host(Endpoint::new(&root)?);
+    let server = tokio::spawn(async move {
+        let mut requests = JoinSet::new();
+        for _ in 0..6 {
+            let incoming = listener.accept().await?;
+            let service = service.clone();
+            requests.spawn(async move { service.serve(incoming.negotiate().await?).await });
+        }
+        while let Some(request) = requests.join_next().await {
+            request??;
+        }
+        service.shutdown().await;
+        Ok::<_, anyhow::Error>(())
+    });
+    let backend = BackendId::Antigravity;
+    let mut probes = Probes::new(host.clone(), dir.clone());
+    timeout(Duration::from_secs(8), async {
+        assert!(host.installed_agents().await?.contains(&backend));
+        fs::write(dir.join("hold"), [])?;
+        probes.register(backend);
+        while !dir.join("started-models").exists() || !dir.join("started-usage").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        probes.unregister(backend);
+        fs::remove_file(dir.join("hold"))?;
+        probes.register(backend);
+        let mut saw_models = false;
+        let mut saw_usage = false;
+        for _ in 0..2 {
+            match probes.next().await.unwrap() {
+                Probe::Models(_, Ok(providers)) => {
+                    host.save_model_catalog(backend, providers).await?;
+                    let saved = Inspection::new(Some(root.clone()))
+                        .detached_model_catalogs()
+                        .await?;
+                    saw_models = saved.iter().any(|(id, providers)| {
+                        *id == backend && providers[0].models[0].id == "sample"
+                    });
+                }
+                Probe::Usage(_, Some(windows)) => {
+                    saw_usage = windows[0].remaining == 42
+                        && windows[0].minutes == 300
+                        && windows[0].reset_unix_ms.is_some()
+                }
+                _ => panic!("unexpected probe failure"),
+            }
+        }
+        assert!(saw_models && saw_usage);
+        server.await??;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
 #[tokio::test]
 async fn offline_project_refusal_distinguishes_lease_from_empty_private_checkpoint() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -518,11 +611,28 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         model_marks = [{ letter = "d", provider = "provider", model = "desktop" }, { letter = "s", provider = "provider", model = "stale" }]
     "#,
     )?;
-    let refresh = CatalogRefresh::new(Some(root.clone()));
-    let mut discovery = Catalog::new(&refresh, Preferences::default()).await?;
+    let inspection = Inspection::new(Some(root.clone()));
+    let mut discovery = Catalog::new(&inspection, Preferences::default()).await?;
+    let host = local_host(Endpoint::new(&root)?);
+    let service = Service::new(store);
+    let mut listener = Endpoint::new(&root)?.listen()?;
+    let server = service.clone();
+    let handlers = tokio::spawn(async move {
+        let mut tasks = JoinSet::new();
+        // Two catalog publications followed by the two subscriptions.
+        for _ in 0..4 {
+            let server = server.clone();
+            let incoming = listener.accept().await?;
+            tasks.spawn(async move { server.serve(incoming.negotiate().await?).await });
+        }
+        while let Some(task) = tasks.join_next().await {
+            task??;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
     discovery
         .replace(
-            &refresh,
+            &host,
             BackendId::Codex,
             vec![ModelProvider {
                 id: "provider".into(),
@@ -547,7 +657,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         .await?;
     discovery
         .replace(
-            &refresh,
+            &host,
             BackendId::Cursor,
             vec![ModelProvider {
                 id: "cursor".into(),
@@ -563,28 +673,13 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
             false,
         )
         .await?;
-    let cursor_catalog = Catalog::new(&refresh, Preferences::default()).await?;
-    let service = Service::new(store);
-    let mut listener = Endpoint::new(&root)?.listen()?;
-    let server = service.clone();
-    let handlers = tokio::spawn(async move {
-        let mut tasks = JoinSet::new();
-        for _ in 0..2 {
-            let server = server.clone();
-            let incoming = listener.accept().await?;
-            tasks.spawn(async move { server.serve(incoming.negotiate().await?).await });
-        }
-        while let Some(task) = tasks.join_next().await {
-            task??;
-        }
-        Ok::<_, anyhow::Error>(())
-    });
+    let cursor_catalog = Catalog::new(&inspection, Preferences::default()).await?;
     let (commands, inbox) = bounded(8);
     let (out, events) = bounded(8);
     let driver = tokio::spawn(run(root, prefs, inbox, out, None, false));
     let (reply, dialogue) = tokio::sync::oneshot::channel();
     commands
-        .send(Command::ReadDictationContext(id.clone(), reply))
+        .send(Command::ReadDictationContext(id.as_str().to_owned(), reply))
         .await?;
     let dialogue = timeout(Duration::from_secs(5), dialogue).await??;
     assert_eq!(

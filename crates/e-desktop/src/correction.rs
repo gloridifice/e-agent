@@ -4,7 +4,7 @@ mod credentials;
 mod tests;
 
 use async_channel::{Receiver, Sender, bounded};
-use e_server::storage::{ContextKind, ContextMessage};
+use e_runtime::{ContextKind, ContextMessage};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;

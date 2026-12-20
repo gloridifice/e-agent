@@ -117,17 +117,12 @@ impl AgentLifecycle for ModelProbes {
             .filter(|(owner, _)| *owner == id)
             .map(|(_, path)| path.clone());
         let handle = self.jobs.spawn(async move {
-            let mut delays = [1, 3, 8].into_iter();
-            loop {
-                let result = discover(id, cwd.clone(), executable.clone()).await;
-                let retryable = result
-                    .as_ref()
-                    .is_err_and(|e| e.kind == e_runtime::RuntimeErrorKind::Transport);
-                let Some(delay) = delays.next().filter(|_| desktop && retryable) else {
-                    return (id, result);
-                };
-                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-            }
+            let result = if desktop {
+                discover_desktop(id, cwd).await
+            } else {
+                discover(id, cwd, executable).await
+            };
+            (id, result)
         });
         self.active.insert(id, handle);
     }
@@ -136,6 +131,27 @@ impl AgentLifecycle for ModelProbes {
         if let Some(handle) = self.active.remove(&backend) {
             handle.abort();
         }
+    }
+}
+
+pub(crate) async fn discover_desktop(id: BackendId, cwd: PathBuf) -> Directory {
+    use e_runtime::RuntimeErrorKind;
+    if id == BackendId::Dsh {
+        return Err(RuntimeError::new(
+            RuntimeErrorKind::Unsupported,
+            "no detached catalog",
+        ));
+    }
+    let mut delays = [1, 3, 8].into_iter();
+    loop {
+        let result = discover(id, cwd.clone(), None).await;
+        let retryable = result
+            .as_ref()
+            .is_err_and(|e| e.kind == RuntimeErrorKind::Transport);
+        let Some(delay) = delays.next().filter(|_| retryable) else {
+            return result;
+        };
+        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
     }
 }
 

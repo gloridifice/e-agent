@@ -32,8 +32,8 @@ def names(label):
 
 def inputs(stage, build):
     version = build.version
-    # The TUI and Desktop both link the server library. Only the server entry point
-    # is exclusive to the service; changing a shared library invalidates both.
+    # The client archive includes the CLI, which links the server library.
+    # Only the server entry point is exclusive to the service.
     lock = tomllib.loads(Path('Cargo.lock').read_text('utf-8'))['package']
     workspace = tomllib.loads(Path('Cargo.toml').read_text('utf-8'))['workspace']
     workspace['package'].pop('version')

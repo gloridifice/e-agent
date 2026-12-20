@@ -9,6 +9,7 @@ description = "Headless client for local and remote e execution hosts"
 [features]
 default = ["local"]
 local = ["e-runtime/local"]
+local-catalog = ["local", "dep:tokio"]
 lan = ["local", "e-runtime/lan", "dep:anyhow", "dep:tokio"]
 direct = ["e-runtime/lan", "dep:anyhow", "dep:tokio"]
 

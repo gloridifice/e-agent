@@ -32,9 +32,9 @@ url = "2"
 e-native-ui.workspace = true
 resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
 async-channel = "2"
-e-client = { workspace = true, features = ["lan"] }
+e-agent-store.workspace = true
+e-client = { workspace = true, features = ["lan", "local-catalog"] }
 e-runtime.workspace = true
-e-server.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -66,6 +66,7 @@ windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper"
 e-server = { workspace = true, features = ["lan"] }
 
 [dev-dependencies]
+e-server.workspace = true
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
 
 [build-dependencies]

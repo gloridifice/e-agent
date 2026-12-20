@@ -1,7 +1,7 @@
 use crate::{attachments, i18n::tr, port::MAX_OPEN_SESSIONS};
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender, bounded};
-use e_server::storage::{ConversationId, MAX_SAVED_COMPOSER_BYTES, ensure_private_directory};
+use e_agent_store::offline::{ConversationId, MAX_SAVED_COMPOSER_BYTES, ensure_private_directory};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -265,7 +265,7 @@ pub struct Drafts {
 impl Drafts {
     pub fn start(root: Option<PathBuf>) -> Result<Self> {
         let identity = std::env::var_os("EAGENT_DRAFT_CLIENT").unwrap_or_else(|| "default".into());
-        let root = e_server::storage::resolve_state_root(root)?;
+        let root = e_agent_store::offline::resolve_state_root(root)?;
         Self::open(
             &root,
             identity.to_str().context("Invalid EAGENT_DRAFT_CLIENT")?,

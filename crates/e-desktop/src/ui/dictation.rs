@@ -584,12 +584,9 @@ impl Desktop {
         };
         let (draft, history) = if config.correction.use_context {
             let draft = draft_excerpt(&session.original, session.selection.start);
-            let history = e_server::storage::ConversationId::parse(&session.conversation)
-                .ok()
+            let history = (!self.demo)
+                .then_some(session.conversation.clone())
                 .and_then(|conversation| {
-                    if self.demo {
-                        return None;
-                    }
                     let (reply, history) = tokio::sync::oneshot::channel();
                     self.commands
                         .try_send(Command::ReadDictationContext(conversation, reply))

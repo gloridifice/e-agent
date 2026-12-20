@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use e_agent_store::offline::ConfigEdit;
 use e_runtime::{
     BackendId,
     agent::ModelSelection,
@@ -12,7 +13,6 @@ use e_runtime::{
     },
     shared_session::Route,
 };
-use e_server::storage::ConfigEdit;
 use serde::Deserialize;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, value};
 

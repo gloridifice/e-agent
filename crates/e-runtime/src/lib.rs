@@ -12,6 +12,8 @@ pub mod host_catalog;
 pub mod lan;
 pub mod lifecycle;
 pub mod link;
+#[cfg(feature = "local")]
+pub mod local_catalog;
 #[cfg(all(feature = "local", any(unix, windows)))]
 pub mod local_ipc;
 pub mod mcp;
