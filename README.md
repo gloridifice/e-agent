@@ -50,19 +50,19 @@ Routine tool calls fold into compact groups. Expand them when you need the detai
 
 ### Desktop
 
-Download the installer (`setup.exe`) or portable ZIP from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Both include the desktop app, TUI, and local service. Open e, add a project folder, and select an agent.
+Download the installer or portable ZIP for **Windows x64**, or the DMG for **macOS (Apple Silicon)**, from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Open e, add a project folder, and select an agent.
 
-> The desktop app currently supports Windows x64 only. Support for other platforms is planned.
+### TUI
 
-### TUI (Windows and Linux x64)
+The desktop app includes the TUI and local service. No separate installation is needed.
 
-Install the terminal client and local service from [crates.io](https://crates.io/crates/e-agent):
+For a terminal-only installation, use [Cargo](https://crates.io/crates/e-agent):
 
 ```bash
 cargo install e-agent --locked
 ```
 
-Alternatively, download the Windows ZIP or Linux tarball from [GitHub Releases](https://github.com/gloridifice/e-agent/releases), verify it against `SHA256SUMS`, and put `e` and `e-server` together in a directory on `PATH`.
+Alternatively, download the `TUIONLY_` archive for Windows x64, Linux x64, or macOS (Apple Silicon) from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Verify it against `SHA256SUMS`, then put `e` and `e-server` together in a directory on `PATH`.
 
 Run `e` in your project directory. Use `e --help` for launch options or `/help` in the TUI for keyboard shortcuts.
 

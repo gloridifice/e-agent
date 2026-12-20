@@ -50,19 +50,19 @@
 
 ### デスクトップ版
 
-[GitHub Releases](https://github.com/gloridifice/e-agent/releases) からインストーラー（`setup.exe`）またはポータブル版 ZIP をダウンロードします。どちらもデスクトップアプリ、TUI、ローカルサービスを含みます。e を開き、プロジェクトフォルダーを追加してエージェントを選択します。
+[GitHub Releases](https://github.com/gloridifice/e-agent/releases) から、**Windows x64** 用のインストーラーまたはポータブル版 ZIP、あるいは **macOS（Apple Silicon）** 用の DMG をダウンロードします。e を開き、プロジェクトフォルダーを追加してエージェントを選択します。
 
-> 現在、デスクトップ版は Windows x64 のみ対応しています。他のプラットフォームにも対応する予定です。
+### TUI
 
-### TUI（Windows・Linux x64）
+デスクトップ版には TUI とローカルサービスが付属しているため、別途インストールする必要はありません。
 
-[crates.io](https://crates.io/crates/e-agent) からターミナルクライアントとローカルサービスをインストールします。
+ターミナル版のみを使う場合は、[Cargo](https://crates.io/crates/e-agent) でインストールできます。
 
 ```bash
 cargo install e-agent --locked
 ```
 
-または [GitHub Releases](https://github.com/gloridifice/e-agent/releases) から Windows 用 ZIP か Linux 用 tarball をダウンロードし、`SHA256SUMS` で検証してから、`e` と `e-server` を `PATH` の通った同じディレクトリに展開します。
+または [GitHub Releases](https://github.com/gloridifice/e-agent/releases) から Windows x64、Linux x64、macOS（Apple Silicon）用の `TUIONLY_` アーカイブを選びます。`SHA256SUMS` で検証してから、`e` と `e-server` を `PATH` の通った同じディレクトリに展開します。
 
 プロジェクトディレクトリで `e` を実行します。起動オプションは `e --help`、キーボードショートカットは TUI 内の `/help` で確認できます。
 

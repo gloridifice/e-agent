@@ -50,19 +50,19 @@ e 基于 GPUI，无嵌入浏览器引擎。并在开发过程中注重流畅度�
 
 ### 桌面端
 
-从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载安装程序（`setup.exe`）或便携版 ZIP。两者均包含桌面应用、TUI 和本地服务。打开 e，添加项目目录，选择智能体。
+从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载 **Windows x64** 安装程序或便携版 ZIP，或下载 **macOS（Apple Silicon）** 的 DMG。打开 e，添加项目目录，选择智能体。
 
-> 目前仅支持 Windows x64，其余版本在计划中
+### 终端界面（TUI）
 
-### 终端界面（Windows 和 Linux x64）
+桌面端自带 TUI 和本地服务，无需另行安装。
 
-通过 [crates.io](https://crates.io/crates/e-agent) 安装终端客户端和本地服务：
+如果只需要终端版，可以通过 [Cargo](https://crates.io/crates/e-agent) 安装：
 
 ```bash
 cargo install e-agent --locked
 ```
 
-也可以从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载 Windows ZIP 或 Linux 压缩包，对照 `SHA256SUMS` 校验后，将 `e` 和 `e-server` 解压到 `PATH` 中的同一目录。
+也可以从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载适用于 Windows x64、Linux x64 或 macOS（Apple Silicon）的 `TUIONLY_` 压缩包。对照 `SHA256SUMS` 校验后，将 `e` 和 `e-server` 解压到 `PATH` 中的同一目录。
 
 在项目目录中运行 `e`。使用 `e --help` 查看启动选项，或在 TUI 中输入 `/help` 查看快捷键。
 

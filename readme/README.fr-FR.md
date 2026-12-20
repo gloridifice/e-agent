@@ -50,19 +50,19 @@ Les appels d’outils courants sont regroupés et repliés. Dépliez un groupe p
 
 ### Application de bureau
 
-Téléchargez le programme d’installation (`setup.exe`) ou le ZIP portable depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Les deux contiennent l’application de bureau, la TUI et le service local. Ouvrez e, ajoutez un dossier de projet et choisissez un agent.
+Depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases), téléchargez le programme d’installation ou le ZIP portable pour **Windows x64**, ou le DMG pour **macOS (Apple Silicon)**. Ouvrez e, ajoutez un dossier de projet et choisissez un agent.
 
-> L’application de bureau est actuellement disponible uniquement pour Windows x64. La prise en charge d’autres plateformes est prévue.
+### TUI
 
-### TUI (Windows et Linux x64)
+L’application de bureau inclut la TUI et le service local. Vous n’avez pas à les installer séparément.
 
-Installez le client de terminal et le service local depuis [crates.io](https://crates.io/crates/e-agent) :
+Pour installer uniquement la version terminal, utilisez [Cargo](https://crates.io/crates/e-agent) :
 
 ```bash
 cargo install e-agent --locked
 ```
 
-Vous pouvez aussi télécharger le ZIP Windows ou l’archive tar Linux depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Vérifiez l’archive avec `SHA256SUMS`, puis extrayez `e` et `e-server` dans le même dossier du `PATH`.
+Vous pouvez aussi télécharger l’archive `TUIONLY_` pour Windows x64, Linux x64 ou macOS (Apple Silicon) depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Vérifiez l’archive avec `SHA256SUMS`, puis extrayez `e` et `e-server` dans le même dossier du `PATH`.
 
 Lancez `e` dans le dossier du projet. Consultez `e --help` pour les options de lancement ou `/help` dans la TUI pour les raccourcis clavier.
 
