@@ -1,22 +1,23 @@
 use super::*;
 
+mod picker;
+use picker::agent_mark;
+
 impl Mobile {
     pub(in crate::app) fn workspace(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let r = &self.reader;
         let c = theme::colors(cx);
         let preview = r.preview.is_some() || r.image.is_some();
-        let title = if r.choosing {
-            "Choose a model".into()
-        } else if preview {
+        let title = if preview {
             "Preview".into()
         } else if r.actions.visible {
-            "Session actions".into()
+            "Attachments".into()
         } else if let Some(chat) = &r.chat {
             chat.title.clone()
         } else {
             r.project.as_ref().unwrap().label.clone()
         };
-        let main = !r.choosing && !preview && !r.actions.visible;
+        let main = !preview && !r.actions.visible;
         let mut header = row()
             .flex_shrink_0()
             .px(px(4.))
@@ -40,40 +41,20 @@ impl Mobile {
                     this.op(Op::Refresh, cx);
                 }),
             ));
-        } else if main
-            && r.chat
-                .as_ref()
-                .is_some_and(|chat| chat.controller && chat.busy)
-            && r.pending.is_none()
-            && r.confirm.is_none()
-        {
-            header = header.child(
-                action("stop", "Stop", cx)
-                    .text_color(rgb(c.error))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.write(Intent::Act(Action::StopAll), None, cx)
-                    })),
-            );
-        } else if !r.choosing
-            && let Some(source) = &r.preview
-        {
+        } else if let Some(source) = &r.preview {
             header = header.child(copy("copy-preview", source.clone(), cx));
         }
-        let page = column().flex_1().child(header);
-        if r.choosing {
-            return page.child(self.models(cx));
-        }
-        if let Some(image) = &r.image {
-            return page.child(
+        let page = column().relative().flex_1().child(header);
+        let page = if let Some(image) = &r.image {
+            page.child(
                 div().flex_1().min_h_0().child(
                     img(image.clone())
                         .size_full()
                         .object_fit(ObjectFit::Contain),
                 ),
-            );
-        }
-        if let Some(source) = &r.preview {
-            return page.child(
+            )
+        } else if let Some(source) = &r.preview {
+            page.child(
                 column()
                     .flex_1()
                     .id("preview")
@@ -87,27 +68,48 @@ impl Mobile {
                             .font(typography::mono_font(cx))
                             .child(source.clone()),
                     ),
-            );
-        }
-        if let Some(chat) = &r.chat {
+            )
+        } else if let Some(chat) = &r.chat {
             if r.actions.visible {
-                return page.child(self.actions(chat, cx));
+                page.child(self.actions(chat, cx))
+            } else {
+                page.child(self.chat(chat, w, cx))
             }
-            return page.child(self.chat(chat, w, cx));
-        }
-        if let Some(catalog) = &r.catalog {
-            return page.child(self.catalog(catalog, cx));
-        }
-        page.child(if r.listener.as_ref().is_some_and(|t| !t.is_ready()) {
-            empty(Glyph::Hourglass, "Connecting…", "Waiting for the host.", cx)
+        } else if let Some(catalog) = &r.catalog {
+            let inset = w.insets().effective();
+            let compact = w.viewport_size().height - inset.top - inset.bottom < px(260.);
+            page.child(self.catalog(catalog, compact, cx))
         } else {
-            empty(
-                Glyph::Unplug,
-                "Offline",
-                "Go back to Devices to reconnect.",
-                cx,
+            let status = if r.listener.as_ref().is_some_and(|t| !t.is_ready()) {
+                empty(Glyph::Hourglass, "Connecting…", "Waiting for the host.", cx)
+            } else {
+                empty(
+                    Glyph::Unplug,
+                    "Offline",
+                    "Go back to Devices to reconnect.",
+                    cx,
+                )
+            };
+            page.child(
+                column()
+                    .id("status")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(status.my_auto()),
+            )
+        };
+        page.when(preview, |page| {
+            page.child(
+                footer(cx).child(
+                    touch_button("preview-back", Variant::Default, cx)
+                        .aria_label("Back to conversation")
+                        .child(glyph(Glyph::ArrowLeft, 18.))
+                        .child("Back")
+                        .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
+                ),
             )
         })
+        .when(r.choosing, |page| page.child(self.model_sheet(cx)))
     }
 
     pub(super) fn model_button(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -121,25 +123,21 @@ impl Mobile {
             .flex_shrink(1.)
             .text_size(px(14.))
             .text_color(rgb(theme::colors(cx).text_secondary))
-            .when(self.reader.catalog.is_some(), |v| {
-                v.child(glyph(Glyph::Cpu, 15.))
+            .gap(px(6.))
+            .when_some(self.reader.route.as_ref(), |v, route| {
+                v.child(
+                    agent_mark(route.backend, 17.)
+                        .text_color(rgb(theme::colors(cx).text_secondary)),
+                )
             })
             .child(div().min_w_0().truncate().child(label))
-            .child(glyph(Glyph::ChevronDown, 14.))
-            .on_click(cx.listener(|this, _, w, cx| {
-                dismiss(w, cx);
-                this.reader.choosing = true;
-                cx.notify();
-            }))
+            .child(picker::caret())
+            .on_click(cx.listener(|this, _, w, cx| this.choose_model(w, cx)))
     }
 
-    fn models(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn models(&self, cx: &Context<Self>) -> impl IntoElement {
         let c = theme::colors(cx);
-        let mut list = column()
-            .flex_1()
-            .id("models")
-            .overflow_y_scroll()
-            .p(px(16.));
+        let mut list = column().id("models").overflow_y_scroll().p(px(16.));
         let Some(models) = self
             .reader
             .models
@@ -184,6 +182,11 @@ impl Mobile {
                     )
                     .py(px(14.))
                     .aria_selected(selected)
+                    .child(agent_mark(route.backend, 20.).text_color(rgb(if selected {
+                        c.accent
+                    } else {
+                        c.text_secondary
+                    })))
                     .child(
                         div()
                             .min_w_0()
@@ -205,7 +208,12 @@ impl Mobile {
         list
     }
 
-    fn catalog(&self, catalog: &ConversationPage, cx: &mut Context<Self>) -> impl IntoElement {
+    fn catalog(
+        &self,
+        catalog: &ConversationPage,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let r = &self.reader;
         let c = theme::colors(cx);
         let query = r.search.read(cx).value().trim().to_lowercase();
@@ -217,44 +225,14 @@ impl Mobile {
             .when_some(r.branch.clone(), |v, b| {
                 v.child(
                     row()
+                        .flex_shrink_0()
                         .mb(px(14.))
                         .gap(px(6.))
                         .text_color(rgb(c.text_secondary))
                         .child(glyph(Glyph::GitBranch, 15.))
-                        .child(caption(b, cx)),
+                        .child(caption(b, cx).truncate()),
                 )
-            })
-            .when_else(
-                r.route.is_some(),
-                |v| {
-                    v.child(
-                        row()
-                            .flex_none()
-                            .gap(px(12.))
-                            .child(div().flex_1().min_w_0().child(self.model_button(cx)))
-                            .child(
-                                touch_button("create", Variant::Primary, cx)
-                                    .aria_label("New conversation")
-                                    .child(glyph(Glyph::Plus, 16.))
-                                    .child("New conversation")
-                                    .on_click(
-                                        cx.listener(|this, _, w, cx| this.enter(None, w, cx)),
-                                    ),
-                            ),
-                    )
-                },
-                |v| {
-                    v.child(
-                        caption("No models available. You can still read conversations.", cx)
-                            .mb(px(14.)),
-                    )
-                },
-            )
-            .child(
-                search(&r.search, "Search titles, including hidden", cx)
-                    .mt(px(14.))
-                    .mb(px(10.)),
-            );
+            });
         let mut found = false;
         for (i, item) in catalog.conversations.iter().enumerate() {
             let key = (r.project.as_ref().unwrap().key.clone(), item.id.clone());
@@ -314,7 +292,7 @@ impl Mobile {
             );
         }
         if !found {
-            page = page.child(if !query.is_empty() {
+            let message = if !query.is_empty() {
                 empty(
                     Glyph::Search,
                     "No matching titles",
@@ -335,9 +313,10 @@ impl Mobile {
                     "Conversations in this project will appear here.",
                     cx,
                 )
-            });
+            };
+            page = page.child(message.my_auto());
         }
-        page.when_some(catalog.next.clone(), |p, cursor| {
+        let list = page.when_some(catalog.next.clone(), |p, cursor| {
             p.child(
                 action("more", "Load more", cx).on_click(cx.listener(move |this, _, _, cx| {
                     if this.op(Op::More(cursor.clone()), cx) {
@@ -345,6 +324,31 @@ impl Mobile {
                     }
                 })),
             )
-        })
+        });
+        let hint = if compact {
+            "Search titles"
+        } else {
+            "Search titles, including hidden"
+        };
+        let create = if let Some(route) = &r.route {
+            self.create_button(route, cx)
+        } else {
+            caption("No models available. You can still read conversations.", cx)
+        };
+        let bar = footer(cx)
+            .when(compact, |v| v.flex_row().items_center().py(px(4.)))
+            .child(search(&r.search, hint, cx).when(compact, |v| v.flex_1().min_w_0()))
+            .child(create.when(compact, |v| v.flex_1().min_w_0()));
+        column().flex_1().child(list).child(bar)
     }
+}
+
+fn footer(cx: &App) -> Div {
+    column()
+        .flex_shrink_0()
+        .border_t_1()
+        .border_color(rgb(theme::colors(cx).surface))
+        .px(px(16.))
+        .py(px(10.))
+        .gap(px(10.))
 }

@@ -1,0 +1,104 @@
+use super::*;
+use e_native_ui::components::surface::ControlSize;
+use std::time::Duration;
+
+pub(super) fn agent_mark(backend: BackendId, size: f32) -> Svg {
+    svg()
+        .path(format!("agents/{}.svg", backend.name()))
+        .flex_shrink_0()
+        .size(px(size))
+}
+
+pub(super) fn caret() -> Div {
+    div().flex_shrink_0().text_size(px(10.)).child("▲")
+}
+
+impl Mobile {
+    pub(super) fn choose_model(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        dismiss(w, cx);
+        self.reader.choosing = true;
+        cx.notify();
+    }
+
+    pub(super) fn create_button(&self, route: &Route, cx: &Context<Self>) -> Div {
+        let c = theme::colors(cx);
+        row()
+            .flex_shrink_0()
+            .bg(rgb(c.accent))
+            .rounded(ControlSize::Default.radius(cx))
+            .overflow_hidden()
+            .child(
+                touch_button("create", Variant::Primary, cx)
+                    .aria_label("New conversation")
+                    .flex_1()
+                    .min_w(px(44.))
+                    .min_h(px(50.))
+                    .rounded_none()
+                    .justify_start()
+                    .pl(px(14.))
+                    .child(glyph(Glyph::Plus, 19.))
+                    .child(div().min_w_0().truncate().child("New conversation"))
+                    .on_click(cx.listener(|this, _, w, cx| this.enter(None, w, cx))),
+            )
+            .child(div().w(px(1.)).h(px(24.)).bg(rgb(c.panel).opacity(0.28)))
+            .child(
+                touch_button("model", Variant::Primary, cx)
+                    .aria_label(format!("Choose a model: {}", model_name(route)))
+                    .rounded_none()
+                    .min_h(px(50.))
+                    .max_w(relative(0.46))
+                    .px(px(14.))
+                    .child(agent_mark(route.backend, 18.).text_color(rgb(c.panel)))
+                    .child(div().min_w_0().truncate().child(route.backend.name()))
+                    .child(caret())
+                    .on_click(cx.listener(|this, _, w, cx| this.choose_model(w, cx))),
+            )
+    }
+
+    pub(super) fn model_sheet(&self, cx: &Context<Self>) -> Div {
+        let c = theme::colors(cx);
+        let sheet = column()
+            .relative()
+            .occlude()
+            .w_full()
+            .max_w(px(560.))
+            .max_h(relative(0.82))
+            .rounded_t(px(20.))
+            .bg(rgb(c.panel))
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .h(px(56.))
+                    .pl(px(16.))
+                    .pr(px(6.))
+                    .border_b_1()
+                    .border_color(rgb(c.surface))
+                    .child(heading("Choose a model").flex_1())
+                    .child(
+                        icon("close-models", "Close", Glyph::Close, cx)
+                            .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
+                    ),
+            )
+            .child(self.models(cx));
+        column()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .justify_end()
+            .items_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(rgba(0x00000080))
+                    .id("model-backdrop")
+                    .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
+            )
+            .child(sheet.with_animation(
+                "model-sheet",
+                Animation::new(Duration::from_millis(190)),
+                |sheet, t| sheet.top(relative(0.82 * (1. - t).powi(3))),
+            ))
+    }
+}
