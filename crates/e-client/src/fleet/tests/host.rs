@@ -67,7 +67,7 @@ async fn session(adapter: Adapter) -> Result<()> {
     std::fs::create_dir(&project)?;
     let endpoint = Endpoint::new(root.path().join("host"))?;
     #[cfg(target_os = "macos")]
-    native::seed_catalog(&endpoint).await?;
+    native::seed_host(&endpoint, &project).await?;
     let host = visitor_service::start(endpoint.state_dir()).await?;
     let mut manager = endpoint.connect().await?;
     manager.send(&ClientMessage::ManageHost).await?;
@@ -86,6 +86,11 @@ async fn session(adapter: Adapter) -> Result<()> {
         s.listening.is_some() && !s.projects.is_empty()
     })
     .await?;
+    let address = started.listening.unwrap();
+    #[cfg(target_os = "macos")]
+    let gate = super::recovery::ReplyGate::open(address).await?;
+    #[cfg(target_os = "macos")]
+    let address = gate.address;
     let guest = root.path().join("guest");
     let (mut visitors, service) = adapter.open(&guest).await?;
     for request in [1, 2] {
@@ -106,7 +111,7 @@ async fn session(adapter: Adapter) -> Result<()> {
         };
         visitors.command(VisitorCommand::Pair {
             request,
-            address: started.listening.unwrap(),
+            address,
             secret,
             remember: true,
         })?;
@@ -191,9 +196,21 @@ async fn session(adapter: Adapter) -> Result<()> {
         Err(SendError::Unsent(_))
     ));
     take_control(&mut observer).await?;
-    drop(local);
+    drop(creator);
     #[cfg(target_os = "macos")]
-    native::turn(&workspace, &mut observer, route.clone()).await?;
+    let (workspace, observer) = {
+        native::start_turn(&workspace, &mut observer, route.clone()).await?;
+        native::recover(
+            &mut visitors,
+            &gate,
+            workspace,
+            observer,
+            &mut local,
+            route.clone(),
+        )
+        .await?
+    };
+    drop(local);
     workspace
         .stage_files(
             &observer,

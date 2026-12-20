@@ -23,8 +23,17 @@ use e_runtime::{
     },
     BackendId,
 };
-use std::{net::SocketAddrV4, path::Path, time::Duration};
+use std::{
+    net::{SocketAddr, SocketAddrV4},
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::time::{sleep, timeout};
+use tokio::{net::UdpSocket, task::JoinSet};
 
 #[cfg(feature = "direct")]
 #[tokio::test]
@@ -193,18 +202,54 @@ async fn proxy_expired_continuation_requires_fresh_admission() -> Result<()> {
     .await?
 }
 
+// Drop only replies so the host still sees complete writes and transport closure.
+pub(super) struct ReplyGate {
+    pub address: SocketAddrV4,
+    blocked: Arc<AtomicBool>,
+    _relay: JoinSet<std::io::Result<()>>,
+}
+
+impl ReplyGate {
+    pub async fn open(host: SocketAddrV4) -> Result<Self> {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let SocketAddr::V4(address) = socket.local_addr()? else {
+            bail!("expected IPv4")
+        };
+        let target = SocketAddr::V4(host);
+        let blocked = Arc::new(AtomicBool::new(false));
+        let cut = blocked.clone();
+        let mut relay = JoinSet::new();
+        relay.spawn(async move {
+            let mut guest = None;
+            let mut packet = [0; 65_507];
+            loop {
+                let (n, from) = socket.recv_from(&mut packet).await?;
+                if from != target {
+                    guest = Some(from);
+                    socket.send_to(&packet[..n], target).await?;
+                } else if !cut.load(Ordering::Relaxed) {
+                    if let Some(address) = guest {
+                        socket.send_to(&packet[..n], address).await?;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            address,
+            blocked,
+            _relay: relay,
+        })
+    }
+
+    pub fn block(&self, blocked: bool) {
+        self.blocked.store(blocked, Ordering::Relaxed);
+    }
+}
+
 async fn expired_continuation(adapter: Adapter) -> Result<()> {
     use e_server::storage::{
         Binding, BindingId, ConversationId, Record, RecordContent, RecordId, RunId, Store,
     };
-    use std::{
-        net::SocketAddr,
-        sync::{
-            atomic::{AtomicBool, Ordering},
-            Arc,
-        },
-    };
-    use tokio::{net::UdpSocket, task::JoinSet};
 
     const HISTORY: &str = "History from before transport loss";
     let root = tempfile::tempdir()?;
@@ -262,32 +307,8 @@ async fn expired_continuation(adapter: Adapter) -> Result<()> {
         server: registered.identity.unwrap().fingerprint.parse().unwrap(),
         workspace: registered.projects[0].0.id.0.clone(),
     };
-    // Drop only replies so the host can observe the visitor closing the lost transport.
-    let blocked = Arc::new(AtomicBool::new(false));
-    let socket = UdpSocket::bind("127.0.0.1:0").await?;
-    let SocketAddr::V4(address) = socket.local_addr()? else {
-        bail!("expected IPv4")
-    };
-    let target = SocketAddr::V4(host_address);
-    let mut tasks = JoinSet::new();
-    let cut = blocked.clone();
-    tasks.spawn(async move {
-        let mut guest = None;
-        let mut packet = [0; 65_507];
-        loop {
-            let (n, from) = socket.recv_from(&mut packet).await?;
-            if from != target {
-                guest = Some(from);
-                socket.send_to(&packet[..n], target).await?;
-            } else if !cut.load(Ordering::Relaxed) {
-                if let Some(address) = guest {
-                    socket.send_to(&packet[..n], address).await?;
-                }
-            }
-        }
-        #[allow(unreachable_code)]
-        Ok::<(), std::io::Error>(())
-    });
+    let gate = ReplyGate::open(host_address).await?;
+    let address = gate.address;
     let (mut visitor, service) = adapter.open(&root.path().join("guest")).await?;
     pair_with_host(&mut visitor, &mut manager, address, 1, false).await?;
     visitor.command(VisitorCommand::Attach(key.clone()))?;
@@ -323,7 +344,7 @@ async fn expired_continuation(adapter: Adapter) -> Result<()> {
     let mut point = client.resume_point();
     point.require_snapshot();
     let saved = workspace.checkpoint(point);
-    blocked.store(true, Ordering::Relaxed);
+    gate.block(true);
     // Poll both owners and keep the local reader alive through loss and expiry.
     tokio::try_join!(
         async {
@@ -372,7 +393,7 @@ async fn expired_continuation(adapter: Adapter) -> Result<()> {
     assert!(visitor
         .command(VisitorCommand::Retry(key.server.clone()))
         .is_err());
-    blocked.store(false, Ordering::Relaxed);
+    gate.block(false);
     pair_with_host(&mut visitor, &mut manager, address, 2, false).await?;
     if !visitor
         .workspace(&key)
@@ -399,7 +420,7 @@ async fn expired_continuation(adapter: Adapter) -> Result<()> {
     if let Some(service) = service {
         service.close().await;
     }
-    tasks.shutdown().await;
+    drop(gate);
     drop(manager);
     host.close().await;
     Ok(())
