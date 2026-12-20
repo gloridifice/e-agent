@@ -5,14 +5,17 @@ import { parseArgs } from 'node:util';
 const darwin = 'aarch64-apple-darwin';
 const gpui = /^(?:yummy-gpui|gpui(?:-|$))/;
 const rules = {
-  desktop: { root: 'e-desktop', target: darwin, deny: ['e-server', 'e-agent'] },
+  desktop: { root: 'e-desktop', target: darwin, deny: ['e-server', 'e-agent'],
+    forbidFeatures: { 'e-client': ['direct'] } },
   tui: { root: 'e-tui', target: darwin, deny: ['e-desktop', 'e-native-ui', gpui] },
   terminal: { root: 'e-agent', target: darwin, deny: ['e-desktop', 'e-native-ui', gpui] },
   'native-ui': { root: 'e-native-ui', target: darwin, require: 'e-frontend', deny: [
     'e-agent', 'e-agent-store', 'e-client', 'e-desktop', 'e-runtime', 'e-server', 'e-tui', 'e-visitor',
     'quinn', 'rusqlite', 'libsqlite3-sys',
   ] },
-  mobile: { target: 'aarch64-apple-ios-sim', deny: [
+  mobile: { target: 'aarch64-apple-ios-sim', forbidFeatures: {
+    'e-client': ['local', 'lan', 'local-catalog'], 'e-runtime': ['local'],
+  }, deny: [
     'e-agent', 'e-agent-store', 'e-desktop', 'e-server', 'e-tui', 'rusqlite', 'libsqlite3-sys',
     'portable-pty', 'alacritty_terminal',
   ] },
@@ -32,10 +35,9 @@ if (values.help) {
 
 Checks resolved transitive normal dependencies, then builds one Cargo package for one target.
 Use --package for the mobile Rust composition (required) or a differently named native UI.
-For mobile, --visitor-package names the reviewed driver package (default: e-visitor;
-use e-runtime when it owns the driver). The driver can also be the root of a driver-only check.
-For a direct-only build, pass --no-default-features and enable the applicable Cargo features.
---graph-only omits compilation. Resolved features are reported, not a proof of authority.
+For mobile, --visitor-package names the reviewed driver package (default: e-runtime).
+To check the visitor without the app, use --package e-client --no-default-features --features direct.
+--graph-only omits compilation. Mobile rejects local features; Desktop rejects direct dialing.
 This gate does not launch an app or qualify Swift, device, or end-to-end behavior.`);
   process.exit(0);
 }
@@ -49,7 +51,7 @@ try {
     throw Error('--visitor-package only applies to mobile.');
   }
   const rule = rules[kind];
-  const required = kind === 'mobile' ? values['visitor-package'] ?? 'e-visitor' : rule.require;
+  const required = kind === 'mobile' ? values['visitor-package'] ?? 'e-runtime' : rule.require;
   const pkg = values.package ?? rule.root;
   const packageName = /^[a-zA-Z0-9_-]+$/;
   if (!pkg || !packageName.test(pkg) || (required !== undefined && !packageName.test(required))) {
@@ -66,6 +68,7 @@ try {
   const stack = [];
   const resolved = new Set();
   let foundRequired = false;
+  let directClient = false;
   for (const [index, line] of tree.trimEnd().split('\n').entries()) {
     const row = /^(\d+)\|([a-zA-Z0-9_-]+) v[^|]*\|([^\s]*)(?: \(\*\))?$/.exec(line);
     if (!row) throw Error(`Unrecognized Cargo dependency row: ${line}`);
@@ -77,8 +80,15 @@ try {
     stack.length = depth;
     stack.push(name);
     if (name === required && (depth > 0 || kind === 'mobile')) foundRequired = true;
-    if (depth === 0 || (kind === 'mobile' && name === required)) {
+    if (depth === 0 || name === required || name === 'e-client' || name === 'e-runtime') {
       resolved.add(`${name}=[${features || 'none'}]`);
+    }
+    const enabled = features.split(',');
+    if (name === 'e-client' && enabled.includes('direct')) directClient = true;
+    for (const feature of rule.forbidFeatures?.[name] ?? []) {
+      if (enabled.includes(feature)) {
+        throw Error(`Forbidden feature ${name}/${feature} for ${kind}/${target}: ${stack.join(' -> ')}`);
+      }
     }
     if (rule.deny.some(denied => typeof denied === 'string' ? denied === name : denied.test(name))) {
       if (!paths.has(name)) paths.set(name, stack.join(' -> '));
@@ -88,9 +98,10 @@ try {
   if (required && !foundRequired) {
     throw Error(`Missing package ${required} in normal closure of ${pkg} for ${kind}/${target}`);
   }
+  if (kind === 'mobile' && !directClient) throw Error('Mobile requires e-client/direct.');
   console.log(`PASS ${kind}: normal dependency closure of ${pkg} for ${target}`);
-  console.log(`Resolved Cargo features (informational): ${[...resolved].join(', ')}`);
-  if (kind === 'mobile' && pkg === required) console.log('Driver package only; no mobile shell checked.');
+  console.log(`Resolved Cargo features: ${[...resolved].join(', ')}`);
+  if (kind === 'mobile' && pkg === 'e-client') console.log('Visitor only; no mobile shell checked.');
   if (!values['graph-only']) {
     execFileSync('cargo', ['build', ...args], { stdio: 'inherit' });
     console.log(`PASS ${kind}: isolated Cargo build of ${pkg} for ${target}`);

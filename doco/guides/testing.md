@@ -27,6 +27,21 @@ Before committing Rust changes, `cargo fmt --all --check` must pass.
 
 Tests must not depend on external configuration or theme files. Do not add tests for theme styling.
 
+## Client composition
+
+Run [the composition check](../../tools/acceptance/client-composition.mjs) separately for each production target. A workspace build can unify Cargo features that an isolated app must not enable. The check follows normal dependency edges, rejects local IPC and sharing features on mobile and rejects the direct visitor on Desktop. It then builds the selected package unless `--graph-only` is supplied.
+
+```sh
+node tools/acceptance/client-composition.mjs desktop --features preview
+node tools/acceptance/client-composition.mjs desktop --target x86_64-pc-windows-msvc --graph-only
+node tools/acceptance/client-composition.mjs native-ui
+node tools/acceptance/client-composition.mjs terminal
+node tools/acceptance/client-composition.mjs tui
+node tools/acceptance/client-composition.mjs mobile --package e-client --no-default-features --features direct
+```
+
+The last command checks the visitor library for the iOS simulator, not a linked app. A passing graph alone does not verify pairing, platform identity storage or session recovery.
+
 ## Desktop dictation correction
 
 Use the [hidden Desktop fixture](development.md#hidden-windows-fixtures) for the composer and settings. To verify the actual direct adapter against DeepSeek, inject an authorized temporary key as `DEEPSEEK_API_KEY` into the test process environment without printing it. Then run:
