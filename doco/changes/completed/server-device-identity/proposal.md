@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-19T15:12:37Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-19T15:12:37Z completed-at=2026-12-20T03:49:59Z archived-at=- -->
 # Service-owned LAN device identity
 
 ## Purpose
@@ -11,4 +11,4 @@ Desktop and the local service open the same private identity separately. Visitin
 - Verify isolated first use, concurrent access, reopen, failure and migration paths, real service-mediated connections and regressions. Independent acceptance must identify the candidate tested and any platform gaps. Never exercise a user's actual identity or credentials.
 
 ## Result
-Merge `69ede16` integrates candidate `0c32425` with the observer and remote inspection changes from `ebd6189`. Windows loopback verification is recorded in [tasks](work/tasks.md). Native macOS checks and independent acceptance are pending; this change remains active.
+The local service owns and reuses LAN identity and connections through local IPC v51. Existing platform stores remain the default. macOS users can explicitly select an owner-only unencrypted file or import their existing identity offline. Independent Windows service checks and isolated Apple Silicon migration, reopen and lock checks passed on `5fcc1f8`. No user credentials were migrated.

@@ -2,13 +2,13 @@
 
 - [x] 1.1 Introduce service-owned storage and lazy identity reuse per [design](implement.md).
   - Acceptance: Concurrent inbound and outbound use shares one verified identity, existing stores reopen, errors do not replace identities.
-- [ ] 1.2 Implement explicit macOS private-file selection and verified import.
+- [x] 1.2 Implement explicit macOS private-file selection and verified import.
   - Dependencies: 1.1
   - Acceptance: Opt-in protects the original, retains fingerprint and avoids Keychain on reopen. Invalid state fails closed.
 - [x] 2.1 Route LAN connections through the local service and adapt clients.
   - Dependencies: 1.1
   - Acceptance: Same-user IPC handles outgoing pairing, retry, return and remote operations without exporting the key. Existing authorization, cancellation and remote workspace behavior still hold.
-- [ ] 3.1 Synchronize current documents and verify the integrated implementation.
+- [x] 3.1 Synchronize current documents and verify the integrated implementation.
   - Dependencies: 1.2, 2.1
   - Acceptance: Current contracts and usage match implementation, focused tests and checks pass, independent acceptance records candidate and limitations.
 
@@ -33,4 +33,6 @@ Merged `ebd6189` into `0c32425`. Same isolation and Cargo options as above. Loca
 - `cargo test --offline --locked -p e-desktop --bin e-desktop -- live::tests::lan::remote_history shared_history_takeover observer_retries_takeover shortcuts::tests::remote:: --test-threads=1` — 11 passed, including checkout status and retirement, tool details, storage privacy and observer takeover. The folder overlay was preserved in source, not visually requalified.
 - `cargo fmt --all --check`, `git diff --check`, `cargo clippy --offline --locked --workspace --all-targets` and `doco check server-device-identity` passed. Clippy warnings were outside the lines changed from `ebd6189`. Tasks 1.2 and 3.1 remain open.
 
-Pending: 1.2 is implemented but not built or executed on this Windows machine. On Apple Silicon macOS, run `cargo test --offline --locked -p e-runtime --features lan --lib lan::keychain::tests::` with disposable test stores. Verify the offline CLI and lock exclusion in an isolated root; never migrate a user's identity. 3.1 awaits independent S acceptance with candidate identity and platform coverage. No physical two-device or signed-app acceptance claimed.
+### Independent acceptance on `5fcc1f8`
+
+Replayed S's Windows and Apple Silicon suites on the same source manifest `ed297a5273988eb8471d3108cc053104dbd33363b7eed828391e4db5bc0f76df`. Windows two-process loopback passed legacy DPAPI continuity, shared identity, warm reconnect, denial, service ownership, fail-closed cold load, restart and revocation. macOS runtime tests and server built, Desktop Preview checked, and both native `lan::keychain::tests::` cases passed in disposable stores. CLI consent, verified import, unchanged original item and fingerprint, selected-file reopen without Keychain, malformed state and service lock exclusion passed. No user identity, physical LAN or signed-app consent exercised.
