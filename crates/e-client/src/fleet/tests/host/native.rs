@@ -219,6 +219,64 @@ pub(super) async fn start_turn(
     Ok(())
 }
 
+const QUEUED: &str = "wait for [#1] and [#2]";
+const EDITED: &str = "compare [#1] with [#2]";
+const FILE: &[u8] = b"sample file\0bytes";
+
+// Only the local subscription sees the host attachment paths.
+async fn host_queue(local: &mut SessionClient, body: &str) -> Result<(u64, String)> {
+    loop {
+        let delivery = local.next().await?;
+        local.commit(delivery.token)?;
+        let ServerMessage::Update {
+            update: Update::Submissions(queue),
+            ..
+        } = delivery.message
+        else {
+            continue;
+        };
+        for entry in queue {
+            if let Some(mapping) = entry.text.strip_prefix(body) {
+                assert!(entry.editable());
+                let paths = mapping
+                    .strip_prefix("\n\nAttachments:\n[#1] ")
+                    .context("no attachment mapping")?;
+                let (file, image) = paths.split_once("\n[#2] ").context("missing image")?;
+                assert_eq!(fs::read(serde_json::from_str::<String>(file)?)?, FILE);
+                assert_eq!(fs::read(serde_json::from_str::<String>(image)?)?, PNG);
+                return Ok((entry.id, mapping.into()));
+            }
+        }
+    }
+}
+
+async fn edit_queue(
+    client: &mut SessionClient,
+    local: &mut SessionClient,
+    original: (u64, String),
+) -> Result<()> {
+    let submission = original.0;
+    let edit = Action::EditQueuedPrompt {
+        submission,
+        expected: QUEUED.into(),
+        text: EDITED.into(),
+    };
+    act_until(client, edit, |_, update| {
+        matches!(update, Update::Submissions(queue) if matches!(queue.as_slice(), [item] if item.id == submission && item.text == EDITED))
+    }).await?;
+    assert_eq!(host_queue(local, EDITED).await?, original);
+    let remove = Action::RemoveQueuedPrompt {
+        submission,
+        expected: EDITED.into(),
+    };
+    act_until(
+        client,
+        remove,
+        |_, update| matches!(update, Update::Submissions(queue) if queue.is_empty()),
+    )
+    .await
+}
+
 pub(super) async fn recover(
     visitors: &mut Visitors,
     gate: &ReplyGate,
@@ -227,31 +285,26 @@ pub(super) async fn recover(
     local: &mut SessionClient,
     route: Route,
 ) -> Result<(RemoteWorkspace, SessionClient)> {
-    const QUEUED: &str = "wait for current turn";
+    let file = tempfile::NamedTempFile::new()?;
+    fs::write(file.path(), FILE)?;
+    let staged = workspace
+        .stage_files(
+            &client,
+            Intent::Act(Action::Submit {
+                text: QUEUED.into(),
+                route,
+                delivery: PromptDelivery::AfterTurn,
+            }),
+            vec![
+                (1, UploadKind::File, UploadSource::File(file.path().into())),
+                (2, UploadKind::Image, UploadSource::Bytes(PNG.into())),
+            ],
+        )
+        .await?;
+    drop(file);
     gate.block(true);
-    let request = client
-        .request(Intent::Act(Action::Submit {
-            text: QUEUED.into(),
-            route,
-            delivery: PromptDelivery::AfterTurn,
-        }))
-        .await
-        .unwrap();
-    // Independent same-user evidence: the host admitted the complete request.
-    let id = loop {
-        let delivery = local.next().await?;
-        local.commit(delivery.token)?;
-        if let ServerMessage::Update {
-            update: Update::Submissions(queue),
-            ..
-        } = delivery.message
-        {
-            if let Some(entry) = queue.iter().find(|entry| entry.text == QUEUED) {
-                assert!(entry.editable());
-                break entry.id;
-            }
-        }
-    };
+    let request = client.commit_files(staged).await.unwrap();
+    let original = host_queue(local, QUEUED).await?;
     while let Ok(delivery) = client.next().await {
         assert_ne!(delivery.request.as_ref(), Some(&request));
         client.commit(delivery.token)?;
@@ -285,7 +338,7 @@ pub(super) async fn recover(
                     prompts.push(text);
                 }
             }
-            Update::Submissions(queue) if queue.iter().any(|entry| entry.id == id) => {
+            Update::Submissions(queue) if queue.iter().any(|entry| entry.id == original.0) => {
                 let [entry] = queue.as_slice() else {
                     bail!("unexpected recovered queue: {queue:?}")
                 };
@@ -296,6 +349,7 @@ pub(super) async fn recover(
         }
     }
     assert_eq!(prompts, ["inspect once"]);
+    edit_queue(&mut client, local, original).await?;
 
     act_until(&mut client, Action::StopAll, |_, update| {
         let Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) = update else {
