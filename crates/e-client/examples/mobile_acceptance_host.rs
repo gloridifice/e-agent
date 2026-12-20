@@ -1,4 +1,4 @@
-//! Disposable loopback execution host for the iOS acceptance runner.
+//! Disposable iOS acceptance host. Loopback unless explicitly bound to a private LAN.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -30,6 +30,7 @@ mod macos {
     use std::{
         env, fs,
         io::{self, BufRead, Write},
+        net::{Ipv4Addr, SocketAddrV4},
         os::unix::fs::{OpenOptionsExt, PermissionsExt},
         path::{Path, PathBuf},
         process::Stdio,
@@ -38,12 +39,29 @@ mod macos {
     use tokio::{process::Command, sync::mpsc, time};
 
     pub async fn run() -> Result<()> {
-        let mut args = env::args_os().skip(1);
-        let binary = PathBuf::from(args.next().context("pass a matching e-server binary")?)
-            .canonicalize()?;
+        const USAGE: &str =
+            "usage: mobile_acceptance_host <path/to/e-server> [--bind-private <RFC1918 IPv4>]";
+        let args: Vec<_> = env::args_os().skip(1).collect();
+        let (binary, bind) = match args.as_slice() {
+            [binary] => (binary, Ipv4Addr::LOCALHOST),
+            [binary, flag, ip] if flag == "--bind-private" => {
+                let ip = ip
+                    .to_str()
+                    .context(USAGE)?
+                    .parse::<Ipv4Addr>()
+                    .context(USAGE)?;
+                ensure!(
+                    ip.is_private(),
+                    "--bind-private requires an RFC1918 IPv4 address"
+                );
+                (binary, ip)
+            }
+            _ => bail!(USAGE),
+        };
+        let binary = PathBuf::from(binary).canonicalize()?;
         ensure!(
-            binary.file_name().is_some_and(|name| name == "e-server") && args.next().is_none(),
-            "usage: mobile_acceptance_host <path/to/e-server>"
+            binary.file_name().is_some_and(|name| name == "e-server"),
+            USAGE
         );
         let temp = tempfile::Builder::new()
             .prefix("emh.")
@@ -104,10 +122,11 @@ mod macos {
             .await
             .context("e-server never became ready")??;
             time::timeout(Duration::from_secs(10), seed(&endpoint)).await??;
-            manage(manager, root, project).await
+            manage(manager, root, project, bind).await
         }
         .await;
         let _ = fs::remove_file(root.join("invitation.json"));
+        let _ = fs::remove_file(root.join("invitation.tmp"));
         if server.try_wait()?.is_none() {
             let _ = Command::new("/bin/kill")
                 .args(["-TERM", &server.id().unwrap().to_string()])
@@ -137,7 +156,12 @@ mod macos {
         }
     }
 
-    async fn manage(mut connection: Connection, root: &Path, project: PathBuf) -> Result<()> {
+    async fn manage(
+        mut connection: Connection,
+        root: &Path,
+        project: PathBuf,
+        bind: Ipv4Addr,
+    ) -> Result<()> {
         connection.send(&ClientMessage::ManageHost).await?;
         connection
             .send(&HostCommand::Register {
@@ -147,7 +171,7 @@ mod macos {
         connection
             .send(&HostCommand::Start {
                 name: "Mobile QA Host".into(),
-                address: "127.0.0.1:0".parse()?,
+                address: SocketAddrV4::new(bind, 0),
             })
             .await?;
         let (mut reader, mut writer) = connection.split();
@@ -186,15 +210,26 @@ mod macos {
                             && status.projects.iter().any(|(workspace, enabled)| *enabled && Path::new(&workspace.path) == project)
                         {
                             request = 1;
-                            gate = Some(ReplyGate::open(status.listening.context("missing listener")?).await?);
-                            println!("Commands: issue | allow ID | deny ID | disconnect FINGERPRINT | revoke FINGERPRINT | drop-replies | restore-replies | quit");
+                            let listener = status.listening.context("missing listener")?;
+                            ensure!(*listener.ip() == bind && listener.port() != 0, "unexpected host listener");
+                            let faults = if bind.is_loopback() {
+                                gate = Some(ReplyGate::open(listener).await?);
+                                " | drop-replies | restore-replies"
+                            } else {
+                                println!("Direct LAN host: discovery broadcasts enabled; no fault relay");
+                                ""
+                            };
+                            println!("Commands: issue | allow ID | deny ID | disconnect FINGERPRINT | revoke FINGERPRINT{faults} | quit");
                             HostCommand::Issue { request, password: None }
                         } else { continue; }
                     }
                     HostEvent::Issued { code: Some(code), .. } => {
                         let (path, staging) = (root.join("invitation.json"), root.join("invitation.tmp"));
                         let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&staging)?;
-                        let address = gate.as_ref().context("missing loopback relay")?.address;
+                        let address = match &gate {
+                            Some(gate) => gate.address,
+                            None => status.listening.context("missing listener")?,
+                        };
                         serde_json::to_writer(&mut file, &serde_json::json!({"address": address, "code": code}))?;
                         file.write_all(b"\n")?;
                         fs::rename(staging, &path)?;
@@ -211,10 +246,12 @@ mod macos {
                             if let Some(gate) = &gate {
                                 gate.block(*mode == "drop-replies");
                                 println!("Relay: {mode}");
+                            } else {
+                                eprintln!("reply faults require loopback mode");
                             }
                             continue;
                         }
-                        ["issue"] => {
+                        ["issue"] if request != 0 => {
                             request += 1;
                             HostCommand::Issue { request, password: None }
                         }
