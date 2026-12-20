@@ -188,17 +188,24 @@ impl Mobile {
                     })),
             );
         }
-        let mut content = column().w_full().max_w(px(476.)).flex_none().gap(px(16.));
+        let mut content = column()
+            .w_full()
+            .max_w(px(476.))
+            .flex_none()
+            .gap(px(16.))
+            .when(!form.help, |v| v.my_auto());
         if form.help {
             content = content.child(setup(cx));
         } else if let Some((request, _)) = waiting {
             content = content
-                .child(form::section("Pairing", cx))
+                .items_center()
+                .text_center()
+                .child(glyph(Glyph::Hourglass, 26.).text_color(rgb(c.accent)))
                 .child(
-                    row()
-                        .gap(px(10.))
-                        .child(glyph(Glyph::Hourglass, 19.).text_color(rgb(c.accent)))
-                        .child(div().flex_1().child("Waiting for host approval")),
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(18.))
+                        .child("Waiting for host approval"),
                 )
                 .child(form::secondary_label(
                     format!(
@@ -208,13 +215,13 @@ impl Mobile {
                     cx,
                 ))
                 .child(
-                    row()
-                        .justify_end()
-                        .child(button("cancel", "Cancel", cx).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                    row().justify_center().child(
+                        button("cancel", "Cancel", cx)
+                            .px(px(22.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send(Command::Device(Device::CancelPair { request }), cx);
-                            },
-                        ))),
+                            })),
+                    ),
                 );
         } else {
             content = content

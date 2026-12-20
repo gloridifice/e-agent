@@ -26,8 +26,10 @@ struct Draft {
 mod actions;
 mod chat;
 mod controls;
+mod sidebar;
 mod workspace;
 use controls::*;
+pub(super) use sidebar::Sidebar;
 
 pub(super) struct Reader {
     actions: actions::Panel,
@@ -165,6 +167,7 @@ fn model_name(route: &Route) -> String {
 
 impl Mobile {
     pub(super) fn browse(&mut self, project: ProjectView, w: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar = Sidebar::default();
         self.reader.models = None;
         self.reader.route = None;
         self.reader
@@ -180,6 +183,9 @@ impl Mobile {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(page) = self.reader.catalog.take() {
+            self.sidebar.recent = Some(page);
+        }
         self.reader.close(w, cx);
         let (ui, mut rx) = mpsc::channel(8);
         self.send(
@@ -286,6 +292,7 @@ impl Mobile {
                 }
             }
             Signal::Lost | Signal::Retired => {
+                self.sidebar.recent = None;
                 if r.pending.take().is_some() {
                     r.uncertain = true;
                 }

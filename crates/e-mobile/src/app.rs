@@ -23,6 +23,8 @@ pub struct Mobile {
     devices: VisitorState,
     connect: connect::Connect,
     expanded: Option<ServerId>,
+    collapsed: std::collections::HashSet<ServerId>,
+    sidebar: reader::Sidebar,
     notice: Option<&'static str>,
 }
 
@@ -43,6 +45,14 @@ impl Mobile {
                         match update {
                             Update::Devices(view) => {
                                 this.connect.update(view.pairing, this.devices.pairing);
+                                this.collapsed.retain(|id| {
+                                    view.outgoing.iter().any(|host| &host.server == id)
+                                });
+                                if this.expanded.as_ref().is_some_and(|id| {
+                                    !view.outgoing.iter().any(|host| &host.server == id)
+                                }) {
+                                    this.expanded = None;
+                                }
                                 this.devices = view;
                             }
                             Update::Error(error) => this.notice = Some(error),
@@ -73,6 +83,8 @@ impl Mobile {
             devices: VisitorState::default(),
             connect: connect::Connect::new(window, cx),
             expanded: None,
+            collapsed: Default::default(),
+            sidebar: reader::Sidebar::default(),
             notice: None,
         }
     }
@@ -127,8 +139,15 @@ impl Render for Mobile {
         let c = theme::colors(cx);
         let inset = w.insets().effective();
         let wide = w.viewport_size().width - inset.left - inset.right >= px(820.);
+        let devices_page = self.reader.project.is_none()
+            && !self.connect.adding
+            && !self.devices.outgoing.is_empty();
+        let reveal =
+            e_native_ui::components::motion::changed("devices-reveal", devices_page, 200., w, cx);
         let body = if self.reader.project.is_none() {
-            self.devices(false, w, cx)
+            self.devices(false, w, cx).when(devices_page, |page| {
+                page.relative().top(px(54. * (1. - reveal))).opacity(reveal)
+            })
         } else if wide {
             row()
                 .flex_1()
@@ -136,11 +155,11 @@ impl Render for Mobile {
                 .items_stretch()
                 .child(
                     column()
-                        .w(px(336.))
+                        .w(px(284.))
                         .flex_shrink_0()
                         .border_r_1()
                         .border_color(rgb(c.border).opacity(0.5))
-                        .child(self.devices(true, w, cx)),
+                        .child(self.sidebar(w, cx)),
                 )
                 .child(self.workspace(w, cx))
         } else {
@@ -150,7 +169,7 @@ impl Render for Mobile {
             .size_full()
             .font(typography::regular_font(cx))
             .text_size(px(16.))
-            .bg(rgb(c.panel))
+            .bg(rgb(if devices_page { c.background } else { c.panel }))
             .text_color(rgb(c.text))
             .pt(inset.top)
             .pb(inset.bottom)
