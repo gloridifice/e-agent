@@ -43,6 +43,17 @@ node tools/acceptance/client-composition.mjs mobile --package e-mobile --graph-o
 
 Check the visitor library and app separately. Use the [iOS packaging tool](mobile-ios.md) for the application identifier and [loopback acceptance](ios-acceptance.md) for pairing, platform identity storage and session recovery. A passing graph does not verify runtime behavior.
 
+## Loopback visitor recovery on macOS
+
+Use the isolated deterministic Pi peer, not a configured account. The ignored tests include the real continuation timeout. Run from the repository root:
+
+```sh
+cargo test --locked -p e-client --features lan,direct --lib fleet::tests -- --include-ignored --test-threads=2
+cargo test --locked -p e-desktop --features e-server/lan --bin e-desktop live_proxy_unknown_delivery_recovers_without_resending -- --ignored --nocapture
+```
+
+The relay drops replies but leaves the outbound submission intact. Both visitors must reconcile the original host queue without resending. The Desktop test uses GPUI test input and real service connections to check the warning, draft and recovered controls. It does not qualify a native window or a second physical machine.
+
 ## Desktop dictation correction
 
 Use the [hidden Desktop fixture](development.md#hidden-windows-fixtures) for the composer and settings. To verify the actual direct adapter against DeepSeek, inject an authorized temporary key as `DEEPSEEK_API_KEY` into the test process environment without printing it. Then run:

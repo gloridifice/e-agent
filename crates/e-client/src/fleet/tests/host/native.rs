@@ -32,6 +32,7 @@ pub(super) fn run_isolated() -> Result<bool> {
     let status = Command::new(env::current_exe()?)
         .args([
             "--exact",
+            "--include-ignored",
             thread.name().context("missing test name")?,
             "--nocapture",
         ])
@@ -55,7 +56,11 @@ pub(super) fn run_isolated() -> Result<bool> {
 // A 512 x 1 grayscale strip: the thumbnail and original have distinct widths.
 const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/sample.png");
 
-pub(super) async fn seed_host(endpoint: &Endpoint, project: &std::path::Path) -> Result<()> {
+pub(super) async fn seed_host(
+    endpoint: &Endpoint,
+    project: &std::path::Path,
+) -> Result<std::collections::HashSet<String>> {
+    use e_server::storage::{ConversationId, PAGE_SIZE};
     fs::write(project.join("sample.png"), PNG)?;
     let store = e_server::storage::Store::open(Some(endpoint.state_dir().into())).await?;
     let providers: Vec<_> = serde_json::from_str(
@@ -64,7 +69,15 @@ pub(super) async fn seed_host(endpoint: &Endpoint, project: &std::path::Path) ->
     store
         .save_detached_model_catalog(BackendId::Pi, &providers)
         .await?;
-    Ok(())
+    let mut saved = std::collections::HashSet::new();
+    for i in 0..=PAGE_SIZE {
+        let id = ConversationId::random()?;
+        saved.insert(id.as_str().to_owned());
+        store
+            .create(id, project.canonicalize()?, format!("Saved {i}"))
+            .await?;
+    }
+    Ok(saved)
 }
 
 // The correlated reply and the visible effect may arrive in either order.
@@ -319,6 +332,7 @@ pub(super) async fn recover(
     mut client: SessionClient,
     local: &mut SessionClient,
     route: Route,
+    fresh_consent: Option<&mut Connection>,
 ) -> Result<(RemoteWorkspace, SessionClient)> {
     let file = tempfile::NamedTempFile::new()?;
     fs::write(file.path(), FILE)?;
@@ -349,14 +363,36 @@ pub(super) async fn recover(
     let saved = workspace.checkpoint(point);
     assert!(matches!(visitors.next().await, Event::Changed));
     assert!(!workspace.live() && visitors.view().outgoing[0].reconnecting);
-    gate.block(false);
-    assert!(matches!(visitors.next().await, Event::Changed));
+    let expired = fresh_consent.is_some();
+    if let Some(manager) = fresh_consent {
+        loop {
+            match visitors.next().await {
+                Event::Failed => break,
+                Event::Changed => assert!(!visitors.view().outgoing.iter().any(|d| d.connected)),
+                _ => bail!("unexpected recovery event"),
+            }
+        }
+        wait(manager, |s| s.incoming.is_empty()).await?;
+        assert!(visitors
+            .command(VisitorCommand::Retry(workspace.key().server.clone()))
+            .is_err());
+        gate.block(false);
+        super::super::recovery::pair_with_host(visitors, manager, gate.address, 3, false).await?;
+    } else {
+        gate.block(false);
+    }
+    if !visitors
+        .workspace(workspace.key())
+        .is_some_and(|ws| ws.borrow().is_some())
+    {
+        assert!(matches!(visitors.next().await, Event::Changed));
+    }
     let restored = visitors
         .workspace(workspace.key())
         .and_then(|ws| ws.borrow().clone())
         .context("mount not restored")?;
     let (mut client, snapshot) = restored.resume(&saved).await?;
-    assert!(snapshot.control.controller);
+    assert_eq!(snapshot.control.controller, !expired);
     // This short conversation reopens from its initial page plus ordered replay.
     assert!(snapshot.page.is_some());
     let mut prompts = Vec::new();
@@ -384,6 +420,13 @@ pub(super) async fn recover(
         }
     }
     assert_eq!(prompts, ["inspect once"]);
+    if expired {
+        assert!(matches!(
+            client.request(Intent::Act(Action::StopAll)).await,
+            Err(SendError::Unsent(_))
+        ));
+        take_control(&mut client).await?;
+    }
     edit_queue(&mut client, local, original).await?;
 
     act_until(&mut client, Action::StopAll, |_, update| {
