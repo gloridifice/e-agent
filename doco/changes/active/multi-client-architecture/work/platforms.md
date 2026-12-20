@@ -16,3 +16,13 @@ No renderer selected. Even with a target and NDK, qualify a compatible platform 
 Xcode 16.2, fresh iPhone 16 simulator, iOS 18.2: linked the simulator build into a disposable Xcode app with no shared Keychain groups. On two launches via `xcrun simctl launch --console`, four concurrent background calls to `Identity::load_or_create` agreed on one public fingerprint across launches. Each identity refused `listen`. A non-sync Keychain query confirmed `WhenUnlockedThisDeviceOnly`. Changing only this app's test item to `WhenUnlocked` caused load failure; restoring protection recovered the same fingerprint. Invalid data failed twice without replacement. A separate bare executable lacking Keychain entitlement returned -34018 without fallback.
 
 Call the blocking loader off the UI and async loops. The iOS path argument does not namespace identities; keep the default app-private access group and no Keychain sharing. No host support, visitor admission, device-lock behavior or physical device acceptance demonstrated.
+
+## iOS device target (build only)
+
+With Xcode 16.2 and the iPhoneOS 18.2 SDK, the direct client and native UI also built for physical-device ARM64. The Rust 1.99.1 standard library for `aarch64-apple-ios` was staged outside the checkout and checked against the local toolchain manifest. With that target installed, the equivalent command is:
+
+```sh
+IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --locked -p e-client -p e-native-ui --no-default-features --features e-client/direct --target aarch64-apple-ios
+```
+
+`vtool -show-build` on an arm64 object from each of `e-client`, `e-runtime` and `e-native-ui` reported platform `IOS` and minimum OS 17.0, not the simulator. This is library evidence only. `xcrun devicectl list devices` reported no devices; signing, installation and physical interaction remain unverified.
