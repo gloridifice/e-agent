@@ -62,6 +62,7 @@ def package(release, physical):
     assets = ROOT / 'crates/e-native-ui/assets'
     for path in [ROOT / 'LICENSE-MIT', ROOT / 'LICENSE-APACHE',
                  ROOT / 'crates/e-agent/assets/LICENSE-LUCIDE',
+                 ROOT / 'crates/e-tui/assets/licenses/KaTeX-OFL.txt',
                  *assets.glob('agents/LICENSE*'), *assets.glob('fonts/*.txt')]:
         shutil.copy2(path, licenses / path.name)
     if not physical:

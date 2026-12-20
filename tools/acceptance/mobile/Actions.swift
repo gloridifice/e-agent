@@ -74,7 +74,14 @@ final class Actions: XCTestCase {
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = false
         let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
-        try VNImageRequestHandler(cgImage: image).perform([request])
+        // XCTest can return portrait pixel storage even when the app is landscape.
+        let orientation: CGImagePropertyOrientation
+        switch XCUIDevice.shared.orientation {
+        case .landscapeLeft where image.height > image.width: orientation = .left
+        case .landscapeRight where image.height > image.width: orientation = .right
+        default: orientation = .up
+        }
+        try VNImageRequestHandler(cgImage: image, orientation: orientation).perform([request])
         let needle = text.filter { !$0.isWhitespace }.lowercased()
         XCTAssertFalse(needle.isEmpty)
         var matches: [(CGPoint, Int)] = []

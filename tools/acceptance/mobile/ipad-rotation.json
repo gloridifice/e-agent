@@ -1,0 +1,7 @@
+[
+ {"action":"portrait"}, {"action":"launch","language":"en"},
+ {"action":"expect","text":"Connect to a host"},
+ {"action":"landscape"}, {"action":"expect","text":"Pairing code"},
+ {"action":"tap","text":"Temporary"}, {"action":"expect","text":"Remember","timeout":5},
+ {"action":"tap","text":"Pair"}, {"action":"expect","text":"Enter the LAN IPv4","timeout":5}
+]
