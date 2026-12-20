@@ -10,7 +10,7 @@ Project guidance for coding agents. Human-facing documentation starts at [README
 - `website/` — static homepage and interactive desktop replica. See [website development, build and preview](doco/guides/development.md#static-desktop-demo).
 - `crates/e-agent/` — application composition and product executable `e`.
 - `crates/e-runtime/` — headless runtime contracts and worker infrastructure.
-- `crates/e-client/` — headless execution host selection and subscription clients.
+- `crates/e-client/` — headless host selection, visitor access, subscriptions and conversation projection.
 - `crates/e-server/` — session service, LAN gateway and native backend modules. The `e-server` executable belongs to `e-agent`.
 - `crates/e-agent-store/` — application storage, offline maintenance, artifacts and worktree tracking.
 - `crates/e-native-ui/` — shared GPUI controls, themes, assets and rich text rendering.
