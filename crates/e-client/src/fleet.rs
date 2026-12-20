@@ -1,33 +1,31 @@
-//! Projects service-owned links, reconciles mount intent and saves private bookmarks.
+//! Reconcile desired membership against each authenticated link generation.
 use crate::{
-    devices::{DeviceCommand, Devices, Pairing, ProjectView, VisitorView},
+    devices::{Pairing, ProjectView, VisitorCommand, VisitorState, VisitorView},
     directory::{Device, Directory, Link, ServerId, WorkspaceKey},
     visitor::{RemoteWorkspace, Visitor},
-    LocalHost,
 };
-use anyhow::{anyhow, ensure, Context, Result};
-use e_runtime::{
-    lan::{
-        discovery,
-        streams::Listing,
-        visit::{Control, Dial, Password, Status, Visit},
-    },
-    local_ipc::{Reader, Writer},
-    remote::{HostCommand, HostEvent, Peer},
-    shared_session::ClientMessage,
+use anyhow::{ensure, Context, Result};
+use e_runtime::lan::{
+    discovery,
+    streams::Listing,
+    visit::{Dial, Password},
 };
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddrV4,
+    path::PathBuf,
     time::Duration,
 };
-use tokio::{
-    sync::{mpsc, watch},
-    task::JoinSet,
-    time::timeout,
-};
+use tokio::{sync::watch, task::JoinSet, time::timeout};
 
-#[cfg(all(test, windows))]
+mod provider;
+use provider::{Owner, Provider, Reader, Status};
+#[cfg(feature = "lan")]
+mod management;
+#[cfg(feature = "lan")]
+pub use management::Fleet;
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 
 /// The sender survives only authenticated continuation. Forgetting or removing
@@ -35,11 +33,13 @@ mod tests;
 pub type WorkspaceUpdates = watch::Receiver<Option<RemoteWorkspace>>;
 pub enum Event {
     Changed,
+    #[cfg(feature = "lan")]
     Issued {
         request: u64,
         generation: u64,
         code: Option<String>,
     },
+    #[cfg(feature = "lan")]
     IssueFailed(u64),
     Incompatible,
     Failed,
@@ -49,7 +49,7 @@ struct Node {
     device: Device,
     link: Link,
     recovering: bool,
-    owner: Option<Writer>,
+    owner: Option<Owner>,
     visitor: Option<Visitor>,
     available: Vec<Listing>,
     confirmed: HashMap<WorkspaceKey, u64>,
@@ -73,7 +73,7 @@ enum Target {
 
 struct Opened {
     reader: Reader,
-    writer: Writer,
+    owner: Owner,
     status: Status,
 }
 
@@ -82,46 +82,46 @@ enum Done {
     Update(Link, Box<Reader>, Status),
     Mount(Link, WorkspaceKey, Option<u64>, Result<Option<u64>>),
     Directory(Link, Vec<Listing>),
-    Discovery(Result<Vec<(Peer, std::net::SocketAddrV4)>>),
-    Host(Box<HostEvent>),
-    HostClosed,
     Saved(bool),
     Disconnected,
 }
 
-pub struct Fleet {
-    local: LocalHost,
+pub struct Visitors {
+    provider: Provider,
+    state: PathBuf,
     directory: Directory,
     nodes: HashMap<ServerId, Node>,
-    host: Option<mpsc::Sender<HostCommand>>,
-    hidden: watch::Sender<std::sync::Arc<[String]>>,
     pairing: Option<(u64, tokio::task::AbortHandle)>,
-    devices: Devices,
+    devices: VisitorState,
     tasks: JoinSet<Done>,
-    updates: mpsc::Sender<Done>,
-    events: mpsc::Receiver<Done>,
     workspaces: HashMap<WorkspaceKey, watch::Sender<Option<RemoteWorkspace>>>,
     saving: bool,
     dirty: bool,
     closing: usize,
 }
 
-impl Fleet {
-    pub async fn open(local: LocalHost) -> Result<Self> {
-        let state = local.state_dir().to_owned();
-        let directory = tokio::task::spawn_blocking(move || Directory::load(&state)).await??;
-        let (updates, events) = mpsc::channel(32);
+impl Visitors {
+    /// Roots must already be private to this application. No local service is used.
+    #[cfg(feature = "direct")]
+    pub async fn direct(state: PathBuf, identity_root: PathBuf) -> Result<Self> {
+        let key = tokio::task::spawn_blocking(move || {
+            e_runtime::lan::Identity::load_or_create(&identity_root)
+        })
+        .await??;
+        Self::open(Provider::Direct(key), state).await
+    }
+
+    async fn open(provider: Provider, state: PathBuf) -> Result<Self> {
+        let root = state.clone();
+        let directory = tokio::task::spawn_blocking(move || Directory::load(&root)).await??;
         let mut fleet = Self {
-            local,
+            provider,
+            state,
             directory,
             nodes: HashMap::new(),
-            host: None,
-            hidden: watch::channel(Default::default()).0,
             pairing: None,
-            devices: Devices::default(),
+            devices: VisitorState::default(),
             tasks: JoinSet::new(),
-            updates,
-            events,
             workspaces: HashMap::new(),
             saving: false,
             dirty: false,
@@ -143,7 +143,7 @@ impl Fleet {
         Some(self.workspaces.get(key)?.subscribe())
     }
 
-    pub fn view(&self) -> Devices {
+    pub fn view(&self) -> VisitorState {
         let mut view = self.devices.clone();
         let saved = self.directory.bookmarks();
         let pending = self
@@ -222,7 +222,7 @@ impl Fleet {
             return;
         }
         self.saving = true;
-        let state = self.local.state_dir().to_owned();
+        let state = self.state.clone();
         let bookmarks = self.directory.bookmarks().clone();
         self.tasks
             .spawn_blocking(move || Done::Saved(bookmarks.save(&state).is_ok()));
@@ -261,7 +261,7 @@ impl Fleet {
         };
         let link = self.reserve(device)?;
         let task = self.tasks.spawn(connect(
-            self.local.clone(),
+            self.provider.clone(),
             Target::Return(link.clone()),
             dial,
         ));
@@ -286,47 +286,23 @@ impl Fleet {
             if let Some(task) = node.joining {
                 task.abort();
             }
-            if let Some(mut owner) = node.owner {
+            if let Some(owner) = node.owner {
                 self.closing += 1;
                 self.tasks.spawn(async move {
-                    let _ = timeout(Duration::from_secs(2), owner.send(&Control::Disconnect)).await;
+                    owner.disconnect().await;
                     Done::Disconnected
                 });
             }
         }
     }
 
-    pub fn command(&mut self, command: DeviceCommand) -> Result<()> {
+    pub fn command(&mut self, command: VisitorCommand) -> Result<()> {
+        self.command_with_name(command, None)
+    }
+
+    fn command_with_name(&mut self, command: VisitorCommand, name: Option<String>) -> Result<()> {
         match command {
-            DeviceCommand::Visibility(ids) => {
-                self.hidden.send_replace(ids.into());
-            }
-            DeviceCommand::Host(command) => {
-                if self.host.is_none() {
-                    let (tx, rx) = mpsc::channel(16);
-                    self.host = Some(tx);
-                    let local = self.local.clone();
-                    let updates = self.updates.clone();
-                    let visibility = self.hidden.subscribe();
-                    self.tasks.spawn(async move {
-                        let _ = manage(local, rx, updates, visibility).await;
-                        Done::HostClosed
-                    });
-                }
-                self.host
-                    .as_ref()
-                    .unwrap()
-                    .try_send(command)
-                    .map_err(|_| anyhow!("management unavailable"))?;
-            }
-            DeviceCommand::Discover => {
-                if !self.devices.discovering {
-                    self.devices.discovering = true;
-                    self.tasks
-                        .spawn(async { Done::Discovery(discovery::discover().await) });
-                }
-            }
-            DeviceCommand::Pair {
+            VisitorCommand::Pair {
                 request,
                 address,
                 secret,
@@ -337,12 +313,7 @@ impl Fleet {
                     self.cancel_pair(*old);
                 }
                 self.devices.pairing = Some((request, Pairing::Waiting));
-                let name = self
-                    .devices
-                    .host
-                    .identity
-                    .as_ref()
-                    .map_or_else(discovery::local_name, |peer| peer.name.clone());
+                let name = name.unwrap_or_else(discovery::local_name);
                 let dial = Dial::Pair {
                     address,
                     name,
@@ -350,14 +321,14 @@ impl Fleet {
                     remember,
                 };
                 let task = self.tasks.spawn(connect(
-                    self.local.clone(),
+                    self.provider.clone(),
                     Target::Pair(request, address),
                     dial,
                 ));
                 self.pairing = Some((request, task));
             }
-            DeviceCommand::CancelPair { request } => self.cancel_pair(request),
-            DeviceCommand::Retry(server) => {
+            VisitorCommand::CancelPair { request } => self.cancel_pair(request),
+            VisitorCommand::Retry(server) => {
                 let device = self
                     .directory
                     .bookmarks()
@@ -368,14 +339,14 @@ impl Fleet {
                     .clone();
                 self.begin(device)?;
             }
-            DeviceCommand::Disconnect(server) => self.disconnect(&server),
-            DeviceCommand::Forget(server) => {
+            VisitorCommand::Disconnect(server) => self.disconnect(&server),
+            VisitorCommand::Forget(server) => {
                 self.disconnect(&server);
                 self.directory.forget(&server);
                 self.save();
             }
-            DeviceCommand::Attach(key) => self.set_mounted(key, MountIntent::Attach)?,
-            DeviceCommand::Remove(key) => {
+            VisitorCommand::Attach(key) => self.set_mounted(key, MountIntent::Attach)?,
+            VisitorCommand::Remove(key) => {
                 self.directory.remove(&key);
                 self.save();
                 if let Some(node) = self.nodes.get_mut(&key.server) {
@@ -446,7 +417,6 @@ impl Fleet {
     }
 
     pub async fn shutdown(mut self) {
-        self.host.take();
         if let Some((request, _)) = self.pairing.as_ref() {
             self.cancel_pair(*request);
         }
@@ -469,13 +439,11 @@ impl Fleet {
 
     pub async fn next(&mut self) -> Event {
         loop {
-            let result = tokio::select! {
-                Some(event) = self.events.recv() => event,
-                Some(result) = self.tasks.join_next(), if !self.tasks.is_empty() => match result {
-                    Ok(event) => event,
-                    Err(e) if e.is_cancelled() => continue,
-                    Err(_) => return Event::Failed,
-                },
+            let result = match self.tasks.join_next().await {
+                Some(Ok(event)) => event,
+                Some(Err(e)) if e.is_cancelled() => continue,
+                Some(Err(_)) => return Event::Failed,
+                None => return std::future::pending().await,
             };
             match self.apply(result) {
                 Ok(None) => continue,
@@ -492,7 +460,7 @@ impl Fleet {
     }
 
     fn opened(&mut self, link: Link, opened: Opened) -> Result<Option<Event>> {
-        self.nodes.get_mut(link.server()).unwrap().owner = Some(opened.writer);
+        self.nodes.get_mut(link.server()).unwrap().owner = Some(opened.owner);
         self.apply(Done::Update(link, Box::new(opened.reader), opened.status))
     }
 
@@ -509,32 +477,6 @@ impl Fleet {
                 }
                 ensure!(success, "cannot save bookmarks");
                 return Ok(None);
-            }
-            Done::HostClosed => {
-                self.host = None;
-                self.devices.host = Default::default();
-                return Ok(Some(Event::Failed));
-            }
-            Done::Host(event) => match *event {
-                HostEvent::Status { state } => self.devices.host = state,
-                HostEvent::Issued {
-                    request,
-                    challenge,
-                    code,
-                } => {
-                    self.devices.host.challenge = Some(challenge);
-                    return Ok(Some(Event::Issued {
-                        request,
-                        generation: challenge.generation,
-                        code,
-                    }));
-                }
-                HostEvent::IssueFailed { request } => return Ok(Some(Event::IssueFailed(request))),
-                HostEvent::Failed => return Ok(Some(Event::Failed)),
-            },
-            Done::Discovery(hints) => {
-                self.devices.discovering = false;
-                self.devices.discovered = hints?;
             }
             Done::Opened(Target::Pair(request, address), result) => {
                 if self
@@ -599,7 +541,7 @@ impl Fleet {
                 }
                 let next = node.link.clone();
                 node.joining = Some(self.tasks.spawn(async move {
-                    let status = reader.recv().await.ok().flatten().unwrap_or(Status::Failed);
+                    let status = reader.next().await.unwrap_or(Status::Failed);
                     Done::Update(next, reader, status)
                 }));
                 let (handle, peer, remembered, available) = match status {
@@ -638,7 +580,7 @@ impl Fleet {
                 node.recovering = false;
                 node.visitor = Some(Visitor {
                     link: link.clone(),
-                    connection: Visit::new(self.local.endpoint(), handle),
+                    connection: handle,
                 });
                 node.uncertain.clear();
                 for (key, intent) in std::mem::take(&mut node.pending) {
@@ -744,61 +686,20 @@ fn labels(rows: &[Listing]) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn connect(local: LocalHost, target: Target, dial: Dial) -> Done {
+async fn connect(provider: Provider, target: Target, dial: Dial) -> Done {
     let result = async {
-        let mut ipc = local.endpoint().connect_or_launch().await?;
-        timeout(Duration::from_secs(5), ipc.send(&ClientMessage::VisitHost)).await??;
-        timeout(Duration::from_secs(5), ipc.send(&dial)).await??;
-        drop(dial);
-        let status = loop {
-            let status = ipc.recv().await?.context("visitor service closed")?;
+        let (mut reader, owner) = provider.open(dial).await?;
+        loop {
+            let status = reader.next().await?;
             if !matches!(status, Status::Recovering) || matches!(target, Target::Return(_)) {
-                break status;
-            }
-        };
-        let (reader, writer) = ipc.split();
-        Ok(Box::new(Opened {
-            reader,
-            writer,
-            status,
-        }))
-    }
-    .await;
-    Done::Opened(target, result)
-}
-
-async fn manage(
-    local: LocalHost,
-    mut commands: mpsc::Receiver<HostCommand>,
-    updates: mpsc::Sender<Done>,
-    mut visibility: watch::Receiver<std::sync::Arc<[String]>>,
-) -> Result<()> {
-    use e_runtime::remote::VISIBILITY_BATCH;
-    let (mut reader, mut writer) = local.management().await?.split();
-    visibility.mark_changed();
-    loop {
-        tokio::select! {
-            biased;
-            result = visibility.changed() => {
-                result?;
-                let ids = visibility.borrow_and_update().clone();
-                let mut rest = ids.as_ref();
-                loop {
-                    let (batch, remaining) = rest.split_at(rest.len().min(VISIBILITY_BATCH));
-                    let command = HostCommand::Visibility { hidden: batch.to_vec(), more: !remaining.is_empty() };
-                    timeout(Duration::from_secs(5), writer.send(&command)).await??;
-                    if remaining.is_empty() { break; }
-                    rest = remaining;
-                }
-            }
-            command = commands.recv() => match command {
-                Some(command) => timeout(Duration::from_secs(5), writer.send(&command)).await??,
-                None => return Ok(()),
-            },
-            event = reader.recv::<HostEvent>() => {
-                let event = event?.context("management closed")?;
-                if updates.send(Done::Host(Box::new(event))).await.is_err() { return Ok(()); }
+                break Ok(Box::new(Opened {
+                    reader,
+                    owner,
+                    status,
+                }));
             }
         }
     }
+    .await;
+    Done::Opened(target, result)
 }

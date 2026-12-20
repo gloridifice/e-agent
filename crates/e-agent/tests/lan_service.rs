@@ -1,4 +1,4 @@
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use anyhow::{bail, Context, Result};
 use e_runtime::{
@@ -59,7 +59,9 @@ async fn dial(endpoint: &Endpoint, dial: Dial) -> Result<Connection> {
 async fn two_services_share_one_identity_per_root_and_retire_owner_streams() -> Result<()> {
     timeout(Duration::from_secs(40), async {
         let tmp = tempfile::tempdir()?;
-        let binary = tmp.path().join("e-server.exe");
+        let binary = tmp
+            .path()
+            .join(format!("e-server{}", std::env::consts::EXE_SUFFIX));
         fs::copy(env!("CARGO_BIN_EXE_e-server"), &binary)?;
         let project = tmp.path().join("project");
         fs::create_dir(&project)?;
@@ -67,13 +69,17 @@ async fn two_services_share_one_identity_per_root_and_retire_owner_streams() -> 
         let guest = Arc::new(Endpoint::new(tmp.path().join("b"))?);
         let mut a = start(&binary, &host).await?;
         let mut b = start(&binary, &guest).await?;
-        let key = guest.state_dir().join("lan-identity-v1.dpapi");
+        let key = guest.state_dir().join(if cfg!(windows) {
+            "lan-identity-v1.dpapi"
+        } else {
+            "lan-identity-v1.pk8"
+        });
         assert!(!key.try_exists()?);
         let mut manager = host.connect().await?;
         manager.send(&ClientMessage::ManageHost).await?;
         manager
             .send(&HostCommand::Register {
-                paths: vec![project],
+                paths: vec![project.canonicalize()?],
             })
             .await?;
         manager
@@ -97,7 +103,8 @@ async fn two_services_share_one_identity_per_root_and_retire_owner_streams() -> 
             .fingerprint;
         assert_ne!(visitor, pin);
         // Make a second storage read fail while this service is still alive.
-        let saved = fs::read(&key)?;
+        let saved = guest.state_dir().join("saved-identity");
+        fs::rename(&key, &saved)?;
         fs::write(&key, b"unavailable")?;
         let mut cancel = true;
         let (owner, handle, row) = loop {
@@ -153,7 +160,8 @@ async fn two_services_share_one_identity_per_root_and_retire_owner_streams() -> 
             break (owner, handle, available.pop().context("missing project")?);
         };
         drop(guest_manager);
-        fs::write(&key, saved)?;
+        fs::remove_file(&key)?;
+        fs::rename(saved, &key)?;
         let visit = Visit::new(guest.clone(), handle);
         let workspace = row.workspace.id;
         let revision = row.revision;

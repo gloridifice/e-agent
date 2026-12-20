@@ -1,11 +1,11 @@
-//! The visiting service supplies dedicated streams, never local session authority.
+//! Both providers supply generation-scoped streams, never local session authority.
 use crate::directory::{Directory, Link, Mount, WorkspaceKey};
 use anyhow::{bail, ensure, Result};
 use e_runtime::{
     host_catalog::{ConversationCursor, ConversationPage, Models, WorkspaceId},
     lan::{
         streams::{Reply, Request},
-        visit::Visit,
+        visit::Transport,
     },
     session_client::{remote::Open, Attachment, ResumePoint, SessionClient},
     shared_session::Route,
@@ -16,14 +16,14 @@ mod content;
 #[derive(Clone)]
 pub(crate) struct Visitor {
     pub(crate) link: Link,
-    pub(crate) connection: Visit,
+    pub(crate) connection: Transport,
 }
 
 #[derive(Clone)]
 pub struct RemoteWorkspace {
     mount: Mount,
     revision: u64,
-    connection: Visit,
+    connection: Transport,
 }
 
 pub struct RemoteResume {

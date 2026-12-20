@@ -1,5 +1,6 @@
 //! Read-only checkout status shared by the local project tree and the LAN host.
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "local")]
 use std::{path::Path, process::Command};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +23,7 @@ impl Branch {
             && crate::tool_data::literal_tool_text(&self.name, 512, false).is_some()
     }
 
+    #[cfg(feature = "local")]
     pub fn command(path: &Path) -> Command {
         let mut command = crate::background_process::command("git");
         for key in [

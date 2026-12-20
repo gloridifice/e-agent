@@ -3,15 +3,17 @@ use anyhow::{anyhow, ensure, Result};
 use argon2::{Algorithm, Argon2, Params, Version};
 use opaque_ke::{
     ciphersuite::CipherSuite, generic_array::typenum::Unsigned, ClientLogin,
-    ClientLoginFinishParameters, ClientRegistration, ClientRegistrationFinishParameters,
-    CredentialFinalization, CredentialFinalizationLen, CredentialRequest, CredentialRequestLen,
-    CredentialResponse, CredentialResponseLen, ServerLogin, ServerLoginParameters,
-    ServerRegistration, ServerSetup,
+    ClientLoginFinishParameters, CredentialResponse, CredentialResponseLen,
 };
-use rand::{
-    distributions::{Distribution, Uniform},
-    rngs::OsRng,
+#[cfg(feature = "local")]
+use opaque_ke::{
+    ClientRegistration, ClientRegistrationFinishParameters, CredentialFinalization,
+    CredentialFinalizationLen, CredentialRequest, CredentialRequestLen, ServerLogin,
+    ServerLoginParameters, ServerRegistration, ServerSetup,
 };
+#[cfg(feature = "local")]
+use rand::distributions::{Distribution, Uniform};
+use rand::rngs::OsRng;
 use zeroize::{Zeroize, Zeroizing};
 
 struct Suite;
@@ -21,6 +23,7 @@ impl CipherSuite for Suite {
     type Ksf = Argon2<'static>;
 }
 
+#[cfg(feature = "local")]
 const CREDENTIAL: &[u8] = b"e-remote/5 one-time LAN invitation";
 
 fn ksf() -> Argon2<'static> {
@@ -59,12 +62,14 @@ impl Mode {
     }
 }
 
+#[cfg(feature = "local")]
 pub(super) struct PasswordFile {
     setup: ServerSetup<Suite>,
     record: ServerRegistration<Suite>,
     pub(super) mode: Mode,
 }
 
+#[cfg(feature = "local")]
 impl PasswordFile {
     pub(super) fn issue(custom: Option<Zeroizing<String>>) -> Result<(Self, Option<String>)> {
         let mut rng = OsRng;
@@ -133,6 +138,7 @@ fn failed<E>(_: E) -> anyhow::Error {
     anyhow!("password authentication failed")
 }
 
+#[cfg(feature = "local")]
 fn server_parameters(context: &[u8]) -> ServerLoginParameters<'_, '_> {
     ServerLoginParameters {
         context: Some(context),
@@ -140,8 +146,10 @@ fn server_parameters(context: &[u8]) -> ServerLoginParameters<'_, '_> {
     }
 }
 
+#[cfg(feature = "local")]
 pub(super) struct ServerAttempt(ServerLogin<Suite>);
 
+#[cfg(feature = "local")]
 impl ServerAttempt {
     pub(super) fn verify(self, finalization: &[u8], context: &[u8]) -> Result<()> {
         ensure!(

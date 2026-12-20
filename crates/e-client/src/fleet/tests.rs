@@ -1,4 +1,11 @@
 use super::*;
+use crate::devices::VisitorCommand as DeviceCommand;
+#[cfg(feature = "lan")]
+use crate::LocalHost;
+#[cfg(feature = "lan")]
+use e_runtime::prompt::Frontend;
+use e_runtime::remote::Peer;
+mod host;
 use e_runtime::{
     host_catalog::{Workspace, WorkspaceId},
     lan::{
@@ -8,7 +15,6 @@ use e_runtime::{
         Identity,
     },
     local_ipc,
-    prompt::Frontend,
 };
 
 #[path = "../../../e-agent/tests/support/visitor_service.rs"]
@@ -49,26 +55,74 @@ async fn accept(listener: &Endpoint, gate: &Gate, resumed: bool) -> Result<(Conn
     Ok((connection, admission.link))
 }
 
+#[derive(Clone, Copy)]
+enum Adapter {
+    #[cfg(feature = "lan")]
+    Proxy,
+    #[cfg(feature = "direct")]
+    Direct,
+}
+
+impl Adapter {
+    async fn open(
+        self,
+        guest: &std::path::Path,
+    ) -> Result<(Visitors, Option<visitor_service::VisitorService>)> {
+        match self {
+            #[cfg(feature = "lan")]
+            Self::Proxy => {
+                let service = visitor_service::start(guest).await?;
+                let local =
+                    LocalHost::new(local_ipc::Endpoint::new(guest)?, Frontend::Desktop, |_| {
+                        Ok(vec![])
+                    });
+                Ok((
+                    Visitors::open(Provider::Proxy(local), guest.into()).await?,
+                    Some(service),
+                ))
+            }
+            #[cfg(feature = "direct")]
+            Self::Direct => {
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                let key = guest.join("identity");
+                builder.recursive(true).create(&key)?;
+                Ok((Visitors::direct(guest.into(), key).await?, None))
+            }
+        }
+    }
+}
+
+#[cfg(feature = "lan")]
 #[tokio::test]
-async fn interrupted_mounts_reconcile_without_losing_another_workspace() -> Result<()> {
+async fn proxy_interrupted_mounts() -> Result<()> {
+    interrupted_mounts(Adapter::Proxy).await
+}
+
+#[cfg(feature = "direct")]
+#[tokio::test]
+async fn direct_interrupted_mounts() -> Result<()> {
+    interrupted_mounts(Adapter::Direct).await
+}
+
+async fn interrupted_mounts(adapter: Adapter) -> Result<()> {
     timeout(Duration::from_secs(15), async {
         let root = tempfile::tempdir()?;
         let guest = root.path().join("guest");
-        let host = Identity::load_or_create(root.path())?;
+        let host_root = local_ipc::Endpoint::new(root.path().join("host"))?;
+        let host = Identity::load_or_create(host_root.state_dir())?;
         let listener = host.listen("127.0.0.1:0".parse()?)?;
-        let gate = Gate::open(root.path().into()).await?;
+        let gate = Gate::open(host_root.state_dir().into()).await?;
         gate.present(Peer {
             name: "Host".into(),
             fingerprint: host.fingerprint().into(),
         })
         .await;
-        let service = visitor_service::start(&guest).await?;
-        let mut fleet = Fleet::open(LocalHost::new(
-            local_ipc::Endpoint::new(&guest)?,
-            Frontend::Desktop,
-            |_| Ok(vec![]),
-        ))
-        .await?;
+        let (mut fleet, service) = adapter.open(&guest).await?;
         fleet.command(DeviceCommand::Pair {
             request: 1,
             address: listener.local_addr()?.to_string().parse()?,
@@ -175,7 +229,7 @@ async fn interrupted_mounts_reconcile_without_losing_another_workspace() -> Resu
             response.reply(&Reply::Ok).await
         });
         closed?;
-        service.close().await;
+        if let Some(service) = service { service.close().await; }
         let saved = Directory::load(&guest)?;
         assert_eq!(
             saved

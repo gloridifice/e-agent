@@ -1,41 +1,56 @@
 //! Device policy for fully handshaken LAN connections. Only the first client
 //! bidirectional stream is admission; no workspace authority is implied.
 use super::{peer_id, proof, Identity, IncompatibleAdmission};
-use crate::remote::{ChallengeStatus, Consent, Peer};
-use anyhow::{anyhow, ensure, Context, Result};
+use crate::remote::Peer;
+use anyhow::{anyhow, ensure, Result};
 use quinn::Connection;
-use std::{
-    collections::BTreeMap,
-    net::SocketAddr,
-    path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
-use subtle::ConstantTimeEq;
-use tokio::{
-    sync::{oneshot, watch, Semaphore},
-    task::spawn_blocking,
-    time::{timeout, Instant},
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{sync::Semaphore, task::spawn_blocking, time::timeout};
 use zeroize::Zeroizing;
 
+#[cfg(feature = "local")]
+use crate::remote::{ChallengeStatus, Consent};
+#[cfg(feature = "local")]
+use anyhow::Context;
+#[cfg(feature = "local")]
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+#[cfg(feature = "local")]
+use subtle::ConstantTimeEq;
+#[cfg(feature = "local")]
+use tokio::{
+    sync::{oneshot, watch},
+    time::Instant,
+};
+
 mod pake;
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod tests;
+#[cfg(feature = "local")]
 mod trust;
 mod wire;
 
 pub use wire::{join, pair};
 
+#[cfg(feature = "local")]
 const RECOVERY: Duration = Duration::from_secs(30);
 const CONSENT: Duration = Duration::from_secs(60);
 const IO: Duration = Duration::from_secs(10);
+#[cfg(feature = "local")]
 const INVITATION: Duration = Duration::from_secs(300);
+#[cfg(feature = "local")]
 const GUESSES: u8 = 5;
 static CLIENT_WORKERS: Semaphore = Semaphore::const_new(2);
+#[cfg(feature = "local")]
 const MAX_LINKS: usize = 32;
+#[cfg(feature = "local")]
 const MAX_TRUST: usize = 128;
 
+#[cfg(feature = "local")]
 pub struct Status {
     pub pending: Vec<Consent>,
     pub trusted: Vec<Peer>,
@@ -43,6 +58,7 @@ pub struct Status {
     pub challenge: Option<ChallengeStatus>,
 }
 
+#[cfg(feature = "local")]
 pub struct Admission {
     pub peer: Peer,
     pub link: String,
@@ -55,9 +71,11 @@ pub struct Welcome {
     pub remembered: bool,
 }
 
+#[cfg(feature = "local")]
 #[derive(Clone)]
 pub struct Gate(Arc<Inner>);
 
+#[cfg(feature = "local")]
 struct Inner {
     state: Mutex<State>,
     trust: trust::Store,
@@ -65,6 +83,7 @@ struct Inner {
     admissions: Semaphore,
 }
 
+#[cfg(feature = "local")]
 #[derive(Default)]
 struct State {
     host: Option<Peer>,
@@ -76,6 +95,7 @@ struct State {
     links: BTreeMap<String, Link>,
 }
 
+#[cfg(feature = "local")]
 struct Challenge {
     file: Arc<pake::PasswordFile>,
     status: ChallengeStatus,
@@ -84,12 +104,14 @@ struct Challenge {
     live: watch::Sender<()>,
 }
 
+#[cfg(feature = "local")]
 struct Attempt {
     consent: Consent,
     deadline: Instant,
     approve: Option<oneshot::Sender<()>>,
 }
 
+#[cfg(feature = "local")]
 struct Link {
     peer: Peer,
     id: String,
@@ -98,11 +120,13 @@ struct Link {
     transport: Transport,
 }
 
+#[cfg(feature = "local")]
 enum Transport {
     Live(Connection),
     Lost(Instant),
 }
 
+#[cfg(feature = "local")]
 impl State {
     fn invalidate(&mut self) {
         self.generation += 1;
@@ -130,18 +154,21 @@ impl State {
     }
 }
 
+#[cfg(feature = "local")]
 fn close(connection: Option<Connection>) {
     if let Some(connection) = connection {
         connection.close(0u32.into(), b"disconnected");
     }
 }
 
+#[cfg(feature = "local")]
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
     aws_lc_rs::rand::fill(&mut bytes).map_err(|_| anyhow!("device randomness unavailable"))?;
     Ok(bytes)
 }
 
+#[cfg(feature = "local")]
 fn secret() -> Result<String> {
     Ok(format!(
         "{:032x}{:032x}",
@@ -152,6 +179,7 @@ fn secret() -> Result<String> {
 
 use super::discovery::valid_name;
 
+#[cfg(feature = "local")]
 impl Gate {
     /// One gate per private, owner-only state directory.
     pub async fn open(private_root: PathBuf) -> Result<Self> {

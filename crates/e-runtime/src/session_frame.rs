@@ -1,15 +1,31 @@
-use std::{
-    fs::File,
-    io::{self, Write},
-    sync::Arc,
-};
+//! Shared bounded stream I/O. Only the local endpoint negotiates same-user authority.
+use std::io::{self, Write};
+#[cfg(feature = "local")]
+use std::sync::Arc;
 
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::io::{self as aio, AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use crate::session_diagnostics::{Owner, Phase, Span};
+use crate::session_diagnostics::Owner;
+#[cfg(feature = "local")]
+use crate::session_diagnostics::{Phase, Span};
 
-use super::{invalid_data, ReadStream, Stream, WriteStream};
+pub(crate) trait AsyncStream: AsyncRead + aio::AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + aio::AsyncWrite + Send + Unpin> AsyncStream for T {}
+pub(crate) type Stream = Box<dyn AsyncStream>;
+
+pub(crate) fn session_frames(io: impl AsyncStream + 'static) -> (Reader, Writer) {
+    Connection::with_owner(
+        Box::new(io),
+        Owner::new(crate::session_diagnostics::Scope::Connection),
+    )
+    .negotiated()
+    .split()
+}
+
+fn invalid_data(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
 
 /// Maximum JSON body length in bytes, not including the four-byte prefix.
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -22,7 +38,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "local"))]
     pub(super) fn new(stream: Stream) -> Self {
         Self::with_owner(
             stream,
@@ -39,14 +55,16 @@ impl Connection {
                 limit: MAX_HANDSHAKE_BYTES,
                 eof: false,
                 failed: false,
-                lock: None,
+                #[cfg(feature = "local")]
+                guard: None,
                 diagnostic: owner,
             },
             writer: Writer {
                 stream: write,
                 limit: MAX_HANDSHAKE_BYTES,
                 failed: false,
-                lock: None,
+                #[cfg(feature = "local")]
+                guard: None,
             },
         }
     }
@@ -57,17 +75,19 @@ impl Connection {
         self
     }
 
-    pub(super) fn hold_lock(mut self, lock: Arc<File>) -> Self {
-        self.reader.lock = Some(lock.clone());
-        self.writer.lock = Some(lock);
+    #[cfg(feature = "local")]
+    pub(super) fn keep_alive(mut self, guard: Arc<dyn Send + Sync>) -> Self {
+        self.reader.guard = Some(guard.clone());
+        self.writer.guard = Some(guard);
         self
     }
 
+    #[cfg(feature = "local")]
     pub(crate) fn diagnostic_span(&self, phase: Phase) -> Span {
         self.reader.diagnostic.span(phase)
     }
 
-    #[cfg(feature = "lan")]
+    #[cfg(all(feature = "lan", feature = "local"))]
     pub(crate) async fn read_resource(&mut self, length: u64) -> io::Result<Vec<u8>> {
         if length > crate::remote_resources::MAX_RESOURCE_BYTES {
             return Err(invalid_data("oversized visitor resource"));
@@ -77,7 +97,7 @@ impl Connection {
         Ok(bytes)
     }
 
-    #[cfg(feature = "lan")]
+    #[cfg(all(feature = "lan", feature = "local"))]
     pub(crate) async fn write_resource(&mut self, bytes: &[u8]) -> io::Result<()> {
         if bytes.len() as u64 > crate::remote_resources::MAX_RESOURCE_BYTES {
             return Err(invalid_data("oversized visitor resource"));
@@ -89,28 +109,35 @@ impl Connection {
         (self.reader, self.writer)
     }
 
+    #[cfg(feature = "local")]
     pub async fn recv<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {
         self.reader.recv().await
     }
 
+    #[cfg(feature = "local")]
     pub async fn send<T: Serialize + ?Sized>(&mut self, message: &T) -> io::Result<()> {
         self.writer.send(message).await
     }
 }
 
 pub struct Reader {
-    stream: ReadStream,
+    stream: aio::ReadHalf<Stream>,
     frame: FrameDecoder,
     limit: usize,
     eof: bool,
     failed: bool,
-    lock: Option<Arc<File>>,
+    #[cfg(feature = "local")]
+    guard: Option<Arc<dyn Send + Sync>>,
+    #[cfg_attr(
+        not(feature = "local"),
+        expect(dead_code, reason = "kept until reader drop")
+    )]
     diagnostic: Owner,
 }
 
 impl Reader {
     /// Relay only complete, bounded frames between dedicated visitor streams.
-    #[cfg(feature = "lan")]
+    #[cfg(all(feature = "lan", feature = "local"))]
     pub(crate) async fn relay(mut self, mut output: Writer) -> io::Result<()> {
         let mut bytes = Vec::new();
         loop {
@@ -194,10 +221,11 @@ impl FrameDecoder {
 }
 
 pub struct Writer {
-    stream: WriteStream,
+    stream: aio::WriteHalf<Stream>,
     limit: usize,
     failed: bool,
-    lock: Option<Arc<File>>,
+    #[cfg(feature = "local")]
+    guard: Option<Arc<dyn Send + Sync>>,
 }
 
 impl Writer {
