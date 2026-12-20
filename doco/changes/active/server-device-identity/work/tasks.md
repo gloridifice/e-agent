@@ -25,4 +25,12 @@ Windows x64, active worktree on `fcc68e7`. Candidate code manifest SHA-256: `773
 - `cargo fmt --all --check`, `git diff --check` and `cargo clippy --offline --locked --workspace --all-targets` passed. Clippy reported existing warnings outside the changed lines.
 - `doco check server-device-identity` passed the mechanical checks with open tasks as expected.
 
+### Windows integration at `69ede16`
+
+Merged `ebd6189` into `0c32425`. Same isolation and Cargo options as above. Local IPC is v51; LAN admission remains v5. The merged Desktop history test initially lost its checkout-status reply. Routing `Branch` through the visiting service's revision-checked workspace reads restored it. QUIC and IPC both enforce the Preview size bound.
+
+- 56 focused tests passed. Repeated the runtime (28), client (4), two-process (1) and architecture (2) checks above. Added `shared_session::content:: remote_resources::` to the server filters (10 passed), including host inspection and mount scoping.
+- `cargo test --offline --locked -p e-desktop --bin e-desktop -- live::tests::lan::remote_history shared_history_takeover observer_retries_takeover shortcuts::tests::remote:: --test-threads=1` — 11 passed, including checkout status and retirement, tool details, storage privacy and observer takeover. The folder overlay was preserved in source, not visually requalified.
+- `cargo fmt --all --check`, `git diff --check`, `cargo clippy --offline --locked --workspace --all-targets` and `doco check server-device-identity` passed. Clippy warnings were outside the lines changed from `ebd6189`. Tasks 1.2 and 3.1 remain open.
+
 Pending: 1.2 is implemented but not built or executed on this Windows machine. On Apple Silicon macOS, run `cargo test --offline --locked -p e-runtime --features lan --lib lan::keychain::tests::` with disposable test stores. Verify the offline CLI and lock exclusion in an isolated root; never migrate a user's identity. 3.1 awaits independent S acceptance with candidate identity and platform coverage. No physical two-device or signed-app acceptance claimed.

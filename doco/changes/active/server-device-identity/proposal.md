@@ -11,4 +11,4 @@ Desktop and the local service open the same private identity separately. Visitin
 - Verify isolated first use, concurrent access, reopen, failure and migration paths, real service-mediated connections and regressions. Independent acceptance must identify the candidate tested and any platform gaps. Never exercise a user's actual identity or credentials.
 
 ## Result
-Implemented in the active worktree based on `fcc68e7`. Windows loopback verification is recorded in [tasks](work/tasks.md). Native macOS checks and independent acceptance are pending; this change remains active.
+Merge `69ede16` integrates candidate `0c32425` with the observer and remote inspection changes from `ebd6189`. Windows loopback verification is recorded in [tasks](work/tasks.md). Native macOS checks and independent acceptance are pending; this change remains active.
