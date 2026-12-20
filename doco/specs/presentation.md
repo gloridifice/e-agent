@@ -14,7 +14,9 @@ Both native effort pickers mark the Codex `persistent` option with ∞ and a loc
 
 ## iOS workspace
 
-On narrow screens the [iOS visitor](interaction-and-sessions.md#ios-visitor) navigates between Devices, the workspace catalog and a conversation. Wider views keep Devices beside the workspace. The conversation uses the shared row projection and native Markdown renderer. Copy preserves the projected source text. Preview and image requests require an authorized occurrence on the current subscription and a matching row revision. A remote path, pasted text or rendered Markdown never grants local file access.
+On narrow screens the [iOS visitor](interaction-and-sessions.md#ios-visitor) navigates between Devices, the workspace catalog and a conversation. Wider views keep Devices beside the workspace. Mobile uses the desktop button variants, fields and section dividers in flat lists. Keep touch controls at least 44 points across in both directions, without relying on hover. Respect the safe area and keyboard insets and keep forms scrollable when space is limited.
+
+The conversation uses the shared row projection and native Markdown renderer. Copy preserves the projected source text. Preview and image requests require an authorized occurrence on the current subscription and a matching row revision. A remote path, pasted text or rendered Markdown never grants local file access.
 
 ## Native desktop workspace
 
