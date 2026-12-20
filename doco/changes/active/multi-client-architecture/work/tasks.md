@@ -3,7 +3,7 @@
 - [x] 1.1 Record production dependency closures, service/fixture baselines and a desktop visitor capability matrix.
   - Design: [implementation](implement.md)
   - Acceptance: Identify each server import, offline requirement and current owner; record reproducible baseline checks for [composition and continuity](specs/client-boundaries.md#acceptance-scenarios).
-- [ ] 1.2 Probe Android backend compatibility independently of the iOS delivery path.
+- [x] 1.2 Probe Android backend compatibility independently of the iOS delivery path.
   - Dependencies: 1.1
   - Acceptance: Record actual build, input and surface lifecycle evidence or a concrete blocker; no unsupported renderer commitment.
 - [ ] 2.1 Extract outbound link policy and portable framing while retaining desktop service ownership.
@@ -32,4 +32,10 @@
   - Acceptance: Pass [all scenarios](specs/client-boundaries.md#acceptance-scenarios), isolated build and dependency checks, existing desktop/TUI regressions, formatting and Clippy. Update architecture, affected specs and guides; disclose missing evidence.
 
 ## Verification
-1.1 Verification: Ran isolated `cargo tree --locked -e normal` queries for four compositions and matched `rg -n 'e_server\b' crates/e-desktop/src` against the [baseline inventory, comparison matrix and reproduction commands](baseline.md). Checked platform guards for both LAN tests. This records the starting point, not behavioral acceptance or evidence of a mobile connection.
+1.1 Verification: Ran isolated `cargo tree --locked -e normal` queries for four compositions and matched `rg -n 'e_server\b' crates/e-desktop/src` against the [baseline inventory, comparison matrix and reproduction commands](baseline.md). Checked platform guards for both LAN tests. See [independent baseline checks](acceptance-baseline.md) for the behavior exercised.
+
+1.2 Verification: The [platform probe](platforms.md) and independent check reproduced a missing Android toolchain and no Android adapter in the pinned GPUI stack. This closes the probe, not Android support.
+
+2.2 Prerequisite: The iOS visitor identity builds and the implementation's isolated simulator checks passed. The independent attempt timed out before launch. No physical-device result.
+
+3.3 Verification: [Native candidate checks](acceptance-baseline.md) covered rich content, copy, links, protected resources, fixture behavior and gallery builds. The macOS and iOS simulator native UI dependency checks, site build and license staging passed; current docs point to the moved assets. Live gallery styling and Windows hidden fixtures remain unverified.

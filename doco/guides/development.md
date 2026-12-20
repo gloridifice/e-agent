@@ -89,7 +89,7 @@ Use the Windows package below to test local dictation. Packaging [builds both CP
 
 For UI changes, follow the [desktop style guide](desktop-style.md) and check the result with the fixtures below. Run `cargo run --locked -p e-desktop --example components` to explore the [native gallery](../../crates/e-desktop/examples/components.rs). It uses the application's controls and bundled presets without starting the service or saving settings. Open **Control states** to exercise step limits, disabled switches and a draft-dependent action. Try the bundled presets, 75–200% zoom, both languages and reduced motion, then check the same controls in the desktop mock for focus and layout interactions.
 
-Declare new GPUI icons in [`define_icons!`](../../crates/e-desktop/src/icons.rs) and use `Glyph::Name` instead of `IconName::Name` so the desktop binary embeds the SVG.
+Declare new GPUI icons in [`define_icons!`](../../crates/e-native-ui/src/icons.rs) and use `Glyph::Name` instead of `IconName::Name` so the desktop binary embeds the SVG.
 
 On Windows, run binaries directly from Cargo's output directory for an [isolated development environment](../specs/configuration-and-storage.md#windows-environment-selection). This applies to `cargo run` and `target/release` as well as `target/debug`. Despite its name, `cargo dev` installs into Cargo's bin directory and uses production data. Copying executables out of a Cargo profile directory also loses development detection.
 
