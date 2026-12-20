@@ -9,14 +9,14 @@
 - [x] 2.1 Extract outbound link policy and portable framing while retaining desktop service ownership.
   - Dependencies: 1.1
   - Acceptance: Existing service pairing, cancellation, owner loss, bounded recovery and resource isolation pass without desktop direct dialing or wire changes.
-- [ ] 2.2 Split visitor and host management; implement scoped proxy and direct providers.
+- [x] 2.2 Split visitor and host management; implement scoped proxy and direct providers.
   - Dependencies: 2.1
   - Acceptance: A standalone headless visitor and desktop proxy pass [visitor and recovery scenarios](specs/client-boundaries.md#acceptance-scenarios) against an actual host; the standalone visitor requires no local service.
 - [x] 3.1 Separate desktop offline access and move live service operations behind local IPC.
   - Dependencies: 1.1
   - Compatibility: Verify matching local IPC v52 and both mixed-version rejections per the [approved boundary](specs/client-boundaries.md#boundaries-errors-and-compatibility).
   - Acceptance: No production path from desktop to the server library. Existing data, exclusive access, fixture isolation, probes and local workflows satisfy [continuity](specs/client-boundaries.md#acceptance-scenarios).
-- [ ] 3.2 Share headless conversation state and adopt delivery outcomes in terminal composition.
+- [x] 3.2 Share headless conversation state and adopt delivery outcomes in terminal composition.
   - Dependencies: 2.2
   - Acceptance: Desktop and terminal retain their own presentation. Confirm no duplicate submissions on loss, no stale row replacement and no scheduling authority outside the server.
 - [x] 3.3 Extract native controls, theme values and rich content from the current desktop.
@@ -43,7 +43,8 @@
 
 - Real loopback services: control transfer, observer refusal, upload staging, remount invalidation, remembered return, revocation and changed-host rejection. After expiration, an unremembered visitor needed fresh consent and recovered history without control. With an isolated Pi process, both adapters selected a host model, streamed one prompt, rejected a mismatched Preview, read the authorized command and output, and stopped the turn. No hosted inference was used.
 - Scripted loopback peer: loss after reading the submit but before its reply did not cause replay. Remount canceled the proxy download or discarded a late direct result. A separate GPUI test injected the unknown-delivery event and verified draft and warning retention after reattachment.
-- Still open: verify real host history, control and pending queue after an ambiguous submit within the recovery window, including the complete path to the frontend warning. Check the remaining remote actions (images, queue edits and one-time decisions) through both adapters; projection tests alone do not establish parity.
+- Final verification in `441b579b`: all 12 fleet cases passed with ignored cases enabled. Both adapters paged the host catalog, completed a file name, approved one read, rejected a stale decision, read the image and thumbnail and committed a queued prompt with file and image uploads through a one-way fault. Within the continuation window, the original controller recovered. After expiry, temporary access required new consent and returned as observer until explicit takeover. In both cases the same history, queue ID and attachment bytes survived. Edit, stale removal refusal, valid removal and Stop produced no replay at the isolated Pi peer.
+- Independent Desktop GPUI QA passed twice on `917c56aa` and again with the shared relay on `25fea655`. After the host queued a submission without the reply reaching Desktop, reopening the row restored the delivery warning, draft, control, original transcript and both queue IDs. The native trace contained only the first prompt, one denied review and abort. Durable history had one user prompt. The fixture explicitly selected the advertised model default instead of reusing an unadvertised live Pi effort. This used real transport and GPUI test input, not a physical window.
 
 2.2 Prerequisite: Independent iPhone simulator QA confirmed a single non-synchronizing `WhenUnlockedThisDeviceOnly` Keychain entry and one remembered visitor fingerprint across app launches. [Separate loader checks](platforms.md) cover malformed storage and missing entitlements. No physical-device result.
 
@@ -51,7 +52,7 @@
 
 The macOS and Windows Desktop production graphs exclude `e-server`. The integrated macOS build passed fixture isolation, gallery reattachment, takeover, layout, settings, bookmarks, hidden history and draft restoration without a send. The draft test now checks startup visibility separately. The [terminal acceptance runner](../../../../../tools/accept.mjs) passed `--only settings,antigravity-tui` with the real terminal and service and an isolated ACP peer. The Windows graph is not a Windows runtime result. Live gallery and cross-platform UI acceptance remain under 3.3 and 5.1.
 
-3.2 Verification so far: Independent checks on `65d26a65` passed 38 focused cases, a production Desktop build, the dependency gates, real terminal settings and ACP interactions, and installation of both CLI binaries from package archives. The subsequent lazy question iterator avoids formatting notices on a suffix-only publication. On the combined `d671757c` candidate, 41 checks passed across the shared projector, both real loopback visitors, request correlation, Desktop and terminal. The projector also built without default features. Keep this task open through the remaining 2.2 integration checks.
+3.2 Verification: Independent checks on `65d26a65` passed 38 focused cases, a production Desktop build, the dependency gates, real terminal settings and ACP interactions, and installation of both CLI binaries from package archives. The subsequent lazy question iterator avoids formatting notices on a suffix-only publication. On the combined `d671757c` candidate, 41 checks passed across the shared projector, both real loopback visitors, request correlation, Desktop and terminal. The projector also built without default features. The live proxy and both adapter recovery checks above passed with the shared projection integrated in `441b579b`.
 
 3.3 Verification: [Native candidate checks](acceptance-baseline.md) covered content, source links, packaging inputs and dependency isolation. Independent QA at `be5c50b1` also rendered the actual gallery and isolated Desktop fixtures offscreen on macOS through AppKit, CoreText and Metal. GPUI pointer and key events exercised both languages, 75–200% zoom, focus, picker selection, narrow layout, gallery and protected Preview. Copy results matched the original Markdown, code, link, table and formula sources. Missing and oversized images stayed unavailable. No service lock or history database appeared. Physical input and Windows hidden fixtures were not tested; cross-platform evidence remains open in 5.1.
 
