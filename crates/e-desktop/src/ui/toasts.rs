@@ -47,7 +47,7 @@ impl Desktop {
             let t = progress(exit.since, now);
             w.request_animation_frame();
             layer = layer.child(
-                toast_contents(&exit.toast, w, cx)
+                toast_contents(&exit.toast, false, w, cx)
                     .absolute()
                     .left(size.width - width - px(16.))
                     .top(
@@ -56,8 +56,7 @@ impl Desktop {
                     )
                     .w(width)
                     .h(height)
-                    .opacity(1. - t)
-                    .child(div().w(px(52.))),
+                    .opacity(1. - t),
             );
         }
         for (i, toast) in entries.enumerate() {
@@ -71,7 +70,7 @@ impl Desktop {
             }
             let id = toast.id;
             layer = layer.child(
-                toast_contents(toast, w, cx)
+                toast_contents(toast, true, w, cx)
                     .absolute()
                     .left(size.width - width - px(16.))
                     .top(
@@ -88,18 +87,7 @@ impl Desktop {
                         if s.toasts.hover(id, *over, Instant::now()) {
                             cx.notify();
                         }
-                    }))
-                    .child(
-                        ghost_button(w, cx, ("toast-close", id))
-                            .min_w(px(52.))
-                            .justify_center()
-                            .text_size(type_size(12.))
-                            .child(tr("关闭", "Close"))
-                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                            .on_click(click(cx, move |s, _, _| {
-                                s.toasts.dismiss(id, Instant::now())
-                            })),
-                    ),
+                    })),
             );
         }
         self.wake_notifications(
@@ -118,7 +106,7 @@ fn progress(since: Instant, now: Instant) -> f32 {
     (now.saturating_duration_since(since).as_secs_f32() / FADE.as_secs_f32()).min(1.)
 }
 
-fn toast_contents(toast: &Toast, w: &Window, cx: &App) -> Div {
+fn toast_contents(toast: &Toast, active: bool, w: &mut Window, cx: &Cx) -> Div {
     let colors = crate::theme::colors(cx);
     let (icon, tone, name) = severity(toast.notice.level, cx);
     let title = match &toast.label {
@@ -135,50 +123,79 @@ fn toast_contents(toast: &Toast, w: &Window, cx: &App) -> Div {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    let id = toast.id;
     let line = w.rem_size() * (17. / 16.);
-    row()
-        .items_start()
-        .px(px(10.))
-        .py(px(8.))
-        .gap(px(8.))
+    let icon_size = 16.;
+    let gap = px(8.);
+    let close = tr("关闭", "Close");
+    let action = if active {
+        ghost_button(w, cx, ("toast-close", id))
+            .text_size(type_size(12.))
+            .line_height(line)
+            .child(close)
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_click(click(cx, move |s, _, _| {
+                s.toasts.dismiss(id, Instant::now())
+            }))
+            .into_any_element()
+    } else {
+        div()
+            .flex_none()
+            .px(gap)
+            .text_color(rgb(colors.text_secondary))
+            .child(close)
+            .into_any_element()
+    };
+    column()
+        .pl(px(12.))
+        .pr(px(6.))
+        .pt(px(6.))
+        .pb(px(8.))
         .rounded(px(crate::theme::radius(cx).lg.into()))
         .bg(mix(colors.surface, tone, 0.10))
         .inset_stroke(cx)
         .overflow_hidden()
         .child(
-            div()
+            row()
                 .flex_none()
-                .mt(px(1.))
+                .h(type_size(28.))
+                .min_h(px(28.))
+                .gap(gap)
+                .text_size(type_size(12.))
+                .line_height(line)
                 .text_color(rgb(tone))
-                .child(glyph(icon, 16.)),
-        )
-        .child(
-            column()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.))
+                .child(glyph(icon, icon_size))
                 .child(
                     row()
-                        .gap(px(6.))
-                        .w_full()
+                        .flex_1()
                         .min_w_0()
-                        .text_size(type_size(12.))
-                        .line_height(line)
-                        .text_color(rgb(tone))
+                        .gap(px(6.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(div().flex_1().min_w_0().truncate().child(title))
+                        .child(div().min_w_0().truncate().child(title))
                         .when(toast.count > 1, |row| {
-                            row.child(div().flex_none().child(format!("×{}", toast.count)))
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(rgb(tone).opacity(0.14))
+                                    .px(px(6.))
+                                    .text_size(type_size(11.))
+                                    .line_height(type_size(16.))
+                                    .child(format!("×{}", toast.count)),
+                            )
                         }),
                 )
-                .child(
-                    div()
-                        .text_size(type_size(13.))
-                        .line_height(line)
-                        .whitespace_normal()
-                        .text_ellipsis()
-                        .line_clamp(2)
-                        .child(text),
-                ),
+                .child(action),
+        )
+        .child(
+            div()
+                .ml(px(icon_size) + gap)
+                .mr(px(6.))
+                .text_size(type_size(13.))
+                .line_height(line)
+                .whitespace_normal()
+                .text_ellipsis()
+                .line_clamp(2)
+                .child(text),
         )
 }
