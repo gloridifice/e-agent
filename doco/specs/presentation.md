@@ -12,6 +12,10 @@ The headless `e-client` conversation projector and Desktop fixture driver delive
 
 Both native effort pickers mark the Codex `persistent` option with ∞ and a localized long-task hint only when the selected model advertises it. The hint is not part of the effort ID.
 
+## iOS workspace
+
+On narrow screens the [iOS visitor](interaction-and-sessions.md#ios-visitor) navigates between Devices, the workspace catalog and a conversation. Wider views keep Devices beside the workspace. The conversation uses the shared row projection and native Markdown renderer. Copy preserves the projected source text. Preview and image requests require an authorized occurrence on the current subscription and a matching row revision. A remote path, pasted text or rendered Markdown never grants local file access.
+
 ## Native desktop workspace
 
 On macOS, the native window controls sit to the left of Settings in the workspace menu row. Drag the empty area to move the window; double-click it for the system title-bar action. The menu row and project sidebar use opaque theme backgrounds.

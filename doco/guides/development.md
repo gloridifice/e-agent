@@ -221,6 +221,9 @@ Cargo uses the official crates.io registry. Add dependencies to the owning packa
 - Application composition, effects, and executable targets: `crates/e-agent/Cargo.toml`
 - Headless contracts and worker infrastructure: `crates/e-runtime/Cargo.toml`
 - Execution host selection and headless client: `crates/e-client/Cargo.toml`
+- History storage and offline access: `crates/e-agent-store/Cargo.toml`
+- Shared GPUI controls and native rich content: `crates/e-native-ui/Cargo.toml`
+- [iOS visitor and device builds](mobile-ios.md): `crates/e-mobile/Cargo.toml`
 - Shared highlighting and key bindings: `crates/e-frontend/Cargo.toml`
 - Terminal state or rendering: `crates/e-tui/Cargo.toml`
 - Native desktop, including the `vendor/yummy-gpui` path dependency: `crates/e-desktop/Cargo.toml`
