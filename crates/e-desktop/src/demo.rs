@@ -66,11 +66,53 @@ pub fn tool_timing<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolTim
     })
 }
 
+fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(remote = "Item")]
+    enum Row {
+        Btw(e_runtime::shared_session::BtwExchange),
+        User(String),
+        Skill {
+            name: String,
+            message: String,
+            original: String,
+        },
+        Answer(#[serde(deserialize_with = "answer")] Answer),
+        Thinking(String),
+        Tool {
+            label: String,
+            #[serde(deserialize_with = "tool_detail")]
+            detail: ToolDetail,
+            #[serde(skip)]
+            snapshot: Option<std::sync::Arc<Snapshot>>,
+            #[serde(default, deserialize_with = "tool_timing")]
+            timing: ToolTiming,
+        },
+        Notice(String),
+        Progress(String),
+        Status(status::Status),
+        TurnOutcome(String),
+        ChildResult {
+            #[serde(skip)]
+            command_log: Option<std::path::PathBuf>,
+            label: String,
+            succeeded: bool,
+            summary: String,
+        },
+    }
+    #[derive(Deserialize)]
+    struct Entry(#[serde(with = "Row")] Item);
+    Ok(Vec::<Entry>::deserialize(input)?
+        .into_iter()
+        .map(|entry| entry.0)
+        .collect())
+}
+
 #[derive(Deserialize)]
 struct Fixture {
     #[serde(flatten)]
     info: Session,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "fixture_items")]
     items: Vec<Item>,
     #[serde(default)]
     gallery: bool,
@@ -993,7 +1035,7 @@ impl Demo {
             if let Item::Answer(answer) = &mut r.items[at] {
                 answer.text.push_str(parts[*step]);
                 if *step + 1 == parts.len() {
-                    answer.finish();
+                    answer.finish(crate::live::completion_time());
                 }
             }
             *step += 1;

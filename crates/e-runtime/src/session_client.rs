@@ -18,7 +18,7 @@ pub mod remote;
 mod requests;
 #[cfg(feature = "lan")]
 pub use requests::StagedFiles;
-pub use requests::{Intent, RequestKey, SendError};
+pub use requests::{Intent, PendingWrite, RequestKey, SendError};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);

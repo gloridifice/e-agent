@@ -25,7 +25,9 @@ use e_runtime::{
     },
     local_ipc::Endpoint,
     prompt_queue::PromptDelivery,
-    session_client::{self, Attachment, Intent, RequestKey, SendError, SessionClient},
+    session_client::{
+        self, Attachment, Intent, PendingWrite, RequestKey, SendError, SessionClient,
+    },
     shared_session::{
         Action, AttachTarget, ChildTaskStatus, Control, Route, ServerMessage, Update,
         cancellable_submission,
@@ -51,9 +53,9 @@ mod preferences;
 use crate::i18n::tr;
 use catalog::Catalog;
 use decisions::Decisions;
+use e_client::conversation::Transcript;
 pub(crate) use preferences::Preferences;
-use transcript::Transcript;
-pub(crate) use transcript::{remote_preview, snapshot_detail};
+pub(crate) use transcript::{completion_time, remote_preview, snapshot_detail};
 
 type Models = (BackendId, Vec<ModelProvider>);
 
@@ -1000,6 +1002,15 @@ impl Client {
                 .await?;
             return Ok(client);
         };
+        let mut transcript = match &origin {
+            Origin::Local { snapshots, .. } => {
+                let mut transcript = Transcript::new(&conversation, &stream, binding);
+                transcript.source(snapshots.clone(), conversation.clone());
+                transcript
+            }
+            Origin::Visitor(_) => Transcript::remote(&conversation, &stream, binding),
+        };
+        transcript.presentation = transcript::presentation();
         let mut client = Self {
             key,
             out,
@@ -1022,7 +1033,7 @@ impl Client {
             uploading: None,
             staging: JoinSet::new(),
             history_remaining: HISTORY_BATCH.saturating_sub(entries.len()),
-            transcript: Transcript::new(&conversation, &stream, binding),
+            transcript,
             waiting: vec![],
             decisions: Decisions::default(),
             context_window: None,
@@ -1047,13 +1058,8 @@ impl Client {
             client.decisions = old.decisions;
             client.decisions.retire();
         }
-        if let Origin::Local { snapshots, .. } = &client.origin {
-            client
-                .transcript
-                .source(snapshots.clone(), client.session.id.clone());
-        } else {
+        if matches!(client.origin, Origin::Visitor(_)) {
             client.session.cwd.clear();
-            client.transcript.remote = true;
         }
         client.transcript.history(entries, before.is_some());
         client.transcript.restoring = true;
@@ -1149,6 +1155,9 @@ impl Client {
                 Ok(command) = rx.recv() => self.command(subscription, command).await?,
                 delivery = subscription.next() => {
                     let delivery = delivery?;
+                    if let Some(owner) = &delivery.request {
+                        anyhow::ensure!(self.pending.as_ref().is_some_and(|request| &request.key == owner), "unmatched desktop reply");
+                    }
                     self.inbound(delivery.message).await?;
                     subscription.commit(delivery.token)?;
                 },
@@ -1188,8 +1197,13 @@ impl Client {
         Ok(())
     }
 
+    fn batch(&mut self, reset: bool) -> e_client::conversation::Batch {
+        zone!("Live.Publish");
+        self.transcript.publish(self.decisions.questions(), reset)
+    }
+
     async fn flush(&mut self) -> Result<()> {
-        let batch = self.transcript.publish(&self.decisions, false);
+        let batch = self.batch(false);
         self.out
             .send(Event::Responding(self.key, self.transcript.responding()))
             .await?;
@@ -1255,7 +1269,7 @@ impl Client {
     async fn command(&mut self, subscription: &mut SessionClient, command: Command) -> Result<()> {
         if let Command::Resync(_, view) = command {
             if view == self.transcript.view() {
-                let batch = self.transcript.publish(&self.decisions, true);
+                let batch = self.batch(true);
                 self.out.send(Event::Transcript(self.key, batch)).await?;
             }
             return Ok(());
@@ -1472,34 +1486,34 @@ impl Client {
             return Ok(());
         }
         let takeover = matches!(intent, Intent::TakeControl);
-        let (key, failure) = match subscription.request(intent).await {
-            Ok(key) => (key, None),
-            Err(SendError::Unknown(key, error)) => (key, Some(error)),
-            Err(SendError::Unsent(_)) => {
-                let reason = tr(
-                    "请求未发送，请检查会话状态",
-                    "Request not sent. Check session state.",
-                );
-                let event = if takeover {
-                    Event::TakeoverFailed(self.key, reason.into())
-                } else if prompt_edit.is_some() {
-                    Event::Prompts(Err(reason.into()))
-                } else if permission_edit {
-                    Event::Error(None, reason.into())
-                } else if deciding {
-                    self.decisions.changed = true;
-                    Event::Error(Some(self.key), reason.into())
-                } else if edit {
-                    Event::Edited(self.key, Err(reason.into()))
-                } else if let Some(text) = text {
-                    Event::Rejected(self.key, text, reason.into())
-                } else {
-                    Event::Error(Some(self.key), reason.into())
-                };
-                self.out.send(event).await?;
-                return Ok(());
-            }
-        };
+        let PendingWrite { key, failure } =
+            match PendingWrite::track(subscription.request(intent).await) {
+                Ok(write) => write,
+                Err(_) => {
+                    let reason = tr(
+                        "请求未发送，请检查会话状态",
+                        "Request not sent. Check session state.",
+                    );
+                    let event = if takeover {
+                        Event::TakeoverFailed(self.key, reason.into())
+                    } else if prompt_edit.is_some() {
+                        Event::Prompts(Err(reason.into()))
+                    } else if permission_edit {
+                        Event::Error(None, reason.into())
+                    } else if deciding {
+                        self.decisions.changed = true;
+                        Event::Error(Some(self.key), reason.into())
+                    } else if edit {
+                        Event::Edited(self.key, Err(reason.into()))
+                    } else if let Some(text) = text {
+                        Event::Rejected(self.key, text, reason.into())
+                    } else {
+                        Event::Error(Some(self.key), reason.into())
+                    };
+                    self.out.send(event).await?;
+                    return Ok(());
+                }
+            };
         if deciding {
             self.decisions.sent();
             if text.is_none()
@@ -1545,10 +1559,9 @@ impl Client {
                 "upload unavailable",
             ))),
         };
-        let (key, failure) = match result {
-            Ok(key) => (key, None),
-            Err(SendError::Unknown(key, error)) => (key, Some(error)),
-            Err(SendError::Unsent(_)) => {
+        let PendingWrite { key, failure } = match PendingWrite::track(result) {
+            Ok(write) => write,
+            Err(_) => {
                 self.out
                     .send(Event::Rejected(
                         self.key,
