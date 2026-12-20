@@ -76,19 +76,26 @@ def upgrade_from_previous(app, state, options, build):
                 'Previous Setup does not match its signed manifest')
         run(setup, *options, '/TASKS=addpath', f'/DIR={app}')
     schema = start_and_read_schema(app, state)
-    chat, binding, record = '1' * 32, '2' * 32, '3' * 32
+    history, before = seed_upgrade_history(app / 'e.exe', state)
+    return schema, [app / 'e.exe', *history], before
+
+
+def seed_upgrade_history(exe, state):
+    chat, binding, record, run_id = ('1' * 32, '2' * 32, '3' * 32, '4' * 32)
     marker = 'History preserved across the Stable upgrade'
     with closing(sqlite3.connect(state / 'history.sqlite3')) as db, db:
+        db.execute('PRAGMA foreign_keys = ON')
         db.execute('INSERT INTO conversations (id, workspace, title, saved) VALUES (?, ?, ?, 1)',
                    (chat, str(state.parent), 'Upgrade rehearsal'))
         db.execute('INSERT INTO bindings (conversation, id, agent_instance, compatibility) VALUES (?, ?, ?, ?)',
                    (chat, binding, 'pi', 'branch-history'))
-        db.execute('INSERT INTO records (conversation, id, binding, body) VALUES (?, ?, ?, ?)',
-                   (chat, record, binding, json.dumps({'kind': 'user', 'text': marker})))
-    history = [app / 'e.exe', '--state-dir', state, 'history', 'read', chat]
-    before = subprocess.check_output(history, timeout=15)
+        db.execute('INSERT INTO runs (conversation, binding, id) VALUES (?, ?, ?)', (chat, binding, run_id))
+        db.execute('INSERT INTO records (conversation, id, binding, run, body) VALUES (?, ?, ?, ?, ?)',
+                   (chat, record, binding, run_id, json.dumps({'kind': 'user', 'text': marker})))
+    history = ['--state-dir', state, 'history', 'read', chat]
+    before = subprocess.check_output([exe, *history], timeout=15)
     require(marker.encode() in before, 'Previous release did not read the test history')
-    return schema, history, before
+    return history, before
 
 
 def smoke(out, names, profile, product, build):
