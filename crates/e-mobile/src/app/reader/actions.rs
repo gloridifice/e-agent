@@ -63,8 +63,8 @@ impl Mobile {
         cx.notify();
     }
 
-    fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let selected = picker::pick();
+    fn choose_file(&mut self, clipboard: bool, cx: &mut Context<Self>) {
+        let selected = picker::pick(clipboard);
         self.reader.actions.picking = Some(cx.spawn(async move |this, cx| {
             let Ok(result) = selected.await else {
                 return;
@@ -185,7 +185,11 @@ impl Mobile {
             .child("Attachments · uploaded on Send only")
             .child(
                 button("file", "Choose file or image", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_file(false, cx))),
+            )
+            .child(
+                button("paste-image", "Attach clipboard image", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_file(true, cx))),
             )
             .child(
                 button("paste", "Attach clipboard text", cx).on_click(cx.listener(

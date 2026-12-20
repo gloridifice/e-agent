@@ -12,17 +12,19 @@ type Outcome = Result<Option<File>, &'static str>;
 type Callback = unsafe extern "C" fn(*mut c_void, *const u8, usize, i32);
 unsafe extern "C" {
     fn e_pick_file(context: *mut c_void, limit: usize, callback: Callback);
+    fn e_paste_image(context: *mut c_void, callback: Callback);
 }
 
-pub fn pick() -> oneshot::Receiver<Outcome> {
+pub fn pick(clipboard: bool) -> oneshot::Receiver<Outcome> {
     let (tx, rx) = oneshot::channel();
     // UIKit owns this sender until selection, cancellation, or presentation failure.
     unsafe {
-        e_pick_file(
-            Box::into_raw(Box::new(tx)).cast(),
-            MAX_RESOURCE_BYTES as usize,
-            finish,
-        );
+        let context = Box::into_raw(Box::new(tx)).cast();
+        if clipboard {
+            e_paste_image(context, finish);
+        } else {
+            e_pick_file(context, MAX_RESOURCE_BYTES as usize, finish);
+        }
     }
     rx
 }
