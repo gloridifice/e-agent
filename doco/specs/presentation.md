@@ -14,9 +14,9 @@ Both native effort pickers mark the Codex `persistent` option with ∞ and a loc
 
 ## iOS workspace
 
-On narrow screens the [iOS visitor](interaction-and-sessions.md#ios-visitor) navigates between Devices, the workspace catalog and a conversation. Wider views keep Devices beside the workspace. Mobile uses the desktop button variants, fields and section dividers in flat lists. Keep touch controls at least 44 points across in both directions, without relying on hover. Respect the safe area and keyboard insets and keep forms scrollable when space is limited.
+On narrow screens the [iOS visitor](interaction-and-sessions.md#ios-visitor) navigates between Devices, the workspace catalog and a conversation. Wider views keep a project and conversation tree beside the workspace, with a switch to device management. Center pairing and connection states in the available space. Anchor the device tree and the catalog's search and creation controls at the bottom. The agent picker and conversation creation have separate touch targets. Mobile uses the desktop button variants, fields and section dividers in flat lists. Keep touch controls at least 44 points across in both directions, without relying on hover. Respect the safe area and keyboard insets and keep forms scrollable when space is limited.
 
-The conversation uses the shared row projection and native Markdown renderer. Copy preserves the projected source text. Preview and image requests require an authorized occurrence on the current subscription and a matching row revision. A remote path, pasted text or rendered Markdown never grants local file access.
+The conversation uses the shared row projection, desktop activity grouping and native Markdown renderer. Tapping a tool opens Preview, with a return control at the bottom. Keep reviews and queued messages above the composer, separate from the attachment sheet. Copy preserves the projected source text. Preview and image requests require an authorized occurrence on the current subscription and a matching row revision. A remote path, pasted text or rendered Markdown never grants local file access.
 
 ## Native desktop workspace
 
