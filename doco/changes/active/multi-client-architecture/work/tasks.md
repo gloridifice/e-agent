@@ -12,7 +12,7 @@
 - [ ] 2.2 Split visitor and host management; implement scoped proxy and direct providers.
   - Dependencies: 2.1
   - Acceptance: A standalone headless visitor and desktop proxy pass [visitor and recovery scenarios](specs/client-boundaries.md#acceptance-scenarios) against an actual host; the standalone visitor requires no local service.
-- [ ] 3.1 Separate desktop offline access and move live service operations behind local IPC.
+- [x] 3.1 Separate desktop offline access and move live service operations behind local IPC.
   - Dependencies: 1.1
   - Compatibility: Verify matching local IPC v52 and both mixed-version rejections per the [approved boundary](specs/client-boundaries.md#boundaries-errors-and-compatibility).
   - Acceptance: No production path from desktop to the server library. Existing data, exclusive access, fixture isolation, probes and local workflows satisfy [continuity](specs/client-boundaries.md#acceptance-scenarios).
@@ -43,8 +43,10 @@
 
 2.2 Prerequisite: The iOS visitor identity builds and the implementation's isolated simulator checks passed. The independent attempt timed out before launch. No physical-device result.
 
-3.1 Verification: Independent storage checks passed for leases, both v19 layouts, temporary projects, drafts and worktree tracking (use a canonical system temporary directory outside Git). The offline CLI listed history without creating state. The separate desktop IPC candidate passed probe cancellation and lease checks, but is not integrated. The baseline draft UI test mistook the startup visibility update for unexpected traffic. After checking that update explicitly, both `drafts::tests` passed, including restoration without a send and preservation of newer edits on acceptance.
+3.1 Verification: Integrated in `5d686a61`. Independent macOS checks paired real CLI and service binaries from `ebd3bdd2` (v51) and `1ed622bc` (v52). Both matching pairs attached; both mixed pairs returned `incompatible` and closed before any application frame. Desktop's v52 `LocalHost` passed installed-agent scan, model discovery/save, usage and cancellation with synthetic native peers. Existing history and cached models remained readable offline without starting a service or changing the database. Live leases blocked deletion. Storage checks covered both v19 layouts, temporary projects, drafts and worktree tracking.
+
+The macOS and Windows Desktop production graphs exclude `e-server`. The integrated macOS build passed fixture isolation, gallery reattachment, takeover, layout, settings, bookmarks, hidden history and draft restoration without a send. The draft test now checks startup visibility separately. `node tools/accept.mjs --only settings,antigravity-tui` passed with the real terminal and service and an isolated ACP peer. The Windows graph is not a Windows runtime result. Live gallery and cross-platform UI acceptance remain under 3.3 and 5.1.
 
 3.3 Verification: [Native candidate checks](acceptance-baseline.md) covered rich content, copy, links, protected resources, fixture behavior and gallery builds. The macOS and iOS simulator native UI dependency checks, site build and license staging passed; current docs point to the moved assets. Live gallery styling and Windows hidden fixtures remain unverified.
 
-The v51 service accepted the handshake but closed `LocalCatalog::Installed` without a reply. The approved v52 upgrade must reject mismatches before that request; do not substitute an offline write or fall back to embedded server code.
+Release check: changing only the IPC version from 51 to 52 invalidated both Windows component fingerprints and advanced both revisions in a staged release calculation. This was not a packaged Windows installation test.
