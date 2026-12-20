@@ -2428,6 +2428,7 @@ dependencies = [
  "chrono",
  "cpal",
  "directories",
+ "e-agent-store",
  "e-client",
  "e-frontend",
  "e-runtime",

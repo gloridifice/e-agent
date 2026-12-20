@@ -572,13 +572,19 @@ impl Demo {
                     .collect();
                 let prefs = self.prefs.project(&mut models, None);
                 batch.push(Event::Models(models));
-                for (id, remaining) in e_server::usage::SUPPORTED.into_iter().zip([100, 48, 5]) {
+                for (id, remaining) in e_runtime::local_catalog::USAGE_AGENTS
+                    .into_iter()
+                    .zip([100, 48, 5])
+                {
                     if self.prefs.agents.contains(id) {
-                        let window = |minutes, remaining, hours| e_server::usage::Window {
+                        let window = |minutes, remaining, hours| e_runtime::local_catalog::Window {
                             group: String::new(),
                             minutes,
                             remaining,
-                            resets_at: Some(chrono::Utc::now() + chrono::Duration::hours(hours)),
+                            reset_unix_ms: Some(
+                                (chrono::Utc::now() + chrono::Duration::hours(hours))
+                                    .timestamp_millis(),
+                            ),
                         };
                         let mut windows = vec![window(10080, remaining.max(73), 57)];
                         if id != e_runtime::BackendId::Codex {

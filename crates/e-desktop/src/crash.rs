@@ -17,7 +17,7 @@ pub fn install(state: Option<PathBuf>) {
     panic::set_hook(Box::new(move |info| {
         // Capture before GPUI catches and resumes the unwind around a subtree.
         let trace = Backtrace::force_capture();
-        let result = e_server::storage::resolve_state_root(state.clone())
+        let result = e_agent_store::offline::resolve_state_root(state.clone())
             .map_err(io::Error::other)
             .and_then(|root| record(&root, info, &trace));
         if let Err(error) = result {
@@ -30,7 +30,7 @@ pub fn install(state: Option<PathBuf>) {
 fn record(root: &Path, info: &PanicHookInfo<'_>, trace: &Backtrace) -> io::Result<()> {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let logs = root.join("logs");
-    e_server::storage::ensure_private_directory(&logs).map_err(io::Error::other)?;
+    e_agent_store::offline::ensure_private_directory(&logs).map_err(io::Error::other)?;
     let time = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()

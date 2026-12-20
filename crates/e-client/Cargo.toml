@@ -7,6 +7,7 @@ publish = false
 description = "Headless client for local and remote e execution hosts"
 
 [features]
+local-catalog = ["dep:tokio"]
 lan = ["e-runtime/lan", "dep:anyhow", "dep:tokio"]
 
 [dependencies]

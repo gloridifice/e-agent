@@ -13,6 +13,7 @@ pub mod lan;
 pub mod lifecycle;
 pub mod link;
 #[cfg(any(unix, windows))]
+pub mod local_catalog;
 pub mod local_ipc;
 pub mod mcp;
 pub mod model_preferences;

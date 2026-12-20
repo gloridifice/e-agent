@@ -125,7 +125,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(dir) = &scratch {
         state = Some(dir.path().to_owned());
     }
-    e_server::storage::initialize_environment()?;
+    e_agent_store::offline::initialize_environment()?;
     crash::install(state.clone());
     let path = Saved::path(demo, state.as_deref())?;
     let first_run = !demo && !path.try_exists()?;

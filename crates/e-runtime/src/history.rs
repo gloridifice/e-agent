@@ -1,5 +1,31 @@
 use crate::BackendId;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextKind {
+    User,
+    Assistant,
+    ToolSummary,
+}
+
+impl ContextKind {
+    pub const ALL: [Self; 3] = [Self::User, Self::Assistant, Self::ToolSummary];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::ToolSummary => "tool_summary",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ContextMessage {
+    pub kind: ContextKind,
+    pub text: String,
+}
+
 /// Export the latest finalized portion of the attached branch, not UI history.
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryExportRequest {

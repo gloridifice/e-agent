@@ -106,7 +106,7 @@ fn enabled_by_default() -> bool {
 }
 
 pub fn config_dir() -> Option<PathBuf> {
-    e_server::storage::config_root()
+    e_agent_store::offline::config_root()
 }
 
 impl Saved {

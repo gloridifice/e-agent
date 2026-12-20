@@ -22,6 +22,7 @@ use crate::storage::{ConversationId, Store};
 mod activation;
 mod actor;
 mod antigravity;
+mod catalog;
 mod claude;
 mod codex;
 #[cfg(feature = "lan")]
@@ -479,6 +480,9 @@ impl Service {
                     .stream(connection)
                     .await
                     .map_err(io::Error::other)
+            }
+            Some(ClientMessage::LocalCatalog { request }) => {
+                return self.catalog(connection, request).await;
             }
             Some(ClientMessage::ReadPermissionLevel) => {
                 let value = tokio::task::spawn_blocking(crate::permissions::preference)
