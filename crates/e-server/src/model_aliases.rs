@@ -68,7 +68,8 @@ impl Preferences {
 
 pub(crate) async fn resolve(letter: char) -> anyhow::Result<(String, String, Option<String>)> {
     let text = tokio::fs::read_to_string(config_dir().join("config.toml")).await?;
-    let prefs: Preferences = toml::from_str(&text)?;
+    let prefs: Preferences = toml::from_str(&text)
+        .map_err(|_| anyhow::anyhow!("Cannot read model marks from invalid configuration"))?;
     let alias = prefs
         .aliases()
         .into_iter()

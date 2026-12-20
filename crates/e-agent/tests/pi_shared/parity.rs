@@ -1,4 +1,6 @@
 use super::*;
+#[path = "parity/mcp.rs"]
+mod mcp;
 use e_runtime::shared_session::{BtwState, Route};
 
 const PRIVATE_THINKING: &str = "private";
@@ -29,11 +31,25 @@ async fn run(backend: BackendId) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join(backend.name());
     fs::create_dir(&dir).unwrap();
+    if backend == BackendId::Dsh {
+        fs::create_dir(dir.join("codex")).unwrap();
+        fs::write(dir.join("codex/parity-codex"), []).unwrap();
+        fs::create_dir(root.path().join("config")).unwrap();
+        fs::write(
+            root.path().join("config/config.toml"),
+            r#"[[runtime_models]]
+backend = "codex"
+model_marks = [{ letter = "q", provider = "test", model = "fixture-model" }]
+"#,
+        )
+        .unwrap();
+    }
     let endpoint = Endpoint::new(root.path().join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
         .env("EAGENT_CONFIG_DIR", root.path().join("config"))
+        .env("EAGENT_CODEX_EXECUTABLE", std::env::current_exe().unwrap())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -48,7 +64,7 @@ async fn run(backend: BackendId) {
     let executable = Some(std::env::current_exe().unwrap());
     let target = match backend {
         BackendId::Codex => {
-            fs::write(dir.join("checkpoint-fixture"), []).unwrap();
+            fs::write(dir.join("parity-codex"), []).unwrap();
             AttachTarget::NewCodex {
                 cwd,
                 executable,
@@ -169,6 +185,15 @@ async fn run(backend: BackendId) {
         );
         settle(&mut client, &mut binding).await;
         assert_ne!(Some(parent), binding);
+        if backend == BackendId::Dsh {
+            settle(&mut client, &mut binding).await;
+            settle(&mut client, &mut binding).await;
+            assert!(dir.join("cancelled").is_file());
+            assert_eq!(
+                fs::read_to_string(dir.join("callback")).unwrap(),
+                "received"
+            );
+        }
         let wire = fs::read_to_string(dir.join("prompts")).unwrap();
         let prompts: Vec<Value> = wire
             .lines()
@@ -189,6 +214,26 @@ async fn run(backend: BackendId) {
                 && !last.contains("private question")
                 && !last.contains("side answer")
         );
+    }
+    if backend == BackendId::Cursor {
+        for (id, scenario) in [(10, "wrong-model"), (11, "review")] {
+            fs::write(dir.join(scenario), []).unwrap();
+            assert_eq!(
+                act(&mut client, generation, id, binding.unwrap(), question()).await,
+                None
+            );
+            let outcome = answer(&mut client).await;
+            assert!(matches!(&outcome, BtwState::Failed(_)), "{outcome:?}");
+            if scenario == "wrong-model" {
+                assert!(!dir.join("mismatch-sent").exists());
+            } else {
+                assert!(
+                    matches!(&outcome,BtwState::Failed(reason) if reason.contains("permission")),
+                    "{outcome:?}"
+                );
+            }
+            fs::remove_file(dir.join(scenario)).unwrap();
+        }
     }
     server.kill().await.unwrap();
     if backend != BackendId::Codex {
@@ -262,8 +307,9 @@ pub(super) fn acp() {
     let cursor = cwd.ends_with(BackendId::Cursor.name());
     let dsh = cwd.ends_with(BackendId::Dsh.name());
     let session = format!("peer-{}", std::process::id());
-    let mut managed = false;
-    for line in io::stdin().lock().lines() {
+    let mut descriptor = Value::Null;
+    let mut wire = io::stdin().lock().lines();
+    while let Some(line) = wire.next() {
         let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let p = &msg["params"];
         let result = match msg["method"].as_str().unwrap() {
@@ -278,36 +324,70 @@ pub(super) fn acp() {
                     );
                     continue;
                 }
-                managed = p["mcpServers"] != json!([]);
+                descriptor = p["mcpServers"][0].clone();
                 if cursor {
-                    json!({"sessionId":session,"configOptions":[{"id":"fixture-option","name":"Model","category":"model","type":"select","currentValue":"fast","options":[{"value":"fast","name":"Fast"}]}]})
+                    let model = if cwd.join("wrong-model").exists() {
+                        "other"
+                    } else {
+                        "fast"
+                    };
+                    json!({"sessionId":session,"configOptions":[{"id":"fixture-option","name":"Model","category":"model","type":"select","currentValue":model,"options":[{"value":model,"name":"Test model"}]}]})
                 } else {
                     json!({"sessionId":session,"cwd":cwd})
                 }
             }
             "session/prompt" => {
                 let text = p["prompt"][0]["text"].as_str().unwrap();
-                writeln!(
-                    fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open("prompts")
-                        .unwrap(),
-                    "{}",
-                    json!([session, text])
-                )
-                .unwrap();
-                let side = text.contains("private question");
-                if side {
-                    assert!(
-                        !managed
-                            && text.contains("Inspect only")
-                            && text.contains("first ordinary turn")
-                    );
-                } else {
-                    assert_eq!(managed, dsh);
+                let managed = !descriptor.is_null();
+                if cwd.join("wrong-model").exists() {
+                    fs::write("mismatch-sent", []).unwrap();
                 }
-                let parts = if side {
+                if cwd.join("review").exists() {
+                    assert!(!managed && text.contains("private question"));
+                    emit(
+                        json!({"jsonrpc":"2.0","id":"review","method":"session/request_permission","params":{"sessionId":session,"toolCall":{"toolCallId":"test","title":"`echo synthetic`","kind":"execute","status":"pending"},"options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"reject","kind":"reject_once","name":"Deny"}]}}),
+                    );
+                    continue;
+                }
+                let child = text.contains("child check");
+                let callback = text.contains("<e_task_result>\n{");
+                if child && !callback {
+                    assert!(!managed);
+                }
+                if callback {
+                    assert!(managed);
+                    if text.contains("delegated answer") {
+                        fs::write("callback", "received").unwrap();
+                    } else {
+                        assert!(text.to_ascii_lowercase().contains("cancelled"));
+                        fs::write("cancelled", []).unwrap();
+                    }
+                }
+                if !child && !callback {
+                    writeln!(
+                        fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open("prompts")
+                            .unwrap(),
+                        "{}",
+                        json!([session, text])
+                    )
+                    .unwrap();
+                    let side = text.contains("private question");
+                    if side {
+                        assert!(
+                            !managed
+                                && text.contains("Inspect only")
+                                && text.contains("first ordinary turn")
+                        );
+                    } else {
+                        assert_eq!(managed, dsh);
+                    }
+                }
+                let parts = if child && !callback {
+                    vec!["delegated answer"]
+                } else if text.contains("private question") {
                     vec!["side ", "answer"]
                 } else {
                     vec!["ordinary answer"]
@@ -317,7 +397,20 @@ pub(super) fn acp() {
                         json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":part}}}}),
                     );
                 }
-                json!({"stopReason":"end_turn"})
+                if dsh && managed && text.contains("after compact") && !callback {
+                    assert!(text.contains("e_history_search") && text.contains("e_spawn_session"));
+                    mcp::exercise(&descriptor);
+                }
+                if child && text.contains("child check cancel") {
+                    fs::write("child-started", []).unwrap();
+                    let input = wire.next().unwrap().unwrap();
+                    let cancel: Value = serde_json::from_str(&input).unwrap();
+                    assert_eq!(cancel["method"], "session/cancel");
+                    assert_eq!(cancel["params"]["sessionId"], session);
+                    json!({"stopReason":"cancelled"})
+                } else {
+                    json!({"stopReason":"end_turn"})
+                }
             }
             "session/close" => json!({}),
             method => panic!("{method}"),

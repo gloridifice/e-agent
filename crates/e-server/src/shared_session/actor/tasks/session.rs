@@ -41,10 +41,6 @@ impl Tasks {
         else {
             unreachable!()
         };
-        ensure!(
-            matches!(backend, BackendId::Pi | BackendId::Codex),
-            "Unsupported parent"
-        );
         let run = parent.run.as_ref().context("No admitted prompt")?;
         let key = self
             .bridge
@@ -78,11 +74,10 @@ impl Tasks {
             model = route;
             reasoning_effort = reasoning_effort.or(effort);
         }
-        let target = match agent.as_deref() {
-            Some("pi") => BackendId::Pi,
-            Some("codex") => BackendId::Codex,
-            _ => anyhow::bail!("Select pi or codex"),
-        };
+        let target = super::Targets::SESSIONS
+            .into_iter()
+            .find(|target| agent.as_deref() == Some(target.name()))
+            .context("Select pi or codex")?;
         let route = Route {
             backend: target,
             model: child_route(backend, None, target, Some(&model), reasoning_effort)?,

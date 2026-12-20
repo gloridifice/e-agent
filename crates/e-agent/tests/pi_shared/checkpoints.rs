@@ -934,25 +934,6 @@ pub(super) fn native_codex() {
             })),
             "turn/start" => {
                 let prompt = params["input"][0]["text"].as_str().unwrap();
-                if cwd.ends_with(BackendId::Codex.name()) {
-                    let side = prompt.contains("private question");
-                    if side {
-                        assert!(
-                            prompt.contains("Inspect only")
-                                && prompt.contains("first ordinary turn")
-                        );
-                    }
-                    reply(json!({"turn":{"id":"ordinary","status":"inProgress","items":[]}}));
-                    notice(
-                        "item/completed",
-                        json!({"threadId":thread,"turnId":"ordinary","item":{"id":"reply","type":"agentMessage","text":if side {"side answer"}else{"ordinary answer"}}}),
-                    );
-                    notice(
-                        "turn/completed",
-                        json!({"threadId":thread,"turn":{"id":"ordinary","status":"completed","items":[]}}),
-                    );
-                    continue;
-                }
                 assert!(prompt.starts_with(CODEX_TURN));
                 fs::write("codex-wire", prompt).unwrap();
                 reply(json!({"turn":{"id":"ordinary","status":"inProgress","items":[]}}));

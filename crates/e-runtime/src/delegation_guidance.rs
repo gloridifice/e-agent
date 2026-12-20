@@ -12,10 +12,11 @@ pub const SPAWN: &str = "## Independent sessions
 - Use `e_spawn_session` ONLY if the user explicitly requests a separate main session. Choose an existing workspace, agent, exact provider/model and reasoning effort (or the requested model letter). Supply a self-contained prompt without secrets. The session is independent; do not wait for or track it. A request for a subagent is not a request for a main session.";
 
 pub fn delegation(pi: bool) -> String {
-    let model_alias_tool = pi.then_some("resolve_model_alias");
-    let model_alias_rule = model_alias_tool.map_or_else(String::new, |tool| {
-        format!("\n- If the user names a model letter, call `{tool}` and pass both the returned `agent` and `model` to `e_delegate`. Do not infer the agent from the provider or substitute another target if it is unavailable. For `reasoning_effort`, use the user's requested level, or the saved default if the target supports it.")
-    });
+    let model_alias_rule = if pi {
+        ""
+    } else {
+        " Lookup does not verify target availability."
+    };
     format!(
             "## Precedence
 User instructions take precedence; follow these defaults otherwise.
@@ -35,7 +36,8 @@ User instructions take precedence; follow these defaults otherwise.
 - Prompts must be self-contained and contain no secrets.
 - Task label (required): one word, up to 20 letters or digits, for the status strip.
 - `model` (optional): exact `provider/model-id`.
-- `worktree` (optional): exact directory name or absolute path of an existing worktree of this project. If omitted, the child inherits the parent's execution directory; the tool never creates worktrees, so prepare it in the parent first.{model_alias_rule}
+- `worktree` (optional): exact directory name or absolute path of an existing worktree of this project. If omitted, the child inherits the parent's execution directory; the tool never creates worktrees, so prepare it in the parent first.
+- If the user names a model letter, call `resolve_model_alias` and pass both the returned `agent` and `model` to `e_delegate`. Do not infer the agent from the provider or substitute another target if it is unavailable. For `reasoning_effort`, use the user's requested level, or the saved default if the target supports it.{model_alias_rule}
 
 ## Git Worktrees
 - Prefer a separate Git worktree for file-modifying tasks under a sibling `<proj_name>_worktrees` directory next to the main checkout, and pass its absolute path as `worktree`. Read-only tasks may use the current workspace.

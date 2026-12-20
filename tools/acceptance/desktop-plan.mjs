@@ -109,9 +109,7 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
     if (filters.length && !hits.length) return;
     for (const hit of hits) matched.add(hit);
     if (!support) {
-      excluded.push({ id, status: 'unsupported', reason: kind === 'history' && a?.backend === 'dsh'
-        ? 'DSH does not expose model-facing history tools; chat checks saved transcript reopen'
-        : 'unsupported by adapter or peer' });
+      excluded.push({ id, status: 'unsupported', reason: 'unsupported by adapter or peer' });
       return;
     }
     if (!enabled && !hits.length) {
@@ -175,7 +173,7 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
     add('tools', a, null, hosted || pi || id === 'dsh', full || pi || id === 'dsh');
     if (!hosted && id === 'dsh') add('approval', a);
     add('alias', a, null, pi, full);
-    add('history', a, null, managed && id !== 'dsh' && (hosted || pi), full);
+    add('history', a, null, managed && (hosted || pi || id === 'dsh'), full);
     add('interrupt', a, null, true, full);
     add('queue', a, null, true, full);
     for (const kind of Object.keys(commands)) {
@@ -199,7 +197,7 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
           managed && target && (hosted || pi || id === 'dsh'),
           kind === 'delegate' ? full || i === j : full && i === j,
         );
-      add('spawn', a, b, shared && ['pi', 'codex'].includes(b.backend) && (hosted || pi), full && i === j);
+      add('spawn', a, b, managed && ['pi', 'codex'].includes(b.backend) && (hosted || pi || id === 'dsh'), full && i === j);
     }
   }
   if (filters.some((f) => !matched.has(f)) && !blocked.length) throw Error('Unknown or unavailable case filter');

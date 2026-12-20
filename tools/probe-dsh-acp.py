@@ -61,9 +61,11 @@ class Messages(http.server.BaseHTTPRequestHandler):
         prompt = next((m['content'] for m in reversed(req['messages']) if m['role'] == 'user'), '')
         prompt_blocks = [block.get('text', '') for block in prompt if isinstance(block, dict)] if isinstance(prompt, list) else [prompt]
         request_text = '\n'.join(prompt_blocks).split('\n<user_request>\n', 1)[-1].split('\n<historical-reference>', 1)[0]
-        markers = re.findall(r'probe-(?:managed-parent|managed-retire|managed-child|first|second|cancel|recovery|parent|child|approval)', request_text)
+        markers = re.findall(r'probe-(?:managed-parent|managed-retire|managed-child|first|second|cancel|recovery|parent|child|approval|side|history)', request_text)
         tool_results = {block.get('tool_use_id') for block in prompt if isinstance(block, dict) and block.get('type') == 'tool_result'} if isinstance(prompt, list) else set()
-        if 'toolu_probe_managed_retire' in tool_results:
+        if 'toolu_probe_search' in tool_results or 'toolu_probe_read' in tool_results:
+            marker = 'probe-history'
+        elif 'toolu_probe_managed_retire' in tool_results:
             marker = 'probe-managed-retire'
         else:
             marker = markers[-1] if markers else 'probe-parent'
@@ -121,8 +123,29 @@ class Messages(http.server.BaseHTTPRequestHandler):
             release_slow.wait(20)
         if marker == 'probe-managed-child':
             assert not any(tool['name'].endswith('e_delegate') for tool in req.get('tools', [])), 'managed credentials leaked to child'
-        if spawn_child or spawn_job or spawn_approval or spawn_managed:
-            if spawn_managed:
+        lookup = None
+        if marker == 'probe-side':
+            assert 'Inspect only' in request_text and 'probe-second' in history
+            assert not any(t['name'].endswith('e_history_search') for t in req.get('tools', []))
+        if marker == 'probe-history':
+            assert 'history_omitted' in history and 'probe-second' in history and 'probe-side' not in history
+            if not tool_results:
+                assert 'probe-first' not in history
+                lookup = ('toolu_probe_search', 'e_history_search', {'keyword':'probe-first','kind':'user'})
+            else:
+                result = next(block['content'] for block in prompt if block['type'] == 'tool_result')
+                if isinstance(result, list):
+                    result = ''.join(block.get('text', '') for block in result)
+                payload = json.loads(result)
+                if 'toolu_probe_search' in tool_results:
+                    lookup = ('toolu_probe_read', 'e_history_read', {'id':payload['records'][0]['id']})
+                else:
+                    assert payload['message']['text'] == 'probe-first'
+        if lookup or spawn_child or spawn_job or spawn_approval or spawn_managed:
+            if lookup:
+                tool_id, suffix, tool_input = lookup
+                name, = [tool['name'] for tool in req['tools'] if tool['name'].endswith(suffix)]
+            elif spawn_managed:
                 names = [tool['name'] for tool in req.get('tools', [])]
                 name = next((candidate for candidate in names if candidate.endswith('e_delegate')), None)
                 assert name, f'DSH did not discover the managed tool: {names}'

@@ -306,7 +306,7 @@ impl Inputs {
             &[
                 &Provider(
                     "history",
-                    |c| c.managed && c.backend != Some(BackendId::Dsh),
+                    |c| c.managed,
                     |_| guidance::HISTORY_GUIDANCE.into(),
                 ),
                 &Provider("workspace", |c| c.workspace_changed, |_| WORKSPACE.into()),
@@ -325,15 +325,12 @@ impl Inputs {
                     }),
                     &Provider(
                         "command",
-                        |c| c.config.background && pi(c),
+                        |c| c.managed && c.config.background && pi(c),
                         |_| guidance::COMMAND.into(),
                     ),
                     &Provider(
                         "spawn",
-                        |c| {
-                            c.config.background
-                                && matches!(c.backend, Some(BackendId::Pi | BackendId::Codex))
-                        },
+                        |c| c.managed && c.config.background,
                         |_| guidance::SPAWN.into(),
                     ),
                     &Provider(

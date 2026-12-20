@@ -50,7 +50,7 @@ impl Plan {
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         match backend {
             BackendId::Codex => {
-                let bridge = Bridge::shared_codex().await?;
+                let bridge = Bridge::shared_mcp(backend).await?;
                 let (plan, worker) = codex::Plan::open(
                     lease,
                     cwd,
@@ -82,7 +82,7 @@ impl Plan {
                 Ok((Self::Pi(plan, bridge, aliases), worker))
             }
             BackendId::Antigravity => {
-                let bridge = Bridge::shared_antigravity().await?;
+                let bridge = Bridge::shared_mcp(backend).await?;
                 let (plan, worker) = antigravity::Plan::open(
                     lease,
                     cwd,
@@ -125,7 +125,7 @@ impl Plan {
             }
             BackendId::Dsh => {
                 anyhow::ensure!(route.is_none(), "DSH requires the native default model");
-                let bridge = Bridge::shared_mcp().await?;
+                let bridge = Bridge::shared_mcp(backend).await?;
                 let (plan, worker) =
                     dsh::Plan::open(lease, cwd, executable, binding, bridge.host_mcp(), prompts)
                         .await?;
@@ -191,10 +191,11 @@ impl Plan {
                 Ok((log, notice, Some(bridge), Some(aliases)))
             }
             Self::Antigravity(plan, bridge) => {
+                let bridge = plan.history_tools.then_some(bridge);
                 let (log, notice) = plan
                     .commit(lease, attached, current, continuation, shared_route, input)
                     .await?;
-                Ok((log, notice, Some(bridge), None))
+                Ok((log, notice, bridge, None))
             }
             Self::Cursor(plan) => {
                 anyhow::ensure!(

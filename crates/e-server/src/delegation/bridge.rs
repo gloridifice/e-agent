@@ -55,6 +55,9 @@ pub(super) struct Call {
 pub enum Action {
     Capabilities,
     RefreshAliases,
+    ResolveModelAlias {
+        letter: char,
+    },
     HistorySearch(crate::storage::context::Search),
     HistoryRead(crate::storage::context::Read),
     Command {
@@ -160,9 +163,7 @@ pub struct Bridge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     DefaultRunner,
-    SharedMcp,
-    SharedAntigravity,
-    SharedCodex,
+    SharedMcp(e_runtime::BackendId),
     SharedPi,
 }
 
@@ -177,16 +178,16 @@ impl Bridge {
         Self::open(Scope::DefaultRunner).await
     }
 
-    pub(crate) async fn shared_codex() -> io::Result<Self> {
-        Self::open(Scope::SharedCodex).await
+    pub(crate) async fn shared_mcp(backend: e_runtime::BackendId) -> io::Result<Self> {
+        use e_runtime::BackendId::*;
+        if !matches!(backend, Codex | Antigravity | Dsh) {
+            return Err(io::Error::other("No qualified application MCP transport"));
+        }
+        Self::open(Scope::SharedMcp(backend)).await
     }
 
-    pub(crate) async fn shared_mcp() -> io::Result<Self> {
-        Self::open(Scope::SharedMcp).await
-    }
-
-    pub(crate) async fn shared_antigravity() -> io::Result<Self> {
-        Self::open(Scope::SharedAntigravity).await
+    pub(crate) fn owns_mcp(&self, backend: e_runtime::BackendId) -> bool {
+        self.scope == Scope::SharedMcp(backend)
     }
 
     pub(crate) async fn shared_pi() -> io::Result<Self> {
@@ -306,6 +307,10 @@ async fn serve(
             Response::error(403, "The companion route is available only to Pi parents")
         }
         Ok(Ok((Route::Tasks, body))) => match serde_json::from_slice::<Call>(&body) {
+            Ok(Call {
+                action: Action::ResolveModelAlias { .. },
+                ..
+            }) => Response::error(403, "Use the native companion alias lookup"),
             Ok(Call {
                 action: Action::HistorySearch(_) | Action::HistoryRead(_),
                 ..

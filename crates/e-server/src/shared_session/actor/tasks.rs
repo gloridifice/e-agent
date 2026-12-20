@@ -410,7 +410,11 @@ impl Actor {
         }
         let caller_matches = self.operations.cancellation().is_none()
             && match (&request.caller, self.backend) {
-                (Caller::Mcp, BackendId::Codex | BackendId::Antigravity | BackendId::Dsh) => true,
+                (Caller::Mcp, backend) => {
+                    self.tasks.bridge.as_ref().is_some_and(|(owner, bridge)| {
+                        *owner == binding && bridge.owns_mcp(backend)
+                    })
+                }
                 (Caller::Pi { session_id }, BackendId::Pi) => self.matches_session(session_id),
                 _ => false,
             };
@@ -549,30 +553,26 @@ impl Actor {
     ) -> anyhow::Result<Value> {
         let (_, bridge) = self.tasks.bridge.as_ref().context("Task bridge retired")?;
         match action {
-            Action::HistorySearch(search) => {
+            Action::ResolveModelAlias { letter } => {
                 ensure!(
-                    self.backend != BackendId::Dsh,
-                    "DSH does not support model history access"
+                    matches!(caller, Caller::Mcp),
+                    "Use the Pi companion for alias lookup"
                 );
-                Ok(self
-                    .lease
-                    .as_ref()
-                    .expect("committed lease")
-                    .agent_history_search(parent.binding.clone(), search)
-                    .await?)
+                let (agent, model, thinking) = crate::model_aliases::resolve(letter).await?;
+                Ok(json!({"agent":agent,"model":model,"thinking":thinking}))
             }
-            Action::HistoryRead(read) => {
-                ensure!(
-                    self.backend != BackendId::Dsh,
-                    "DSH does not support model history access"
-                );
-                Ok(self
-                    .lease
-                    .as_ref()
-                    .expect("committed lease")
-                    .agent_history_read(parent.binding.clone(), read)
-                    .await?)
-            }
+            Action::HistorySearch(search) => Ok(self
+                .lease
+                .as_ref()
+                .expect("committed lease")
+                .agent_history_search(parent.binding.clone(), search)
+                .await?),
+            Action::HistoryRead(read) => Ok(self
+                .lease
+                .as_ref()
+                .expect("committed lease")
+                .agent_history_read(parent.binding.clone(), read)
+                .await?),
             Action::RefreshAliases => {
                 self.tasks
                     .aliases
@@ -598,12 +598,12 @@ impl Actor {
                             .executable_available())
                     },
                 );
-                if matches!(self.backend, BackendId::Pi | BackendId::Codex) {
-                    if self.backend == BackendId::Pi {
-                        result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
-                    }
-                    result["session_targets"] = json!(["pi", "codex"]);
+                if self.backend == BackendId::Pi {
+                    result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
                 }
+                result["session_targets"] = json!(Targets::SESSIONS.map(BackendId::name));
+                result["history"] = json!(["e_history_search", "e_history_read"]);
+                result["model_alias"] = json!("resolve_model_alias");
                 Ok(result)
             }
             Action::Command {

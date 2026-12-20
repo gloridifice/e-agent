@@ -68,16 +68,18 @@ test('no fallback to a native default, ambiguous or unpriced route', () => {
   validate(dsh, 'a', dsh.digest);
 });
 
-test('offline DSH matrix exercises routed sends, approval and managed round trips without claiming history tools', () => {
+test('offline DSH matrix exercises routed sends, approval, managed launches and history', () => {
   const result = plan({ mode: 'offline', suite: 'full', build: 'a',
-    only: 'handoff-pi-dsh,handoff-dsh-pi,approval-dsh,delegate-dsh-dsh,history-dsh' });
+    only: 'handoff-pi-dsh,handoff-dsh-pi,approval-dsh,delegate-dsh-dsh,history-dsh,spawn-dsh-pi,spawn-dsh-dsh' });
   validate(result, 'a');
   const cases = Object.fromEntries(result.cases.map(c => [c.id, c.policy]));
   assert.deepEqual(cases['handoff-pi-dsh'].sends.map(r => r.backend), ['pi', 'dsh', 'pi']);
   assert.deepEqual(cases['handoff-dsh-pi'].sends.map(r => r.backend), ['dsh', 'pi', 'dsh']);
   assert.equal(cases['approval-dsh'].sends.length, 2);
   assert.deepEqual(cases['delegate-dsh-dsh'].children, [{ backend: 'dsh', model: null }]);
-  assert.ok(result.excluded.some(c => c.id === 'history-dsh' && c.status === 'unsupported'));
+  assert.deepEqual(cases['history-dsh'].sends.map(r => r.backend), ['dsh', 'dsh']);
+  assert.deepEqual(cases['spawn-dsh-pi'].sessions.map(r => r.backend), ['pi']);
+  assert.ok(result.excluded.some(c => c.id === 'spawn-dsh-dsh' && c.status === 'unsupported'));
 });
 
 test('full matrix preserves direction and gates independent launches separately', () => {

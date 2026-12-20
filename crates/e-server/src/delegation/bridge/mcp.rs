@@ -88,8 +88,24 @@ fn tool_call(params: &Value, id: &Value, scope: Scope) -> Result<Action, &'stati
     if !args.is_object() {
         return Err("Tool arguments must be an object");
     }
-    if offers_history(scope) {
+    if matches!(scope, Scope::SharedMcp(_)) {
         match name {
+            "e_spawn_session" => {
+                return launch_action(args, id, "spawn_session", "Invalid session arguments")
+            }
+            "resolve_model_alias" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Alias {
+                    letter: char,
+                }
+                let Alias { letter } = serde_json::from_value(args)
+                    .map_err(|_| "Provide one lowercase model letter")?;
+                if !letter.is_ascii_lowercase() {
+                    return Err("Provide one lowercase model letter");
+                }
+                return Ok(Action::ResolveModelAlias { letter });
+            }
             "e_history_search" => {
                 return serde_json::from_value(args)
                     .map(Action::HistorySearch)
@@ -108,9 +124,6 @@ fn tool_call(params: &Value, id: &Value, scope: Scope) -> Result<Action, &'stati
             serde_json::from_value::<EmptyArgs>(args)
                 .map_err(|_| "e_capabilities takes no arguments")?;
             Ok(Action::Capabilities)
-        }
-        "e_spawn_session" if scope == Scope::SharedCodex => {
-            launch_action(args, id, "spawn_session", "Invalid session arguments")
         }
         "e_delegate" => launch_action(args, id, "delegate",
             "e_delegate requires agent and prompt strings; optional execution must be read_only or workspace_write"),
@@ -146,10 +159,6 @@ fn launch_action(
     serde_json::from_value(args).map_err(|_| invalid)
 }
 
-fn offers_history(scope: Scope) -> bool {
-    matches!(scope, Scope::SharedCodex | Scope::SharedAntigravity)
-}
-
 fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
     let tool = |name, description, properties: Value, required: &[&str]| {
         json!({"name": name, "description": description, "inputSchema": {
@@ -157,7 +166,7 @@ fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
         }})
     };
     let mut history = Vec::new();
-    if offers_history(scope) {
+    if matches!(scope, Scope::SharedMcp(_)) {
         history.push(tool("e_history_search", "Find record IDs in this conversation, including older records. Returns metadata, never message bodies. Reuse next bounds with the same filters and order.", json!({
             "keyword":{"type":"string"}, "kind":{"type":"string","enum":["user","assistant","tool_summary"]},
             "tool":{"type":"string"}, "status":{"type":"string"}, "agent":{"type":"string"},
@@ -190,9 +199,10 @@ fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
         tool("e_task_cancel", "Request interruption of an application task by ID. The settled outcome arrives as a follow-up.", task.clone(), &["task_id"]),
     ];
     tools.extend(history);
-    if scope == Scope::SharedCodex {
+    if matches!(scope, Scope::SharedMcp(_)) {
         tools.extend([
-            tool("e_spawn_session","Only when the user explicitly requests a separate main session. Starts an independent conversation, no completion callback. Use agent and provider/model-id, or a saved model letter.",json!({"workspace":{"type":"string"},"agent":{"type":"string","enum":["pi","codex"]},"model":{"type":"string"},"reasoning_effort":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"}}),&["workspace","model","prompt"]),
+            tool("resolve_model_alias","Look up a saved model letter's agent, exact provider/model and default thinking. Does not check availability or start work.",json!({"letter":{"type":"string","pattern":"^[a-z]$"}}),&["letter"]),
+            tool("e_spawn_session","Only when the user explicitly requests a separate main session. Starts an independent conversation, no completion callback. Use agent and provider/model-id, or a saved model letter.",json!({"workspace":{"type":"string"},"agent":{"type":"string","enum":Targets::SESSIONS.map(e_runtime::BackendId::name)},"model":{"type":"string"},"reasoning_effort":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"}}),&["workspace","model","prompt"]),
         ]);
     }
     tools

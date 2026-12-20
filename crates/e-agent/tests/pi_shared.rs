@@ -42,6 +42,8 @@ mod controls;
 mod convergence;
 #[path = "pi_shared/parity.rs"]
 mod parity;
+#[path = "support/parity_codex.rs"]
+mod parity_codex;
 
 const CHILD_BRIEF: &str = "Return the shared Pi fixture's child answer";
 const CHILD_ANSWER: &str = "Deterministic Codex child answer";
@@ -51,6 +53,7 @@ async fn main() {
     let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--mode") => native_fixture(&args),
+        Some("app-server") if Path::new("parity-codex").is_file() => parity_codex::run(),
         Some("app-server") if Path::new("checkpoint-fixture").is_file() => {
             checkpoints::native_codex()
         }
@@ -1655,6 +1658,10 @@ impl TaskBridge {
         if request.get("session_id").is_none() {
             request["session_id"] = json!(self.session);
         }
+        self.http("tasks", request)
+    }
+
+    fn http(&self, path: &str, request: Value) -> (u16, Value) {
         let body = request.to_string();
         let mut socket = TcpStream::connect_timeout(&self.address, Duration::from_secs(2)).unwrap();
         socket
@@ -1663,7 +1670,7 @@ impl TaskBridge {
         socket
             .set_write_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        write!(socket, "POST /tasks HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.address, self.token, body.len()).unwrap();
+        write!(socket, "POST /{path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.address, self.token, body.len()).unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
         let (headers, body) = response.split_once("\r\n\r\n").unwrap();

@@ -28,8 +28,8 @@ pub fn main() -> ExitCode {
             peer();
             ExitCode::SUCCESS
         }
-        Some("--native") => {
-            run(native(), 100);
+        Some(flag @ ("--native" | "--native-parity")) => {
+            run(native(flag == "--native-parity"), 100);
             ExitCode::SUCCESS
         }
         Some("--managed-live") => {
@@ -153,8 +153,14 @@ impl Client {
                         .expect("set DEEPSEEK_API_KEY to a credential authorized for the live probe")
                 } else { "sk-local-acp-probe".into() })
                 .env("DSH_TELEMETRY_DISABLED", "1")
-                .env("NO_PROXY", "127.0.0.1,localhost")
-                .env("DSH_PERMISSION_MODE", "workspace-write");
+                .env("NO_PROXY", "127.0.0.1,localhost");
+            if config["parity"] == true {
+                cmd.env("APPDATA", cwd.join("appdata"))
+                    .env("LOCALAPPDATA", cwd.join("localappdata"))
+                    .env("XDG_CONFIG_HOME", cwd.join("xdg"));
+            } else {
+                cmd.env("DSH_PERMISSION_MODE", "workspace-write");
+            }
         } else {
             cmd.env("EAGENT_DSH_ACP_EXECUTABLE", &exe);
         }
@@ -836,7 +842,7 @@ async fn startup_failures() {
     }
 }
 
-async fn native() {
+async fn native(parity: bool) {
     let root = tempfile::tempdir().unwrap();
     let launcher =
         std::env::var_os("E_TEST_DSH_LAUNCHER").expect("set E_TEST_DSH_LAUNCHER to DSH lib/bin.js");
@@ -851,8 +857,9 @@ async fn native() {
         .spawn()
         .unwrap();
     let mut fixture_out = BufReader::new(fixture.stdout.take().unwrap()).lines();
-    let config: Value =
+    let mut config: Value =
         serde_json::from_str(&fixture_out.next_line().await.unwrap().unwrap()).unwrap();
+    config["parity"] = json!(parity);
     let cwd = Path::new(config["cwd"].as_str().unwrap());
     let desktop = tempfile::tempdir().unwrap();
     let (mut client, mut server) =
@@ -862,6 +869,45 @@ async fn native() {
         assert_eq!(client.reply(id).await, None);
         client.answer(&format!("reply {input}")).await;
         client.finish("end_turn").await;
+    }
+    if parity {
+        use e_runtime::shared_session::{BtwState, NativeControl};
+        let ask = client
+            .act(Action::Btw {
+                question: "probe-side".into(),
+            })
+            .await;
+        assert_eq!(client.reply(ask).await, None);
+        let ServerMessage::Update{update:Update::Btw{exchange,..},..}=client.receive_until(|m|matches!(m,ServerMessage::Update{update:Update::Btw{exchange,..},..} if exchange.state!=BtwState::Pending)).await else{unreachable!()};
+        assert_eq!(
+            exchange.state,
+            BtwState::Answered("reply probe-side".into())
+        );
+        let old = client.binding;
+        let compact = client
+            .act(Action::NativeControl {
+                control: NativeControl::Compact {
+                    instructions: String::new(),
+                },
+            })
+            .await;
+        assert_eq!(client.reply(compact).await, None);
+        let id = client.submit("probe-history").await;
+        assert_eq!(client.reply(id).await, None);
+        client.receive_until(|m|{
+            if let ServerMessage::Update{update:Update::Failure(reason),..}=m {panic!("{reason}");}
+            assert!(!matches!(m,ServerMessage::Update{update:Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval{..})),..}),"DSH requested interactive approval; not granted");
+            matches!(fact(m),Some(TimelineFact::AssistantMessage{text,..}) if text.contains("reply probe-history"))
+        }).await;
+        client.finish("end_turn").await;
+        assert_ne!(old, client.binding);
+        stop_server(&mut server).await;
+        drop(fixture.stdin.take());
+        assert!(fixture.wait().await.unwrap().success());
+        println!(
+            "Installed DSH ACP: side question, local handoff and model-facing search/read verified"
+        );
+        return;
     }
     stop_server(&mut server).await;
     let (mut client, mut server) = Client::start(root.path(), cwd, Some(&config)).await;

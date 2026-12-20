@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 
 #[path = "antigravity_native/managed.rs"]
 mod managed;
+#[path = "support/parity_codex.rs"]
+mod parity_codex;
 #[path = "antigravity_native/shared.rs"]
 mod shared;
 
@@ -27,7 +29,9 @@ const BINDING: Binding = Binding {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    if std::env::args().nth(1).as_deref() == Some("acp") {
+    if std::env::args().nth(1).as_deref() == Some("app-server") {
+        parity_codex::run();
+    } else if std::env::args().nth(1).as_deref() == Some("acp") {
         server();
     } else if std::env::args().nth(1).as_deref() == Some("models") {
         // A detached TUI probes the catalog before the ACP session starts.

@@ -121,7 +121,7 @@ pub(super) fn implements(backend: BackendId, action: &Action) -> bool {
     match action {
         Action::ResumeCallbacks => matches!(
             backend,
-            BackendId::Pi | BackendId::Codex | BackendId::Antigravity
+            BackendId::Pi | BackendId::Codex | BackendId::Antigravity | BackendId::Dsh
         ),
         Action::DelegateCodex { .. } => backend == BackendId::Codex,
         Action::Delegate { .. } => matches!(backend, BackendId::Pi | BackendId::Codex),

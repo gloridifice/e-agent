@@ -325,7 +325,7 @@ pub(super) async fn background() {
     fs::create_dir_all(endpoint.state_dir().join("config")).unwrap();
     fs::write(
         endpoint.state_dir().join("config/config.toml"),
-        "permissions.level = 'full'",
+        "permissions.level = 'full'\n[[runtime_models]]\nbackend = 'codex'\nmodel_marks = [{ letter = 'q', provider = 'test', model = 'fixture-model' }]\n",
     )
     .unwrap();
     let (mut server, mut a) = start_shared_server(&endpoint, &temp.path().join("server.log")).await;
@@ -463,6 +463,13 @@ pub(super) async fn background() {
             json!({"command":"echo disallowed"})
         )
         .0
+    );
+    assert_eq!(
+        tool(&bridge, 25, "resolve_model_alias", json!({"letter":"q"})),
+        (
+            true,
+            json!({"agent":"codex","model":"test/fixture-model","thinking":null})
+        )
     );
     let spawn = json!({"workspace":"other","title":"Independent","prompt":"fixture-mcp","agent":"codex","model":"test/fixture-model"});
     let (ok, other) = tool(&bridge, 22, "e_spawn_session", spawn.clone());

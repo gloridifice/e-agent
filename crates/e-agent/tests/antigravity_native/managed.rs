@@ -61,10 +61,11 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
         let level = if settled { "automatic" } else { "manual" };
         fs::write(
             temp.path().join("config.toml"),
-            format!("[permissions]\nlevel = \"{level}\"\n"),
+            format!("[permissions]\nlevel = \"{level}\"\n[[runtime_models]]\nbackend = 'codex'\nmodel_marks = [{{ letter = 'q', provider = 'test', model = 'fixture-model' }}]\n"),
         )
         .unwrap();
         cmd.env("EAGENT_CONFIG_DIR", temp.path());
+        cmd.env("EAGENT_CODEX_EXECUTABLE", std::env::current_exe().unwrap());
         cmd.env(
             "EAGENT_DSH_ACP_EXECUTABLE",
             std::env::current_exe().unwrap(),
@@ -618,6 +619,23 @@ pub(super) fn fixture(cwd: &str) {
                         assert_eq!(reply["isError"], false, "{reply}");
                         serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
                     };
+                    let caps = body(mcp.rpc(
+                        80,
+                        "tools/call",
+                        json!({"name":"e_capabilities","arguments":{}}),
+                    ));
+                    assert_eq!(caps["session_targets"], json!(["pi", "codex"]));
+                    assert!(caps.get("commands").is_none());
+                    let alias = body(mcp.rpc(
+                        81,
+                        "tools/call",
+                        json!({"name":"resolve_model_alias","arguments":{"letter":"q"}}),
+                    ));
+                    assert_eq!(alias["model"], "test/fixture-model");
+                    let launch = json!({"name":"e_spawn_session","arguments":{"workspace":".","prompt":"independent","model":"q"}});
+                    let session = body(mcp.rpc(82, "tools/call", launch.clone()));
+                    assert_eq!(session["submitted"], true);
+                    assert_eq!(session, body(mcp.rpc(82, "tools/call", launch)));
                     let found = body(tools(mcp, 20));
                     let [source] = found["records"].as_array().unwrap().as_slice() else {
                         panic!("expected one source snapshot");

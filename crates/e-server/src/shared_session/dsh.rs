@@ -71,7 +71,7 @@ impl Plan {
             Watermark::default(),
             self.watermark,
             input,
-            false,
+            true,
         )
         .await?
         .map(ContextReference::new);

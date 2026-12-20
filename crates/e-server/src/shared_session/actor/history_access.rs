@@ -143,10 +143,6 @@ impl Actor {
         parent: &Parent,
         read: Read,
     ) -> anyhow::Result<ReadAction> {
-        ensure!(
-            self.backend != BackendId::Dsh,
-            "DSH does not support model history access"
-        );
         let field = read
             .field
             .filter(|f| matches!(f, Field::Arguments | Field::Result))

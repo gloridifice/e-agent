@@ -68,7 +68,7 @@ node $runner plan --mode offline --suite full --out target/local
 node $runner run --plan target/local/plan.json
 ```
 
-`fixture` replays Preview privacy and sidebar tasks without a service. `offline` uses the actual local Desktop, service and installed Pi, Codex and DSH CLIs with disposable profiles and loopback model endpoints. Use trusted executables; directory isolation is not a sandbox. Offline cases exercise both directions of handoff, separate chats, interruption and queueing. Pi supplies the deterministic file and shell tools, history, delegation, independent launch and command cases. Full also checks queued handoffs, alias resolution, failed reads, refusal of unplanned launches, a deliberately unavailable handoff target, paused wake-ups and late child results. A disposable Pi fixture exits during a pending write review to check withdrawal without approval or replay. DSH covers native-default chat and reopen, directed handoffs, interruption, queueing, a native read and a denied shell review, and managed delegation. DSH does not expose model-facing history search/read or independent launches; application history is still tested through recall and reopen. These cases do not establish hosted behavior.
+`fixture` replays Preview privacy and sidebar tasks without a service. `offline` uses the actual local Desktop, service and installed Pi, Codex and DSH CLIs with disposable profiles and loopback model endpoints. Use trusted executables; directory isolation is not a sandbox. Offline cases exercise both directions of handoff, separate chats, interruption and queueing. Pi supplies the deterministic file and shell tools, history, delegation, independent launch and command cases. Full also checks queued handoffs, alias resolution, failed reads, refusal of unplanned launches, a deliberately unavailable handoff target, paused wake-ups and late child results. A disposable Pi fixture exits during a pending write review to check withdrawal without approval or replay. DSH covers native-default chat and reopen, directed handoffs, interruption, queueing, a native read and a denied shell review, and managed delegation. `history-dsh` exercises model-facing search/read. Select `spawn-dsh-pi` or `spawn-dsh-codex` explicitly for an independent launch; DSH is not itself an independent session target. These cases do not establish hosted behavior.
 
 ### Selecting live routes
 
@@ -128,7 +128,10 @@ The deterministic service test needs no installed DSH. To qualify a CLI upgrade 
 ```powershell
 cargo test --locked -p e-server --test dsh_acp
 cargo test --locked -p e-server --test dsh_acp -- --native
+cargo test --locked -p e-server --test dsh_acp -- --native-parity
 ```
+
+`--native-parity` uses a separate local-only scenario. It checks the inspect-only side prompt without parent tools, the fresh prompt after local compaction and actual DSH MCP search/read results against omitted history. It does not grant interactive permission.
 
 The standalone ACP probe isolates native CLI behavior from the service. Install a candidate into a temporary prefix, then pass its launcher to the probe:
 

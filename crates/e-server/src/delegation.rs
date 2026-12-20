@@ -684,6 +684,8 @@ pub fn status(task: &AppTask) -> Value {
 pub(crate) struct Targets;
 
 impl Targets {
+    pub(crate) const SESSIONS: [BackendId; 2] = [BackendId::Pi, BackendId::Codex];
+
     fn iter(self) -> impl Iterator<Item = BackendId> {
         [
             BackendId::Codex,
