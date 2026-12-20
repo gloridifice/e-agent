@@ -2,12 +2,12 @@ use super::super::recovery::ReplyGate;
 use super::*;
 use crate::{fleet::Visitors, visitor::RemoteWorkspace};
 use e_runtime::{
-    agent::{ActivityState, TimelineEvent, TimelineFact},
+    agent::{ActivityState, InteractionEvent, TimelineEvent, TimelineFact},
     remote_resources::{Inspection, PreviewBody, PreviewSection},
     session_client::SessionClient,
     shared_session::{Route, Update},
     tool_data::ToolPreviewPrimary,
-    AgentEvent,
+    AgentEvent, ApprovalDecision, ApprovalScope,
 };
 use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
 
@@ -23,6 +23,10 @@ pub(super) fn run_isolated() -> Result<bool> {
     let root = tempfile::tempdir_in("/private/tmp")?;
     let peer = root.path().join("pi");
     fs::write(&peer, include_bytes!("pi.py"))?;
+    fs::write(
+        root.path().join("config.toml"),
+        "[permissions]\nlevel = 'manual'\n",
+    )?;
     fs::set_permissions(&peer, fs::Permissions::from_mode(0o700))?;
     let thread = std::thread::current();
     let status = Command::new(env::current_exe()?)
@@ -43,12 +47,17 @@ pub(super) fn run_isolated() -> Result<bool> {
     // Includes any worker restarted during remount or remembered return.
     assert_eq!(
         fs::read_to_string(root.path().join("wire"))?,
-        "fixture/sample: inspect once\nabort\n"
+        "fixture/sample: inspect once\nread-once True\nabort\n"
     );
     Ok(true)
 }
 
-pub(super) async fn seed_catalog(endpoint: &Endpoint) -> Result<()> {
+// A 512 x 1 grayscale strip: the thumbnail and original have distinct widths.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\0\x01\x08\0\0\0\0\x8d\xd0I\xaa\
+    \0\0\0\x0eIDATx\x9cc`\x18\x05#\x1a\0\0\x02\x01\0\x01\xc1\xa4\x0c\x08\0\0\0\0IEND\xaeB`\x82";
+
+pub(super) async fn seed_host(endpoint: &Endpoint, project: &std::path::Path) -> Result<()> {
+    fs::write(project.join("sample.png"), PNG)?;
     let store = e_server::storage::Store::open(Some(endpoint.state_dir().into())).await?;
     let providers: Vec<_> = serde_json::from_str(
         r#"[{"id":"fixture","name":"Fixture","models":[{"id":"sample","name":"Sample"}]}]"#,
@@ -63,7 +72,7 @@ pub(super) async fn seed_catalog(endpoint: &Endpoint) -> Result<()> {
 async fn act_until(
     client: &mut SessionClient,
     action: Action,
-    mut observed: impl FnMut(u64, TimelineFact) -> bool,
+    mut observed: impl FnMut(u64, Update) -> bool,
 ) -> Result<()> {
     let request = client.request(Intent::Act(action)).await.unwrap();
     let mut acknowledged = false;
@@ -77,14 +86,11 @@ async fn act_until(
                 acknowledged = true;
             }
             ServerMessage::Update {
-                sequence,
-                update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
-            } => seen |= observed(sequence, record.fact),
-            ServerMessage::Update {
                 update: Update::Failure(message),
                 ..
             }
             | ServerMessage::Error { message } => bail!(message),
+            ServerMessage::Update { sequence, update } => seen |= observed(sequence, update),
             _ => (),
         }
     }
@@ -103,8 +109,23 @@ pub(super) async fn start_turn(
     };
     let mut streamed = String::new();
     let mut call = None;
-    act_until(client, submit, |sequence, fact| {
-        match fact {
+    let mut review = None;
+    let mut completed = false;
+    act_until(client, submit, |sequence, update| {
+        let record = match update {
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                review: Some(pending),
+                ..
+            })) => {
+                assert_eq!(pending.scope, ApprovalScope::Once);
+                assert_eq!(pending.key.request_id, "read-once");
+                review = Some(pending.key);
+                return completed;
+            }
+            Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => record,
+            _ => return false,
+        };
+        match record.fact {
             TimelineFact::AssistantChunk { text, .. } => streamed.push_str(&text),
             TimelineFact::ToolCall(tool) => {
                 assert!(tool.preview.is_none());
@@ -122,7 +143,8 @@ pub(super) async fn start_turn(
                     call.as_ref().expect("missing projected call").1,
                     activity_id
                 );
-                return true;
+                completed = true;
+                return review.is_some();
             }
             TimelineFact::TurnEnd { .. } => panic!("turn ended before stop"),
             _ => (),
@@ -157,6 +179,43 @@ pub(super) async fn start_turn(
         "{sections:?}"
     );
 
+    assert_eq!(workspace.complete("sam".into()).await?, ["sample.png"]);
+    let approve = Action::DecideApproval {
+        key: review.unwrap(),
+        decision: ApprovalDecision::Approve,
+    };
+    let mut read = None;
+    act_until(client, approve, |sequence, update| {
+        let Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) = update else {
+            return false;
+        };
+        match record.fact {
+            TimelineFact::ToolCall(tool) => read = Some((sequence, tool.id)),
+            TimelineFact::ToolResult {
+                activity_id, state, ..
+            } => {
+                assert_eq!(state, ActivityState::Success);
+                assert_eq!(read.as_ref().unwrap().1, activity_id);
+                return true;
+            }
+            _ => (),
+        }
+        false
+    })
+    .await?;
+    let (sequence, activity) = read.unwrap();
+    let image = Occurrence::Timeline {
+        sequence: Some(sequence),
+        activity,
+    };
+    for (kind, width) in [
+        (ResourceKind::ThumbnailPng, 256u32),
+        (ResourceKind::ImagePng, 512),
+    ] {
+        let (_, bytes) = workspace.resource(client, image.clone(), kind).await?;
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(bytes[16..20], width.to_be_bytes());
+    }
     Ok(())
 }
 
@@ -238,8 +297,11 @@ pub(super) async fn recover(
     }
     assert_eq!(prompts, ["inspect once"]);
 
-    act_until(&mut client, Action::StopAll, |_, fact| {
-        let TimelineFact::TurnEnd { reason, .. } = fact else {
+    act_until(&mut client, Action::StopAll, |_, update| {
+        let Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) = update else {
+            return false;
+        };
+        let TimelineFact::TurnEnd { reason, .. } = record.fact else {
             return false;
         };
         assert_eq!(reason.as_deref(), Some("aborted"));

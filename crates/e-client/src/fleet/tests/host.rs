@@ -67,7 +67,7 @@ async fn session(adapter: Adapter) -> Result<()> {
     std::fs::create_dir(&project)?;
     let endpoint = Endpoint::new(root.path().join("host"))?;
     #[cfg(target_os = "macos")]
-    native::seed_catalog(&endpoint).await?;
+    native::seed_host(&endpoint, &project).await?;
     let host = visitor_service::start(endpoint.state_dir()).await?;
     let mut manager = endpoint.connect().await?;
     manager.send(&ClientMessage::ManageHost).await?;
