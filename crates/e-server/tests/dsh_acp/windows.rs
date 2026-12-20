@@ -24,7 +24,7 @@ use tokio::{
 pub fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("--state-dir") => e_server::cli::main(),
-        Some("--profile") => {
+        Some("--profile" | "acp") => {
             peer();
             ExitCode::SUCCESS
         }
@@ -39,10 +39,12 @@ pub fn main() -> ExitCode {
         _ => {
             run(
                 async {
+                    desktop_handoff().await;
+                    desktop_resume().await;
                     fixture().await;
                     unconfirmed("process-death").await;
                     unconfirmed("unowned-cancel").await;
-                    incompatible().await;
+                    startup_failures().await;
                 },
                 45,
             );
@@ -74,6 +76,16 @@ struct Client {
 
 impl Client {
     async fn start(root: &Path, cwd: &Path, native: Option<&Value>) -> (Self, Child) {
+        Self::connect(root, cwd, native, None).await
+    }
+
+    async fn connect(
+        root: &Path,
+        cwd: &Path,
+        native: Option<&Value>,
+        desktop_target: Option<AttachTarget>,
+    ) -> (Self, Child) {
+        let desktop = desktop_target.is_some();
         fs::create_dir_all(root.join("config")).unwrap();
         fs::write(
             root.join("config/config.toml"),
@@ -86,8 +98,12 @@ impl Client {
         cmd.arg("--state-dir")
             .arg(endpoint.state_dir())
             .env("EAGENT_CONFIG_DIR", root.join("config"))
-            .env("EAGENT_EXPERIMENTAL_DSH_ACP", "1")
             .kill_on_drop(true);
+        if desktop {
+            cmd.env_remove("EAGENT_EXPERIMENTAL_DSH_ACP");
+        } else {
+            cmd.env("EAGENT_EXPERIMENTAL_DSH_ACP", "1");
+        }
         if let Some(config) = native {
             for (key, _) in std::env::vars_os() {
                 let upper = key.to_string_lossy().to_ascii_uppercase();
@@ -124,15 +140,19 @@ impl Client {
             }
             sleep(Duration::from_millis(15)).await;
         };
+        use e_runtime::prompt::{Frontend, Section};
+        let frontend = if desktop {
+            Frontend::Desktop
+        } else {
+            Frontend::Tui
+        };
+        let target = desktop_target.unwrap_or_else(|| new_dsh(cwd));
+        let expected = match &target {
+            AttachTarget::NewAntigravity { .. } => BackendId::Antigravity,
+            _ => BackendId::Dsh,
+        };
         connection
-            .send(&ClientMessage::AttachWithPrompts {
-                frontend: e_runtime::prompt::Frontend::Tui,
-                target: AttachTarget::NewDsh {
-                    cwd: Some(cwd.to_owned()),
-                    url: "ws://127.0.0.1:9/no-bridge".into(),
-                    mode: "standard".into(),
-                },
-            })
+            .send(&ClientMessage::AttachWithPrompts { frontend, target })
             .await
             .unwrap();
         let settings = connection
@@ -141,24 +161,35 @@ impl Client {
             .unwrap()
             .unwrap();
         assert!(settings.tui.is_empty());
-        connection
-            .send(&Vec::<e_runtime::prompt::Section>::new())
-            .await
-            .unwrap();
+        let mut sections = Vec::new();
+        if desktop {
+            sections.push(Section {
+                id: "desktop.image".into(),
+                text: "Image guidance".into(),
+            });
+            if settings.chart {
+                sections.push(Section {
+                    id: "desktop.chart".into(),
+                    text: "Chart guidance".into(),
+                });
+            }
+        }
+        connection.send(&sections).await.unwrap();
         let response = connection.recv::<ServerMessage>().await.unwrap().unwrap();
         let ServerMessage::Attached {
             binding: None,
             control,
             conversation,
-            backend: BackendId::Dsh,
+            backend,
             ..
         } = response
         else {
             panic!(
-                "expected detached DSH attachment: {}",
+                "expected detached attachment: {}",
                 serde_json::to_string(&response).unwrap()
             )
         };
+        assert_eq!(backend, expected);
         assert!(control.controller);
         (
             Self {
@@ -320,6 +351,95 @@ fn fact(msg: &ServerMessage) -> Option<&TimelineFact> {
 
 fn ended(msg: &ServerMessage, reason: &str) -> bool {
     matches!(fact(msg), Some(TimelineFact::TurnEnd { reason: Some(actual), .. }) if actual == reason)
+}
+
+fn new_dsh(cwd: &Path) -> AttachTarget {
+    AttachTarget::NewDsh {
+        cwd: Some(cwd.to_owned()),
+        url: "ws://127.0.0.1:9/no-bridge".into(),
+        mode: "standard".into(),
+    }
+}
+
+async fn desktop_resume() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    let (mut client, mut server) = Client::connect(cwd, cwd, None, Some(new_dsh(cwd))).await;
+    let first = client.submit("first").await;
+    assert_eq!(client.reply(first).await, None);
+    client.finish("end_turn").await;
+    let target = AttachTarget::Existing {
+        conversation: client.conversation.clone(),
+        cursor: None,
+    };
+    server.kill().await.unwrap();
+    let (mut client, mut server) = Client::connect(cwd, cwd, None, Some(target)).await;
+    let cancel = client.submit("cancel-early").await;
+    assert_eq!(client.reply(cancel).await, None);
+    client.ready_prompt().await;
+    fs::write(cwd.join("release-cancel"), "").unwrap();
+    let interrupt = client.act(Action::Interrupt).await;
+    assert_eq!(client.reply(interrupt).await, None);
+    client.finish("cancelled").await;
+    let next = client.submit("to-dsh").await;
+    assert_eq!(client.reply(next).await, None);
+    client.answer("answer-to-dsh").await;
+    client.finish("end_turn").await;
+    assert_eq!(
+        fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+        "launch\nfirst\nlaunch\ncancel-early\nlaunch\nto-dsh\n"
+    );
+    server.kill().await.unwrap();
+}
+
+async fn desktop_handoff() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    let target = AttachTarget::NewAntigravity {
+        cwd: Some(cwd.to_owned()),
+        executable: Some(std::env::current_exe().unwrap()),
+        route: None,
+    };
+    let (mut client, mut server) = Client::connect(cwd, cwd, None, Some(target)).await;
+    for (backend, text) in [
+        (BackendId::Antigravity, "first"),
+        (BackendId::Dsh, "to-dsh"),
+        (BackendId::Dsh, "follow-up"),
+        (BackendId::Antigravity, "back"),
+    ] {
+        let id = client
+            .act(Action::Submit {
+                text: text.into(),
+                route: Route {
+                    backend,
+                    model: None,
+                },
+                delivery: PromptDelivery::Asap,
+            })
+            .await;
+        assert_eq!(client.reply(id).await, None, "{text}");
+        client.answer(&format!("answer-{text}")).await;
+        client.finish("end_turn").await;
+        let echoes = client.inbox.iter().filter(|msg| {
+            let ServerMessage::Update {
+                update: Update::SubmissionEcho { record, .. },
+                ..
+            } = msg
+            else {
+                return false;
+            };
+            matches!(&record.fact, TimelineFact::UserMessage { text: echoed, .. } if echoed == text)
+        });
+        assert_eq!(echoes.count(), 1, "expected one clean echo for {text}");
+    }
+    assert!(!client.inbox.iter().any(|msg| matches!(msg, ServerMessage::Update {
+        update: Update::Agent(AgentEvent::Session(SessionEvent::ExtensionStatus { key, text: Some(_) })), ..
+    } if key == "dsh-shared-delivery")), "settled ACP turns must not appear blocked");
+    assert_eq!(
+        fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+        "launch\nfirst\nlaunch\nto-dsh\nfollow-up\nlaunch\nback\n"
+    );
+    server.kill().await.unwrap();
 }
 
 async fn fixture() {
@@ -508,23 +628,33 @@ async fn unconfirmed(input: &str) {
     server.kill().await.unwrap();
 }
 
-async fn incompatible() {
-    let temp = tempfile::tempdir().unwrap();
-    let cwd = temp.path();
-    fs::write(cwd.join("incompatible"), "").unwrap();
-    let (mut client, mut server) = Client::start(cwd, cwd, None).await;
-    let prompt = client.submit("do-not-send").await;
-    assert!(client
-        .reply(prompt)
-        .await
-        .unwrap()
-        .contains("did not negotiate ACP v1"));
-    assert_eq!(client.binding, None);
-    assert_eq!(
-        fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
-        "launch\n"
-    );
-    server.kill().await.unwrap();
+async fn startup_failures() {
+    for (case, expected, update) in [
+        ("incompatible", "ACP v1", true),
+        ("no-profile", "--profile acp", true),
+        ("auth", "authentication", false),
+        ("session-error", "-32603", false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path();
+        fs::write(cwd.join(case), "").unwrap();
+        let (mut client, mut server) = Client::start(cwd, cwd, None).await;
+        let prompt = client.submit("do-not-send").await;
+        let error = client.reply(prompt).await.unwrap();
+        assert!(error.contains(expected), "{case}: {error}");
+        assert_eq!(
+            error.contains("npm install -g @deepseek-ai/dsh"),
+            update,
+            "{case}: {error}"
+        );
+        assert!(!error.contains("private-provider-detail"));
+        assert_eq!(client.binding, None);
+        assert_eq!(
+            fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+            "launch\n"
+        );
+        server.kill().await.unwrap();
+    }
 }
 
 async fn native() {
@@ -545,6 +675,16 @@ async fn native() {
     let config: Value =
         serde_json::from_str(&fixture_out.next_line().await.unwrap().unwrap()).unwrap();
     let cwd = Path::new(config["cwd"].as_str().unwrap());
+    let desktop = tempfile::tempdir().unwrap();
+    let (mut client, mut server) =
+        Client::connect(desktop.path(), cwd, Some(&config), Some(new_dsh(cwd))).await;
+    for input in ["probe-first", "probe-second"] {
+        let id = client.submit(input).await;
+        assert_eq!(client.reply(id).await, None);
+        client.answer(&format!("reply {input}")).await;
+        client.finish("end_turn").await;
+    }
+    server.kill().await.unwrap();
     let (mut client, mut server) = Client::start(root.path(), cwd, Some(&config)).await;
     for (input, reply) in [
         ("probe-first", "reply probe-first"),
@@ -821,10 +961,13 @@ async fn managed_roundtrip(
 }
 
 fn peer() {
-    assert_eq!(
-        std::env::args().skip(1).collect::<Vec<_>>(),
-        ["--profile", "acp"]
-    );
+    let agy = std::env::args().nth(1).as_deref() == Some("acp");
+    if !agy {
+        assert_eq!(
+            std::env::args().skip(1).collect::<Vec<_>>(),
+            ["--profile", "acp"]
+        );
+    }
     let cwd = std::env::current_dir().unwrap();
     let mut trace = OpenOptions::new()
         .create(true)
@@ -851,6 +994,9 @@ fn peer() {
         match req["method"].as_str() {
             Some("initialize") => {
                 assert_eq!(params["protocolVersion"], 1);
+                if cwd.join("no-profile").exists() {
+                    return;
+                }
                 let version = if cwd.join("incompatible").exists() {
                     2
                 } else {
@@ -862,6 +1008,15 @@ fn peer() {
                 );
             }
             Some("session/new") => {
+                if cwd.join("auth").exists() || cwd.join("session-error").exists() {
+                    let code = if cwd.join("auth").exists() {
+                        -32000
+                    } else {
+                        -32603
+                    };
+                    out(json!({"id":id,"error":{"code":code,"message":"private-provider-detail"}}));
+                    continue;
+                }
                 assert_eq!(
                     Path::new(params["cwd"].as_str().unwrap())
                         .canonicalize()
@@ -880,7 +1035,21 @@ fn peer() {
                     .split_once("<user_request>\n")
                     .and_then(|(_, text)| text.strip_suffix("\n</user_request>"))
                     .unwrap_or(input);
-                let input = if input.starts_with("refreshed\n") {
+                let input = if input.starts_with("cancel-early\n") {
+                    assert!(!agy && input.contains("answer-first"));
+                    "cancel-early"
+                } else if input.starts_with("to-dsh\n") {
+                    assert!(
+                        !agy && input.contains("answer-first") && !input.contains("cancel-early")
+                    );
+                    "to-dsh"
+                } else if input.starts_with("back\n") {
+                    assert!(
+                        agy && input.contains("answer-to-dsh")
+                            && input.contains("answer-follow-up")
+                    );
+                    "back"
+                } else if input.starts_with("refreshed\n") {
                     assert!(params["prompt"][0]["text"]
                         .as_str()
                         .unwrap()
@@ -896,7 +1065,9 @@ fn peer() {
                 };
                 writeln!(trace, "{input}").unwrap();
                 match input {
-                    "first" | "replacement" | "refreshed" => message(&format!("answer-{input}")),
+                    "first" | "replacement" | "refreshed" | "to-dsh" | "follow-up" | "back" => {
+                        message(&format!("answer-{input}"))
+                    }
                     "recovery" => {
                         let raw = json!({"command":"pwd","cwd":cwd});
                         let mut ask = |tool: Value, expected: Value| {
@@ -966,6 +1137,10 @@ fn peer() {
                         out(
                             json!({"id":"ask-once","method":"session/request_permission","params":{"sessionId":session,"toolCall":{"toolCallId":"one-tool","rawInput":{"cwd":cwd}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
                         );
+                        cancelled = Some((id, input.into()));
+                        continue;
+                    }
+                    "cancel-early" => {
                         cancelled = Some((id, input.into()));
                         continue;
                     }

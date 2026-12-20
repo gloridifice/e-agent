@@ -72,6 +72,22 @@ impl Actor {
         self.broadcast(Update::Notice("Continuing with a fresh native session. Previous work was not retried; its outcome remains unknown.".into()))
     }
 
+    fn desktop_dsh(&self, target: BackendId) -> bool {
+        if !cfg!(windows)
+            || self.subscriptions.frontend() != Some(e_runtime::prompt::Frontend::Desktop)
+        {
+            return false;
+        }
+        if self.backend != BackendId::Dsh {
+            return target == BackendId::Dsh;
+        }
+        // A detached new chat can select ACP, but never reinterpret a live bridge or legacy history.
+        self.dsh.is_some()
+            && self.binding().is_none()
+            && !self.bindings.starting()
+            && self.scheduler.is_empty()
+    }
+
     pub(super) fn prepare_submission(
         &self,
         text: String,
@@ -98,11 +114,15 @@ impl Actor {
             }),
             "Invalid model route"
         );
-        if self.backend == BackendId::Dsh || route.backend == BackendId::Dsh {
+        ensure!(
+            route.backend != BackendId::Dsh || route.model.is_none(),
+            "DSH requires the native default model"
+        );
+        let needs_dsh = self.backend == BackendId::Dsh || route.backend == BackendId::Dsh;
+        let routed = self.backend == BackendId::Dsh && self.routed_backend();
+        if needs_dsh && !routed && !self.desktop_dsh(route.backend) {
             ensure!(
-                self.backend == BackendId::Dsh
-                    && route.backend == BackendId::Dsh
-                    && route.model.is_none(),
+                self.backend == BackendId::Dsh && route.backend == BackendId::Dsh,
                 "Shared DSH does not participate in routed handoffs"
             );
             ensure!(
@@ -197,8 +217,12 @@ impl Actor {
     ) -> anyhow::Result<()> {
         let id = entry.id;
         let frontend = owner.and_then(|_| self.subscriptions.frontend());
+        let desktop_dsh = self.desktop_dsh(entry.route.backend);
         let owner = owner.filter(|_| entry.route.backend == BackendId::Cursor);
         self.enqueue_submission(entry)?;
+        if desktop_dsh {
+            self.dsh = Some(dsh::Options::DesktopAcp);
+        }
         self.scheduler.remember_frontend(id, frontend);
         self.scheduler.remember_trust_owner(id, owner);
         Ok(())
@@ -294,6 +318,20 @@ impl Actor {
 
     pub(super) fn phase(&mut self, phase: SubmissionPhase) -> anyhow::Result<()> {
         if self.scheduler.phase(phase) {
+            self.publish_queue()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn cancel_unadmitted_dsh(&mut self) -> anyhow::Result<()> {
+        let id = self
+            .scheduler
+            .head()
+            .context("Missing cancelled DSH submission")?
+            .id;
+        self.fail_submission("DSH ACP confirmed cancellation without confirming input admission; it was not replayed", false);
+        if self.routed_backend() {
+            self.scheduler.remove(id);
             self.publish_queue()?;
         }
         Ok(())
@@ -473,7 +511,7 @@ impl Actor {
                     .scheduler
                     .head()
                     .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched);
-            if self.bindings.worker().is_none() && self.backend != BackendId::Dsh {
+            if self.bindings.worker().is_none() && self.routed_backend() {
                 self.bindings.require_send();
             }
             self.fail_submission(&format!("Submission was not retried: {error}"), uncertain);
@@ -525,7 +563,8 @@ impl Actor {
             running: self.status == AgentStatus::Running,
             dispatch: self.facts().check(Operation::Dispatch).is_ok(),
             route_matches: self.route_matches(&head.route),
-            can_interrupt: !self.antigravity_work_unconfirmed()
+            can_interrupt: !self.uses_dsh_acp()
+                && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::admitted),
             can_steer: self.evidence.steering().is_ok()
                 && self.log.as_ref().is_some_and(LiveTranscript::can_steer),

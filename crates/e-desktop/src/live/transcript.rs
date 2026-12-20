@@ -670,7 +670,7 @@ impl Transcript {
                 self.result = crate::port::Status::Failed;
                 self.put(
                     Id::SubmissionFailure(entry.id),
-                    Item::TurnOutcome(format!("{prefix}{error}")),
+                    Item::TurnOutcome(format!("{prefix}{}", crate::i18n::session_failure(error))),
                     false,
                 );
             }

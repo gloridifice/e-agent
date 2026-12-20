@@ -3,7 +3,7 @@ use e_runtime::spawn_runtime;
 
 #[tokio::test]
 async fn uncertain_source_retirement_does_not_authorize_candidate_dispatch() -> anyhow::Result<()> {
-    let mut bindings = Bindings::open(BackendId::Codex, None).await?;
+    let mut bindings = Bindings::open(true, None).await?;
     let source = spawn_runtime(
         Binding {
             instance: 1,

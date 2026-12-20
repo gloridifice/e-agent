@@ -31,8 +31,9 @@ impl Actor {
             self.facts().check(Operation::Refresh(source))?;
         } else {
             ensure!(
-                self.backend != BackendId::Dsh && route.backend != BackendId::Dsh,
-                "DSH cannot switch agents"
+                route.backend != BackendId::Dsh
+                    || self.dsh.as_ref().is_some_and(dsh::Options::routed),
+                "DSH handoff requires desktop ACP"
             );
             self.facts().check(Operation::Handoff(source))?;
         }
@@ -210,7 +211,11 @@ impl Actor {
             .replace_parent(binding, ready.bridge, ready.aliases);
         self.pi_decision_ids.clear();
         self.native_children_unverified = ready.collaboration;
-        self.evidence = Evidence::ready(ready.route.backend, self.uses_dsh_acp(), &capabilities);
+        self.evidence = Evidence::ready(
+            ready.route.backend,
+            self.dsh.as_ref().is_some_and(dsh::Options::is_acp),
+            &capabilities,
+        );
         self.models = match &ready.catalog {
             Some(CatalogEvent::Models { providers, .. }) => providers.clone(),
             _ => Vec::new(),

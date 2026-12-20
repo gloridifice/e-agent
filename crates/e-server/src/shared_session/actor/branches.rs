@@ -32,6 +32,7 @@ impl Actor {
             .context("Session service is stopping")?;
         let conversation = ConversationId::random()?;
         let continuation = match self.backend {
+            BackendId::Dsh if self.routed_backend() => BranchContinuation::HistoryHandoff,
             BackendId::Dsh if self.dsh.is_some() => BranchContinuation::FreshWithoutHistory,
             BackendId::Dsh => BranchContinuation::HistoryOnly,
             _ => BranchContinuation::HistoryHandoff,

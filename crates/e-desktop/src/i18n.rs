@@ -27,6 +27,29 @@ pub fn tr(zh: &'static str, en: &'static str) -> &'static str {
     }
 }
 
+pub fn session_failure(message: &str) -> std::borrow::Cow<'_, str> {
+    use e_runtime::agent::dsh_notice as dsh;
+    if ENGLISH.load(Ordering::Relaxed) {
+        return message.into();
+    }
+    let detail = message
+        .strip_prefix("Prompt was not sent: ")
+        .unwrap_or(message);
+    let diagnostic = detail
+        .strip_suffix(dsh::INSTALL)
+        .unwrap_or(detail)
+        .trim_end();
+    let hint = match diagnostic {
+        dsh::MISSING => "未找到 DSH，请检查 EAGENT_DSH_ACP_EXECUTABLE 或安装 DSH：",
+        dsh::INCOMPATIBLE => "当前 DSH 与 ACP v1 不兼容，请更新到兼容版本：",
+        dsh::STARTUP => "DSH 无法以 --profile acp 启动。如果缺少 acp 配置，请更新 DSH：",
+        dsh::AUTH => return "DSH 需要身份验证，请检查 DSH 的登录或凭据配置。".into(),
+        dsh::TIMEOUT => return "DSH ACP 启动超时，请检查 DSH 命令和网络连接。".into(),
+        _ => return message.into(),
+    };
+    format!("{hint}{}", dsh::INSTALL).into()
+}
+
 pub fn action_name(action: e_frontend::key_mapping::Action) -> &'static str {
     use e_frontend::key_mapping::Action::*;
     match action {

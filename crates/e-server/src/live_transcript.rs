@@ -691,6 +691,15 @@ impl LiveTranscript {
                 DeliveryState::Settled,
             )
             .await?;
+        if let Some(context) = &input.context {
+            self.conversation
+                .transition_delivery(
+                    context.clone(),
+                    DeliveryState::Uncertain,
+                    DeliveryState::Settled,
+                )
+                .await?;
+        }
         self.native_input = None;
         Ok(true)
     }
@@ -972,23 +981,13 @@ impl LiveTranscript {
                     )
                     .await?;
             }
-            if self.backend == BackendId::Dsh {
-                self.conversation
-                    .transition_delivery(
-                        input.delivery.clone(),
-                        DeliveryState::Accepted,
-                        DeliveryState::Settled,
-                    )
-                    .await?;
-            } else {
-                self.conversation
-                    .settle_context_turn(
-                        self.binding.clone(),
-                        input.delivery.clone(),
-                        !input.context_excluded && !input.record,
-                    )
-                    .await?;
-            }
+            self.conversation
+                .settle_context_turn(
+                    self.binding.clone(),
+                    input.delivery.clone(),
+                    !input.context_excluded && !input.record,
+                )
+                .await?;
             self.native_input = None;
             if let Some(observation) = &mut self.dsh_observation {
                 observation.phase = DshCapture::Finished;

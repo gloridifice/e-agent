@@ -197,6 +197,7 @@ pub(super) enum Operation {
 
 pub(super) struct Facts {
     backend: BackendId,
+    routed: bool,
     binding: Option<Binding>,
     worker: bool,
     starting: bool,
@@ -225,6 +226,7 @@ impl Actor {
     pub(super) fn facts(&self) -> Facts {
         Facts {
             backend: self.backend,
+            routed: self.routed_backend(),
             binding: self.binding(),
             worker: self.bindings.worker().is_some(),
             starting: self.bindings.starting(),
@@ -347,7 +349,7 @@ impl Facts {
                 if self.binding != Some(source) {
                     return Err(Hold::Stale);
                 }
-                if self.backend == BackendId::Dsh && matches!(operation, Handoff(_)) {
+                if !self.routed && matches!(operation, Handoff(_)) {
                     return Err(Hold::Unsupported);
                 }
                 self.settled_source()

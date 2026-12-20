@@ -637,7 +637,14 @@ impl Actor {
                     })
                 }),
             };
-            let dsh = if temporary && backend == BackendId::Dsh && bindings.is_empty() {
+            let dsh = if cfg!(windows)
+                && backend == BackendId::Dsh
+                && bindings.iter().any(|b| {
+                    Some(&b.id) == info.active_binding.as_ref()
+                        && b.compatibility == dsh::DESKTOP_ACP
+                }) {
+                Some(dsh::Options::DesktopAcp)
+            } else if temporary && backend == BackendId::Dsh && bindings.is_empty() {
                 let mode = lease
                     .temporary_dsh_mode()
                     .await?
@@ -674,7 +681,9 @@ impl Actor {
                 draft,
             )
         };
-        let bindings = bindings::Bindings::open(backend, lease.as_ref()).await?;
+        let recoverable =
+            backend != BackendId::Dsh || dsh.as_ref().is_some_and(dsh::Options::routed);
+        let bindings = bindings::Bindings::open(recoverable, lease.as_ref()).await?;
         if let Some(lease) = &lease {
             lease.interrupt_orphaned_btw().await?;
         }
@@ -1013,7 +1022,7 @@ impl Actor {
                                     )
                                     .await?;
                             }
-                            if self.backend == BackendId::Dsh {
+                            if !self.routed_backend() {
                                 self.scheduler.defer_reply(client, id);
                             }
                             Ok(())
@@ -1234,7 +1243,11 @@ impl Actor {
     }
 
     fn uses_dsh_acp(&self) -> bool {
-        self.dsh.as_ref().is_some_and(dsh::Options::is_acp)
+        self.backend == BackendId::Dsh && self.dsh.as_ref().is_some_and(dsh::Options::is_acp)
+    }
+
+    fn routed_backend(&self) -> bool {
+        self.backend != BackendId::Dsh || self.dsh.as_ref().is_some_and(dsh::Options::routed)
     }
 
     fn antigravity_work_unconfirmed(&self) -> bool {
@@ -1242,7 +1255,7 @@ impl Actor {
     }
 
     fn can_interrupt_before_echo(&self) -> bool {
-        self.backend == BackendId::Claude
+        (self.backend == BackendId::Claude || self.uses_dsh_acp())
             && self.status != AgentStatus::Idle
             && self.scheduler.only_dispatched_prompt()
     }
@@ -2089,7 +2102,6 @@ impl Actor {
                 let mut record_echo = false;
                 let mut dsh_echo = false;
                 if let Some(log) = &mut self.log {
-                    dsh_echo = self.backend == BackendId::Dsh && log.owns_dsh_user_echo(&event);
                     if is_pi
                         && log.pi_rejection(&event).await?.is_some()
                         && self.operations.record().is_none()
@@ -2104,6 +2116,7 @@ impl Actor {
                             .await?;
                     } else {
                         log.original_echo(&mut event);
+                        dsh_echo = self.backend == BackendId::Dsh && log.owns_dsh_user_echo(&event);
                     }
                     let model = self
                         .live_model
@@ -2177,7 +2190,7 @@ impl Actor {
                     event,
                 )?;
                 if self.backend == BackendId::Dsh {
-                    if admitted {
+                    if admitted && !self.routed_backend() {
                         self.dsh_delivery_status(Some(if self.evidence.dsh_settlement {
                             dsh::SETTLING
                         } else {
@@ -2186,10 +2199,12 @@ impl Actor {
                     } else if dsh_settled
                         && self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
                     {
-                        self.dsh_delivery_status(None)?;
+                        if !self.routed_backend() {
+                            self.dsh_delivery_status(None)?;
+                        }
                         if self.operations.cancellation() == Some(DshCancellation::Matched) {
-                            if cancelled_without_admission {
-                                self.fail_submission("DSH ACP confirmed cancellation without confirming input admission; it was not replayed", false);
+                            if cancelled_without_admission && self.owns_prompt(operation) {
+                                self.cancel_unadmitted_dsh()?;
                             }
                             self.retire_cancelled_acp().await?;
                         }
@@ -2253,7 +2268,7 @@ impl Actor {
                     }
                     return Err(error.into());
                 }
-                if self.backend == BackendId::Dsh
+                if !self.routed_backend()
                     && error.kind == RuntimeErrorKind::Uncertain
                     && self.owns_prompt(operation)
                 {
@@ -2349,7 +2364,7 @@ impl Actor {
         self.native_compaction = None;
         self.finish_start(Some(error));
         self.scheduler.take_recovery();
-        if self.backend != BackendId::Dsh {
+        if self.routed_backend() {
             if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
                 if let Err(error) = lease
                     .retire_failed_binding(log.task_parent().0, false)
@@ -2411,14 +2426,16 @@ impl Actor {
         let _ = self.withdraw_question("retired");
         self.pi_decision_ids.clear();
         if self.backend == BackendId::Dsh && (self.log.is_some() || self.uses_dsh_acp()) {
-            self.dsh = None;
+            if !self.routed_backend() {
+                self.dsh = None;
+            }
             self.operations.retire_cancellation();
         }
         self.log = None;
         self.live_model = None;
         self.status = AgentStatus::Idle;
         self.stop_worker().await;
-        if self.backend != BackendId::Dsh {
+        if self.routed_backend() {
             self.bindings.require_send();
         }
         if let Err(error) = self.stop_tasks().await {

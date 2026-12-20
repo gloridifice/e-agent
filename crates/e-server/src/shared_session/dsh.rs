@@ -16,6 +16,7 @@ use crate::{
     storage::{Conversation, Watermark},
 };
 
+pub(super) const DESKTOP_ACP: &str = "dsh-acp-routed-v1";
 pub(super) const STATUS_KEY: &str = "dsh-shared-delivery";
 pub(super) const UNCONFIRMED: &str =
     "DSH submission and settlement cannot be confirmed; it will not be retried. Only one prompt is allowed on this shared DSH binding.";
@@ -27,7 +28,8 @@ pub(super) const SETTLING: &str =
 #[derive(Clone)]
 pub(super) enum Options {
     Bridge { url: String, mode: String },
-    Acp { executable: Option<PathBuf> },
+    ExperimentalAcp,
+    DesktopAcp,
 }
 
 impl Options {
@@ -38,7 +40,7 @@ impl Options {
                 executable.as_ref().is_none_or(|path| path.is_absolute()),
                 "EAGENT_DSH_ACP_EXECUTABLE must be an absolute path"
             );
-            return Ok(Self::Acp { executable });
+            return Ok(Self::ExperimentalAcp);
         }
         ensure!(url.len() <= 4096, "DSH WebSocket URL is too long");
         let parsed = url::Url::parse(&url)?;
@@ -50,8 +52,16 @@ impl Options {
         Ok(Self::Bridge { url, mode })
     }
 
+    pub fn routed(&self) -> bool {
+        matches!(self, Self::DesktopAcp)
+    }
+
+    pub fn managed(&self) -> bool {
+        self.is_acp() && acp::requested()
+    }
+
     pub fn is_acp(&self) -> bool {
-        matches!(self, Self::Acp { .. })
+        matches!(self, Self::ExperimentalAcp | Self::DesktopAcp)
     }
 }
 
@@ -59,6 +69,7 @@ pub(super) struct Plan {
     cwd: PathBuf,
     watermark: Watermark,
     acp: bool,
+    routed: bool,
     refresh: bool,
 }
 
@@ -74,8 +85,10 @@ impl Plan {
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let watermark = lease.watermark().await?;
         let acp = options.is_acp();
+        let routed = options.routed();
         let worker = match options {
-            Options::Acp { executable } => {
+            Options::ExperimentalAcp | Options::DesktopAcp => {
+                let executable = acp::configured_executable();
                 ensure!(cwd.to_str().is_some(), "DSH ACP requires a UTF-8 workspace");
                 acp::open(
                     binding,
@@ -107,6 +120,7 @@ impl Plan {
                 cwd: cwd.into(),
                 watermark,
                 acp,
+                routed,
                 refresh,
             },
             worker,
@@ -142,6 +156,7 @@ impl Plan {
         self,
         lease: &Conversation,
         attached: &AttachedSession,
+        shared_route: Option<String>,
         input: crate::history::context::Input<'_>,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
         ensure!(
@@ -161,7 +176,7 @@ impl Plan {
                 && !lease.has_unsettled_tasks().await?,
             "Source history or delivery changed during startup; nothing was sent"
         );
-        let context = if self.acp && self.refresh {
+        let context = if self.routed || (self.acp && self.refresh) {
             crate::history::context::prepare_for(
                 lease,
                 BackendId::Dsh,
@@ -175,12 +190,14 @@ impl Plan {
         } else {
             None
         };
-        LiveTranscript::attach(
+        LiveTranscript::attach_with_route(
             lease.clone(),
             BackendId::Dsh,
             attached,
             None,
-            if self.acp {
+            if self.routed {
+                DESKTOP_ACP
+            } else if self.acp {
                 "dsh-acp-shared-fresh-v1"
             } else {
                 "dsh-shared-fresh-v1"
@@ -188,6 +205,7 @@ impl Plan {
             .into(),
             None,
             context,
+            shared_route.filter(|_| self.routed),
         )
         .await
     }

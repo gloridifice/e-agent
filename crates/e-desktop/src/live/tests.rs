@@ -720,14 +720,18 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
             break;
         }
     }
-    // The service refuses this cross-DSH route before any backend can start.
+    // DSH can only use the native default; reject an exact model before activation.
     commands
         .send(Command::Send(
             2,
             "private draft".into(),
             Route {
                 backend: BackendId::Dsh,
-                model: None,
+                model: Some(e_runtime::agent::ModelSelection {
+                    provider: "unsupported".into(),
+                    model: "exact".into(),
+                    reasoning_effort: None,
+                }),
             },
             PromptDelivery::Asap,
         ))

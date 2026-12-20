@@ -127,6 +127,18 @@ pub fn is_provider_login_command(name: &str) -> bool {
     name.eq_ignore_ascii_case("login") || name.eq_ignore_ascii_case("logout")
 }
 
+/// Stable fallback messages for clients that receive plain-text session errors.
+pub mod dsh_notice {
+    pub const INSTALL: &str = "npm install -g @deepseek-ai/dsh@0.2.2-rc.5";
+    pub const MISSING: &str = "DSH CLI not found. Install it or check EAGENT_DSH_ACP_EXECUTABLE.";
+    pub const INCOMPATIBLE: &str =
+        "DSH did not negotiate ACP v1. Update DSH to a compatible version.";
+    pub const STARTUP: &str =
+        "DSH could not start with --profile acp. If this profile is missing, update DSH.";
+    pub const AUTH: &str = "DSH requires authentication. Check your native DSH credentials.";
+    pub const TIMEOUT: &str = "DSH ACP startup timed out. Check the CLI and network connection.";
+}
+
 /// Time budget for a detached, metadata-only model probe.
 pub const MODEL_DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 

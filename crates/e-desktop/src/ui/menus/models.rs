@@ -640,7 +640,8 @@ impl Desktop {
         for (j, &idx) in p.groups.get(p.provider).into_iter().flatten().enumerate() {
             let r = &self.models[idx];
             let checked = current.is_some_and(|c| same_model(c, r));
-            let new_chat = !checked
+            let new_chat = !cfg!(windows)
+                && !checked
                 && (r.backend == BackendId::Dsh
                     || current.is_some_and(|c| c.backend == BackendId::Dsh));
             let label = r.model.as_ref().map_or_else(

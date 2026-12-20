@@ -48,6 +48,7 @@ fn a_record_can_reconcile_itself_but_not_release_unrelated_work() {
     };
     let mut facts = Facts {
         backend: BackendId::Pi,
+        routed: true,
         binding: Some(source),
         worker: true,
         starting: false,

@@ -292,13 +292,11 @@ impl Preparation {
 
 impl Bindings {
     pub(super) async fn open(
-        backend: BackendId,
+        recoverable: bool,
         lease: Option<&Conversation>,
     ) -> anyhow::Result<Self> {
         let intent = match lease {
-            Some(lease)
-                if backend != BackendId::Dsh && !lease.unsettled(None).await?.is_empty() =>
-            {
+            Some(lease) if recoverable && !lease.unsettled(None).await?.is_empty() => {
                 Intent::AwaitingSend
             }
             Some(lease) if lease.requires_fresh_binding().await? => Intent::Fresh,

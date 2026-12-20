@@ -129,7 +129,8 @@ impl Plan {
                 let options = dsh.ok_or_else(|| {
                     anyhow::anyhow!("Saved DSH history is read-only without a live shared binding")
                 })?;
-                let bridge = if options.is_acp() {
+                anyhow::ensure!(route.is_none(), "DSH requires the native default model");
+                let bridge = if options.managed() {
                     Some(Bridge::shared_mcp().await?)
                 } else {
                     None
@@ -235,7 +236,7 @@ impl Plan {
             }
             Self::Dsh(plan, bridge) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected DSH continuation event");
-                let (log, notice) = plan.commit(lease, attached, input).await?;
+                let (log, notice) = plan.commit(lease, attached, shared_route, input).await?;
                 Ok((log, notice, bridge, None))
             }
         }

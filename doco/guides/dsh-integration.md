@@ -1,7 +1,17 @@
 # DSH integration
 
 > Status: Current
-> Authority: DSH profile setup, bridge deployment, and upgrade workflow. Exact setup state and launcher behavior remain governed by [current contracts](../specs/dsh-bridge.md#deployment), source, and tests.
+> Authority: Windows Desktop ACP prerequisites and [WebSocket bridge deployment](../specs/dsh-bridge.md#deployment).
+
+## Windows Desktop
+
+Install a DSH CLI with the `acp` profile and configure native DSH authentication. The tested combination is Node.js 24.21.0 and `npm install --global @deepseek-ai/dsh@0.2.2-rc.5`. Check `where.exe dsh` and `dsh --version` if multiple Node installations are present. To select a specific launcher, set `EAGENT_DSH_ACP_EXECUTABLE` to its absolute `.cmd` or `.exe` path before starting `e-server`. Restart the service after changing its environment.
+
+Select DSH's native default in the current chat and send ordinary text. Desktop uses `dsh --profile acp` without `e dsh setup`, a WebSocket service or an experimental setting. An incompatible CLI fails without trying the bridge. A previous bridge conversation is not converted to ACP.
+
+## WebSocket bridge
+
+The remaining instructions apply to the default terminal route and non-Windows Desktop.
 
 The DSH module in `e-server` embeds the production bridge package and canonical protocol contract at build time. The bridge runs inside a dedicated DSH profile named `e`; replacing files in the repository does not update that deployed copy or a running DSH service.
 

@@ -1817,6 +1817,7 @@ impl Client {
         if self.transcript.reports_failure(&message) {
             return Ok(());
         }
+        let message = crate::i18n::session_failure(&message).into_owned();
         self.transcript.result = Status::Failed;
         self.transcript.notice(message.clone());
         self.out.send(Event::Error(Some(self.key), message)).await?;

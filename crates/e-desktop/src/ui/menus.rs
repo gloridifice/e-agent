@@ -702,7 +702,8 @@ impl Desktop {
                 if same_model(chat.route(), &r) {
                     return;
                 }
-                if chat.remote.is_none()
+                if !cfg!(windows)
+                    && chat.remote.is_none()
                     && (r.backend == BackendId::Dsh
                         || self.chats[&k].session.info.route.backend == BackendId::Dsh)
                 {

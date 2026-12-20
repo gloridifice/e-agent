@@ -20,7 +20,7 @@ pub fn installed_agents() -> Vec<BackendId> {
             BackendId::Pi => pi::process::PiLaunchOptions::for_cwd(cwd.clone())
                 .locate_executable()
                 .is_some(),
-            BackendId::Dsh if !dsh::acp::requested() => {
+            BackendId::Dsh if !cfg!(windows) && !dsh::acp::requested() => {
                 dsh::dsh_env::installed_executable().is_some()
             }
             BackendId::Codex | BackendId::Antigravity | BackendId::Dsh => {
@@ -191,9 +191,9 @@ mod tests {
             assert!(result.status.success(), "{result:?}");
         };
         check("1", "custom.exe", "yes");
-        check("0", "custom.exe", "no");
+        check("0", "custom.exe", "yes");
         std::fs::write(bin.join("dsh.cmd"), []).unwrap();
-        check("0", "missing.exe", "yes");
+        check("0", "missing.exe", "no");
         check("1", "missing.exe", "no");
     }
 

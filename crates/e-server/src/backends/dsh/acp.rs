@@ -2,8 +2,8 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use e_runtime::{
     agent::{
-        ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent, MessageSource,
-        SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolCapability,
+        dsh_notice, ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent,
+        MessageSource, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolCapability,
     },
     spawn_runtime,
     tool_observation::{Shell, ToolCall, ToolInvocation, ToolResult},
@@ -71,8 +71,8 @@ async fn run(
             "DSH ACP process-tree settlement is only qualified on Windows",
         ));
     }
-    let executable = locate_executable(executable)
-        .ok_or_else(|| err("DSH CLI not found; install a compatible DSH with the ACP profile"))?;
+    let executable =
+        locate_executable(executable).ok_or_else(|| install_hint(dsh_notice::MISSING))?;
     let mut cmd = e_runtime::background_process::async_command(&executable);
     cmd.args(["--profile", "acp"]).current_dir(&cwd);
     let mut io = Transport::spawn(cmd, "DSH", 8 * 1024 * 1024).map_err(|cause| {
@@ -93,7 +93,7 @@ async fn run(
     };
     io.close().await.map_err(|cause| {
         error(
-            RuntimeErrorKind::Uncertain,
+            RuntimeErrorKind::CleanupUnconfirmed,
             format!("DSH ACP process-tree teardown could not be verified: {cause}"),
         )
     })?;
@@ -170,9 +170,7 @@ async fn drive(
     )
     .await?;
     if initialized["protocolVersion"] != 1 || !initialized["agentCapabilities"].is_object() {
-        return Err(err(
-            "DSH --profile acp did not negotiate ACP v1 capabilities",
-        ));
+        return Err(install_hint(dsh_notice::INCOMPATIBLE));
     }
     let mcp = match &host_mcp {
         Some(mcp) if initialized["agentCapabilities"]["mcpCapabilities"]["http"] == true => {
@@ -275,7 +273,10 @@ async fn drive(
             frame = io.recv() => match frame? {
                 Frame::Reply { id, result } => {
                     let Some(p) = active.take().filter(|p| p.id == id) else { return Err(err("Unexpected DSH ACP reply ID")) };
-                    let result = result.map_err(|cause| err(format!("DSH ACP prompt settlement unconfirmed (RPC {})", cause.code)))?;
+                    let result = result.map_err(|cause| match cause.code {
+                        -32000 => err(dsh_notice::AUTH),
+                        code => err(format!("DSH ACP prompt settlement unconfirmed (RPC {code})")),
+                    })?;
                     let reason = result["stopReason"].as_str().unwrap_or_default();
                     if let Some(pending) = p.approvals.front() { withdraw(ep, p.operation, pending).await?; }
                     if reason == "cancelled" {
@@ -315,6 +316,10 @@ async fn drive(
     }
 }
 
+fn install_hint(message: &str) -> RuntimeError {
+    err(format!("{message} {}", dsh_notice::INSTALL))
+}
+
 async fn setup(io: &mut Transport, method: &str, params: Value) -> Result<Value, RuntimeError> {
     io.exchange(
         method,
@@ -324,12 +329,15 @@ async fn setup(io: &mut Transport, method: &str, params: Value) -> Result<Value,
         |id, _, _| rpc_error(id, -32601, "Unsupported DSH ACP client method"),
     )
     .await
-    .map_err(|cause| err(format!("DSH --profile acp {method}: {cause}")))?
-    .map_err(|cause| {
-        err(format!(
-            "DSH --profile acp {method} failed (RPC {})",
-            cause.code
-        ))
+    .map_err(|cause| match cause.kind {
+        RuntimeErrorKind::Uncertain => err(dsh_notice::TIMEOUT),
+        RuntimeErrorKind::Transport if method == "initialize" => install_hint(dsh_notice::STARTUP),
+        _ => err(format!("DSH --profile acp {method}: {cause}")),
+    })?
+    .map_err(|cause| match cause.code {
+        -32000 => err(dsh_notice::AUTH),
+        -32601 => install_hint(dsh_notice::INCOMPATIBLE),
+        code => err(format!("DSH --profile acp {method} failed (RPC {code})")),
     })
 }
 
