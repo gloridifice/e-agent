@@ -88,9 +88,17 @@ pub(super) fn empty(symbol: Glyph, title: &'static str, detail: &'static str, cx
         .child(caption(detail, cx))
 }
 
-pub(super) fn search(state: &Entity<InputState>, hint: &'static str, cx: &App) -> Div {
+pub(super) fn search(state: &Entity<InputState>, hint: &'static str, cx: &App) -> Stateful<Div> {
     let c = theme::colors(cx);
+    let focus = state.read(cx).focus_handle(cx);
     row()
+        .id(hint)
+        .on_click(move |_, w, cx| {
+            if !focus.is_focused(w) {
+                focus.focus(w, cx);
+                w.request_virtual_keyboard();
+            }
+        })
         .flex_shrink_0()
         .pl(px(12.))
         .rounded(px(13.))
@@ -119,7 +127,7 @@ pub(super) fn search(state: &Entity<InputState>, hint: &'static str, cx: &App) -
                         .appearance(false)
                         .bordered(false)
                         .aria_label(hint)
-                        .h(px(44.)),
+                        .min_h(px(44.)),
                 ),
         )
 }

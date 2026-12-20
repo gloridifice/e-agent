@@ -41,7 +41,9 @@ impl Mobile {
                 }),
             ));
         } else if main
-            && r.chat.as_ref().is_some_and(|chat| chat.controller)
+            && r.chat
+                .as_ref()
+                .is_some_and(|chat| chat.controller && chat.busy)
             && r.pending.is_none()
             && r.confirm.is_none()
         {
@@ -148,7 +150,23 @@ impl Mobile {
                 cx,
             ));
         };
+        let mut previous = None;
         for (i, choice) in models.choices.iter().enumerate() {
+            let specific = choice.route.model.is_some();
+            if previous != Some(specific) {
+                list = list.child(
+                    caption(if specific { "Models" } else { "Agent defaults" }, cx).when(
+                        previous.is_some(),
+                        |v| {
+                            v.mt(px(16.))
+                                .pt(px(16.))
+                                .border_t_1()
+                                .border_color(rgb(c.surface))
+                        },
+                    ),
+                );
+                previous = Some(specific);
+            }
             let mut routes = vec![choice.route.clone()];
             for effort in &choice.efforts {
                 let mut route = choice.route.clone();
@@ -218,6 +236,9 @@ impl Mobile {
                         row()
                             .flex_shrink_0()
                             .justify_center()
+                            .gap(px(6.))
+                            .text_color(rgb(c.text_secondary))
+                            .child(glyph(Glyph::Cpu, 15.))
                             .child(self.model_button(cx)),
                     )
                 },

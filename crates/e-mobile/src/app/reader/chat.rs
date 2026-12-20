@@ -214,7 +214,7 @@ impl Mobile {
         } else {
             None
         };
-        let mut bar = row().flex_shrink_0().gap(px(4.)).child(
+        let mut bar = row().flex_shrink_0().gap(px(8.)).child(
             target(
                 "actions",
                 label
@@ -225,7 +225,9 @@ impl Mobile {
             .justify_center()
             .child(glyph(Glyph::Plus, 20.))
             .when_some(label, |v, t| {
-                v.text_size(px(14.))
+                v.pl(px(6.))
+                    .pr(px(6.))
+                    .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t)
             })
@@ -240,7 +242,11 @@ impl Mobile {
             bar = bar.child(
                 icon("send", "Send", Glyph::ArrowUp, cx)
                     .rounded_full()
-                    .bg(rgb(c.accent))
+                    .bg(rgb(if r.composer.read(cx).text().len() == 0 {
+                        c.text_muted
+                    } else {
+                        c.accent
+                    }))
                     .text_color(rgb(c.background))
                     .active(move |s| s.bg(rgb(c.link_hover)))
                     .on_click(cx.listener(|this, _, w, cx| {

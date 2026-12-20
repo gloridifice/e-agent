@@ -318,7 +318,15 @@ impl Mobile {
                 )),
             );
         }
-        list.child(attachments).child(paths)
+        list.child(attachments).child(paths).child(
+            action("stop-session", "Stop", cx)
+                .mt(px(8.))
+                .text_color(rgb(c.error))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    dismiss(w, cx);
+                    this.act(Action::StopAll, cx);
+                })),
+        )
     }
 
     fn review(
@@ -343,7 +351,7 @@ impl Mobile {
                 }
                 card = card
                     .child(heading(label.clone()))
-                    .child(reason.clone())
+                    .when(!reason.trim().is_empty(), |v| v.child(reason.clone()))
                     .child(caption(format!("{:?} · Once", review.action), cx))
                     .when_some(review.reason.clone(), |p, r| p.child(caption(r, cx)));
                 for field in &review.fields {
