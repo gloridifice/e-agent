@@ -893,6 +893,50 @@ fn composer_activation_edges_follow_the_last_trigger(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn observer_retries_takeover_without_editing_or_losing_the_draft(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    let editor = window.update(|w, cx| {
+        let editor = app.view.read(cx).chats[&k].composer.editor.clone().unwrap();
+        editor.update(cx, |field, cx| {
+            field.set_value("draft", w, cx);
+            field.set_selected_range(1..4, cx);
+            field.focus(w, cx);
+        });
+        editor
+    });
+    app.tx.try_send(Event::Control(k, false)).unwrap();
+    window.run_until_parked();
+    press(app.handle, &mut window, "backspace", false);
+    press(app.handle, &mut window, "secondary-l", false);
+    let point = window.update(|_, cx| {
+        let s = app.view.read(cx);
+        assert!(s.menu.is_none());
+        assert_eq!(editor.read(cx).value(), "draft");
+        let bounds = s.chats[&k].viewport.scroll.bounds();
+        gpui::point(bounds.center().x, bounds.bottom() - px(46.))
+    });
+    window.simulate_mouse_move(point, None, Default::default());
+    for failed in [true, false] {
+        window.simulate_click(point, Default::default());
+        window.simulate_click(point, Default::default());
+        assert!(matches!(app.rx.try_recv(), Ok(Command::TakeControl(key)) if key == k));
+        assert!(app.rx.is_empty());
+        app.tx
+            .try_send(if failed {
+                Event::TakeoverFailed(k, "Session busy".into())
+            } else {
+                Event::Control(k, true)
+            })
+            .unwrap();
+        window.run_until_parked();
+    }
+    press(app.handle, &mut window, "backspace", false);
+    window.update(|_, cx| assert_eq!(editor.read(cx).value(), "dt"));
+}
+
+#[gpui::test]
 fn picker_returns_focus_only_to_the_initiating_composer(cx: &mut TestAppContext) {
     use gpui::Focusable;
     let OpenDesktop {

@@ -95,14 +95,57 @@ pub(super) fn call(tool: &ToolActivity) -> ToolDetail {
     detail
 }
 
-pub(crate) fn remote_preview(bytes: &[u8]) -> Option<ToolDetail> {
-    let preview: e_runtime::tool_data::ToolPreview = serde_json::from_slice(bytes).ok()?;
-    if !e_runtime::remote_resources::public_preview(&preview) {
-        return None;
+pub(crate) fn remote_preview(bytes: &[u8]) -> Result<ToolDetail, &'static str> {
+    use crate::i18n::tr;
+    let unavailable = tr("主机未提供预览", "Preview unavailable on host");
+    use e_runtime::remote_resources::{
+        Inspection, MAX_PREVIEW_BYTES, MAX_PREVIEW_SECTIONS, PreviewBody, public_preview,
+        valid_section,
+    };
+    if bytes.len() > MAX_PREVIEW_BYTES {
+        return Err(unavailable);
+    }
+    let PreviewBody {
+        preview,
+        inspection,
+    } = serde_json::from_slice(bytes).map_err(|_| unavailable)?;
+    if !public_preview(&preview) {
+        return Err(unavailable);
     }
     let mut detail = ToolDetail::default();
-    primary_sections(&mut detail, Some(&preview.primary), None);
-    (!detail.sections.is_empty()).then_some(detail)
+    match inspection {
+        None => primary_sections(&mut detail, Some(&preview.primary), None),
+        Some(Inspection::Unavailable) => return Err(unavailable),
+        Some(Inspection::Protected) => {
+            return Err(tr(
+                "主机已保护敏感信息",
+                "Sensitive information protected by host",
+            ));
+        }
+        Some(Inspection::Available {
+            sections,
+            truncated,
+        }) => {
+            if sections.is_empty() || sections.len() > MAX_PREVIEW_SECTIONS {
+                return Err(unavailable);
+            }
+            for (kind, text) in sections {
+                if !valid_section(&kind, &text) {
+                    return Err(unavailable);
+                }
+                detail.push(kind, &text);
+            }
+            if truncated {
+                detail.push(
+                    Section::Plain,
+                    crate::i18n::tr("[输出已截断]", "[Output truncated]"),
+                );
+            }
+        }
+    }
+    (!detail.sections.is_empty())
+        .then_some(detail)
+        .ok_or(unavailable)
 }
 
 fn primary_sections(
@@ -203,23 +246,12 @@ pub(super) fn mutation(diff: Option<MutationDiff>, values: &[MutationHunk]) -> T
 
 fn hunks(detail: &mut ToolDetail, values: &[MutationHunk]) {
     for value in values {
-        let mut result = String::new();
-        if let Some(path) = &value.path {
-            result.push_str(&format!("--- {path}\n+++ {path}\n"));
-        }
-        for (sign, text) in [('-', &value.old), ('+', &value.new)] {
-            for line in text.iter().flat_map(|text| text.lines()) {
-                result.push(sign);
-                result.push_str(line);
-                result.push('\n');
-            }
-        }
         detail.push(
             Section::Diff {
                 path: value.path.clone().unwrap_or_default(),
                 start: value.anchor_line.unwrap_or(0).saturating_add(1),
             },
-            &result,
+            &value.display_diff(),
         );
     }
 }

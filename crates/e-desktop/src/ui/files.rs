@@ -145,7 +145,7 @@ impl Desktop {
     }
 
     fn insert_reference(&mut self, k: Key, id: u64, w: &mut Window, cx: &mut Cx) -> bool {
-        let Some(editor) = self.chats.get(&k).and_then(|c| c.composer.editor.clone()) else {
+        let Some(editor) = self.chats.get(&k).and_then(|c| c.input_editor()).cloned() else {
             return false;
         };
         let inserted = editor.update(cx, |field, cx| {

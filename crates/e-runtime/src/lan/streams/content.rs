@@ -197,6 +197,19 @@ async fn finish_upload(mut send: SendStream, mut recv: RecvStream) -> Result<u64
     Ok(send.id().index())
 }
 
+fn validate_download(resource: &Resource, kind: ResourceKind) -> Result<()> {
+    let limit = if kind == ResourceKind::Preview {
+        crate::remote_resources::MAX_PREVIEW_BYTES as u64
+    } else {
+        MAX_RESOURCE_BYTES
+    };
+    ensure!(
+        resource.kind == kind && resource.length <= limit,
+        "invalid resource"
+    );
+    Ok(())
+}
+
 impl Visit {
     pub async fn download(
         &self,
@@ -214,7 +227,7 @@ impl Visit {
                 }))
                 .await?;
             let meta: Resource = ipc.recv().await?.context("download unavailable")?;
-            ensure!(meta.kind == kind, "wrong resource kind");
+            validate_download(&meta, kind)?;
             let bytes = ipc.read_resource(meta.length).await?;
             Ok((meta, bytes))
         })
@@ -285,10 +298,7 @@ pub async fn download(
         .await?;
         send.finish()?;
         let resource: Resource = header(&mut recv).await?;
-        ensure!(
-            resource.kind == kind && resource.length <= MAX_RESOURCE_BYTES,
-            "invalid resource"
-        );
+        validate_download(&resource, kind)?;
         let bytes = recv.read_to_end(resource.length as usize).await?;
         ensure!(bytes.len() as u64 == resource.length, "truncated resource");
         tokio::task::spawn_blocking(move || {

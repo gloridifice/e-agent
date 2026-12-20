@@ -1,3 +1,4 @@
+mod branch;
 use super::content::Streams;
 #[cfg(all(test, windows))]
 mod tests;
@@ -24,6 +25,7 @@ use tokio::{
 struct Mounted {
     scope: Arc<Scope>,
     hold: RemoteHold,
+    branch: Arc<branch::Probe>,
 }
 
 #[derive(Default)]
@@ -143,7 +145,14 @@ impl Link {
                     ensure!(mounts.active.len() < 128, "too many mounts");
                     let name = ConversationId::random()?;
                     let hold = self.service.hold_remote(name.as_str())?;
-                    mounts.active.insert(workspace, Mounted { scope, hold });
+                    mounts.active.insert(
+                        workspace,
+                        Mounted {
+                            scope,
+                            hold,
+                            branch: Default::default(),
+                        },
+                    );
                 }
                 Ok(Reply::Ok)
             }
@@ -162,6 +171,24 @@ impl Link {
                     Ok(Reply::Conversations(
                         self.catalog.list_conversations(&workspace, before).await?,
                     ))
+                })
+                .await
+            }
+            Request::Branch {
+                workspace,
+                revision,
+            } => {
+                self.scoped(&workspace, revision, async {
+                    let (scope, probe) = {
+                        let mounts = self.mounts.lock().unwrap();
+                        ensure!(mounts.revision(&workspace) == revision, "mount retired");
+                        let mount = mounts.active.get(&workspace).context("not attached")?;
+                        (mount.scope.clone(), mount.branch.clone())
+                    };
+                    scope.check(None).await?;
+                    let status = probe.read(&scope.workspace).await;
+                    scope.check(None).await?;
+                    Ok(Reply::Branch(status))
                 })
                 .await
             }

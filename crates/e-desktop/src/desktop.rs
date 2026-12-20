@@ -35,6 +35,7 @@ pub struct QueueEdit {
 mod chat;
 mod panels;
 pub use chat::Chat;
+pub(crate) use chat::Takeover;
 pub(crate) use panels::{MovablePanel, PanelArea, PanelPlace, PanelTab};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1644,7 +1645,7 @@ impl Desktop {
             return;
         }
         let Some(c) = self.chats.get(&k) else { return };
-        let Some(editor) = c.composer.editor.clone() else {
+        let Some(editor) = c.input_editor().cloned() else {
             return;
         };
         let body = editor.read(cx).value();
@@ -1779,6 +1780,15 @@ impl Desktop {
             SetupSaved(result) => self.setup_saved(result, w, cx),
             Devices(state) => {
                 self.update_devices(*state, cx);
+                let online = self
+                    .devices
+                    .data
+                    .projects
+                    .iter()
+                    .filter(|p| self.online(p))
+                    .map(|p| p.key.clone())
+                    .collect::<HashSet<_>>();
+                self.branches.retain_remote(&online);
                 self.reconcile_remote(w, cx);
                 self.search_remote(cx);
             }
@@ -1789,6 +1799,14 @@ impl Desktop {
             } => {
                 self.remote_list(workspace, request, result, w, cx);
                 self.search_remote(cx);
+            }
+            Control(k, controller) => self.update_control(k, controller, w, cx),
+            TakeoverFailed(k, reason) => {
+                if let Some(c) = self.chats.get_mut(&k)
+                    && matches!(c.session.takeover, Takeover::Pending)
+                {
+                    c.session.takeover = Takeover::Failed(reason);
+                }
             }
             DeliveryUnknown(k, warning) => {
                 if let Some(c) = self.attachment_owner(k).filter(|c| c.remote.is_some()) {
@@ -1952,8 +1970,7 @@ impl Desktop {
             }
             other => {
                 let k = match &other {
-                    Control(k, _)
-                    | Directory(k, _)
+                    Directory(k, _)
                     | ContextUsage(k, _)
                     | Responding(k, _)
                     | Compacting(k, _)
@@ -1997,7 +2014,6 @@ impl Desktop {
                 let finished = matches!(other, State(_, Status::Idle | Status::Unread))
                     && c.composer.pending.is_none();
                 match other {
-                    Control(_, b) => c.session.controller = b,
                     Children(_, rows) => c.session.children = rows,
                     CallbacksPaused(_, paused) => c.session.callbacks_paused = paused,
                     WorktreeCount(_, count) => c.session.info.worktree_count = count,

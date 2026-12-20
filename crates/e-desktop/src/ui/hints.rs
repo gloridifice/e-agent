@@ -161,7 +161,7 @@ impl Desktop {
             .focused_terminal(w, cx)
             .and_then(|id| self.panels[&id].as_terminal());
         let editor = chat
-            .and_then(|c| c.composer.editor.as_ref())
+            .and_then(|c| c.input_editor())
             .filter(|e| e.read(cx).focus_handle(cx).is_focused(w));
         let child = terminal.is_none()
             && editor.is_none()

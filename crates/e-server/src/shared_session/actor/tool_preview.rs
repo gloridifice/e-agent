@@ -9,7 +9,7 @@ use e_runtime::{
 
 use crate::storage::RecordId;
 
-mod privacy;
+use crate::tool_privacy as privacy;
 
 pub(super) type Pending = Option<futures_util::future::BoxFuture<'static, Option<RuntimeEvent>>>;
 

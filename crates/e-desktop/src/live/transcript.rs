@@ -981,7 +981,11 @@ impl Transcript {
         };
         self.dirty();
         let activity = match &record.fact {
-            TimelineFact::ToolCall(tool) if self.remote => Some(tool.id.clone()),
+            TimelineFact::ToolCall(tool) | TimelineFact::SubagentStarted { activity: tool, .. }
+                if self.remote =>
+            {
+                Some(tool.id.clone())
+            }
             _ => None,
         };
         self.project(record.fact, record.sequence);

@@ -1,5 +1,8 @@
 use super::*;
-use crate::{attachments::Draft, desktop::Chat};
+use crate::{
+    attachments::Draft,
+    desktop::{Chat, Takeover},
+};
 use e_frontend::composer::HistoryNavigation;
 use std::{collections::VecDeque, ops::Range};
 use yummy_gpui::kit::component::input::{InputContent, TextareaState};
@@ -125,6 +128,52 @@ impl Chat {
 }
 
 impl Desktop {
+    pub(super) fn take_control(&mut self, k: Key, w: &mut Window, cx: &mut Cx) {
+        let Some(chat) = self.chats.get(&k) else {
+            return;
+        };
+        if chat.session.observing()
+            && !matches!(chat.session.takeover, Takeover::Pending)
+            && self.dispatch(Command::TakeControl(k))
+        {
+            self.chats.get_mut(&k).unwrap().session.takeover = Takeover::Pending;
+            w.focus(&self.focus, cx);
+        }
+    }
+
+    pub(crate) fn update_control(&mut self, k: Key, controller: bool, w: &mut Window, cx: &mut Cx) {
+        let Some(chat) = self.chats.get_mut(&k) else {
+            return;
+        };
+        chat.session.controller = controller;
+        let previous = std::mem::take(&mut chat.session.takeover);
+        if chat.session.observing() {
+            if chat
+                .composer
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.read(cx).focus_handle(cx).is_focused(w))
+            {
+                w.focus(&self.focus, cx);
+            }
+            if self.menu.and_then(|(menu, _)| menu.picker_key()) == Some(k) {
+                self.menu = None;
+            }
+            self.dismiss_completion(k, cx);
+            self.voice.leave_chat(k);
+            self.cancel_voice(k);
+        } else if controller
+            && matches!(previous, Takeover::Pending)
+            && self.current == k
+            && self.focus.is_focused(w)
+            && self.active_menu().is_none()
+            && self.viewer.is_none()
+            && self.preview_focus.is_none()
+        {
+            self.focus_active_surface(w, cx);
+        }
+    }
+
     pub(super) fn clear_composer(
         &mut self,
         k: Key,

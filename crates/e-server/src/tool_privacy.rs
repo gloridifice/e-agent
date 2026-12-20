@@ -1,4 +1,4 @@
-//! Local display policy. Never use this more permissive check to authorize sharing.
+//! Local display protection. Necessary but not sufficient for LAN publication.
 
 pub(super) fn protected(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();

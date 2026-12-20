@@ -153,7 +153,7 @@ impl Desktop {
         let editor = self
             .chats
             .get(&k)
-            .and_then(|chat| chat.composer.editor.as_ref())
+            .and_then(|chat| chat.input_editor())
             .filter(|editor| editor.read(cx).focus_handle(cx).is_focused(w))
             .cloned();
         if let Some(editor) = &editor

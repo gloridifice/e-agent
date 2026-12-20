@@ -6,6 +6,21 @@ use e_runtime::{
 use std::io;
 
 impl RemoteWorkspace {
+    pub async fn branch(&self) -> Result<Option<(Mount, e_runtime::host_catalog::Branch)>> {
+        match self
+            .read(Request::Branch {
+                workspace: self.id(),
+                revision: self.revision,
+            })
+            .await?
+        {
+            Reply::Branch(branch) => Ok(branch
+                .filter(|b| b.valid())
+                .map(|b| (self.mount.clone(), b))),
+            _ => bail!("branch unavailable"),
+        }
+    }
+
     pub fn stage_files(
         &self,
         client: &SessionClient,

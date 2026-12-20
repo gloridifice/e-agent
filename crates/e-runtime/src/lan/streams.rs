@@ -45,6 +45,10 @@ pub enum Request {
         revision: u64,
         before: Option<ConversationCursor>,
     },
+    Branch {
+        workspace: WorkspaceId,
+        revision: u64,
+    },
     Models {
         workspace: WorkspaceId,
         revision: u64,
@@ -70,6 +74,7 @@ pub enum Reply {
     Unmounted { revision: u64 },
     Directory(Vec<Listing>),
     Conversations(ConversationPage),
+    Branch(Option<crate::host_catalog::Branch>),
     Models(Models),
     Completions(Vec<String>),
 }

@@ -1,5 +1,7 @@
 //! Host-scoped display data. Paths and names are never request capabilities.
+mod branch;
 use crate::shared_session::Route;
+pub use branch::Branch;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

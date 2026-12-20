@@ -14,7 +14,6 @@ use e_runtime::{
 #[cfg(test)]
 mod tests;
 mod tool_activity;
-#[cfg(feature = "lan")]
 pub(crate) use tool_activity::image_path;
 
 pub struct LiveTranscript {

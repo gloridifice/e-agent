@@ -74,6 +74,8 @@ struct Fixture {
     items: Vec<Item>,
     #[serde(default)]
     gallery: bool,
+    #[serde(default)]
+    observer: bool,
     approval: Option<DemoApproval>,
     #[serde(default)]
     status: Status,
@@ -367,6 +369,7 @@ impl Demo {
                     approval: None,
                     info: info.clone(),
                     gallery: false,
+                    observer: false,
                     items: vec![],
                     status: Status::Idle,
                     context: None,
@@ -427,6 +430,23 @@ impl Demo {
                 batch.push(Event::PermissionLevel(Some(self.permission_level)))
             }
             Command::Device(command) => self.device_command(command, &mut batch),
+            Command::RemoteBranch(workspace, reply) => {
+                if self
+                    .devices
+                    .projects
+                    .iter()
+                    .any(|p| p.key == workspace && p.path.is_some())
+                {
+                    let _ = reply.send(crate::port::RemoteBranch {
+                        status: e_runtime::host_catalog::Branch::from_status(
+                            "main".into(),
+                            true,
+                            Some("1 2"),
+                        ),
+                        mount: None,
+                    });
+                }
+            }
             Command::RemoteList(workspace, _, request) => batch.push(Event::RemoteList {
                 workspace,
                 request,
@@ -608,6 +628,7 @@ impl Demo {
                             route,
                         },
                         gallery: false,
+                        observer: false,
                         approval: None,
                         items: vec![],
                         status: Status::Idle,
@@ -635,7 +656,7 @@ impl Demo {
                             session: self.permission_overrides.get(&r.info.id).copied(),
                         },
                     ),
-                    Event::Control(key, true),
+                    Event::Control(key, !r.observer),
                     Event::ContextUsage(key, r.context.clone()),
                     directory(key),
                     view.publish(key, r, origin, false),
@@ -902,7 +923,13 @@ impl Demo {
                     Event::Decision(key, None),
                 ]);
             }
-            Command::Older(_) | Command::TakeControl(_) => {}
+            Command::TakeControl(key) => {
+                if let Some(&i) = self.active.get(&key) {
+                    self.rows[i].observer = false;
+                    batch.push(Event::Control(key, true));
+                }
+            }
+            Command::Older(_) => {}
         }
         batch
     }

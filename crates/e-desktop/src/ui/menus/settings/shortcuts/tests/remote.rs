@@ -155,6 +155,100 @@ fn remote_workspace_markdown_and_table_links_are_copy_only_for_local_files(
 }
 
 #[gpui::test]
+fn remote_preview_refreshes_and_copies_only_the_current_projection(cx: &mut TestAppContext) {
+    use crate::port::{Media, ResourceRequest, ToolDetail};
+    use e_runtime::remote_resources::{Occurrence, ResourceKind};
+    let app = open_desktop(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        app.view.update(cx, |s, _| {
+            s.chats.get_mut(&app.k).unwrap().remote = Some(WorkspaceKey {
+                server: "1".repeat(64).parse().unwrap(),
+                workspace: "project".into(),
+            });
+        });
+    });
+    let (tx, mut requests) = tokio::sync::mpsc::channel(4);
+    app.tx
+        .try_send(Event::RemoteMedia(app.k, Media(tx)))
+        .unwrap();
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    let mut driver = Driver::default();
+    let key = driver.scope.history(1);
+    for revision in 1..=3 {
+        let item = Item::Tool {
+            label: "command".into(),
+            detail: ToolDetail {
+                raw: "not a copy source".into(),
+                remote: Some(Occurrence::History(1)),
+                succeeded: revision > 1,
+                ..Default::default()
+            },
+            timing: Default::default(),
+            snapshot: None,
+        };
+        let batch = driver.publisher.publish(
+            driver.scope.view(),
+            [(&key, revision, &item)].into_iter(),
+            TranscriptOrigin::Live,
+            false,
+            None,
+            false,
+        );
+        app.tx.try_send(Event::Transcript(app.k, batch)).unwrap();
+        window.run_until_parked();
+        let ResourceRequest::Read {
+            kind: ResourceKind::Preview,
+            occurrence: Occurrence::History(1),
+            reply,
+        } = requests.try_recv().expect("Preview refresh")
+        else {
+            panic!("not a Preview")
+        };
+        let inspection = match revision {
+            1 => {
+                serde_json::json!({"Available":{"sections":[["Command","echo hello"]],"truncated":false}})
+            }
+            2 => {
+                serde_json::json!({"Available":{"sections":[["Command","echo hello"],["Terminal","hello"]],"truncated":false}})
+            }
+            _ => serde_json::json!("Protected"),
+        };
+        reply.send(serde_json::to_vec(&serde_json::json!({"name":"bash", "primary":{"Named":{"tool":"bash", "server":null}}, "secondary":null, "inspection":inspection})).unwrap()).unwrap();
+        window.run_until_parked();
+        let point = window.update(|_, cx| {
+            app.view.read(cx).chats[&app.k]
+                .preview
+                .detail
+                .bounds()
+                .center()
+        });
+        window.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+        window.simulate_mouse_move(point, None, Default::default());
+        window.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+        window.simulate_mouse_up(point, gpui::MouseButton::Right, Default::default());
+        window.run_until_parked();
+        if revision != 3 {
+            window.simulate_keystrokes("enter");
+        } else {
+            assert!(window.update(|_, cx| app.view.read(cx).context_menu.is_none()));
+        }
+        let expected = match revision {
+            1 => "echo hello",
+            2 => "echo hello\nhello",
+            _ => "unchanged",
+        };
+        assert_eq!(
+            window
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[gpui::test]
 fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestAppContext) {
     use crate::port::{Media, ResourceRequest, ToolDetail};
     use e_runtime::remote_resources::{Occurrence, ResourceKind};
@@ -815,9 +909,20 @@ fn remote_workspace_keeps_colliding_local_session_and_never_expands_upload_paths
     cx.background_executor
         .advance_clock(std::time::Duration::from_millis(250));
     cx.run_until_parked();
-    assert!(
-        matches!(app.rx.try_recv(), Ok(Command::RemoteAttach { workspace, existing: Some(chat), .. }) if workspace == twin && chat == id)
-    );
+    let mut attached = false;
+    let mut probed = false;
+    while let Ok(command) = app.rx.try_recv() {
+        match command {
+            Command::RemoteBranch(workspace, _) if workspace == twin && !probed => probed = true,
+            Command::RemoteAttach {
+                workspace,
+                existing: Some(chat),
+                ..
+            } if workspace == twin && chat == id && !attached => attached = true,
+            _ => panic!("unexpected request after first host disconnected"),
+        }
+    }
+    assert!(attached && probed);
     app.tx
         .try_send(Event::Devices(Box::new(online.clone())))
         .unwrap();

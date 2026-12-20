@@ -103,6 +103,10 @@ impl Active {
                 revision,
                 ..
             }
+            | Request::Branch {
+                workspace,
+                revision,
+            }
             | Request::Models {
                 workspace,
                 revision,
@@ -123,7 +127,9 @@ impl Active {
                     },
                 };
             }
-            _ => anyhow::bail!("not a workspace request"),
+            Request::Ping | Request::Directory | Request::Disconnect => {
+                anyhow::bail!("not a workspace request")
+            }
         };
         let result = streams::call(&self.connection, request)
             .await
