@@ -365,7 +365,7 @@ esac
     let host = local_host(Endpoint::new(&root)?);
     let server = tokio::spawn(async move {
         let mut requests = JoinSet::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             let incoming = listener.accept().await?;
             let service = service.clone();
             requests.spawn(async move { service.serve(incoming.negotiate().await?).await });
@@ -393,7 +393,13 @@ esac
         for _ in 0..2 {
             match probes.next().await.unwrap() {
                 Probe::Models(_, Ok(providers)) => {
-                    saw_models = providers[0].models[0].id == "sample"
+                    host.save_model_catalog(backend, providers).await?;
+                    let saved = Inspection::new(Some(root.clone()))
+                        .detached_model_catalogs()
+                        .await?;
+                    saw_models = saved.iter().any(|(id, providers)| {
+                        *id == backend && providers[0].models[0].id == "sample"
+                    });
                 }
                 Probe::Usage(_, Some(windows)) => {
                     saw_usage = windows[0].remaining == 42

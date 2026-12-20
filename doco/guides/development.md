@@ -32,7 +32,9 @@ git submodule update --init --recursive
 
 `cargo install e-agent --locked` installs both `e` and `e-server` from crates.io. To install or upgrade both from a checkout, run `cargo dev` from the repository root. It is an alias for `cargo install --path crates/e-agent --locked`.
 
-Before upgrading, close `e` and stop any running `e-server`. If `cargo install --list` shows `e-server` as a separately installed package, run `cargo uninstall e-server` first to avoid a binary name conflict.
+Before upgrading, let active work finish, close `e` and Desktop, and stop any running `e-server`. If `cargo install --list` shows `e-server` as a separately installed package, run `cargo uninstall e-server` first to avoid a binary name conflict.
+
+Upgrade the CLI, Desktop and their sibling `e-server` binaries together. `cargo dev` does not update Desktop. For a development checkout, run `cargo build --locked -p e-agent -p e-desktop --bins` and launch from the same build directory. If you see `incompatible session protocol`, check for an older running service or a stale sibling binary before restarting. [Local IPC](../specs/runtime-and-adapters.md#shared-session-ipc) rejects mixed versions before any request; keep the existing state directory.
 
 See [DSH integration](dsh-integration.md) before changing or deploying the bridge.
 
