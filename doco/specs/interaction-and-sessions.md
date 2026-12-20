@@ -24,6 +24,10 @@ The [launcher](../guides/development.md#hidden-windows-fixtures) drives only its
 
 Process one request at a time. Invalid commands return an error and leave the stream available for the next request. A quit request or end of input ends the session.
 
+## Desktop acceptance build
+
+The opt-in debug Windows [acceptance runner](../guides/testing.md#desktop-agent-acceptance) has a separate startup path, not an exception to `--hidden`. It drives a disposable local service through the same hidden input and readback discipline. Its observations are read-only; selecting a model is not evidence of a committed binding. A test run must not use the user's application state, resolve approvals automatically in hosted mode, install software or silently change a selected route. Live plans require prompt-free discovery and explicit scope authorization. Report machine outcomes separately from visual review. The development entry points are absent from ordinary product builds.
+
 ## Desktop dictation
 
 Use the microphone, the configurable window shortcut (Ctrl+Shift+M by default), or hold Space in the composer. Short taps type spaces. Disable hold in Voice settings. First use without a configured recognizer opens settings. Finish with the square button, the shortcut again or by releasing held Space. Cancel or Escape discards the dictation; Escape dismisses an open overlay first. Clicking elsewhere, editing the draft, moving the caret, opening settings, minimizing or switching applications does not stop recording. Recordings use the default input device for up to two minutes and are not saved.

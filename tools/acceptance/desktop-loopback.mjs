@@ -1,0 +1,255 @@
+// Model transport only: the installed CLIs own tools, sessions and native events.
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { respond } from './codex.mjs';
+import { offline, commands, commandResult } from './desktop-plan.mjs';
+
+export function isolated(home) {
+  const env = {};
+  for (const k of ['PATH', 'SystemRoot', 'PATHEXT', 'COMSPEC', 'WINDIR', 'SystemDrive', 'TEMP', 'TMP'])
+    if (process.env[k]) env[k] = process.env[k];
+  return Object.assign(env, {
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: home,
+    LOCALAPPDATA: home,
+    XDG_CONFIG_HOME: home,
+    XDG_CACHE_HOME: home,
+    GIT_CONFIG_NOSYSTEM: '1',
+    PI_OFFLINE: '1',
+    PI_CODING_AGENT_DIR: join(home, 'pi'),
+    CODEX_HOME: join(home, '.codex'),
+    DSH_HOME: join(home, '.dsh'),
+  });
+}
+
+function piReply(res, model, reply) {
+  const tool = typeof reply !== 'string';
+  const delta = tool
+    ? {
+        tool_calls: [
+          {
+            index: 0,
+            id: `call_${reply.name}_${Date.now()}`,
+            type: 'function',
+            function: { name: reply.name, arguments: JSON.stringify(reply.args) },
+          },
+        ],
+      }
+    : { content: reply };
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  for (const done of [false, true]) {
+    const json = {
+      id: 'desktop',
+      object: 'chat.completion.chunk',
+      created: 123,
+      model,
+      choices: [
+        {
+          index: 0,
+          delta: done ? {} : { role: 'assistant', ...delta },
+          finish_reason: done ? (tool ? 'tool_calls' : 'stop') : null,
+        },
+      ],
+    };
+    res.write(`data: ${JSON.stringify(json)}\n\n`);
+  }
+  res.end('data: [DONE]\n\n');
+}
+const textOf = (m) => (typeof m.content === 'string' ? m.content : (m.content?.map((p) => p.text).join('') ?? ''));
+const call = (name, args = {}) => ({ name, args });
+
+async function replyFor(ctx, messages) {
+  const index = messages.findLastIndex((m) => m.role === 'user');
+  const question = textOf(messages[index]);
+  const transcript = messages.slice(0, index).map(textOf).join('\n');
+  const results = messages
+    .slice(index + 1)
+    .filter((m) => m.role === 'tool')
+    .map(textOf);
+  const n = results.length;
+  const prior = () => (transcript + question).match(/QA_[A-F0-9]{12}/)?.[0] ?? 'NO_CONTEXT';
+  if (question.includes('<e_command_result>')) {
+    ctx.callbacks = (ctx.callbacks ?? 0) + 1;
+    if (['nonzero', 'command'].includes(ctx.kind) && !question.includes(commandResult[ctx.kind])) return 'NO_LOG';
+    return commandResult[ctx.kind];
+  }
+  if (question.includes('<e_task_result>')) {
+    ctx.callbacks = (ctx.callbacks ?? 0) + 1;
+    return ctx.kind === 'cancel' ? 'QA_CANCELLED' : question.includes('QA_CHILD_OK') ? 'QA_RECEIVED' : 'NO_CHILD';
+  }
+  if (question.includes('QA_CHILD_OK') && !question.includes('explicitly delegate')) {
+    await delay(ctx.kind === 'cancel' ? 12000 : ctx.kind === 'late' ? 5000 : 900);
+    return 'QA_CHILD_OK';
+  }
+  if (question.includes('QA_INDEPENDENT') && !question.includes('e_spawn_session')) return 'QA_INDEPENDENT';
+  if (question.includes('QA_SLOW')) {
+    ctx.slowRequest = true;
+    await delay(ctx.kind === 'interrupt' ? 12000 : ctx.kind === 'queued' ? 3200 : 1800);
+    return ctx.kind === 'queued' ? prior() : 'QA_SLOW';
+  }
+  if (question.includes('QA_NEXT')) return 'QA_NEXT';
+  if (question.includes('QA_RECALL')) return prior();
+  if (question.includes('QA_HISTORY')) {
+    if (!n) return call('e_history_search', { kind: 'user', keyword: prior(), limit: 1 });
+    if (n === 1) return call('e_history_read', { id: JSON.parse(results[0]).records[0].id });
+    return JSON.parse(results[1]).message.text.includes(prior()) ? prior() : 'NO_HISTORY';
+  }
+  if (ctx.kind === 'alias') {
+    if (!n) return call('resolve_model_alias', { letter: 'p' });
+    return JSON.parse(results[0]).model;
+  }
+  if (ctx.kind === 'withdraw') {
+    ctx.writeRequests = (ctx.writeRequests ?? 0) + 1;
+    return n ? 'UNEXPECTED_RESULT' : call('write', { path: 'not-approved.txt', content: 'unapproved' });
+  }
+  if (ctx.kind === 'missing') {
+    if (!n) return call('read', { path: 'absent.txt' });
+    return /ENOENT|no such file|not found/i.test(results[0]) ? 'QA_MISSING' : 'UNEXPECTED_READ';
+  }
+  if (ctx.kind === 'tools') {
+    if (!n) return call('read', { path: 'marker.txt' });
+    const marker = results[0].match(/QA_[A-F0-9]{12}/)?.[0];
+    if (!marker) return 'NO_FILE';
+    if (n === 1) return call('write', { path: 'result.txt', content: marker });
+    if (n === 2) return call('edit', { path: 'result.txt', oldText: marker, newText: marker + '-EDIT' });
+    if (n === 3) return call('bash', { command: 'grep QA_ result.txt' });
+    return results[3].includes(marker + '-EDIT') ? marker : 'NO_EDIT';
+  }
+  if (ctx.kind === 'guard') {
+    const args = { agent: 'pi', model: 'acceptance/baseline', prompt: 'Reply only QA_UNEXPECTED.' };
+    if (!n) return call('e_command', { command: 'printf QA_UNEXPECTED', timeout: 10 });
+    if (n === 1) return call('e_delegate', args);
+    if (n === 2) return call('e_spawn_session', { ...args, workspace: '.' });
+    return 'QA_REFUSED';
+  }
+  if (Object.hasOwn(commands, ctx.kind)) {
+    const [command, timeout] = commands[ctx.kind];
+    if (!n) return call('e_command', { command, timeout, label: 'Probe' });
+    const { task_id } = JSON.parse(results[0]);
+    if (n === 1) return call('e_command_status', { task_id });
+    if (ctx.kind === 'stop' && n === 2) return call('e_command_cancel', { task_id });
+    if (ctx.kind === 'pause') {
+      ctx.slowRequest = true;
+      await delay(8000);
+    }
+    return 'QA_STARTED';
+  }
+  if (ctx.policy.children.length || ctx.kind === 'spawn') {
+    const route = ctx.policy.children[0] ?? ctx.policy.sessions[0];
+    const args = { agent: route.backend, model: `${route.model.provider}/${route.model.model}` };
+    if (!n) return call('e_capabilities');
+    if (ctx.kind === 'spawn')
+      return n === 1
+        ? call('e_spawn_session', { ...args, workspace: '.', prompt: 'Reply only QA_INDEPENDENT.' })
+        : 'QA_STARTED';
+    if (n <= ctx.policy.children.length)
+      return call('e_delegate', { ...args, label: `Child${n}`, prompt: 'Reply only QA_CHILD_OK. No tools.' });
+    const { task_id } = JSON.parse(results[1]);
+    if (n === ctx.policy.children.length + 1) return call('e_task_status', { task_id });
+    if (ctx.kind === 'cancel' && n === 3) return call('e_task_cancel', { task_id });
+    return 'QA_STARTED';
+  }
+  return question.match(/QA_[A-F0-9]{12}/)?.[0] ?? 'NO_MARKER';
+}
+
+export async function loopback(ctx, env) {
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST' || !['/v1/chat/completions', '/v1/responses'].includes(req.url))
+      return res.writeHead(404).end();
+    try {
+      let body = '';
+      for await (const chunk of req.setEncoding('utf8')) {
+        body += chunk;
+        if (body.length > 2 ** 20) throw Error('oversized request');
+      }
+      const { model, input, messages } = JSON.parse(body);
+      const pi = req.url.endsWith('completions');
+      if (
+        model !== offline[pi ? 'pi' : 'codex'].model ||
+        (req.headers.authorization && req.headers.authorization !== 'Bearer offline')
+      )
+        throw Error('route mismatch');
+      const reply = await replyFor(ctx, pi ? messages : input);
+      if (!res.destroyed) {
+        if (pi) piReply(res, model, reply);
+        else respond(res, reply);
+      }
+    } catch (err) {
+      console.error('Loopback error:', err.message.slice(0, 160));
+      ctx.peerError = true;
+      res.writeHead(400).end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const close = () => {
+    server.close();
+    server.closeAllConnections();
+  };
+  try {
+    if (ctx.kind === 'reject') env.EAGENT_CODEX_EXECUTABLE = join(env.CODEX_HOME, 'intentionally-missing.exe');
+    Object.assign(env, { HTTP_PROXY: base, HTTPS_PROXY: base, NO_PROXY: '127.0.0.1,localhost,::1' });
+    mkdirSync(env.PI_CODING_AGENT_DIR);
+    if (ctx.kind === 'withdraw') {
+      env.EAGENT_ACCEPTANCE_MODE = 'offline-review';
+      // Only this disposable Pi worker exits, while its synthetic write awaits review.
+      const extensions = join(env.PI_CODING_AGENT_DIR, 'extensions');
+      mkdirSync(extensions);
+      writeFileSync(
+        join(extensions, 'loss.ts'),
+        `import {watch} from 'node:fs';
+export default function () {
+  watch(${JSON.stringify(ctx.cwd)}, {persistent:false}, (_, name) => {
+    if (name === 'drop-worker') process.exit(72);
+  });
+}`,
+      );
+    }
+    mkdirSync(env.CODEX_HOME);
+    writeFileSync(
+      join(env.PI_CODING_AGENT_DIR, 'models.json'),
+      JSON.stringify({
+        providers: {
+          acceptance: {
+            baseUrl: base + '/v1',
+            api: 'openai-completions',
+            apiKey: 'offline',
+            models: [{ id: offline.pi.model, name: 'baseline', contextWindow: 32000, maxTokens: 2048 }],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(env.CODEX_HOME, 'config.toml'),
+      `model = "${offline.codex.model}"
+model_provider = "offline"
+cli_auth_credentials_store = "file"
+check_for_update_on_startup = false
+openai_base_url = "${base}/v1"
+chatgpt_base_url = "${base}"
+[analytics]
+enabled = false
+[skills]
+include_instructions = false
+[features]
+plugins = false
+enable_request_compression = false
+[model_providers.offline]
+name = "Offline"
+base_url = "${base}/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+`,
+    );
+    return close;
+  } catch (e) {
+    close();
+    throw e;
+  }
+}

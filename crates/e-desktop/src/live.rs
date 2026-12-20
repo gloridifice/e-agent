@@ -193,6 +193,8 @@ async fn run(
     let mut workers = JoinSet::new();
     let mut lists = JoinSet::new();
     let lan = cfg!(any(debug_assertions, feature = "device-entry")) && e_runtime::lan::SUPPORTED;
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    let lan = lan && std::env::var_os("EAGENT_ACCEPTANCE").is_none();
     let mut fleet = if lan {
         Fleet::open(host.clone()).await.ok()
     } else {
@@ -1852,7 +1854,11 @@ impl Client {
                     | TimelineFact::AssistantMessage {
                         usage: Some(sample),
                         ..
-                    } if *sample != TokenUsage::default() => self.usage = Some(*sample),
+                    } if *sample != TokenUsage::default() => {
+                        #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+                        crate::acceptance::usage(self.key, *sample);
+                        self.usage = Some(*sample);
+                    }
                     TimelineFact::CompactionFinished { error: None, .. }
                     | TimelineFact::AutoCompactionFinished { error: None, .. } => self.usage = None,
                     _ => {}

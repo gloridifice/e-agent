@@ -172,6 +172,8 @@ impl Actor {
             session::Launch::Existing(monitor) => return Ok(monitor),
             session::Launch::New(plan) => plan,
         };
+        #[cfg(feature = "acceptance")]
+        crate::acceptance::session(&plan.cwd, &plan.route)?;
         let new = activation::New {
             backend: plan.route.backend,
             cwd: Some(plan.cwd),
@@ -319,6 +321,14 @@ impl Actor {
         task: ChildTask,
         worktree_branch: Option<String>,
     ) -> anyhow::Result<Value> {
+        #[cfg(feature = "acceptance")]
+        crate::acceptance::child(
+            launch.cwd(),
+            e_runtime::shared_session::Route {
+                backend: launch.backend(),
+                model: launch.route().cloned(),
+            },
+        )?;
         let tracked = worktree_branch.as_ref().map(|_| launch.cwd().to_owned());
         let backend = launch.backend();
         ensure!(
@@ -518,8 +528,16 @@ impl Actor {
             }
             action => action,
         };
+        #[cfg(feature = "acceptance")]
+        let tool = crate::acceptance::tool(&action);
         let response = match self.bridge_action(&parent, &caller, action).await {
-            Ok(body) => Response::ok(body),
+            Ok(body) => {
+                #[cfg(feature = "acceptance")]
+                if let Some(tool) = tool {
+                    let _ = crate::acceptance::observed(tool);
+                }
+                Response::ok(body)
+            }
             Err(error) => Response::error(409, error),
         };
         let _ = reply.send(response);
@@ -614,6 +632,8 @@ impl Actor {
                 ensure!(cwd.is_dir(), "Command directory does not exist");
                 let label =
                     delegation::task_label(&id, Some(label.unwrap_or_else(|| "Command".into())))?;
+                #[cfg(feature = "acceptance")]
+                crate::acceptance::command(&cwd, &command, timeout.unwrap_or(3600))?;
                 let spec = command::Spec {
                     id: id.clone(),
                     command,
@@ -679,6 +699,11 @@ impl Actor {
                 call_id,
             } => {
                 let backend = bridge.targets.resolve_child(&agent, execution)?;
+                #[cfg(feature = "acceptance")]
+                ensure!(
+                    !crate::acceptance::active() || model.is_some() || backend == BackendId::Dsh,
+                    "Acceptance requires explicit child models"
+                );
                 let (cwd, branch) = self.child_workspace(cwd, worktree).await?;
                 let route = child_route(
                     self.backend,

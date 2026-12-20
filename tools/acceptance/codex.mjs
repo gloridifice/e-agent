@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 const model = 'gpt-5.5';
 
-function respond(res, text) {
+export function respond(res, text) {
   const id = `resp_${randomUUID()}`;
   const item = { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant' };
   const output = { ...item, status: 'completed', content: [{ type: 'output_text', text }] };

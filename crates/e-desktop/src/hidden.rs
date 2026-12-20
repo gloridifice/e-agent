@@ -66,11 +66,18 @@ async fn serve(window: &mut AsyncWindowContext, view: Entity<Desktop>) -> Result
         }
         ensure!(Instant::now() < deadline, "fixture did not load");
     }
-    drop(view);
     tick(window).await?;
     let mut ready = window.update(|w, _| status(w))??;
     ready["event"] = "ready".into();
-    protocol::run(ready, async |command| execute(command, window).await).await
+    protocol::run(ready, async |command| {
+        #[cfg(all(debug_assertions, feature = "acceptance"))]
+        if matches!(command, Command::Observe {}) {
+            return window
+                .update(|_, cx| Reply::Json(crate::acceptance::observe(view.read(cx), cx)));
+        }
+        execute(command, window).await
+    })
+    .await
 }
 
 fn frame(w: &mut Window, cx: &mut App) -> Result<()> {
@@ -92,6 +99,8 @@ async fn tick(window: &mut AsyncWindowContext) -> Result<()> {
 async fn execute(command: Command, window: &mut AsyncWindowContext) -> Result<Reply> {
     window.update(frame)??;
     match command {
+        #[cfg(all(debug_assertions, feature = "acceptance"))]
+        Command::Observe {} => unreachable!(),
         Command::Status {} => return Ok(Reply::Json(window.update(|w, _| status(w))??)),
         Command::Screenshot {} => {
             return window.update(|w, _| {

@@ -27,6 +27,53 @@ Before committing Rust changes, `cargo fmt --all --check` must pass.
 
 Tests must not depend on external configuration or theme files. Do not add tests for theme styling.
 
+## Desktop agent acceptance
+
+The [supervisor skill](../../.agents/skills/desktop-agent-acceptance/SKILL.md) drives the [runner](../../tools/desktop-accept.mjs) in a Windows interactive DirectX session. Use Node.js 24, FFmpeg with `drawtext`, Windows Arial, and the [native build prerequisites](development.md#native-desktop-windows). The build stages matching debug-only binaries under the Cargo target directory. It does not install a CLI or log in. Rebuild after changing Rust or the GPUI submodule.
+
+```powershell
+$runner = 'tools/desktop-accept.mjs'
+node $runner build
+node $runner doctor
+node $runner plan --mode fixture --out target/visual
+node $runner run --plan target/visual/plan.json
+node $runner plan --mode offline --suite full --out target/local
+node $runner run --plan target/local/plan.json
+```
+
+`fixture` replays Preview privacy and sidebar tasks without a service. `offline` uses the actual local Desktop, service and installed Pi and Codex CLIs with disposable profiles and loopback completion endpoints. Use trusted executables; directory isolation is not a sandbox. Offline cases exercise both directions of handoff, separate chats, interruption and queueing. Pi supplies the deterministic file and shell tools, history, delegation, independent launch and command cases. Full also checks queued handoffs, alias resolution, failed reads, refusal of unplanned launches, a deliberately unavailable handoff target, paused wake-ups and late child results. A disposable Pi fixture exits during a pending write review to check withdrawal without approval or replay. These cases do not establish hosted behavior.
+
+### Selecting live routes
+
+Run `node $runner discover --out target/live` before authoring a live plan. Read `inventory.json` for installation, registration and fresh model candidates from the current native environment. Use an absolute `EAGENT_CONFIG_DIR` for a specific registration profile. Discovery sends no conversation prompts. It does not determine price, guarantee access or refresh the user's application catalog. Never select a stale application default because a probe failed.
+
+The supervising agent writes `target/live/selection.json` with **local** IDs. Replace placeholders; omit unsupported effort. Each selected backend has one route for parent, child and independent work. Use `local-rate`, `subscription` or `user-approved` for the cost basis and a short non-sensitive reason. Unknown prices require explicit user approval. An omitted adapter is excluded, not passed.
+
+```json
+{
+  "routes": {
+    "pi": {"provider":"PROVIDER", "model":"MODEL", "effort":"low", "cost":"local-rate", "reason":"Lowest approved tool-capable rate"},
+    "codex": {"provider":"PROVIDER", "model":"MODEL", "cost":"subscription", "reason":"Approved test quota"}
+  },
+  "allow": [],
+  "limits": {"sends":4, "launches":0, "caseSeconds":120, "seconds":300}
+}
+```
+
+```powershell
+node $runner plan --mode live --inventory target/live/inventory.json --selection target/live/selection.json --only handoff-pi-codex,handoff-codex-pi --out target/live
+# Only after approval of these routes, cases and limits:
+node $runner run --plan target/live/plan.json --live APPROVED_DIGEST
+```
+
+`--only` accepts comma-separated exact case IDs or families. The default smoke plan selects a handoff ring; `--suite full` expands ordered pairs and return trips. Cross-chat switches are distinct from handoffs. The planner prints omitted cases and blockers. Use `allow` entries `child`, `session` and `command` only where expressly authorized. For Antigravity managed tools include `personalOAuth: true` on the route only for a qualified personal profile. DSH requires top-level `experimentalDsh: true` and a route with `nativeDefault: true`, `cost: "user-approved"` and a reason instead of an exact model. Do not use the WebSocket bridge for these checks. Inventories expire after 24 hours; changing the runner, staged executables or plan also requires a new approval.
+
+Live mode uses existing native authorization, not copied credentials. It can incur charges and create native history. Use a dedicated test environment with no sensitive project data. The plan limits application sends, managed launches and elapsed time, not native retries, tool loops or bills. A digest identifies a plan, not the identity of the approver. No automatic fallback to another model is allowed. Native trust, login and permission decisions require separate human attention; the runner never grants them. Resolve blockers outside the run and make a fresh plan.
+
+### Reviewing evidence
+
+Use `node $runner review RUN_DIRECTORY --failed` or omit `--failed` for all cases. The default evidence parent is the system temporary directory; `run --out DIR` selects another parent. Each run writes `summary.json`, `report.md`, `events.jsonl` and at most one numbered PNG sheet per case. Review the sheets per the skill and save independent verdicts to `review.json`. Machine pass alone does not certify visual quality. A blocked required case, timeout, missing evidence or failed check is not a pass. Treat screenshots as private: they can show local paths and model output. Do not share unreviewed artifacts.
+
 ## Desktop dictation correction
 
 Use the [hidden Desktop fixture](development.md#hidden-windows-fixtures) for the composer and settings. To verify the actual direct adapter against DeepSeek, inject an authorized temporary key as `DEEPSEEK_API_KEY` into the test process environment without printing it. Then run:

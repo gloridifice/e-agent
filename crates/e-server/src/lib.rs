@@ -1,5 +1,7 @@
 //! Native agent backends. Provider contracts stay behind the composition boundary.
 
+#[cfg(feature = "acceptance")]
+pub mod acceptance;
 pub mod artifacts;
 mod backends;
 #[doc(hidden)]

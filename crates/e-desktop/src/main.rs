@@ -2,6 +2,8 @@
 
 #[macro_use]
 mod profile;
+#[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+mod acceptance;
 mod attachments;
 mod content;
 mod correction;
@@ -70,6 +72,20 @@ fn main() -> anyhow::Result<()> {
     if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--build-info") {
         return build_info();
     }
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    if args.len() == 1 {
+        match args.peek().and_then(|s| s.to_str()) {
+            Some("--ledger") => return acceptance::ledger(false),
+            Some("--records") => return acceptance::ledger(true),
+            Some("--inventory") => return acceptance::inventory(true),
+            Some("--installed") => return acceptance::inventory(false),
+            Some("--acceptance-build") => {
+                println!("desktop-acceptance-v1");
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
     let _diagnostics =
         e_runtime::session_diagnostics::start(e_runtime::session_diagnostics::Process::Desktop);
     #[cfg(feature = "tracy")]
@@ -80,6 +96,16 @@ fn main() -> anyhow::Result<()> {
     let mut state = None;
     let mut hidden = false;
     let mut cwd = std::env::current_dir()?;
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    let integration = if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--acceptance") {
+        state = Some(acceptance::prepare(&cwd)?);
+        args.next();
+        true
+    } else {
+        false
+    };
+    #[cfg(not(all(windows, debug_assertions, feature = "acceptance")))]
+    let integration = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--hidden") => hidden = true,
@@ -119,6 +145,7 @@ fn main() -> anyhow::Result<()> {
         !hidden || sources == 1,
         "--hidden requires exactly one of --mock or --fixture FILE"
     );
+    let hidden = hidden || integration;
     let scratch = (hidden && state.is_none())
         .then(tempfile::tempdir)
         .transpose()?;
@@ -128,14 +155,14 @@ fn main() -> anyhow::Result<()> {
     e_server::storage::initialize_environment()?;
     crash::install(state.clone());
     let path = Saved::path(demo, state.as_deref())?;
-    let first_run = !demo && !path.try_exists()?;
+    let first_run = !hidden && !demo && !path.try_exists()?;
     let drafts = (!demo).then(|| drafts::Drafts::start(state.clone()));
     let (commands, events, statuses) = if let Some(source) = source {
         demo::start(&source)?
     } else if demo {
         demo::bundled()?
     } else {
-        let (tx, rx) = live::start(state, first_run);
+        let (tx, rx) = live::start(state, first_run || hidden);
         (tx, rx, Default::default())
     };
     let initial = Saved::load(&path);

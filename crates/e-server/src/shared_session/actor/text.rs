@@ -81,6 +81,10 @@ impl Actor {
         text: String,
         max_tokens: u32,
     ) -> Option<(u64, Instant)> {
+        #[cfg(feature = "acceptance")]
+        if crate::acceptance::active() {
+            return None;
+        }
         let supported = self.backend == BackendId::Pi
             || (self.backend == BackendId::Dsh && !self.uses_dsh_acp());
         if !supported

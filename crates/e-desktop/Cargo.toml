@@ -9,6 +9,7 @@ publish = false
 disallowed_types = "deny"
 
 [features]
+acceptance = ["e-server/acceptance"]
 preview = ["device-entry"]
 device-entry = []
 tracy = ["dep:tracy-client"]

@@ -37,6 +37,11 @@ async fn run() -> io::Result<()> {
             return crate::delegation::mcp_stdio::run().await;
         }
         (Some(option), Some(path), None) if option == "--state-dir" => PathBuf::from(path),
+        #[cfg(all(feature = "acceptance", windows, debug_assertions))]
+        (Some(option), None, None) if option == "--acceptance-build" => {
+            println!("desktop-acceptance-v1");
+            return Ok(());
+        }
         (Some(option), None, None) if option == "--help" || option == "-h" => {
             println!("{USAGE}");
             return Ok(());
@@ -48,6 +53,8 @@ async fn run() -> io::Result<()> {
     let path = crate::storage::resolve_state_root(Some(path)).map_err(io::Error::other)?;
     let endpoint = Endpoint::new(path)?;
     let mut listener = endpoint.listen()?;
+    #[cfg(all(feature = "acceptance", windows, debug_assertions))]
+    crate::acceptance::initialize(endpoint.state_dir()).map_err(io::Error::other)?;
     let service = Service::new(
         Store::open(Some(endpoint.state_dir().to_owned()))
             .await

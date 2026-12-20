@@ -28,12 +28,20 @@ export function preview(png, { crop, width } = {}) {
   ], { input: png, windowsHide: true, maxBuffer: 80 * 1024 * 1024, timeout: 15000 })
 }
 
-export async function launch({ fixture, exe = 'target/debug/e-desktop.exe', stateDir, cwd } = {}) {
+export async function launch({ fixture, exe = 'target/debug/e-desktop.exe', stateDir, cwd, env, signal } = {}) {
   const args = fixture === undefined ? ['--mock'] : ['--fixture', resolve(root, fixture)]
   if (stateDir !== undefined) args.push('--state-dir', resolve(root, stateDir))
   if (cwd !== undefined) args.push('--cwd', resolve(root, cwd))
-  const child = spawn(resolve(root, exe), ['--hidden', ...args], {
-    cwd: root,
+  return connect(exe, ['--hidden', ...args], root, env, signal)
+}
+
+export function launchAcceptance({ exe, cwd, env, signal }) {
+  return connect(exe, ['--acceptance'], cwd, env, signal)
+}
+
+async function connect(exe, args, cwd, env, signal) {
+  const child = spawn(resolve(root, exe), args, {
+    cwd, env, signal,
     windowsHide: true,
     stdio: 'pipe',
   })
@@ -69,7 +77,7 @@ export async function launch({ fixture, exe = 'target/debug/e-desktop.exe', stat
   async function shot(waitMs = 0) {
     if (waitMs) await send({ op: 'wait', ms: waitMs })
     const { path } = await send({ op: 'screenshot' })
-    if (!/^e-desktop-[\w-]+\.png$/.test(basename(path)) || await realpath(dirname(path)) !== await realpath(tmpdir())) {
+    if (!/^e-desktop-[\w-]+\.png$/.test(basename(path)) || await realpath(dirname(path)) !== await realpath(env?.EAGENT_ACCEPTANCE_FRAMES ?? tmpdir())) {
       throw new Error('Unexpected screenshot location.')
     }
     try {

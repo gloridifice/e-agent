@@ -10,6 +10,7 @@ readme = "README.md"
 include = ["src/**", "assets/**", "testdata/**", "tests/**", "build.rs", "README.md", "LICENSE.md"]
 
 [features]
+acceptance = []
 lan = ["e-runtime/lan"]
 
 [dependencies]

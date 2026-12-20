@@ -12,6 +12,8 @@ const MAX_LINE: u64 = 64 * 1024;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
     Status {},
+    #[cfg(all(debug_assertions, feature = "acceptance"))]
+    Observe {},
     Screenshot {},
     Resize {
         width: u32,
@@ -57,10 +59,17 @@ impl Reply {
         match self {
             Self::Json(value) => Ok((value, None)),
             Self::Png(mut info, image) => {
+                // The runner can reclaim even an unfinished frame after a forced shutdown.
+                #[cfg(all(debug_assertions, feature = "acceptance"))]
+                let dir = std::env::var_os("EAGENT_ACCEPTANCE_FRAMES")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir);
+                #[cfg(not(all(debug_assertions, feature = "acceptance")))]
+                let dir = std::env::temp_dir();
                 let mut file = tempfile::Builder::new()
                     .prefix("e-desktop-")
                     .suffix(".png")
-                    .tempfile()?;
+                    .tempfile_in(dir)?;
                 let mut out = BufWriter::new(file.as_file_mut());
                 PngEncoder::new(&mut out).write_image(
                     image.as_raw(),
