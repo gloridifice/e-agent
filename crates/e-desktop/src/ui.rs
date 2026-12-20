@@ -5,9 +5,9 @@ use crate::{
     port::{Command, Key, Status},
     typography::{self, mono, mono_font, text as type_size},
 };
-use e_desktop::Glyph;
-pub(crate) use e_desktop::components::surface::Surface;
-use e_desktop::components::{
+use e_native_ui::Glyph;
+pub(crate) use e_native_ui::components::surface::Surface;
+use e_native_ui::components::{
     action::{
         SIDEBAR_TOOL_SIZE, button, ghost_button, sidebar_tool, sidebar_tool_with_hover, tool,
     },
@@ -79,7 +79,7 @@ use paging::PageTarget;
 pub(crate) use paging::Paging;
 pub(crate) use terminal::TerminalTab;
 
-use e_desktop::components::motion::NAV_HOVER;
+use e_native_ui::components::motion::NAV_HOVER;
 const WORKSPACE_INSET: f32 = 8.;
 const PROJECT_INSET: Pixels = px(4.);
 const PROJECT_HEADER: f32 = 33.;
@@ -223,7 +223,7 @@ fn draft_icon(cx: &App) -> Div {
         .child(glyph(Glyph::Pencil, 12.).text_color(rgb(crate::theme::colors(cx).text_muted)))
 }
 fn status_icon(state: Status, cx: &App) -> Div {
-    use e_desktop::components::feedback::{Indicator, indicator};
+    use e_native_ui::components::feedback::{Indicator, indicator};
     indicator(
         match state {
             Status::Idle => Indicator::Idle,
@@ -377,7 +377,7 @@ impl Desktop {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let q = self.search.read(cx).value();
-        let input = e_desktop::components::input::search_field(
+        let input = e_native_ui::components::input::search_field(
             &self.search,
             tr("搜索会话", "Search conversations"),
             cx,
@@ -795,7 +795,7 @@ impl Desktop {
                                 row.child(self.branches.label(project, over, cx))
                             })
                             .when_some(remote, |r, p| {
-                                r.tooltip(e_desktop::components::tooltip(
+                                r.tooltip(e_native_ui::components::tooltip(
                                     self.remote_project_tip(p),
                                 ))
                             })
@@ -1440,7 +1440,7 @@ impl Desktop {
                         .find(|p| &p.key == workspace)
                 {
                     tab = tab.child(glyph(Glyph::Globe, 12.)).tooltip(
-                        e_desktop::components::tooltip(format!(
+                        e_native_ui::components::tooltip(format!(
                             "{} · {}",
                             project.host,
                             project.path.as_deref().unwrap_or(&project.label)
@@ -1550,7 +1550,7 @@ impl Desktop {
                     .id(("read-only", key))
                     .aria_label(label)
                     .when(width < 320., |row| {
-                        row.tooltip(e_desktop::components::tooltip(label))
+                        row.tooltip(e_native_ui::components::tooltip(label))
                     })
                     .flex_shrink_0()
                     .gap(px(5.))

@@ -38,7 +38,7 @@ impl Desktop {
             return;
         }
         let mut rows = self.copy_selection(chat.viewport.transcript_scope, w, cx);
-        if let Some((icon, name, text)) = e_desktop::components::copy::take_block_target(cx) {
+        if let Some((icon, name, text)) = e_native_ui::components::copy::take_block_target(cx) {
             rows.push(Entry::copy(name, text).icon(icon));
         }
         let whole = Entry::copy(label, body);

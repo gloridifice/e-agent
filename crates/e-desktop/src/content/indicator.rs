@@ -1,5 +1,5 @@
 use super::*;
-use e_desktop::components::glyph;
+use e_native_ui::components::glyph;
 use std::{
     cell::{Cell, RefCell},
     f32::consts::TAU,

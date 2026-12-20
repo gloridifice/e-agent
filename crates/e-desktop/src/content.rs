@@ -1,20 +1,16 @@
-mod chart;
-mod code;
-use e_desktop::Glyph;
-use e_desktop::components::copy as controls;
+use e_native_ui::Glyph;
+use e_native_ui::components::copy as controls;
+use e_native_ui::content::code::{self, foldable_file, tool_parts};
 use e_runtime::{
     shared_session::{BtwExchange, BtwState},
     tool_observation::PROTECTED_DETAIL,
 };
-mod fence;
 mod file_label;
-mod graphics;
 mod indicator;
 pub(crate) use indicator::AnimationClock;
 use indicator::{MessageIndicator, Symbol, WorkingIndicator};
 use rows::{Activity, MessageKind};
 pub(crate) mod links;
-mod mermaid;
 mod reveal;
 mod rich;
 mod rows;
@@ -40,10 +36,29 @@ use crate::port::{
     Item, Section, Snapshot, ToolDetail,
     transcript::{Index, Source},
 };
-use e_desktop::components::{motion::entrance, surface::Surface};
+use e_native_ui::components::{motion::entrance, surface::Surface};
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 use crate::typography::{mono, mono_font, text as type_size};
+
+pub(crate) fn install(cx: &mut App) {
+    cx.set_global(controls::CopyText::clipboard());
+    cx.set_global(e_native_ui::content::Labels {
+        code: || tr("代码", "Code"),
+        copy_code: || tr("复制代码", "Copy code"),
+        copy_table: || tr("复制表格", "Copy table"),
+        copy_formula: || tr("复制公式", "Copy formula"),
+        copy_chart: || tr("复制图表源码", "Copy chart source"),
+        copy_mermaid: || tr("复制 Mermaid 源码", "Copy Mermaid source"),
+        truncated: || {
+            tr(
+                "预览已截断，复制可获取完整原文",
+                "Preview truncated. Copy to get the full text.",
+            )
+        },
+        image_unavailable: || tr("未加载图片", "Image not loaded"),
+    });
+}
 
 pub fn auto_preview(item: &Item) -> bool {
     match item {
@@ -109,75 +124,12 @@ fn shared_body(id: impl Into<ElementId>, text: &str, window: &mut Window) -> Sha
     })
 }
 
-fn markdown(
-    view: base::TextView,
-    cwd: Option<Arc<std::path::Path>>,
-    extensions: base::MarkdownExtensions,
-    cx: &App,
-) -> base::TextView {
-    view.style(crate::theme::markdown_style(cx).clone())
-        .markdown_extensions(extensions)
-        .link_tooltip(links::tooltip)
-        .shared_code_block_highlighter(code::fences(crate::theme::is_light(cx)))
-        .scrollable(false)
-        .selectable(true)
-        // A transcript must never load an agent-supplied file or URL on paint.
-        .image_source(|_| {
-            ImageSource::Custom(Arc::new(|_, _| {
-                Some(Err(ImageCacheError::Asset(
-                    tr("未加载图片", "Image not loaded").into(),
-                )))
-            }))
-        })
-        .on_link_click(move |url, event, w, cx| links::click(url, event, cwd.as_deref(), w, cx))
-        .w_full()
-        .text_size(type_size(15.))
-        .line_height(type_size(27.))
-}
-
 fn target(index: usize, preview: &Preview) -> Stateful<Div> {
     let preview = preview.clone();
     div()
         .id(("inspect", index))
         .cursor_pointer()
         .on_click(move |ev, window, cx| preview(index, ev.click_count() >= 2, window, cx))
-}
-
-fn tool_parts(label: &str) -> (&str, &str) {
-    let label = label[..label.floor_char_boundary(512)]
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim();
-    label
-        .split_once(char::is_whitespace)
-        .map_or((label, ""), |(verb, arg)| (verb, arg.trim_start()))
-}
-
-fn foldable_file(label: &str) -> bool {
-    matches!(
-        tool_parts(label).0.to_ascii_lowercase().as_str(),
-        "读取"
-            | "编辑"
-            | "read"
-            | "view"
-            | "edit"
-            | "replace"
-            | "insert"
-            | "read_file"
-            | "read_image"
-            | "view_image"
-            | "edit_file"
-            | "apply_patch"
-    )
-}
-
-fn file_tool(label: &str) -> bool {
-    foldable_file(label)
-        || matches!(
-            tool_parts(label).0,
-            "写入" | "write" | "Write" | "write_file" | "create" | "Create"
-        )
 }
 
 pub(crate) const ACTIVITY_PADDING: f32 = 5.;
@@ -366,7 +318,7 @@ fn activity_row(
             .rounded(px(radius.sm.into()))
             .px(px(ACTIVITY_PADDING))
             .text_color(text_color)
-            .tooltip(e_desktop::components::tooltip(tooltip))
+            .tooltip(e_native_ui::components::tooltip(tooltip))
             .when(offset == 0, |this| {
                 let this = this.ml(-indent);
                 if active {
@@ -658,7 +610,7 @@ pub fn transcript(
                             let prose = rich::prose(body.clone(), ("aside-tex", token), window, cx);
                             let (prose, icons) = links::icons::decorate(
                                 prose,
-                                chat.markdown().cwd.as_deref(),
+                                chat.markdown().cwd(),
                                 false,
                                 ("aside-links", token),
                                 window,
@@ -768,7 +720,7 @@ pub fn transcript(
                                 };
                             let (prose, icons) = links::icons::decorate(
                                 prose,
-                                chat.markdown().cwd.as_deref(),
+                                chat.markdown().cwd(),
                                 false,
                                 "links",
                                 window,
@@ -1036,7 +988,7 @@ pub(crate) fn detail(
         let prose = rich::prose(body, ("preview-tex", key), window, cx);
         let (prose, icons) = links::icons::decorate(
             prose,
-            chat.markdown().cwd.as_deref(),
+            chat.markdown().cwd(),
             false,
             ("preview-links", key),
             window,
@@ -1054,6 +1006,42 @@ pub(crate) fn detail(
     .into_any_element()
 }
 
+#[cfg(test)]
+mod snapshot_tests;
+
+fn preview_sections(
+    detail: &ToolDetail,
+) -> impl Iterator<Item = (std::ops::Range<usize>, code::Section<'_>)> {
+    detail.sections.iter().map(|(range, section)| {
+        let style = match section {
+            Section::Plain => code::Section::Plain,
+            Section::Name => code::Section::Name,
+            Section::Path => code::Section::Path,
+            Section::Json => code::Section::Json,
+            Section::Command => code::Section::Command,
+            Section::Terminal => code::Section::Terminal,
+            Section::Source { path, start } => code::Section::Source {
+                path,
+                start: *start,
+            },
+            Section::Diff { path, start } => code::Section::Diff {
+                path,
+                start: *start,
+            },
+        };
+        (range.clone(), style)
+    })
+}
+
+fn listing(label: &str, detail: &ToolDetail) -> code::Listing {
+    code::Listing::new(
+        label,
+        &detail.raw,
+        preview_sections(detail),
+        detail.facts.status == e_runtime::shared_session::ToolStatus::Failed,
+    )
+}
+
 struct PreviewRequest {
     owner: Source,
     snapshot: Option<Arc<Snapshot>>,
@@ -1069,7 +1057,7 @@ impl PreviewRequest {
 
     fn load(&self) -> code::Listing {
         let Some(snapshot) = &self.snapshot else {
-            return code::Listing::new(&self.label, &self.fallback);
+            return listing(&self.label, &self.fallback);
         };
         let detail = snapshot.load().unwrap_or_else(|error| {
             let mut fallback = self.fallback.clone();
@@ -1082,7 +1070,7 @@ impl PreviewRequest {
             );
             fallback
         });
-        code::Listing::new(&self.label, &detail)
+        listing(&self.label, &detail)
     }
 }
 
@@ -1144,13 +1132,10 @@ impl SnapshotBody {
                     match loaded {
                         Ok((media, mut detail)) => {
                             detail.facts.clone_from(&job.fallback.facts);
-                            (
-                                code::Listing::new(&job.label, &detail),
-                                Some((media, detail.raw)),
-                            )
+                            (listing(&job.label, &detail), Some((media, detail.raw)))
                         }
                         Err(message) => (
-                            code::Listing::new(&job.label, &ToolDetail::from(message.to_owned())),
+                            listing(&job.label, &ToolDetail::from(message.to_owned())),
                             None,
                         ),
                     }

@@ -21,7 +21,7 @@ fn live_projects_device_entry_starts_discovery_only_in_enabled_builds(cx: &mut T
     let point = window.update(|_, cx| {
         let list = app.view.read(cx).project_scroll.bounds();
         let inset = crate::ui::action_inset(crate::theme::radius(cx));
-        let tool = e_desktop::components::action::SIDEBAR_TOOL_SIZE;
+        let tool = e_native_ui::components::action::SIDEBAR_TOOL_SIZE;
         gpui::point(
             list.right() - inset - tool * 1.5,
             list.top() - px(crate::ui::PROJECT_HEADER + 15.),

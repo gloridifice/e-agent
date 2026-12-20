@@ -13,7 +13,7 @@ import { Check, CircleAlert, CircleCheck, Copy, Hourglass, LoaderCircle, Pencil,
 import type { Session, Agent } from './simulation'
 import { translate } from './i18n'
 
-const marks = import.meta.glob('../../../crates/e-desktop/assets/agents/*.svg', {
+const marks = import.meta.glob('../../../crates/e-native-ui/assets/agents/*.svg', {
   eager: true,
   import: 'default',
 }) as Record<string, string>
@@ -21,7 +21,7 @@ export function AgentIcon({ agent }: { agent: Agent }) {
   return (
     <i
       className="agent"
-      style={{ maskImage: `url("${marks[`../../../crates/e-desktop/assets/agents/${agent}.svg`]}")` }}
+      style={{ maskImage: `url("${marks[`../../../crates/e-native-ui/assets/agents/${agent}.svg`]}")` }}
     />
   )
 }

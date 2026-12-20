@@ -17,6 +17,7 @@ from .build import (
     ENGINES,
     ROOT,
     build_clients,
+    copy_native_licenses,
     digest,
     exclusive,
     helper_pins,
@@ -47,10 +48,7 @@ def resources(app, build, stage):
     shutil.copytree(NOTICES, licenses)
     for path in LICENSES:
         shutil.copyfile(path, licenses / path.name)
-    assets = ROOT / 'crates/e-desktop/assets'
-    shutil.copyfile(assets / 'fonts/Inter-OFL.txt', licenses / 'Inter-OFL.txt')
-    shutil.copyfile(assets / 'fonts/OFL.txt', licenses / 'JetBrainsMono-OFL.txt')
-    shutil.copyfile(assets / 'agents/LICENSE-LobeHub', licenses / 'LobeHub-MIT.txt')
+    copy_native_licenses(licenses)
     icons = stage / 'e.iconset'
     icons.mkdir()
     for size in (16, 32, 128, 256, 512):

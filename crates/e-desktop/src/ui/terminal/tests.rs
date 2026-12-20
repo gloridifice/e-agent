@@ -31,7 +31,7 @@ fn terminal_only_receives_keys_not_owned_by_the_desktop(cx: &mut TestAppContext)
     let (handle, desktop) = cx.update(|cx| {
         kit::init(cx);
         typography::Typography::default().install(&[], cx);
-        crate::theme::install(Default::default(), Some(&cwd), cx);
+        crate::theme::install(Default::default(), Default::default(), cx);
         kit::open_window(WindowOptions::default(), cx, |w, cx| {
             cx.new(|cx| {
                 let mut desktop = Desktop::new(

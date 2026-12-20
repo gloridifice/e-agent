@@ -1,5 +1,5 @@
 use super::*;
-use e_desktop::components::action::disabled_button;
+use e_native_ui::components::action::disabled_button;
 
 impl Desktop {
     fn save_prompts(&mut self, cx: &mut Cx) {

@@ -616,7 +616,7 @@ impl Deck {
                 let tip = format!("{title} · {summary}");
                 card = card
                     .when(active && !previewable, |card| {
-                        card.tooltip(e_desktop::components::tooltip(tip))
+                        card.tooltip(e_native_ui::components::tooltip(tip))
                     })
                     .child(
                         column()
@@ -682,7 +682,7 @@ impl Deck {
                         .on_click(click(cx, move |s, w, cx| s.remove_attachment(k, id, w, cx))),
                 );
             }
-            let tag = e_desktop::components::feedback::badge(format!("#{id}"), cx)
+            let tag = e_native_ui::components::feedback::badge(format!("#{id}"), cx)
                 .absolute()
                 .top(unit(badge_top))
                 .left(unit(8.))

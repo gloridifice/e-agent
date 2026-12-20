@@ -1,11 +1,3 @@
-macro_rules! zone {
-    ($name:literal) => {
-        #[cfg(feature = "tracy")]
-        let _zone = tracy_client::Client::running()
-            .map(|client| client.span(tracy_client::span_location!($name), 0));
-    };
-}
-
 macro_rules! plot {
     ($name:literal, $value:expr) => {
         #[cfg(feature = "tracy")]

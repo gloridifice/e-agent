@@ -22,6 +22,15 @@ static OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
             return options;
         }
     }
+    // fontdb's Unix discovery does not cover iOS font locations.
+    #[cfg(target_os = "ios")]
+    {
+        let db = options.fontdb_mut();
+        db.load_font_data(crate::typography::INTER_REGULAR.to_vec());
+        db.load_font_data(crate::typography::INTER_BOLD.to_vec());
+        db.set_sans_serif_family(crate::typography::DEFAULT_REGULAR);
+    }
+    #[cfg(not(target_os = "ios"))]
     options.fontdb_mut().load_system_fonts();
     options
 });
