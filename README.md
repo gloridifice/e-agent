@@ -18,33 +18,28 @@ Use [Pi](https://pi.dev/), [Codex](https://developers.openai.com/codex/cli/), [C
 
 </div>
 
-## Highlights
-
-### Performance
+## Performance, Auditability, and Attention
 
 | Desktop benchmark | Result |
 |---|---:|
-| Scroll processing time in a 2,000-item conversation | **5.60 ms** |
-| Idle private memory (USS) | **38.43 MiB** |
+| Offscreen scroll time (P50) | **8.648 ms** |
+| Idle memory with 10 tabs open (USS) | **80.203 MiB** |
 
 <details>
 <summary>Benchmark methodology</summary>
 
-Scroll time is the median of the per-run P50s across seven runs of a release build. It does not measure end-to-end input latency.
+Windows release build · 2400 × 1600 px · 200% scaling
 
-Memory is the median USS of the desktop process across seven hidden mock runs, with five idle readings per run. It excludes `e-server`, agent processes, and GPU memory.
+- CPU: Intel Core i9-13900HX
+- GPU: NVIDIA GeForce RTX 5070 Ti Laptop GPU
+
+In a 2,000-message mock conversation, we timed scrolling from event dispatch through GPU readback, excluding display time. The result is the median of the per-run P50s across seven runs.
+
+For memory, we took the median of five idle readings per hidden mock run, then the median across seven runs. We measured only the desktop process’s USS, excluding `e-server`, agent processes, and GPU memory.
 
 </details>
 
-The desktop app uses GPUI without an embedded browser engine. We focus on keeping the interface responsive and memory use low.
-
-### Auditability
-
-Revisit tool calls, command output, saved diffs, and delegated tasks to check what an agent did.
-
-### Attention
-
-Routine tool calls fold into compact groups. Expand them when you need the details.
+The desktop app uses GPUI instead of an embedded browser to stay responsive and keep memory use low. A restrained color palette, clear visual hierarchy, and collapsed groups of routine tool calls help you focus on the code. When you need to check what an agent did, you can expand those groups and review command output, saved diffs, and delegated tasks.
 
 ## Quick Start
 

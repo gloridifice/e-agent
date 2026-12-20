@@ -18,33 +18,28 @@ Utilisez [Pi](https://pi.dev/), [Codex](https://developers.openai.com/codex/cli/
 
 </div>
 
-## Caractéristiques principales
-
-### Performances
+## Performances, traçabilité et concentration
 
 | Mesures sur l’application de bureau | Résultat |
 |---|---:|
-| Temps de traitement du défilement sur 2 000 entrées | **5,60 ms** |
-| Mémoire privée au repos (USS) | **38,43 MiB** |
+| Temps de défilement hors écran (P50) | **8,648 ms** |
+| Mémoire au repos avec 10 onglets ouverts (USS) | **80,203 MiB** |
 
 <details>
 <summary>Méthode de mesure</summary>
 
-Le temps de traitement correspond à la médiane des P50 de sept essais en mode release. Il ne mesure pas la latence de bout en bout.
+Version Windows en mode release · 2400 × 1600 px · mise à l’échelle à 200 %
 
-La mémoire correspond à la médiane de l’USS du processus de bureau sur sept lancements de la démo en fenêtre masquée, avec cinq relevés au repos par lancement. Elle exclut `e-server`, les processus des agents et la mémoire GPU.
+- Processeur : Intel Core i9-13900HX
+- GPU : NVIDIA GeForce RTX 5070 Ti Laptop GPU
+
+Dans une conversation simulée de 2 000 messages, nous avons mesuré le temps entre l’envoi de l’événement de défilement et la récupération de l’image depuis le GPU, hors affichage à l’écran. Le résultat est la médiane des P50 de sept essais.
+
+Pour la mémoire, nous avons pris la médiane de cinq relevés au repos par essai en fenêtre masquée avec des sessions simulées, puis la médiane des sept essais. Seule l’USS du processus de bureau est prise en compte, hors `e-server`, processus des agents et mémoire GPU.
 
 </details>
 
-L’application de bureau utilise GPUI sans embarquer de moteur de navigateur. Nous veillons à préserver la fluidité de l’interface et à limiter la consommation de mémoire.
-
-### Traçabilité
-
-Consultez les appels d’outils, les sorties de commandes, les différences enregistrées et les tâches déléguées pour vérifier les actions d’un agent.
-
-### Concentration
-
-Les appels d’outils courants sont regroupés et repliés. Dépliez un groupe pour en examiner le détail.
+L’application de bureau utilise GPUI plutôt qu’un navigateur intégré pour rester fluide et limiter sa consommation de mémoire. Des couleurs sobres, une hiérarchie visuelle claire et le regroupement des appels d’outils courants en sections repliées vous aident à vous concentrer sur le code. Pour vérifier le travail d’un agent, dépliez ces sections et consultez les sorties de commandes, les modifications enregistrées et les tâches déléguées.
 
 ## Démarrage rapide
 
