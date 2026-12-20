@@ -1,7 +1,7 @@
 use super::{Item, foldable_file};
 use std::{collections::HashMap, ops::Range};
 
-use e_native_ui::content::activity::{Group, folded_middle, group_len};
+use e_native_ui::content::activity::{Block, Group, folded_middle, group_len};
 
 fn grouping(item: &Item) -> Group {
     if !item.read_images().is_empty() || item.remote_image().is_some() {
@@ -55,19 +55,16 @@ impl MessageKind {
         })
     }
 
-    fn margin(self) -> u8 {
+    fn block(self) -> Block {
         match self {
-            Self::Activity(_) | Self::Emphasis => 16,
-            Self::Markdown | Self::User => 22,
+            Self::Activity(_) => Block::Activity,
+            Self::Emphasis => Block::Emphasis,
+            Self::Markdown | Self::User => Block::Message,
         }
     }
 
     pub(super) fn gap_after(self, previous: Option<&Row>) -> f32 {
-        match previous {
-            None => 0.,
-            Some(row) if row.is_activity() && matches!(self, Self::Activity(_)) => 0.,
-            Some(row) => self.margin().max(row.kind.margin()).into(),
-        }
+        self.block().gap_after(previous.map(|row| row.kind.block()))
     }
 }
 

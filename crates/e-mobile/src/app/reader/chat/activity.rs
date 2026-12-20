@@ -1,11 +1,56 @@
 use super::*;
 use e_native_ui::content::{
-    activity::{self, ACTIVITY_PADDING, Group},
+    activity::{self, ACTIVITY_HEIGHT, ACTIVITY_PADDING, Block, Group},
     code::{foldable_file, tool_parts},
 };
 use e_runtime::shared_session::ToolStatus;
-use std::{ops::Range, time::Instant};
+use std::{cell::RefCell, ops::Range, rc::Rc, time::Instant};
 use yummy_gpui::kit::base::ElementExt;
+
+// Touch areas extend beyond the compact desktop lines. Resolve overlaps to the
+// nearest visible line, including wrapped targets, before dispatching a click.
+#[derive(Default)]
+struct TouchRows {
+    bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+}
+
+impl TouchRows {
+    fn bind(
+        &self,
+        target: Stateful<Div>,
+        click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let rows = self.bounds.clone();
+        let index = rows.borrow().len();
+        rows.borrow_mut().push(Bounds::default());
+        target
+            .on_prepaint({
+                let rows = rows.clone();
+                move |bounds, _, _| rows.borrow_mut()[index] = bounds
+            })
+            .on_click(move |event, w, cx| {
+                if let ClickEvent::Mouse(mouse) = event {
+                    let p = mouse.down.position;
+                    let rows = rows.borrow();
+                    let nearest = rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| b.contains(&p))
+                        .min_by_key(|(_, b)| (b.center().y - p.y).abs());
+                    if nearest.map(|(i, _)| i) != Some(index) {
+                        return;
+                    }
+                }
+                click(event, w, cx);
+            })
+    }
+}
+
+fn compact(target: Stateful<Div>, w: &Window, cx: &App) -> Stateful<Div> {
+    let line = typography::mono(cx, ACTIVITY_HEIGHT).to_pixels(w.rem_size());
+    let height = line.max(px(44.));
+    target.min_h(height).my((line - height) * 0.5)
+}
 
 fn grouping(item: &Item) -> Group {
     if item.remote_image().is_some() {
@@ -54,7 +99,7 @@ impl Mobile {
     ) -> Vec<Div> {
         let items = &self.reader.items;
         let mut out = Vec::with_capacity(items.len());
-        let mut previous = if older { 16. } else { 0. };
+        let mut previous = older.then_some(Block::Emphasis);
         while out.len() < items.len() {
             let at = out.len();
             let mut lines = Vec::new();
@@ -69,21 +114,28 @@ impl Mobile {
                 }
             }
             if end == at {
-                let margin = match items[at] {
-                    Item::Answer(_) | Item::Btw(_) | Item::Skill { .. } | Item::User(_) => 22.,
-                    _ => 16.,
+                let block = match items[at] {
+                    Item::Answer(_) | Item::Btw(_) | Item::Skill { .. } | Item::User(_) => {
+                        Block::Message
+                    }
+                    _ => Block::Emphasis,
                 };
-                let gap = if previous == 0. {
-                    0.
-                } else {
-                    f32::max(previous, margin)
-                };
-                out.push(self.message(at, &items[at], w, cx).pt(px(gap)));
-                previous = margin;
+                out.push(
+                    self.message(at, &items[at], w, cx)
+                        .pt(px(block.gap_after(previous))),
+                );
+                previous = Some(block);
             } else {
                 if !lines.is_empty() {
-                    self.activity_block(&mut out, &lines, end < items.len(), previous, w, cx);
-                    previous = 16.;
+                    self.activity_block(
+                        &mut out,
+                        &lines,
+                        end < items.len(),
+                        Block::Activity.gap_after(previous),
+                        w,
+                        cx,
+                    );
+                    previous = Some(Block::Activity);
                 }
                 out.resize_with(end, div);
             }
@@ -112,6 +164,7 @@ impl Mobile {
                 )
             })
             .flatten();
+        let touches = TouchRows::default();
         let mut hidden = 0..0;
         for (n, line) in lines.iter().enumerate() {
             // Keep one scroll child per source item even inside wrapped or folded rows.
@@ -130,32 +183,32 @@ impl Mobile {
                     hidden = range.clone();
                     format!("… Show {count} more")
                 };
-                block = block.child(
-                    div()
-                        .id(("activity-fold", key))
-                        .aria_label(label.clone())
-                        .on_click(move |_, _, cx| {
-                            open.update(cx, |value, cx| {
-                                *value = !*value;
-                                cx.notify();
-                            });
-                        })
-                        .child(
-                            activity::line(px(ACTIVITY_PADDING), cx)
-                                .h(px(44.))
-                                .text_color(rgb(theme::colors(cx).message_secondary))
-                                .child(label),
-                        ),
-                );
+                let fold = activity::line(px(ACTIVITY_PADDING), cx)
+                    .id(("activity-fold", key))
+                    .aria_label(label.clone())
+                    .text_color(rgb(theme::colors(cx).message_secondary))
+                    .child(label);
+                block = block.child(touches.bind(compact(fold, w, cx), move |_, _, cx| {
+                    open.update(cx, |value, cx| {
+                        *value = !*value;
+                        cx.notify();
+                    });
+                }));
             }
             if !hidden.contains(&n) || !work(line.start) {
-                block = block.child(self.activity_line(line.clone(), w, cx));
+                block = block.child(self.activity_line(line.clone(), &touches, w, cx));
             }
             out.push(block);
         }
     }
 
-    fn activity_line(&self, range: Range<usize>, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn activity_line(
+        &self,
+        range: Range<usize>,
+        touches: &TouchRows,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let r = &self.reader;
         let c = theme::colors(cx);
         let items = &r.items[range.clone()];
@@ -207,7 +260,6 @@ impl Mobile {
                     .flex()
                     .items_center()
                     .max_w_full()
-                    .min_h(px(44.))
                     .min_w(px(44.))
                     .px(px(ACTIVITY_PADDING))
                     .rounded(px(5.))
@@ -240,36 +292,39 @@ impl Mobile {
                     .when(at + 1 < range.end, |d| {
                         d.child(div().flex_none().child(";"))
                     });
+            target = compact(target, w, cx);
             if let Item::Tool { detail, .. } = item
                 && let Some(occ) = detail.remote.clone()
             {
-                target = target
-                    .aria_label(
-                        format!("{verb} {}", skill.unwrap_or(operand))
-                            .trim_end()
-                            .to_owned(),
-                    )
-                    .active(move |s| s.bg(rgb(c.activity).opacity(0.14)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                target = touches.bind(
+                    target
+                        .aria_label(
+                            format!("{verb} {}", skill.unwrap_or(operand))
+                                .trim_end()
+                                .to_owned(),
+                        )
+                        .active(move |s| s.bg(rgb(c.activity).opacity(0.14))),
+                    cx.listener(move |this, _, w, cx| {
                         dismiss(w, cx);
                         this.op(Op::Resource(source, occ.clone(), ResourceKind::Preview), cx);
-                    }));
+                    }),
+                );
             } else if matches!(item, Item::Thinking(_)) {
-                target =
-                    target
-                        .aria_label("Thinking")
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            let r = &mut this.reader;
-                            if let Some(at) = r.index.current(source)
-                                && let Item::Thinking(body) = &r.items[at]
-                            {
-                                dismiss(w, cx);
-                                r.preview = Some(body.clone());
-                                r.resource = Some(source);
-                                r.image = None;
-                                cx.notify();
-                            }
-                        }));
+                target = touches.bind(
+                    target.aria_label("Thinking"),
+                    cx.listener(move |this, _, w, cx| {
+                        let r = &mut this.reader;
+                        if let Some(at) = r.index.current(source)
+                            && let Item::Thinking(body) = &r.items[at]
+                        {
+                            dismiss(w, cx);
+                            r.preview = Some(body.clone());
+                            r.resource = Some(source);
+                            r.image = None;
+                            cx.notify();
+                        }
+                    }),
+                );
             }
             line = line.child(target);
             if let Some(occ) = item.remote_image().cloned() {
@@ -278,15 +333,16 @@ impl Mobile {
                 } else {
                     "View image".into()
                 };
-                images = images.child(action(("image", i), label, cx).on_click(cx.listener(
-                    move |this, _, w, cx| {
+                images = images.child(touches.bind(
+                    action(("image", i), label, cx),
+                    cx.listener(move |this, _, w, cx| {
                         dismiss(w, cx);
                         this.op(
                             Op::Resource(source, occ.clone(), ResourceKind::ImagePng),
                             cx,
                         );
-                    },
-                )));
+                    }),
+                ));
             }
         }
         if let [

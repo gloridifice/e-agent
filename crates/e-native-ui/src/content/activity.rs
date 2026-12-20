@@ -9,6 +9,23 @@ const MARKER_WIDTH: f32 = 14.;
 const MARKER_GAP: f32 = 4.;
 
 #[derive(Clone, Copy, PartialEq)]
+pub enum Block {
+    Activity,
+    Emphasis,
+    Message,
+}
+
+impl Block {
+    pub fn gap_after(self, previous: Option<Self>) -> f32 {
+        match (previous, self) {
+            (None, _) | (Some(Self::Activity), Self::Activity) => 0.,
+            (Some(Self::Message), _) | (_, Self::Message) => 22.,
+            _ => 16.,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub enum Group {
     Files,
     Pictures,
