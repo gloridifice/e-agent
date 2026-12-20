@@ -322,7 +322,7 @@ export async function exercise(ctx) {
         ? `QA_SLOW: ${initial}`
         : 'Reply only QA_SLOW after considering for a moment. Do not use tools.',
     );
-    step('wait for admitted turn');
+    step(ctx.hosted ? 'wait for visible response' : 'wait for loopback model request');
     await until(
       (s) =>
         s.chat?.busy &&
@@ -431,11 +431,15 @@ export async function exercise(ctx) {
             );
           if (kind === 'timeout') check(row.tasks[0].timeout, 'command did not time out');
           const result = child ? (kind === 'cancel' ? 'QA_CANCELLED' : 'QA_RECEIVED') : commandResult[kind];
+          // The independent ledger can commit before Desktop projects the callback.
+          await answer(a, result, 1 + row.tasks.length);
+          const { chat: delivered } = await observe();
           check(
-            chat.answers.filter((x) => x.trim() === result).length === row.tasks.length,
+            delivered.answers.length === 1 + row.tasks.length &&
+              delivered.answers.filter(x => x.trim() === result).length === row.tasks.length &&
+              (ctx.hosted || ctx.callbacks === row.tasks.length),
             'missing or duplicate wakeup',
           );
-          await answer(a, result);
           break;
         }
         check(!row.tasks.some((t) => t.delivery === 'Unreconciled'), 'unconfirmed delivery');
