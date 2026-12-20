@@ -7,7 +7,7 @@ use e_runtime::{
     session_client::SessionClient,
     shared_session::{Route, Update},
     tool_data::ToolPreviewPrimary,
-    AgentEvent, ApprovalDecision, ApprovalScope,
+    AgentEvent, ApprovalDecision, ApprovalKey, ApprovalScope,
 };
 use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
 
@@ -97,6 +97,21 @@ async fn act_until(
     Ok(())
 }
 
+async fn expect_rejection(client: &mut SessionClient, action: Action) -> Result<()> {
+    let request = client.request(Intent::Act(action)).await.unwrap();
+    loop {
+        let delivery = client.next().await?;
+        client.commit(delivery.token)?;
+        if delivery.request.as_ref() == Some(&request) {
+            assert!(matches!(
+                delivery.message,
+                ServerMessage::Reply { error: Some(_), .. }
+            ));
+            return Ok(());
+        }
+    }
+}
+
 pub(super) async fn start_turn(
     workspace: &RemoteWorkspace,
     client: &mut SessionClient,
@@ -179,9 +194,17 @@ pub(super) async fn start_turn(
         "{sections:?}"
     );
 
+    approve_read(workspace, client, review.unwrap()).await
+}
+
+async fn approve_read(
+    workspace: &RemoteWorkspace,
+    client: &mut SessionClient,
+    key: ApprovalKey,
+) -> Result<()> {
     assert_eq!(workspace.complete("sam".into()).await?, ["sample.png"]);
     let approve = Action::DecideApproval {
-        key: review.unwrap(),
+        key: key.clone(),
         decision: ApprovalDecision::Approve,
     };
     let mut read = None;
@@ -202,6 +225,14 @@ pub(super) async fn start_turn(
         }
         false
     })
+    .await?;
+    expect_rejection(
+        client,
+        Action::DecideApproval {
+            key,
+            decision: ApprovalDecision::Deny,
+        },
+    )
     .await?;
     let (sequence, activity) = read.unwrap();
     let image = Occurrence::Timeline {
@@ -262,16 +293,21 @@ async fn edit_queue(
         text: EDITED.into(),
     };
     act_until(client, edit, |_, update| {
-        matches!(update, Update::Submissions(queue) if matches!(queue.as_slice(), [item] if item.id == submission && item.text == EDITED))
-    }).await?;
+        let Update::Submissions(queue) = update else {
+            return false;
+        };
+        matches!(queue.as_slice(), [item] if item.id == submission && item.text == EDITED)
+    })
+    .await?;
     assert_eq!(host_queue(local, EDITED).await?, original);
-    let remove = Action::RemoveQueuedPrompt {
+    let remove = |expected: &str| Action::RemoveQueuedPrompt {
         submission,
-        expected: EDITED.into(),
+        expected: expected.into(),
     };
+    expect_rejection(client, remove(QUEUED)).await?;
     act_until(
         client,
-        remove,
+        remove(EDITED),
         |_, update| matches!(update, Update::Submissions(queue) if queue.is_empty()),
     )
     .await
