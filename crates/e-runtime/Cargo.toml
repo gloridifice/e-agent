@@ -11,7 +11,7 @@ autobins = false
 [features]
 lan = [
     "dep:anyhow", "dep:argon2", "dep:aws-lc-rs", "dep:opaque-ke", "dep:quinn", "dep:rand", "dep:rustls",
-    "dep:security-framework", "dep:subtle", "dep:zeroize", "windows-sys/Win32_Security_Cryptography",
+    "dep:subtle", "dep:zeroize", "windows-sys/Win32_Security_Cryptography",
 ]
 
 [dependencies]
@@ -33,9 +33,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework = { version = "3.7", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process", "system"] }

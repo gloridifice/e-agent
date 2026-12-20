@@ -5,7 +5,7 @@
 Apple Silicon Desktop includes the Preview device capability but cannot open a live device directory, persist its LAN identity or serve workspaces. Support Mac users on either side of a connection without changing the Windows protocol or exposing a Release entry point.
 
 ## Scope and acceptance
-Store the Mac device key in the user's Keychain, scoped to a private state directory. The visiting client and execution host must present the same fingerprint after restart. Denied, missing or invalid referenced keys must fail closed. Retain DPAPI on Windows, existing admission and consent, local-only sharing policy, and the shared production data environment. No migration, trust bypass, new protocol or public release.
+The file-only storage decision in doco:macos-lan-file supersedes the original Keychain requirement. Use the [current device identity contract](../../../specs/configuration-and-storage.md#execution-host-bookmarks). The visiting client and execution host must present the same fingerprint after restart. Retain DPAPI on Windows, existing admission and consent, local-only sharing policy, and the shared production data environment. No migration, trust bypass, new protocol or public release.
 
 Show the Projects globe in live macOS Debug and Preview; keep it out of Release. Build a verified local Preview DMG. Exercise discovery, pairing, mount, disconnect and reconnect between Windows and Mac in both directions with isolated state and real services. Require independent QA and distinguish live UI acceptance from driver and storage tests.
 

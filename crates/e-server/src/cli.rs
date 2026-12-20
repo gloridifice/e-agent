@@ -32,38 +32,13 @@ pub async fn main() -> ExitCode {
 async fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let option = args.next();
-    #[cfg(all(feature = "lan", target_os = "macos"))]
-    let mut selection = None;
     let path = match (option.as_deref(), args.next(), args.next()) {
         (Some(option), None, None) if option == crate::delegation::mcp_stdio::ARG => {
             return crate::delegation::mcp_stdio::run().await;
         }
         (Some(option), Some(path), None) if option == "--state-dir" => PathBuf::from(path),
-        #[cfg(all(feature = "lan", target_os = "macos"))]
-        (Some(option), Some(path), Some(mode)) if option == "--state-dir" => {
-            use e_runtime::lan::FileSelection;
-            eprintln!("Warning: the LAN private key will be stored unencrypted, readable by other processes running as this user.");
-            let invalid = || {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "use --lan-file-create or --lan-file-import followed by --accept-plaintext",
-                )
-            };
-            selection = Some(match mode.to_str() {
-                Some("--lan-file-create") => FileSelection::Create,
-                Some("--lan-file-import") => FileSelection::Import,
-                _ => return Err(invalid()),
-            });
-            if !args.next().is_some_and(|arg| arg == "--accept-plaintext") || args.next().is_some()
-            {
-                return Err(invalid());
-            }
-            PathBuf::from(path)
-        }
         (Some(option), None, None) if option == "--help" || option == "-h" => {
             println!("{USAGE}");
-            #[cfg(all(feature = "lan", target_os = "macos"))]
-            println!("Offline only: {USAGE} (--lan-file-create | --lan-file-import) --accept-plaintext\nStores the LAN private key unencrypted; same-user processes can read it.");
             return Ok(());
         }
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
@@ -72,16 +47,6 @@ async fn run() -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let path = crate::storage::resolve_state_root(Some(path)).map_err(io::Error::other)?;
     let endpoint = Endpoint::new(path)?;
-    #[cfg(all(feature = "lan", target_os = "macos"))]
-    if let Some(choice) = selection {
-        let fingerprint = tokio::task::spawn_blocking(move || {
-            let _lock = endpoint.offline_service_lock()?;
-            e_runtime::lan::select_file(endpoint.state_dir(), choice).map_err(io::Error::other)
-        })
-        .await??;
-        println!("LAN device fingerprint: {fingerprint}");
-        return Ok(());
-    }
     let mut listener = endpoint.listen()?;
     let service = Service::new(
         Store::open(Some(endpoint.state_dir().to_owned()))

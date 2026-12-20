@@ -274,11 +274,6 @@ impl Desktop {
                             "局域网协议版本不兼容。请在两台设备上使用匹配的版本。",
                             "Incompatible LAN protocol. Use matching builds on both devices.",
                         )
-                    } else if cfg!(target_os = "macos") {
-                        tr(
-                            "配对未完成。请检查地址、密码、主机批准和钥匙串访问，然后重试。",
-                            "Pairing did not complete. Check the address, secret, host approval and Keychain access before retrying.",
-                        )
                     } else {
                         tr(
                             "配对未完成。请检查地址、密码和主机批准，然后重试。",

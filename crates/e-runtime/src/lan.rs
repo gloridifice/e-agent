@@ -20,9 +20,7 @@ use sha2::{Digest, Sha256};
 pub mod admission;
 pub mod discovery;
 #[cfg(target_os = "macos")]
-mod keychain;
-#[cfg(target_os = "macos")]
-pub use keychain::{select_file, FileSelection};
+mod macos;
 mod proof;
 #[cfg(windows)]
 mod storage;
@@ -88,7 +86,7 @@ impl Identity {
         }
         #[cfg(target_os = "macos")]
         {
-            keychain::load_or_create(private_root)
+            macos::load_or_create(private_root)
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {

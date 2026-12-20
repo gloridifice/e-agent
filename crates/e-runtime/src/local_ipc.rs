@@ -168,11 +168,6 @@ impl Endpoint {
         }
     }
 
-    #[cfg(all(feature = "lan", target_os = "macos"))]
-    pub fn offline_service_lock(&self) -> io::Result<fs::File> {
-        self.try_lock(SERVICE_LOCK)
-    }
-
     fn try_lock(&self, name: &str) -> io::Result<fs::File> {
         let path = self.state_dir.join(name);
         let file = self.platform.open_lock(&path)?;

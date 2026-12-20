@@ -1,8 +1,8 @@
 # Execution tasks
 
-- [x] 1.1 Add protected Mac identity storage
+- [x] 1.1 Add Mac identity storage (file-only policy supersedes Keychain per doco:macos-lan-file)
   - Design: [implementation](implement.md)
-  - Acceptance: Concurrent opens and restart converge, separate roots differ, a broken reference or unavailable key fails without replacement and no private key is written to state.
+  - Acceptance: Concurrent opens and restart converge, separate roots differ, and incomplete or damaged identity files fail without replacement. See doco:macos-lan-file for current storage verification.
 - [ ] 1.2 Enable the Mac gateway, visitor and device UI
   - Dependencies: 1.1
   - Acceptance: Both roles work with the existing admission rules; eligible local workspace checks are enforced. Only Debug and Preview have the entry.
@@ -20,4 +20,4 @@
 - Verification: Independent read-only QA requested a rerun of the previously failing server suite and proof of two-process Keychain access. On the integrated `1d0886e` base, `cargo test --locked -p e-server --features lan --lib -- host_catalog:: remote_resources:: shared_session::remote::tests --test-threads=1` passed all 12 again. The four GPUI remote tests also passed. The device click test passed in Debug and both optimized variants: Preview dispatched discovery and Release did not.
 - Verification: The unified native packager built local macOS Preview and Release. Both mounted images and extracted CLI pairs passed checks for signatures, helper pins, microphone metadata and variant identity. The Preview app uses its own bundle identifier. The Windows build produced Preview Setup and a portable ZIP; the client identity and all archived files matched. No installer was run.
 - Verification: With a tunnel owning the default route on both computers, a temporary GPUI check clicked the Projects globe, switched to Share and toggled hosting without typing. Before the fix neither desktop dispatched Start. Afterward each dispatched Start with its own Wi-Fi address and port 8443, not the tunnel or WSL address. This used native interface enumeration and a captured command channel, not live hosting.
-- Blocked: SSH has a locked default Keychain and no desktop accessibility authorization. Native two-process login Keychain approval and two-device Preview interaction still require the signed-in desktop user. No previous protocol-only run counts as that acceptance. No approved non-local volume was available for a physical mount check. Independent QA has not signed off.
+- Blocked: Two-device Preview interaction still requires the signed-in desktop user. Keychain approval is no longer applicable. No previous protocol-only run counts as that acceptance. No approved non-local volume was available for a physical mount check. Independent QA has not signed off.
