@@ -230,23 +230,25 @@ impl Decisions {
             || !self.children.is_empty()
     }
 
-    pub fn questions(&self, items: &mut Vec<(String, Item)>) {
-        if let Some((id, text)) = &self.question {
-            items.push((format!("question:{id}"), Item::Notice(text.clone())));
-        }
-        for child in &self.children {
-            if let ChildReview::Questions { questions, .. } = &child.review {
-                items.push((
-                    format!("child:{}", child.task),
-                    Item::Notice(format!(
-                        "{} {}\n{}",
-                        tr("子任务", "Subtask"),
-                        child.task,
-                        question_text(questions)
-                    )),
-                ));
-            }
-        }
+    pub fn questions(&self) -> impl Iterator<Item = (String, Item)> + '_ {
+        let parent = self
+            .question
+            .iter()
+            .map(|(id, text)| (format!("question:{id}"), Item::Notice(text.clone())));
+        parent.chain(self.children.iter().filter_map(|child| {
+            let ChildReview::Questions { questions, .. } = &child.review else {
+                return None;
+            };
+            Some((
+                format!("child:{}", child.task),
+                Item::Notice(format!(
+                    "{} {}\n{}",
+                    tr("子任务", "Subtask"),
+                    child.task,
+                    question_text(questions)
+                )),
+            ))
+        }))
     }
 
     fn child(&self) -> Option<usize> {

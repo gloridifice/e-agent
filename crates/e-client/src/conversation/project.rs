@@ -282,7 +282,11 @@ impl Transcript {
     }
 
     /// Extra notices have stable shell-owned names. Call `dirty` when they change.
-    pub fn publish(&mut self, decisions: Vec<(String, Item)>, reset: bool) -> Batch {
+    pub fn publish(
+        &mut self,
+        decisions: impl IntoIterator<Item = (String, Item)>,
+        reset: bool,
+    ) -> Batch {
         let view = self.view();
         if !reset && let Some((index, suffix)) = self.take_append() {
             let row = &self.rows[index - usize::from(self.clipped)];
@@ -325,7 +329,7 @@ impl Transcript {
             .collect()
     }
 
-    fn prepare(&mut self, decisions: Vec<(String, Item)>) -> Vec<String> {
+    fn prepare(&mut self, decisions: impl IntoIterator<Item = (String, Item)>) -> Vec<String> {
         let tr = self.presentation.translate;
         self.deadline = None;
         self.pending_append = None;
@@ -1017,7 +1021,7 @@ impl Transcript {
         self.pending_append = append;
     }
 
-    pub fn take_append(&mut self) -> Option<(usize, String)> {
+    fn take_append(&mut self) -> Option<(usize, String)> {
         let (index, start) = self.pending_append.take()?;
         let (Item::Answer(Answer { text: body, .. }) | Item::Thinking(body)) =
             &self.rows.get(index)?.item
@@ -1700,7 +1704,7 @@ mod tests {
     #[test]
     fn scoped_owners_survive_enrichment_but_not_binding_reuse() {
         let binding = |epoch| Some(Binding { instance: 3, epoch });
-        let mut transcript = Transcript::new("chat", "stream", binding(1));
+        let mut transcript = Transcript::remote("chat", "stream", binding(1));
         let history = |sequence| HistoryEntry {
             sequence,
             fact: HistoryFact::Assistant("same".into()),
@@ -1738,17 +1742,23 @@ mod tests {
         };
         transcript.fact(prepare());
         let tool = transcript.rows[3].key.clone();
-        transcript.fact(TimelineFact::ToolCall(ToolActivity {
-            metadata: None,
-            id: "call".into(),
-            capability: ToolCapability::Read,
-            label: "read".into(),
-            summary: String::new(),
-            state: ActivityState::Running,
-            reference: None,
-            items: vec![],
-            preview: None,
-        }));
+        transcript.append(TimelineRecord {
+            sequence: Some(12),
+            time_ms: None,
+            surface: None,
+            source_sequences: vec![],
+            fact: TimelineFact::ToolCall(ToolActivity {
+                metadata: None,
+                id: "call".into(),
+                capability: ToolCapability::Read,
+                label: "read".into(),
+                summary: String::new(),
+                state: ActivityState::Running,
+                reference: None,
+                items: vec![],
+                preview: None,
+            }),
+        });
         transcript.fact(TimelineFact::ToolResult {
             activity_id: "call".into(),
             output: "body".into(),
@@ -1760,8 +1770,16 @@ mod tests {
             mutation_hunks: vec![],
         });
         assert_eq!(transcript.rows[3].key, tool);
-        assert!(
-            matches!(&transcript.rows[3].item, Item::Tool { detail, .. } if detail.raw.contains("body") && detail.succeeded)
+        let Item::Tool { detail, .. } = &transcript.rows[3].item else {
+            panic!("missing completed tool")
+        };
+        assert!(detail.raw.contains("body") && detail.succeeded);
+        assert_eq!(
+            detail.remote,
+            Some(e_runtime::remote_resources::Occurrence::Timeline {
+                sequence: Some(12),
+                activity: "call".into(),
+            })
         );
         transcript.rebind(binding(2));
         transcript.fact(chunk());
@@ -2290,17 +2308,22 @@ mod tests {
         };
         transcript.fact(edit("own"));
         transcript.fact(edit("other"));
-        transcript.history(
-            vec![HistoryEntry {
-                sequence: 1,
-                fact: HistoryFact::ToolSnapshot {
-                    tool: "读取 b.rs".into(),
-                    summary: "b.rs".into(),
-                    facts: ToolFacts::default(),
-                    snapshot: snapshot("own"),
-                },
-            }],
-            false,
+        let restored = || HistoryEntry {
+            sequence: 1,
+            fact: HistoryFact::ToolSnapshot {
+                tool: "读取 b.rs".into(),
+                summary: "b.rs".into(),
+                facts: ToolFacts::default(),
+                snapshot: snapshot("own"),
+            },
+        };
+        transcript.history(vec![restored()], false);
+        let mut visitor = Transcript::remote("own", "stream", None);
+        visitor.source(Path::new("state").into(), "own".into());
+        visitor.history(vec![restored()], false);
+        assert!(
+            matches!(visitor.items().as_slice(), [Item::Tool { snapshot: None, detail, .. }]
+            if detail.remote == Some(e_runtime::remote_resources::Occurrence::History(1)))
         );
         let rows: Vec<_> = transcript
             .rows

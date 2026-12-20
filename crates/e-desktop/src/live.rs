@@ -1199,9 +1199,7 @@ impl Client {
 
     fn batch(&mut self, reset: bool) -> e_client::conversation::Batch {
         zone!("Live.Publish");
-        let mut questions = Vec::new();
-        self.decisions.questions(&mut questions);
-        self.transcript.publish(questions, reset)
+        self.transcript.publish(self.decisions.questions(), reset)
     }
 
     async fn flush(&mut self) -> Result<()> {
