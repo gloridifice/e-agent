@@ -129,7 +129,7 @@ impl Mobile {
             list = list.child(self.review(i + 1, Some(child.task.clone()), &child.review, cx));
         }
         if chat.queue.iter().any(|entry| entry.record.is_none()) {
-            list = list.child(heading("Queue").mt(px(16.)));
+            list = list.child(form::section("Queue", cx).mt(px(16.)));
         }
         for (i, entry) in chat.queue.iter().enumerate() {
             if entry.record.is_some() {
@@ -192,19 +192,17 @@ impl Mobile {
                                 cx.notify();
                             },
                         )))
-                        .child(
-                            action(("delete", i), "Remove", cx)
-                                .text_color(rgb(c.error))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.act(
-                                        Action::RemoveQueuedPrompt {
-                                            submission,
-                                            expected: expected.clone(),
-                                        },
-                                        cx,
-                                    )
-                                })),
-                        ),
+                        .child(danger(("delete", i), "Remove", cx).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.act(
+                                    Action::RemoveQueuedPrompt {
+                                        submission,
+                                        expected: expected.clone(),
+                                    },
+                                    cx,
+                                )
+                            },
+                        ))),
                 );
             } else {
                 card = card.child(entry.text.clone());
@@ -240,7 +238,7 @@ impl Mobile {
                 })),
         );
         let mut attachments = group(cx)
-            .child(heading("Attachments"))
+            .child(form::section("Attachments", cx))
             .child(caption("Files upload only when you send the message.", cx))
             .child(
                 option("file", Glyph::FolderOpen, "Choose file or image", cx)
@@ -287,7 +285,7 @@ impl Mobile {
             );
         }
         let mut paths = group(cx)
-            .child(heading("Host files"))
+            .child(form::section("Host files", cx))
             .child(caption(
                 "Select a result to mention it in your message.",
                 cx,
@@ -318,15 +316,16 @@ impl Mobile {
                 )),
             );
         }
-        list.child(attachments).child(paths).child(
-            action("stop-session", "Stop", cx)
-                .mt(px(8.))
-                .text_color(rgb(c.error))
-                .on_click(cx.listener(|this, _, w, cx| {
-                    dismiss(w, cx);
-                    this.act(Action::StopAll, cx);
-                })),
-        )
+        list.child(attachments).child(paths).when(chat.busy, |v| {
+            v.child(
+                danger("stop-session", "Stop", cx)
+                    .mt(px(8.))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        dismiss(w, cx);
+                        this.act(Action::StopAll, cx);
+                    })),
+            )
+        })
     }
 
     fn review(
@@ -336,7 +335,6 @@ impl Mobile {
         review: &ChildReview,
         cx: &mut Context<Self>,
     ) -> Div {
-        let c = theme::colors(cx);
         let mut card = group(cx).gap(px(10.)).when_some(task.clone(), |p, t| {
             p.child(caption(format!("Task · {t}"), cx))
         });
@@ -362,6 +360,7 @@ impl Mobile {
                             .child(field.value.clone()),
                     );
                 }
+                let mut buttons = row().flex_none().justify_end().gap(px(10.));
                 for (name, decision) in [
                     ("Deny", ApprovalDecision::Deny),
                     ("Allow once", ApprovalDecision::Approve),
@@ -369,11 +368,11 @@ impl Mobile {
                     let key = review.key.clone();
                     let task = task.clone();
                     let choice = if decision == ApprovalDecision::Deny {
-                        action((name, idx), name, cx).text_color(rgb(c.error))
+                        danger((name, idx), name, cx)
                     } else {
                         primary((name, idx), name, cx)
                     };
-                    card = card.child(choice.on_click(cx.listener(move |this, _, _, cx| {
+                    buttons = buttons.child(choice.on_click(cx.listener(move |this, _, _, cx| {
                         let key = key.clone();
                         this.act(
                             match task.clone() {
@@ -387,6 +386,7 @@ impl Mobile {
                         );
                     })));
                 }
+                card = card.child(buttons);
             }
             ChildReview::Questions {
                 request_id,
@@ -499,7 +499,7 @@ impl Mobile {
                         answers.clone(),
                     );
                     let choice = if cancel {
-                        action((name, idx), name, cx).text_color(rgb(c.error))
+                        danger((name, idx), name, cx)
                     } else {
                         primary((name, idx), name, cx)
                     };

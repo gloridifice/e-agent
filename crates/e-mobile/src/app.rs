@@ -33,15 +33,6 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) ->
         .child(label)
 }
 
-fn section(cx: &App) -> Div {
-    column()
-        .flex_shrink_0()
-        .gap(px(10.))
-        .p(px(16.))
-        .rounded(px(18.))
-        .bg(rgb(theme::colors(cx).panel))
-}
-
 impl Mobile {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, mut updates) = client::start();

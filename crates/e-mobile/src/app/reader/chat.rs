@@ -1,4 +1,5 @@
 use super::*;
+use e_native_ui::components::surface::Surface;
 
 impl Mobile {
     fn message(&self, at: usize, msg: &Item, w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -70,12 +71,9 @@ impl Mobile {
                 .child(
                     div()
                         .max_w(relative(0.86))
-                        .rounded(px(19.))
-                        .rounded_br(px(5.))
+                        .bubble(cx)
                         .px(px(15.))
                         .py(px(10.))
-                        .bg(rgb(c.message_user))
-                        .text_color(rgb(c.message_user_text))
                         .line_height(px(23.))
                         .child(text),
                 )
@@ -133,7 +131,7 @@ impl Mobile {
                         .px(px(16.))
                         .py(px(6.))
                         .gap(px(8.))
-                        .bg(rgb(c.panel))
+                        .bg(rgb(c.warning).opacity(0.08))
                         .text_color(rgb(c.warning))
                         .child(glyph(Glyph::TriangleAlert, 18.))
                         .child(div().flex_1().min_w_0().text_size(px(14.)).child(
@@ -152,9 +150,9 @@ impl Mobile {
             for proceed in [false, true] {
                 let original = key.clone();
                 let choice = if proceed {
-                    action("proceed", "Continue", cx).text_color(rgb(c.error))
+                    danger("proceed", "Continue", cx)
                 } else {
-                    action("cancel", "Cancel", cx)
+                    button("cancel", "Cancel", cx)
                 };
                 choices =
                     choices.child(choice.flex_1().on_click(cx.listener(move |this, _, _, cx| {
@@ -228,7 +226,7 @@ impl Mobile {
                 v.pl(px(6.))
                     .pr(px(6.))
                     .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(c.accent))
                     .child(t)
             })
             .on_click(cx.listener(|this, _, w, cx| {
@@ -277,8 +275,7 @@ impl Mobile {
             .mx(px(16.))
             .my(px(6.))
             .p(px(6.))
-            .rounded(px(23.))
-            .bg(rgb(c.surface))
+            .composer(cx)
             .child(input::hinted_textarea(
                 div().min_h(px(44.)),
                 &r.composer,

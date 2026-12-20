@@ -158,15 +158,8 @@ impl Mobile {
             let specific = choice.route.model.is_some();
             if previous != Some(specific) {
                 list = list.child(
-                    caption(if specific { "Models" } else { "Agent defaults" }, cx).when(
-                        previous.is_some(),
-                        |v| {
-                            v.mt(px(16.))
-                                .pt(px(16.))
-                                .border_t_1()
-                                .border_color(rgb(c.surface))
-                        },
-                    ),
+                    form::section(if specific { "Models" } else { "Agent defaults" }, cx)
+                        .when(previous.is_some(), |v| v.mt(px(16.))),
                 );
                 previous = Some(specific);
             }
@@ -190,6 +183,7 @@ impl Mobile {
                         cx,
                     )
                     .py(px(14.))
+                    .aria_selected(selected)
                     .child(
                         div()
                             .min_w_0()
@@ -197,7 +191,9 @@ impl Mobile {
                             .text_color(rgb(c.text))
                             .child(label),
                     )
-                    .when(selected, |v| v.child(glyph(Glyph::Check, 19.)))
+                    .when(selected, |v| {
+                        v.child(glyph(Glyph::Check, 19.).text_color(rgb(c.accent)))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.reader.route = Some(route.clone());
                         this.reader.choosing = false;
@@ -232,14 +228,19 @@ impl Mobile {
                 r.route.is_some(),
                 |v| {
                     v.child(
-                        primary("create", "New conversation", cx)
-                            .on_click(cx.listener(|this, _, w, cx| this.enter(None, w, cx))),
-                    )
-                    .child(
                         row()
-                            .flex_shrink_0()
-                            .justify_center()
-                            .child(self.model_button(cx)),
+                            .flex_none()
+                            .gap(px(12.))
+                            .child(div().flex_1().min_w_0().child(self.model_button(cx)))
+                            .child(
+                                touch_button("create", Variant::Primary, cx)
+                                    .aria_label("New conversation")
+                                    .child(glyph(Glyph::Plus, 16.))
+                                    .child("New conversation")
+                                    .on_click(
+                                        cx.listener(|this, _, w, cx| this.enter(None, w, cx)),
+                                    ),
+                            ),
                     )
                 },
                 |v| {
@@ -251,7 +252,7 @@ impl Mobile {
             )
             .child(
                 search(&r.search, "Search titles, including hidden", cx)
-                    .mt(px(8.))
+                    .mt(px(14.))
                     .mb(px(10.)),
             );
         let mut found = false;

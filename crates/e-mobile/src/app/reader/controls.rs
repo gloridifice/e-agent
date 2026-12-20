@@ -1,4 +1,5 @@
 use super::*;
+use e_native_ui::components::surface::{ControlSize, Surface};
 use yummy_gpui::kit::component::input::Input;
 
 pub(super) fn target(
@@ -6,18 +7,12 @@ pub(super) fn target(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let c = theme::colors(cx);
-    row()
-        .id(id)
-        .role(Role::Button)
+    touch_button(id, Variant::Ghost, cx)
         .aria_label(label.into())
-        .min_h(px(44.))
-        .min_w(px(44.))
-        .flex_shrink_0()
+        .justify_start()
+        .px_0()
+        .text_size(px(16.))
         .gap(px(8.))
-        .rounded(px(12.))
-        .text_color(rgb(c.accent))
-        .active(move |s| s.bg(rgb(c.active)))
 }
 
 pub(super) fn icon(
@@ -46,12 +41,15 @@ pub(super) fn action(
 }
 
 pub(super) fn primary(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
-    let c = theme::colors(cx);
-    action(id, label, cx)
-        .bg(rgb(c.accent))
-        .text_color(rgb(c.background))
-        .font_weight(FontWeight::SEMIBOLD)
-        .active(move |s| s.bg(rgb(c.link_hover)))
+    touch_button(id, Variant::Primary, cx)
+        .aria_label(label)
+        .child(label)
+}
+
+pub(super) fn danger(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
+    touch_button(id, Variant::Danger, cx)
+        .aria_label(label)
+        .child(label)
 }
 
 pub(super) fn caption(label: impl Into<SharedString>, cx: &App) -> Div {
@@ -101,8 +99,9 @@ pub(super) fn search(state: &Entity<InputState>, hint: &'static str, cx: &App) -
         })
         .flex_shrink_0()
         .pl(px(12.))
-        .rounded(px(13.))
-        .bg(rgb(c.surface))
+        .min_h(px(44.))
+        .raised(cx)
+        .rounded(ControlSize::Default.radius(cx))
         .child(
             div()
                 .text_color(rgb(c.text_secondary))
