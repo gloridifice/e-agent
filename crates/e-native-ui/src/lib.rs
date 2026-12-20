@@ -1,13 +1,23 @@
-//! Native presentation shared by the desktop and its examples.
+//! Native controls and inert content renderers. Applications own resource access and navigation.
+#[macro_export]
+macro_rules! zone {
+    ($name:literal) => {
+        #[cfg(feature = "tracy")]
+        let _zone = tracy_client::Client::running()
+            .map(|client| client.span(tracy_client::span_location!($name), 0));
+    };
+}
+
 pub mod components;
+pub mod content;
 pub mod theme;
 pub mod typography;
 
 use yummy_gpui::kit::*;
 
 mod icons;
-use icons::DesktopIcons;
 pub use icons::Glyph;
+use icons::NativeIcons;
 
 macro_rules! key_icon {
     ($name:literal, $path:literal) => {
@@ -18,7 +28,7 @@ macro_rules! key_icon {
     };
 }
 
-const DESKTOP_ICONS: &[(&str, &[u8])] = &[
+const NATIVE_ICONS: &[(&str, &[u8])] = &[
     key_icon!("ctrl", "M2 10.5 8 4.5 14 10.5"),
     key_icon!("alt", "M1.5 3h4l5 10h4M10 3h4.5"),
     key_icon!(
@@ -56,14 +66,14 @@ const DESKTOP_ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
-pub struct DesktopAssets;
+pub struct NativeAssets;
 
-impl AssetSource for DesktopAssets {
+impl AssetSource for NativeAssets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = DESKTOP_ICONS.iter().find(|(name, _)| *name == path) {
+        if let Some((_, bytes)) = NATIVE_ICONS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
         }
-        match DesktopIcons.load(path)? {
+        match NativeIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => assets::Assets.load(path),
         }
@@ -71,13 +81,13 @@ impl AssetSource for DesktopAssets {
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         let mut names = assets::Assets.list(path)?;
-        for name in DesktopIcons.list(path)? {
+        for name in NativeIcons.list(path)? {
             if !names.contains(&name) {
                 names.push(name);
             }
         }
         names.extend(
-            DESKTOP_ICONS
+            NATIVE_ICONS
                 .iter()
                 .filter(|(name, _)| name.starts_with(path))
                 .map(|(name, _)| SharedString::from(*name)),

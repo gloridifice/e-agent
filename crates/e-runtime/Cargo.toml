@@ -13,6 +13,7 @@ default = ["local"]
 local = ["tokio/process"]
 lan = [
     "dep:anyhow", "dep:argon2", "dep:aws-lc-rs", "dep:opaque-ke", "dep:quinn", "dep:rand", "dep:rustls",
+    "dep:objc2-core-foundation", "dep:objc2-security",
     "dep:subtle", "dep:zeroize", "windows-sys/Win32_Security_Cryptography",
 ]
 
@@ -35,6 +36,10 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString"], optional = true }
+objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecBase", "SecItem"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process", "system"] }

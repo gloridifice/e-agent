@@ -10,6 +10,7 @@ members = [
     "crates/e-client",
     "crates/e-desktop",
     "crates/e-frontend",
+    "crates/e-native-ui",
     "crates/e-runtime",
     "crates/e-server",
     "crates/e-tui",
@@ -28,6 +29,9 @@ homepage = "https://github.com/gloridifice/e"
 [workspace.dependencies]
 e-agent-store = { version = "=0.2.1", path = "crates/e-agent-store" }
 e-client = { path = "crates/e-client" }
+e-native-ui = { path = "crates/e-native-ui" }
+yummy-gpui = { path = "vendor/yummy-gpui" }
+tracy-client = { version = "0.18", default-features = false, features = ["enable", "manual-lifetime", "ondemand"] }
 e-frontend = { version = "=0.2.1", path = "crates/e-frontend" }
 e-runtime = { version = "=0.2.1", path = "crates/e-runtime" }
 e-server = { version = "=0.2.1", path = "crates/e-server" }

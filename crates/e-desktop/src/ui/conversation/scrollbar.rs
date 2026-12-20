@@ -71,7 +71,7 @@ pub(super) fn overlay(key: Key, chat: &Chat, held: bool, w: &mut Window, cx: &mu
     let (over, change) = effects::hover_state(&id, w);
     let wide = over || held;
     let visible = wide || viewport.scrollbar_timer.is_some();
-    let opacity = e_desktop::components::motion::scalar_when(
+    let opacity = e_native_ui::components::motion::scalar_when(
         ("transcript-thumb", key),
         f32::from(visible),
         200.,

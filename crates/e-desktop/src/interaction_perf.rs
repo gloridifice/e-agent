@@ -267,7 +267,7 @@ fn desktop_interaction_v1() {
     let native = kit::platform::current_platform(false);
     let mut app = TestApp::with_text_system_and_assets(
         native.text_system(),
-        Arc::new(e_desktop::DesktopAssets),
+        Arc::new(e_native_ui::NativeAssets),
     );
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().to_owned();
@@ -287,7 +287,7 @@ fn desktop_interaction_v1() {
         fonts.sort();
         fonts.dedup();
         crate::typography::Typography::default().install(&fonts, cx);
-        crate::theme::install(Default::default(), Some(&cwd), cx);
+        crate::theme::install(Default::default(), Default::default(), cx);
         let (handle, measured) = kit::open_window(options, cx, |w, cx| {
             let desktop = cx.new(|cx| {
                 Desktop::new(

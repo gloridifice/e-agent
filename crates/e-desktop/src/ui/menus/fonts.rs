@@ -1,12 +1,12 @@
 use super::*;
 use crate::{theme, typography::Typography};
 use component::select::{SearchableVec, SelectEvent, SelectState};
-use e_desktop::components::form::{
+use e_native_ui::components::form::{
     StepValue, StepperIds, description, field, section, setting_row, stepper,
 };
-use e_desktop::components::input::searchable_select;
+use e_native_ui::components::input::searchable_select;
 
-pub(crate) type FontPicker = e_desktop::components::input::StringPicker;
+pub(crate) type FontPicker = e_native_ui::components::input::StringPicker;
 
 #[derive(Clone, Copy)]
 enum Setting {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::desktop::QueueEdit;
-use e_desktop::components::{
+use e_native_ui::components::{
     action::{Variant, button_with, tool_with_hover},
     input::embedded_textarea,
 };

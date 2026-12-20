@@ -1,5 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[macro_use(zone)]
+extern crate e_native_ui;
+
 #[macro_use]
 mod profile;
 mod attachments;
@@ -25,6 +28,7 @@ mod pty;
 mod settings;
 mod shell;
 mod shortcuts;
+mod theme;
 mod ui;
 mod voice;
 
@@ -34,7 +38,7 @@ use settings::Saved;
 use std::{io::Write as _, path::PathBuf};
 use yummy_gpui::kit::{self, component::TitleBar, *};
 
-use e_desktop::{DesktopAssets, theme, typography};
+use e_native_ui::{NativeAssets, typography};
 
 fn build_info() -> anyhow::Result<()> {
     let variant = if cfg!(debug_assertions) {
@@ -149,6 +153,7 @@ fn main() -> anyhow::Result<()> {
         cwd,
         path,
     };
+    let themes = theme::configured(settings::config_dir().as_deref());
     let open = move |cx: &mut App| {
         kit::init(cx);
         component::set_locale("zh-CN");
@@ -167,7 +172,7 @@ fn main() -> anyhow::Result<()> {
             .map(|s| s.typography.clone())
             .unwrap_or_default()
             .install(&fonts, cx);
-        theme::install(preset, settings::config_dir().as_deref(), cx);
+        theme::install(preset, themes, cx);
         #[cfg(target_os = "windows")]
         yummy_gpui::sync_system_preference(cx);
         cx.on_window_closed(|cx, _| {
@@ -224,7 +229,7 @@ fn main() -> anyhow::Result<()> {
     if hidden {
         return hidden::run(open);
     }
-    let app = application().with_assets(DesktopAssets);
+    let app = application().with_assets(NativeAssets);
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
         if let Some(window) = cx.windows().first() {

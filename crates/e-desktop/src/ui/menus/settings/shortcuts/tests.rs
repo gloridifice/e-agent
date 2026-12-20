@@ -61,7 +61,7 @@ fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
     let (handle, view) = cx.update(|cx| {
         kit::init(cx);
         typography::Typography::default().install(&[], cx);
-        crate::theme::install(Default::default(), Some(&cwd), cx);
+        crate::theme::install(Default::default(), Default::default(), cx);
         kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(

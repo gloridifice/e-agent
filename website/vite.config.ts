@@ -7,7 +7,8 @@ import { renderMermaidSVG } from 'beautiful-mermaid'
 import type { Fixture } from './replica/src/simulation'
 
 const desktop = resolve(import.meta.dirname, '../crates/e-desktop')
-const assets = resolve(desktop, 'assets')
+const assets = resolve(import.meta.dirname, '../crates/e-native-ui/assets')
+const gallery = resolve(desktop, 'assets/gallery')
 const logo = resolve(import.meta.dirname, '../readme/logo.png')
 const fixtures = [resolve(desktop, 'src/demo.json'), resolve(import.meta.dirname, '../tools/record-desktop/demo.en.json')]
 
@@ -44,7 +45,7 @@ const themes = ['ferra', 'light'].map((name) => resolve(assets, `themes/${name}.
 
 export default defineConfig({
   base: './',
-  server: { fs: { allow: [import.meta.dirname, assets, ...fixtures, logo] } },
+  server: { fs: { allow: [import.meta.dirname, assets, gallery, ...fixtures, logo] } },
   plugins: [
     react(),
     {

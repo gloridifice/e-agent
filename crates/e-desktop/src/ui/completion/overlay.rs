@@ -170,7 +170,7 @@ impl Desktop {
                                 .item(i, item)
                                 .role(Role::Button)
                                 .aria_label(tip.clone())
-                                .tooltip(e_desktop::components::tooltip(tip))
+                                .tooltip(e_native_ui::components::tooltip(tip))
                                 .cursor_pointer()
                                 .on_click(move |_, w, cx| {
                                     cx.stop_propagation();

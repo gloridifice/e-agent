@@ -153,7 +153,7 @@ impl Render for Fence {
                             .text_size(type_size(12.))
                             .text_color(rgb(colors.message_secondary))
                             .child(if self.language.is_empty() {
-                                crate::i18n::tr("代码", "Code").into()
+                                (cx.global::<super::Labels>().code)().into()
                             } else {
                                 self.language.clone()
                             }),
@@ -177,7 +177,7 @@ impl Render for Fence {
         super::controls::block_copy(
             "code-block",
             super::Glyph::Code,
-            || crate::i18n::tr("复制代码", "Copy code"),
+            cx.global::<super::Labels>().copy_code,
             self.raw.clone(),
             block,
         )

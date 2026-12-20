@@ -11,7 +11,9 @@ Project guidance for coding agents. Human-facing documentation starts at [README
 - `crates/e-agent/` — application composition and product executable `e`.
 - `crates/e-runtime/` — headless runtime contracts and worker infrastructure.
 - `crates/e-client/` — headless execution host selection and subscription clients.
-- `crates/e-server/` — product executable `e-server`, application storage, and native backend modules.
+- `crates/e-server/` — session service, LAN gateway and native backend modules. The `e-server` executable belongs to `e-agent`.
+- `crates/e-agent-store/` — application storage, offline maintenance, artifacts and worktree tracking.
+- `crates/e-native-ui/` — shared GPUI controls, themes, assets and rich text rendering.
 - `crates/e-tui/` — runtime-neutral TUI frontend.
 - `crates/e-desktop/` — native GPUI frontend for the shared service, with isolated fixture mode. Initialize the `vendor/yummy-gpui` submodule before running Cargo in a new checkout.
 

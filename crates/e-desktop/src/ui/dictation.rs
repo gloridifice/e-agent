@@ -727,7 +727,7 @@ impl Desktop {
                 .max_w(px(174.))
                 .overflow_hidden()
                 .child(div().truncate().child(label))
-                .tooltip(e_desktop::components::tooltip(hint))
+                .tooltip(e_native_ui::components::tooltip(hint))
                 .on_click(click(cx, move |s, w, cx| {
                     s.popup(Menu::Settings, w, cx);
                     s.menu_index = 4;

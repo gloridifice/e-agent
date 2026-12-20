@@ -1,15 +1,15 @@
 @font-face {
   font-family: eInter;
-  src: url(../../../crates/e-desktop/assets/fonts/Inter-Regular.ttf);
+  src: url(../../../crates/e-native-ui/assets/fonts/Inter-Regular.ttf);
 }
 @font-face {
   font-family: eInter;
   font-weight: 700;
-  src: url(../../../crates/e-desktop/assets/fonts/Inter-Bold.ttf);
+  src: url(../../../crates/e-native-ui/assets/fonts/Inter-Bold.ttf);
 }
 @font-face {
   font-family: eMono;
-  src: url(../../../crates/e-desktop/assets/fonts/JetBrainsMono-Regular.ttf);
+  src: url(../../../crates/e-native-ui/assets/fonts/JetBrainsMono-Regular.ttf);
 }
 .e-replica {
   --mono: eMono, Consolas, 'Microsoft YaHei UI', monospace;
