@@ -175,7 +175,11 @@ fn completing_an_extension_before_a_newline_keeps_the_body_dispatchable(cx: &mut
         panic!("expected an extension command");
     };
     assert_eq!(text, "/organize \n正文");
-    assert!(directory.action(&text, delivery).is_ok());
+    assert!(
+        directory
+            .action(e_runtime::BackendId::Pi, &text, delivery)
+            .is_ok()
+    );
 }
 
 #[gpui::test]

@@ -375,7 +375,11 @@ impl Desktop {
 
     fn populate_commands(&self, session: &mut Session, refresh: bool) {
         let rows = match session.query.kind {
-            Kind::Compact | Kind::Model if self.chats[&session.key].session.directory.is_some() => {
+            Kind::Compact | Kind::Model
+                if self.chats[&session.key].session.directory.is_some()
+                    && self.chats[&session.key].session.info.route.backend
+                        == e_runtime::BackendId::Pi =>
+            {
                 session.query.arguments(&self.models)
             }
             Kind::Command | Kind::Skill => session.query.commands(self.suggestions(session.key)),

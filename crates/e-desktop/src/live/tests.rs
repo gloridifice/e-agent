@@ -926,6 +926,23 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         }
     }
     let catalog = catalog.expect("Pi catalog");
+    for backend in BackendId::ALL {
+        assert!(
+            matches!(catalog.action(backend," /compact ",PromptDelivery::Asap),Ok(Action::NativeControl{control:NativeControl::Compact{instructions}}) if instructions.is_empty())
+        );
+        for line in [
+            "/compact notes",
+            "/compact unset-model",
+            "/reload",
+            "/skill:review",
+        ] {
+            assert_eq!(
+                catalog.action(backend, line, PromptDelivery::Asap).is_ok(),
+                backend == BackendId::Pi,
+                "{backend:?}: {line}"
+            );
+        }
+    }
     ipc.send(&ServerMessage::Update {
         sequence: 1,
         update: Update::Submissions(vec![e_runtime::shared_session::Submission {

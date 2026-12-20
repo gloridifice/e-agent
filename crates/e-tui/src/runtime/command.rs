@@ -458,16 +458,12 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
         return outcome;
     }
     if is_application
-        && (builtin_command(name).is_none_or(|command| {
+        && builtin_command(name).is_none_or(|command| {
             matches!(
                 command.action,
                 CommandAction::Skill | CommandAction::Forward
             )
-        }) || (name == "compact"
-            && !matches!(
-                active_frontend,
-                crate::FrontendKind::Pi | crate::FrontendKind::Codex
-            )))
+        })
     {
         push_error(
             context.state,
@@ -540,8 +536,7 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
         && (matches!(
             command.action,
             CommandAction::New | CommandAction::Resume | CommandAction::Effort
-        ) || (command.action == CommandAction::Compact
-            && !(application && frontend == crate::FrontendKind::Codex))
+        ) || (command.action == CommandAction::Compact && !application)
             || (!application
                 && command.action == CommandAction::Model
                 && !raw_input.trim().is_empty()))
@@ -735,10 +730,12 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
         }
         CommandAction::Compact => {
             let args = raw_input.trim();
-            if frontend == crate::FrontendKind::Codex && !args.is_empty() {
+            if frontend.backend().compaction() != e_runtime::CompactionKind::NativeWithOptions
+                && !args.is_empty()
+            {
                 push_error(
                     context.state,
-                    tr(context.language, "command.compact.codex_usage"),
+                    tr(context.language, "command.compact.bare_usage"),
                 );
                 outcome.restore_input = true;
                 return outcome;
@@ -1419,15 +1416,26 @@ mod tests {
             model_provider("p", &["small", "shared"]),
             model_provider("q", &["shared"]),
         ];
-        for line in [
-            "/compact set-model small",
-            "/compact set-model",
-            "/compact unset-model",
-            "/compact set-model shared",
-            "/compact unset-model extra",
-            "/reload",
-        ] {
-            let state = Arc::new(Mutex::new(RuntimeState::default()));
+        for (backend, line) in e_runtime::BackendId::ALL
+            .into_iter()
+            .flat_map(|backend| [(backend, "/compact"), (backend, "/compact notes")])
+            .chain(
+                [
+                    "/compact set-model small",
+                    "/compact set-model",
+                    "/compact unset-model",
+                    "/compact set-model shared",
+                    "/compact unset-model extra",
+                    "/reload",
+                ]
+                .into_iter()
+                .map(|line| (e_runtime::BackendId::Pi, line)),
+            )
+        {
+            let mut runtime = RuntimeState::default();
+            runtime.frontend = backend.into();
+            runtime.application_conversation = true;
+            let state = Arc::new(Mutex::new(runtime));
             let mut input_page = None;
             let mut config = Config::default();
             let mut paste = config.paste_placeholder_chars;
@@ -1451,8 +1459,16 @@ mod tests {
                     state: &state,
                 },
             );
-            assert!(!outcome.starts_interruptible_command);
+            if !matches!(line, "/compact" | "/compact notes") {
+                assert!(!outcome.starts_interruptible_command);
+            }
             match line {
+                "/compact notes" if backend != e_runtime::BackendId::Pi => {
+                    assert!(outcome.restore_input && outcome.outbound.is_empty())
+                }
+                "/compact" | "/compact notes" => assert!(
+                    matches!(&outcome.outbound[..], [AgentRequest::Command { line:command, .. }] if command == line)
+                ),
                 "/reload" => {
                     assert!(outcome.reload_config);
                     assert!(

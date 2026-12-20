@@ -1173,7 +1173,6 @@ impl Client {
         matches!(self.origin, Origin::Local { .. })
             && self.control.controller
             && self.binding.is_some()
-            && self.session.route.backend == BackendId::Pi
     }
 
     async fn publish_directory(&self) -> Result<()> {
@@ -1406,7 +1405,11 @@ impl Client {
                 Some(Action::Btw { question })
             }
             Command::Native(_, original, directory, requested) => {
-                let action = match directory.action(&original, delivery(requested)) {
+                let action = match directory.action(
+                    self.session.route.backend,
+                    &original,
+                    delivery(requested),
+                ) {
                     Ok(action) => action,
                     Err(reason) => {
                         self.out
@@ -1799,6 +1802,17 @@ impl Client {
                 if matches!(self.origin, Origin::Local { .. }) {
                     self.out.send(Event::RefreshSessions).await?;
                 }
+            }
+            Update::Notice(message)
+                if message == e_runtime::shared_session::LOCAL_COMPACT_NOTICE =>
+            {
+                self.transcript.notice(
+                    tr(
+                        "已保存本地压缩边界。下次发送时将启用新上下文，原始记录仍可查看。",
+                        e_runtime::shared_session::LOCAL_COMPACT_NOTICE,
+                    )
+                    .into(),
+                )
             }
             Update::Notice(message) => self.transcript.notice(message),
             Update::Failure(message) => self.failure(message),

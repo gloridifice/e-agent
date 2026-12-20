@@ -20,11 +20,19 @@ impl Actor {
     }
 
     pub(super) async fn native_control(&mut self, control: NativeControl) -> anyhow::Result<()> {
-        let codex = self.backend == BackendId::Codex;
+        use e_runtime::CompactionKind;
+        let kind = self.backend.compaction();
+        if kind == CompactionKind::LocalHandoff {
+            ensure!(
+                matches!(control, NativeControl::Compact { ref instructions } if instructions.trim().is_empty()),
+                "Only bare /compact is supported on this backend"
+            );
+            return self.local_compact().await;
+        }
+        let codex = kind == CompactionKind::NativeBare;
         ensure!(
-            self.backend == BackendId::Pi
-                || (codex && matches!(control, NativeControl::Compact { .. })),
-            "Native controls are not supported on this backend"
+            !codex || matches!(control, NativeControl::Compact { .. }),
+            "Only bare /compact is supported on this backend"
         );
         self.facts().check(Operation::Control)?;
         let line = match control {
@@ -86,6 +94,37 @@ impl Actor {
             .await?;
         }
         Ok(())
+    }
+
+    async fn local_compact(&mut self) -> anyhow::Result<()> {
+        self.facts().check(Operation::LocalCompact)?;
+        let binding = self.binding().context("No attached agent")?;
+        let lease = self.lease.as_ref().context("No attached conversation")?;
+        ensure!(
+            !self.tasks.has_callback_work()
+                && !self.tasks.holds_shutdown()
+                && !lease.has_unsettled_tasks().await?,
+            "Wait for tasks and callbacks to settle"
+        );
+        ensure!(
+            worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
+            "Saved workspace is unavailable or changed"
+        );
+        let source = self
+            .log
+            .as_ref()
+            .context("Missing active history")?
+            .task_parent()
+            .0;
+        let catalog = CatalogEvent::Models {
+            providers: self.models.clone(),
+            current: self.live_model.clone(),
+        };
+        crate::history::context::compact(lease, source, self.backend, &catalog).await?;
+        self.compacted_binding = Some(binding);
+        self.broadcast(Update::Notice(
+            e_runtime::shared_session::LOCAL_COMPACT_NOTICE.into(),
+        ))
     }
 
     pub(super) fn finish_codex_control(&mut self, operation: Option<OperationId>) -> bool {

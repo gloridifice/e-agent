@@ -94,6 +94,7 @@ struct Actor {
     evidence: Evidence,
     scheduler: Scheduler,
     prompts: Arc<crate::prompts::Authority>,
+    compacted_binding: Option<Binding>,
     applied_prompts: crate::prompts::Key,
     preparing_prompts: crate::prompts::Key,
     operations: Operations,
@@ -672,6 +673,7 @@ impl Actor {
                 .upgrade()
                 .and_then(|r| r.prompts.get().cloned())
                 .unwrap_or_default(),
+            compacted_binding: None,
             applied_prompts: Default::default(),
             preparing_prompts: Default::default(),
             registry,

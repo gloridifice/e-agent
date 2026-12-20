@@ -58,6 +58,19 @@ impl Desktop {
             .get(&k)
             .and_then(|chat| chat.session.directory.as_ref())
         {
+            let kind = self.chats[&k].session.info.route.backend.compaction();
+            if kind != e_runtime::CompactionKind::NativeWithOptions {
+                let detail = if kind == e_runtime::CompactionKind::LocalHandoff {
+                    tr(
+                        "本地压缩，下次发送时启用新上下文",
+                        "Compact locally; start fresh on the next send",
+                    )
+                } else {
+                    tr("原生压缩上下文", "Compact native context")
+                };
+                rows.push(Suggestion::new(Source::Native, "/compact", detail));
+                return rows;
+            }
             rows.push(Suggestion::new(
                 Source::Native,
                 "/compact",

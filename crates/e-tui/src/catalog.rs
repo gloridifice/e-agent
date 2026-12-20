@@ -19,6 +19,7 @@ pub struct CatalogModel {
     pub sessions: Vec<SessionSummary>,
     pub integrated_commands: Vec<CommandDescriptor>,
     pub side_arguments: Option<&'static [&'static str]>,
+    pub compaction: Option<e_runtime::CompactionKind>,
     pub skills: Vec<Skill>,
     pub model_providers: Vec<ModelProvider>,
     pub current_model: Option<ModelSelection>,

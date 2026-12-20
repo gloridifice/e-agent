@@ -7,6 +7,8 @@ pub struct ContextSettings {
     pub fallback_turns: std::num::NonZeroU32,
 }
 
+pub const LOCAL_COMPACT_NOTICE: &str = "Local compaction saved. The next send starts a fresh context; original history remains available.";
+
 impl Default for ContextSettings {
     fn default() -> Self {
         Self {

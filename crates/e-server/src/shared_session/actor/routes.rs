@@ -213,6 +213,8 @@ impl Actor {
         }
         self.publish_confirmed_route(ready.route, ready.using_default)?;
         retired?;
+        let settings_changed = self.applied_prompts != self.preparing_prompts;
+        self.compacted_binding = None;
         self.applied_prompts = self.preparing_prompts;
         self.cache_live_models().await;
         self.broadcast(Update::Binding(Some(binding)))?;
@@ -220,7 +222,7 @@ impl Actor {
             ready.attached,
         ))))?;
         self.set_pi_mcp_available(ready.mcp_available)?;
-        let notice = if refresh && !self.stale_preparation() {
+        let notice = if refresh && settings_changed && !self.stale_preparation() {
             Some(e_runtime::prompt::REFRESH_NOTICE.to_owned())
         } else {
             ready.notice

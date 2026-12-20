@@ -870,6 +870,7 @@ impl Client {
         let mut state = RuntimeState::default();
         state.application_conversation = true;
         state.frontend = frontend(backend);
+        state.catalogs.compaction = Some(backend.compaction());
         state.pending_backend = Some(backend);
         state.set_pending_model_route(Some(route_intent(backend, route.clone())));
         state.tui.config = config.clone();
@@ -1674,6 +1675,14 @@ impl Client {
                 Update::SubmissionEcho { submission, record } => {
                     self.state.lock().unwrap().routed_echo(submission, record);
                 }
+                Update::Notice(message)
+                    if message == e_runtime::shared_session::LOCAL_COMPACT_NOTICE =>
+                {
+                    self.notice(e_tui::i18n::tr(
+                        self.config.language,
+                        "command.compact.local_saved",
+                    ))
+                }
                 Update::Notice(message) => self.notice(message),
                 Update::Failure(message) => {
                     self.state.lock().unwrap().starting_backend = false;
@@ -1767,6 +1776,7 @@ impl Client {
             state.frontend = frontend(self.backend);
             state.catalogs = Default::default();
         }
+        state.catalogs.compaction = Some(self.backend.compaction());
         state.pending_backend = self.binding.is_none().then_some(self.backend);
         self.route = route.model;
         state.set_pending_model_route(self.selection.clone().or_else(|| {
@@ -2198,10 +2208,9 @@ impl Client {
             }
             AgentRequest::Command { line, images } => {
                 use e_runtime::shared_session::NativeControl;
-                let compact = line.split_whitespace().next() == Some("/compact");
                 if !images.is_empty()
-                    || !(self.backend == BackendId::Pi
-                        || (self.backend == BackendId::Codex && compact))
+                    || (self.backend.compaction() != e_runtime::CompactionKind::NativeWithOptions
+                        && line.trim() != "/compact")
                 {
                     self.error(
                         "This native resource control is not available on the attached backend",

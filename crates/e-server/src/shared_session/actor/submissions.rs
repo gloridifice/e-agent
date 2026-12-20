@@ -467,7 +467,8 @@ impl Actor {
                             | SubmissionPhase::CancellingSteer
                     )
             })
-            && self.applied_prompts != self.prompts.key(self.scheduler.head_frontend())
+            && (self.compacted_binding == self.binding()
+                || self.applied_prompts != self.prompts.key(self.scheduler.head_frontend()))
     }
 
     async fn advance_submission(&mut self, idle: bool) -> anyhow::Result<()> {
@@ -496,7 +497,8 @@ impl Actor {
             can_interrupt: self.backend != BackendId::Dsh
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::admitted),
-            can_steer: self.evidence.steering().is_ok()
+            can_steer: !refresh
+                && self.evidence.steering().is_ok()
                 && self.log.as_ref().is_some_and(LiveTranscript::can_steer),
             collaboration_unconfirmed: self.native_children_unverified,
             child_decision: !self.tasks.decisions.is_empty(),

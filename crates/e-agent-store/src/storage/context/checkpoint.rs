@@ -133,6 +133,40 @@ impl Conversation {
         }).await
     }
 
+    pub async fn commit_manual_omission(
+        &self,
+        binding: BindingId,
+        observed: Watermark,
+        covered: Watermark,
+        omitted: Watermark,
+        cut: Watermark,
+    ) -> Result<Watermark> {
+        self.request(move |db, id| {
+            let tx = db.sql.transaction_with_behavior(Immediate)?;
+            if current_history(&tx, id, &binding)? != observed
+                || latest(&tx, id)?.map_or(Watermark::default(), |cp| cp.covered) != covered
+                || cut <= covered.max(omitted) || cut >= observed
+            {
+                return Err(Error::Conflict("Compaction source changed or cut is invalid"));
+            }
+            let changed = tx.execute(
+                "INSERT INTO conversation_omissions (conversation, through_seq)
+                 SELECT conversation, through_seq FROM conversation_turn_ends
+                 WHERE conversation = ?1 AND through_seq = ?2
+                   AND EXISTS (SELECT 1 FROM conversation_turn_ends WHERE conversation = ?1 AND through_seq > ?2 AND through_seq <= ?3)
+                   AND NOT EXISTS (SELECT 1 FROM unresolved_deliveries WHERE conversation = ?1)
+                   AND coalesce((SELECT through_seq FROM conversation_omissions WHERE conversation = ?1), 0) = ?4
+                 ON CONFLICT(conversation) DO UPDATE SET through_seq = excluded.through_seq",
+                params![id, cut.0, observed.0, omitted.0],
+            )?;
+            if changed != 1 {
+                return Err(Error::Conflict("Compaction requires unchanged, settled, complete turns"));
+            }
+            tx.commit()?;
+            Ok(cut)
+        }).await
+    }
+
     pub async fn commit_omission(
         &self,
         binding: BindingId,

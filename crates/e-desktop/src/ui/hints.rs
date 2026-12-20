@@ -264,6 +264,7 @@ impl Desktop {
                 return;
             }
             h.name = if c.session.directory.is_some()
+                && c.session.info.route.backend == e_runtime::BackendId::Pi
                 && editor.read(cx).value().trim_start() == "/compact "
             {
                 tr(

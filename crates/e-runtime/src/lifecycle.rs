@@ -27,7 +27,24 @@ pub enum BackendId {
     Cursor,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompactionKind {
+    NativeWithOptions,
+    NativeBare,
+    LocalHandoff,
+}
+
 impl BackendId {
+    pub const fn compaction(self) -> CompactionKind {
+        match self {
+            Self::Pi => CompactionKind::NativeWithOptions,
+            Self::Codex => CompactionKind::NativeBare,
+            Self::Claude | Self::Cursor | Self::Antigravity | Self::Dsh => {
+                CompactionKind::LocalHandoff
+            }
+        }
+    }
+
     pub const ALL: [Self; 6] = [
         Self::Pi,
         Self::Dsh,

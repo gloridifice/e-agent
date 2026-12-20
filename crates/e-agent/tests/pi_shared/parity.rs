@@ -77,7 +77,12 @@ async fn run(backend: BackendId) {
         .send(&ClientMessage::Attach { target })
         .await
         .unwrap();
-    let ServerMessage::Attached { control, .. } = next(&mut client).await else {
+    let ServerMessage::Attached {
+        control,
+        conversation,
+        ..
+    } = next(&mut client).await
+    else {
         panic!()
     };
     let generation = control.generation;
@@ -130,7 +135,84 @@ async fn run(backend: BackendId) {
         );
         fs::remove_file(dir.join("deny")).unwrap();
     }
+    let compact = |instructions: &str| Action::NativeControl {
+        control: e_runtime::shared_session::NativeControl::Compact {
+            instructions: instructions.into(),
+        },
+    };
+    assert!(
+        act(&mut client, generation, 4, parent, compact("not allowed"))
+            .await
+            .is_some()
+    );
+    if backend != BackendId::Codex {
+        let early = act(&mut client, generation, 5, parent, compact(""))
+            .await
+            .unwrap();
+        assert!(early.contains("older complete turn"), "{early}");
+        assert_eq!(
+            act(&mut client, generation, 6, parent, send("retained 雪")).await,
+            None
+        );
+        settle(&mut client, &mut binding).await;
+        assert_eq!(
+            act(&mut client, generation, 7, parent, compact("")).await,
+            None
+        );
+        assert!(act(&mut client, generation, 8, parent, compact(""))
+            .await
+            .unwrap()
+            .contains("older complete turn"));
+        assert_eq!(
+            act(&mut client, generation, 9, parent, send("after compact")).await,
+            None
+        );
+        settle(&mut client, &mut binding).await;
+        assert_ne!(Some(parent), binding);
+        let wire = fs::read_to_string(dir.join("prompts")).unwrap();
+        let prompts: Vec<Value> = wire
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(prompts.len(), 4, "no hidden inference or replay");
+        assert_eq!(prompts[0][0], prompts[2][0]);
+        assert_ne!(prompts[0][0], prompts[3][0]);
+        let last = prompts[3][1].as_str().unwrap();
+        assert!(
+            last.contains("after compact")
+                && last.contains("retained 雪")
+                && last.contains("history_omitted"),
+            "{last}"
+        );
+        assert!(
+            !last.contains("first ordinary turn")
+                && !last.contains("private question")
+                && !last.contains("side answer")
+        );
+    }
     server.kill().await.unwrap();
+    if backend != BackendId::Codex {
+        let store = Store::open(Some(endpoint.state_dir().to_owned()))
+            .await
+            .unwrap();
+        let chat = store
+            .acquire(ConversationId::parse(&conversation).unwrap())
+            .await
+            .unwrap();
+        let omitted = chat.omission().await.unwrap();
+        assert!(omitted.sequence() > 0 && chat.context_checkpoint().await.unwrap().is_none());
+        let history = chat
+            .context_records(Default::default(), omitted)
+            .await
+            .unwrap();
+        assert!(history.iter().any(|r| r.body == "first ordinary turn"));
+        let tail = chat
+            .context_records(omitted, chat.watermark().await.unwrap())
+            .await
+            .unwrap();
+        assert!(tail.iter().any(|r| r.body == "retained 雪"));
+        assert!(!tail.iter().any(|r| r.body.contains("private question")));
+    }
 }
 
 async fn settle(client: &mut Connection, binding: &mut Option<Binding>) {
@@ -205,6 +287,16 @@ pub(super) fn acp() {
             }
             "session/prompt" => {
                 let text = p["prompt"][0]["text"].as_str().unwrap();
+                writeln!(
+                    fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("prompts")
+                        .unwrap(),
+                    "{}",
+                    json!([session, text])
+                )
+                .unwrap();
                 let side = text.contains("private question");
                 if side {
                     assert!(

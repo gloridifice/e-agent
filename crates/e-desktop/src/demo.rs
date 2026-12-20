@@ -823,7 +823,7 @@ impl Demo {
                         crate::notifications::Source::Service,
                     )];
                 }
-                match catalog.action(&text, delivery) {
+                match catalog.action(e_runtime::BackendId::Pi, &text, delivery) {
                     Ok(Action::SubmitRecord { text, .. }) => {
                         let route = r.info.route.clone();
                         return self.command(Command::Send(key, text, route, delivery));

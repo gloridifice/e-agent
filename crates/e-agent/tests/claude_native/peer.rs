@@ -176,6 +176,18 @@ pub(super) fn run(args: &[String]) {
                     .write_all(b"+\n")
                     .unwrap();
                 let input = msg["message"]["content"].as_str().unwrap();
+                if scenario == "claude" {
+                    writeln!(
+                        fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open("prompts")
+                            .unwrap(),
+                        "{}",
+                        json!([session, input])
+                    )
+                    .unwrap();
+                }
                 if scenario == "prompt-refresh" {
                     assert!(!input.contains("_FIXTURE"));
                     if input.starts_with("continue after refresh") {

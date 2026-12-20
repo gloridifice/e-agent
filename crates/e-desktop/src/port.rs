@@ -63,7 +63,20 @@ impl Directory {
         })
     }
 
-    pub fn action(&self, line: &str, delivery: PromptDelivery) -> Result<Action, &'static str> {
+    pub fn action(
+        &self,
+        backend: e_runtime::BackendId,
+        line: &str,
+        delivery: PromptDelivery,
+    ) -> Result<Action, &'static str> {
+        if backend.compaction() != e_runtime::CompactionKind::NativeWithOptions
+            && line.trim() != "/compact"
+        {
+            return Err(tr(
+                "此 Agent 仅支持不带参数的 /compact",
+                "Only bare /compact is available on this agent",
+            ));
+        }
         let line = line.trim_start();
         let mut words = line.split_whitespace();
         let control = match (words.next(), words.next()) {

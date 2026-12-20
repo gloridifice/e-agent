@@ -133,12 +133,11 @@ pub(super) fn implements(backend: BackendId, action: &Action) -> bool {
         }
         Action::AnswerConfirmation { .. } => backend == BackendId::Pi,
         Action::NativeControl { control } => {
-            backend == BackendId::Pi
-                || (backend == BackendId::Codex
-                    && matches!(
-                        control,
-                        e_runtime::shared_session::NativeControl::Compact { .. }
-                    ))
+            backend.compaction() == e_runtime::CompactionKind::NativeWithOptions
+                || matches!(
+                    control,
+                    e_runtime::shared_session::NativeControl::Compact { .. }
+                )
         }
         Action::Interrupt | Action::StopAll | Action::DismissTask { .. } => true,
         _ => false,
@@ -154,6 +153,7 @@ pub(super) enum Operation {
     Worktree { unsettled: bool },
     AdvanceRecord,
     Control,
+    LocalCompact,
     Reload { unsettled: bool },
     OfferResult,
     DrainResult,
@@ -327,8 +327,8 @@ impl Facts {
                 }
                 Ok(())
             }
-            Control | Reload { .. } => {
-                if self.backend == BackendId::Dsh {
+            Control | LocalCompact | Reload { .. } => {
+                if self.backend == BackendId::Dsh && !matches!(operation, LocalCompact) {
                     return Err(Hold::Unsupported);
                 }
                 if self.starting {

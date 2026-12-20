@@ -1780,8 +1780,8 @@ impl Desktop {
                 self.input_error(
                     k,
                     tr(
-                        "命令不可用；原生命令和技能需要已激活的 Pi 会话",
-                        "Native commands and skills require an active Pi conversation.",
+                        "请先激活会话；扩展命令和技能仅限 Pi",
+                        "Activate a conversation first. Extensions and skills require Pi.",
                     ),
                 );
                 return;

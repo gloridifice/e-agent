@@ -1189,6 +1189,14 @@ impl InputState {
                     return;
                 }
             }
+            if command.completion == CompletionKind::Compact
+                && catalogs
+                    .compaction
+                    .is_some_and(|kind| kind != e_runtime::CompactionKind::NativeWithOptions)
+            {
+                self.suggest = None;
+                return;
+            }
             let compact_model =
                 command.completion == CompletionKind::Compact && query.starts_with("set-model ");
             let query = if compact_model {

@@ -66,6 +66,45 @@ pub(crate) async fn fallback_turns() -> u32 {
         .get()
 }
 
+pub(crate) async fn compact(
+    chat: &Conversation,
+    binding: crate::storage::BindingId,
+    backend: BackendId,
+    catalog: &CatalogEvent,
+) -> Result<()> {
+    let through = chat.watermark().await?;
+    let snapshot = Snapshot::capture(chat, through).await?;
+    let covered = snapshot
+        .checkpoint
+        .as_ref()
+        .map_or(Watermark::default(), |cp| cp.covered);
+    let turns = fallback_turns().await;
+    // tail_boundaries skips the newest end. Count only enough turns to cap the newer half.
+    let cuts = chat
+        .tail_boundaries(
+            covered.max(snapshot.omitted),
+            through,
+            turns.saturating_mul(2).saturating_sub(1),
+        )
+        .await?;
+    let cut = cuts.get(cuts.len() / 2).copied().ok_or(Error::Missing(
+        "No older complete turn to compact; keep the latest turn",
+    ))?;
+    let view = View {
+        chat,
+        backend,
+        after: Watermark::default(),
+        through,
+        input: Input::new("", Some(catalog)),
+        checkpoint: snapshot.checkpoint.as_ref(),
+        retrieval: false,
+    };
+    view.render(cut).await?;
+    chat.commit_manual_omission(binding, through, covered, snapshot.omitted, cut)
+        .await?;
+    Ok(())
+}
+
 pub(crate) async fn prepare(
     chat: &Conversation,
     backend: BackendId,
@@ -209,6 +248,7 @@ impl View<'_> {
             reference.push('\n');
             after = cp.covered;
         }
+        let gap_start = after;
         let gap = omitted > after;
         if gap {
             let mut index = serde_json::json!({
@@ -225,6 +265,7 @@ impl View<'_> {
             reference.push('\n');
             after = omitted;
         }
+        let excerpt_position = reference.len();
         while after < self.through {
             let records = self.chat.context_records(after, self.through).await?;
             if records.is_empty() {
@@ -246,13 +287,36 @@ impl View<'_> {
             return Ok(None);
         }
         reference.push_str(CLOSE);
-        let context = Context {
+        let mut context = Context {
             through: self.through,
             selected,
             reference,
             token_budget: self.input.token_budget,
         };
         context.prompt(self.backend, self.input.text)?;
+        if gap && self.backend.compaction() == e_runtime::CompactionKind::LocalHandoff {
+            let records = self.chat.context_records(gap_start, omitted).await?;
+            let mut excerpts = String::new();
+            for record in records
+                .into_iter()
+                .filter(|r| {
+                    matches!(r.entry.kind.as_str(), "user" | "assistant") && r.body.len() > 1024
+                })
+                .take(4)
+            {
+                let text: String = record.body.chars().take(128).collect();
+                excerpts.push_str(&escaped(&serde_json::json!({"kind":"partial_excerpt", "role":record.entry.kind, "id":record.entry.id, "text":text}))?);
+                excerpts.push('\n');
+            }
+            if !excerpts.is_empty() {
+                context.reference.insert_str(excerpt_position, &excerpts);
+                if context.prompt(self.backend, self.input.text).is_err() {
+                    context
+                        .reference
+                        .replace_range(excerpt_position..excerpt_position + excerpts.len(), "");
+                }
+            }
+        }
         Ok(Some(context))
     }
 }
