@@ -68,11 +68,7 @@ Lancez `e` dans le dossier du projet. Consultez `e --help` pour les options de l
 
 ### Connecter un agent
 
-Installez au moins un agent et authentifiez-vous avec son outil en ligne de commande. Chaque agent gère ses propres identifiants et sessions natives.
-
-- **Pi (par défaut) :** `npm install --global @earendil-works/pi-coding-agent`
-- **Codex, Claude Code, Cursor ou Antigravity :** installez l’outil correspondant (`codex`, `claude`, Cursor Agent ou `agy`) et ajoutez-le au `PATH`.
-- **DSH :** installez DeepSeek Harness avec `npm install --global @deepseek-ai/dsh`. e utilise automatiquement le profil ACP intégré à DSH. Consultez le [guide DSH](../doco/guides/dsh-integration.md).
+Installez l’outil en ligne de commande officiel de l’agent de votre choix, puis connectez-vous.
 
 ### Mise à jour
 

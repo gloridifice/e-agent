@@ -68,11 +68,7 @@ cargo install e-agent --locked
 
 ### 连接智能体
 
-至少安装一个智能体，并通过其原生 CLI 登录。各智能体独立管理凭据和原生会话。
-
-- **Pi（默认）：** `npm install --global @earendil-works/pi-coding-agent`
-- **Codex、Claude Code、Cursor 或 Antigravity：** 安装对应的 CLI（`codex`、`claude`、Cursor Agent 或 `agy`），并将其加入 `PATH`。
-- **DSH：** 运行 `npm install --global @deepseek-ai/dsh` 安装 DeepSeek Harness。e 会自动使用 DSH 内置的 ACP 配置，详见 [DSH 集成指南](../doco/guides/dsh-integration.md)。
+安装所选智能体的官方 CLI 并登录即可。
 
 ### 更新
 

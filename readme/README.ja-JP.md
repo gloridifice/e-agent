@@ -68,11 +68,7 @@ cargo install e-agent --locked
 
 ### エージェントの接続
 
-少なくとも 1 つのエージェントをインストールし、純正 CLI からログインします。認証情報とネイティブセッションは各エージェントが管理します。
-
-- **Pi（既定）：** `npm install --global @earendil-works/pi-coding-agent`
-- **Codex、Claude Code、Cursor、Antigravity：** 対応する CLI（`codex`、`claude`、Cursor Agent、`agy`）をインストールして `PATH` に追加します。
-- **DSH：** `npm install --global @deepseek-ai/dsh` で DeepSeek Harness をインストールします。e は DSH に組み込まれた ACP プロファイルを自動的に使用します。詳しくは [DSH 連携ガイド](../doco/guides/dsh-integration.md)を参照してください。
+使いたいエージェントの公式 CLI をインストールしてログインします。
 
 ### 更新
 
