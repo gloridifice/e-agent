@@ -121,6 +121,9 @@ impl Mobile {
             .flex_shrink(1.)
             .text_size(px(14.))
             .text_color(rgb(theme::colors(cx).text_secondary))
+            .when(self.reader.catalog.is_some(), |v| {
+                v.child(glyph(Glyph::Cpu, 15.))
+            })
             .child(div().min_w_0().truncate().child(label))
             .child(glyph(Glyph::ChevronDown, 14.))
             .on_click(cx.listener(|this, _, w, cx| {
@@ -236,9 +239,6 @@ impl Mobile {
                         row()
                             .flex_shrink_0()
                             .justify_center()
-                            .gap(px(6.))
-                            .text_color(rgb(c.text_secondary))
-                            .child(glyph(Glyph::Cpu, 15.))
                             .child(self.model_button(cx)),
                     )
                 },
