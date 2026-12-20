@@ -11,11 +11,14 @@ use e_runtime::{
     remote::{HostCommand, HostEvent, HostStatus},
     remote_resources::{Occurrence, ResourceKind, UploadKind, UploadSource},
     session_client::{self, Advertisement, Intent, SendError},
-    shared_session::{Action, AttachTarget, ClientMessage, Route, ServerMessage},
+    shared_session::{Action, AttachTarget, ClientMessage, ServerMessage},
     BackendId,
 };
 use std::time::Duration;
 use tokio::time::timeout;
+
+#[cfg(target_os = "macos")]
+mod native;
 
 async fn wait(manager: &mut Connection, ready: impl Fn(&HostStatus) -> bool) -> Result<HostStatus> {
     loop {
@@ -55,10 +58,16 @@ async fn take_control(client: &mut session_client::SessionClient) -> Result<()> 
 }
 
 async fn session(adapter: Adapter) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if native::run_isolated()? {
+        return Ok(());
+    }
     let root = tempfile::tempdir()?;
     let project = root.path().join("project");
     std::fs::create_dir(&project)?;
     let endpoint = Endpoint::new(root.path().join("host"))?;
+    #[cfg(target_os = "macos")]
+    native::seed_catalog(&endpoint).await?;
     let host = visitor_service::start(endpoint.state_dir()).await?;
     let mut manager = endpoint.connect().await?;
     manager.send(&ClientMessage::ManageHost).await?;
@@ -135,11 +144,27 @@ async fn session(adapter: Adapter) -> Result<()> {
         .await?
         .conversations
         .is_empty());
-    let route = || Route {
+    #[cfg(not(target_os = "macos"))]
+    let route = e_runtime::shared_session::Route {
         backend: BackendId::Pi,
         model: None,
     };
-    let (creator, initial) = workspace.attach(None, route()).await?;
+    #[cfg(target_os = "macos")]
+    let route = workspace
+        .models()
+        .await?
+        .choices
+        .into_iter()
+        .map(|choice| choice.route)
+        .find(|route| {
+            route.backend == BackendId::Pi
+                && route
+                    .model
+                    .as_ref()
+                    .is_some_and(|model| model.provider == "fixture" && model.model == "sample")
+        })
+        .context("missing host Pi route")?;
+    let (creator, initial) = workspace.attach(None, route.clone()).await?;
     assert!(initial.control.controller);
     assert!(workspace
         .resource(&creator, Occurrence::History(1), ResourceKind::Preview)
@@ -157,7 +182,7 @@ async fn session(adapter: Adapter) -> Result<()> {
     .await?;
     take_control(&mut local).await?;
     let (mut observer, snapshot) = workspace
-        .attach(Some(initial.conversation.clone()), route())
+        .attach(Some(initial.conversation.clone()), route.clone())
         .await?;
     assert!(!snapshot.control.controller);
     assert_eq!(initial.conversation, snapshot.conversation);
@@ -167,12 +192,14 @@ async fn session(adapter: Adapter) -> Result<()> {
     ));
     take_control(&mut observer).await?;
     drop(local);
+    #[cfg(target_os = "macos")]
+    native::turn(&workspace, &mut observer, route.clone()).await?;
     workspace
         .stage_files(
             &observer,
             Intent::Act(Action::Submit {
                 text: "not submitted".into(),
-                route: route(),
+                route,
                 delivery: PromptDelivery::AfterTurn,
             }),
             vec![(
