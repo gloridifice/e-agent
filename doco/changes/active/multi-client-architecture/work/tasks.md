@@ -43,7 +43,7 @@
 
 2.2 Prerequisite: The iOS visitor identity builds and the implementation's isolated simulator checks passed. The independent attempt timed out before launch. No physical-device result.
 
-3.1 Verification: Independent storage checks passed for leases, both v19 layouts, temporary projects, drafts and worktree tracking (use a canonical system temporary directory outside Git). The offline CLI listed history without creating state. The separate desktop IPC candidate passed probe cancellation and lease checks, but is not integrated. A draft UI assertion at `drafts/tests.rs:159` also fails on the unchanged baseline.
+3.1 Verification: Independent storage checks passed for leases, both v19 layouts, temporary projects, drafts and worktree tracking (use a canonical system temporary directory outside Git). The offline CLI listed history without creating state. The separate desktop IPC candidate passed probe cancellation and lease checks, but is not integrated. The baseline draft UI test mistook the startup visibility update for unexpected traffic. After checking that update explicitly, both `drafts::tests` passed, including restoration without a send and preservation of newer edits on acceptance.
 
 3.3 Verification: [Native candidate checks](acceptance-baseline.md) covered rich content, copy, links, protected resources, fixture behavior and gallery builds. The macOS and iOS simulator native UI dependency checks, site build and license staging passed; current docs point to the moved assets. Live gallery styling and Windows hidden fixtures remain unverified.
 
