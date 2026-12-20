@@ -93,9 +93,14 @@ def seed_upgrade_history(exe, state):
         db.execute('INSERT INTO records (conversation, id, binding, run, body) VALUES (?, ?, ?, ?, ?)',
                    (chat, record, binding, run_id, json.dumps({'kind': 'user', 'text': marker})))
     history = ['--state-dir', state, 'history', 'read', chat]
-    before = subprocess.check_output([exe, *history], timeout=15)
-    require(marker.encode() in before, 'Previous release did not read the test history')
+    before = read_history([exe, *history])
+    require(any(row['content'].get('text') == marker for row in before),
+            'Previous release did not read the test history')
     return history, before
+
+
+def read_history(command):
+    return [json.loads(line) for line in subprocess.check_output(command, timeout=15).splitlines()]
 
 
 def smoke(out, names, profile, product, build):
@@ -140,8 +145,7 @@ def smoke(out, names, profile, product, build):
             expected = int(re.search(r'const SCHEMA_VERSION: i64 = (\d+);',
                                      Path('crates/e-server/src/storage/db.rs').read_text('utf-8'))[1])
             require(start_and_read_schema(app, state, expected) >= schema, 'History schema regressed')
-            require(subprocess.check_output(command, timeout=15) == previous_history,
-                    'Setup upgrade changed existing history')
+            require(read_history(command) == previous_history, 'Setup upgrade changed existing history')
             require(original.read_text() == '# original', 'Setup upgrade changed existing configuration')
             print('Upgraded previous Stable Setup and verified saved history, config and PATH')
         history(app / 'e.exe', prod)
