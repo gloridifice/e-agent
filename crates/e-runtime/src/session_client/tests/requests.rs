@@ -286,11 +286,9 @@ async fn serialization_is_unsent_but_io_failure_retires_the_connection() -> io::
     let too_large = Intent::Act(Action::Rename {
         title: Some("x".repeat(crate::local_ipc::MAX_FRAME_BYTES)),
     });
-    assert!(matches!(
-        client.request(too_large).await,
-        Err(SendError::Unsent(_))
-    ));
-    client.request(submit()).await.unwrap();
+    assert!(PendingWrite::track(client.request(too_large).await).is_err());
+    let write = PendingWrite::track(client.request(submit()).await)?;
+    assert!(write.failure.is_none());
     assert!(matches!(
         peer.recv().await?,
         Some(ClientMessage::Act {
@@ -299,17 +297,17 @@ async fn serialization_is_unsent_but_io_failure_retires_the_connection() -> io::
             ..
         })
     ));
-    deliver(
+    let owner = deliver(
         &mut client,
         &mut peer,
         ServerMessage::Reply { id: 1, error: None },
     )
     .await?;
+    assert_eq!(owner, Some(write.key));
     drop(peer);
-    assert!(matches!(
-        client.request(submit()).await,
-        Err(SendError::Unknown(_, _))
-    ));
+    let uncertain = PendingWrite::track(client.request(submit()).await)?;
+    assert!(uncertain.failure.is_some());
+    assert_eq!(uncertain.key.id(), 2);
     assert!(matches!(
         client.request(submit()).await,
         Err(SendError::Unsent(_))

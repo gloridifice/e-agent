@@ -1009,6 +1009,13 @@ pub(crate) fn detail(
 #[cfg(test)]
 mod snapshot_tests;
 
+fn load_snapshot(snapshot: &Snapshot) -> std::io::Result<ToolDetail> {
+    let facts = snapshot
+        .value
+        .load(&snapshot.root, &snapshot.value.conversation)?;
+    Ok(crate::live::snapshot_detail(facts))
+}
+
 fn preview_sections(
     detail: &ToolDetail,
 ) -> impl Iterator<Item = (std::ops::Range<usize>, code::Section<'_>)> {
@@ -1059,7 +1066,7 @@ impl PreviewRequest {
         let Some(snapshot) = &self.snapshot else {
             return listing(&self.label, &self.fallback);
         };
-        let detail = snapshot.load().unwrap_or_else(|error| {
+        let detail = load_snapshot(snapshot).unwrap_or_else(|error| {
             let mut fallback = self.fallback.clone();
             fallback.push(
                 Section::Plain,
@@ -1197,7 +1204,7 @@ pub fn copy(
     cx.spawn(async move |cx| {
         let body = cx
             .background_executor()
-            .spawn(async move { snapshot.load() })
+            .spawn(async move { load_snapshot(&snapshot) })
             .await
             .unwrap_or(fallback);
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(body.raw)));
