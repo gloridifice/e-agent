@@ -2469,6 +2469,8 @@ dependencies = [
  "anyhow",
  "argon2",
  "aws-lc-rs",
+ "objc2-core-foundation",
+ "objc2-security",
  "opaque-ke",
  "pulldown-cmark",
  "quinn",

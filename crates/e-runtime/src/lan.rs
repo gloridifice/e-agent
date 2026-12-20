@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 
 pub mod admission;
 pub mod discovery;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(target_os = "macos")]
 mod macos;
 mod proof;
@@ -78,7 +80,8 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// `private_root` must already be a trusted, owner-only state directory.
+    /// Blocking. Desktop requires a trusted, owner-only `private_root`.
+    /// iOS uses one app-private Keychain identity regardless of the path.
     pub fn load_or_create(private_root: &Path) -> Result<Self> {
         #[cfg(windows)]
         {
@@ -88,14 +91,19 @@ impl Identity {
         {
             macos::load_or_create(private_root)
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "ios")]
+        {
+            let _ = private_root;
+            ios::load_or_create()
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
         {
             let _ = private_root;
             anyhow::bail!("protected LAN identity storage is unavailable on this platform")
         }
     }
 
-    #[cfg(any(windows, target_os = "macos", test))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
     fn generate() -> Result<aws_lc_rs::pkcs8::Document> {
         use aws_lc_rs::signature::{PqdsaKeyPair, ML_DSA_65_SIGNING};
         PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
@@ -103,7 +111,7 @@ impl Identity {
             .map_err(|_| anyhow::anyhow!("ML-DSA-65 key generation failed"))
     }
 
-    #[cfg(any(windows, target_os = "macos", test))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
     fn from_der(der: &[u8]) -> Result<Self> {
         use rustls::pki_types::PrivatePkcs8KeyDer;
         let signer = aws::sign::any_supported_type(&PrivatePkcs8KeyDer::from(der).into())?;
@@ -141,6 +149,7 @@ impl Identity {
     /// Bind only to an explicit loopback or private address selected by the host.
     /// The caller must bound pending handshakes and admission time independently.
     pub fn listen(&self, addr: SocketAddr) -> Result<quinn::Endpoint> {
+        ensure!(!cfg!(target_os = "ios"), "iOS LAN identity is visitor-only");
         Self::check_address(addr)?;
         let crypto = QuicServerConfig::try_from(self.server_tls()?)?;
         let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
