@@ -33,7 +33,7 @@ impl Mobile {
                     .flex_1()
                     .min_w(px(44.))
                     .min_h(px(50.))
-                    .rounded_none()
+                    .rounded_r_none()
                     .justify_start()
                     .pl(px(14.))
                     .child(glyph(Glyph::Plus, 19.))
@@ -44,18 +44,28 @@ impl Mobile {
             .child(
                 touch_button("model", Variant::Primary, cx)
                     .aria_label(format!("Choose a model: {}", model_name(route)))
-                    .rounded_none()
+                    .rounded_l_none()
                     .min_h(px(50.))
                     .max_w(relative(0.46))
                     .px(px(14.))
                     .child(agent_mark(route.backend, 18.).text_color(rgb(c.panel)))
-                    .child(div().min_w_0().truncate().child(route.backend.name()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(route.backend.display_name()),
+                    )
                     .child(caret())
                     .on_click(cx.listener(|this, _, w, cx| this.choose_model(w, cx))),
             )
     }
 
-    pub(super) fn model_sheet(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn sheet(
+        &self,
+        title: &'static str,
+        body: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Div {
         let c = theme::colors(cx);
         let sheet = column()
             .relative()
@@ -73,13 +83,13 @@ impl Mobile {
                     .pr(px(6.))
                     .border_b_1()
                     .border_color(rgb(c.surface))
-                    .child(heading("Choose a model").flex_1())
+                    .child(heading(title).flex_1())
                     .child(
-                        icon("close-models", "Close", Glyph::Close, cx)
+                        icon("close-sheet", "Close", Glyph::Close, cx)
                             .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
                     ),
             )
-            .child(self.models(cx));
+            .child(body);
         column()
             .absolute()
             .inset_0()
@@ -92,11 +102,11 @@ impl Mobile {
                     .inset_0()
                     .occlude()
                     .bg(rgba(0x00000080))
-                    .id("model-backdrop")
+                    .id("sheet-backdrop")
                     .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
             )
             .child(sheet.with_animation(
-                "model-sheet",
+                "bottom-sheet",
                 Animation::new(Duration::from_millis(190)),
                 |sheet, t| sheet.top(relative(0.82 * (1. - t).powi(3))),
             ))

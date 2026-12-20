@@ -280,9 +280,11 @@ impl Mobile {
                                 .gap(px(5.))
                                 .px(px(6.))
                                 .child(timing)
-                                .child(glyph(Glyph::RefreshCw, 14.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.reader.actions.asap = !this.reader.actions.asap;
+                                .child(glyph(Glyph::ChevronDown, 14.))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    dismiss(w, cx);
+                                    this.reader.actions.mentions.close();
+                                    this.reader.actions.timing = true;
                                     cx.notify();
                                 })),
                         )

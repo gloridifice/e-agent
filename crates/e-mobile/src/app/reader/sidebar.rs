@@ -191,7 +191,9 @@ impl Mobile {
                         )),
                     ),
             )
-            .child(search(&r.search, "Search conversations", cx))
+            .when(r.chat.is_some(), |v| {
+                v.child(search(&r.search, "Search conversations", cx))
+            })
             .child(form::section("Projects", cx).mt(px(6.)))
             .child(tree)
     }

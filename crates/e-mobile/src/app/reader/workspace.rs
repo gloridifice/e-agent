@@ -10,8 +10,6 @@ impl Mobile {
         let preview = r.preview.is_some() || r.image.is_some();
         let title = if preview {
             "Preview".into()
-        } else if r.actions.visible {
-            "Attachments".into()
         } else if let Some(chat) = &r.chat {
             chat.title.clone()
         } else {
@@ -70,11 +68,7 @@ impl Mobile {
                     ),
             )
         } else if let Some(chat) = &r.chat {
-            if r.actions.visible {
-                page.child(self.actions(chat, cx))
-            } else {
-                page.child(self.chat(chat, w, cx))
-            }
+            page.child(self.chat(chat, w, cx))
         } else if let Some(catalog) = &r.catalog {
             let inset = w.insets().effective();
             let compact = w.viewport_size().height - inset.top - inset.bottom < px(260.);
@@ -109,7 +103,15 @@ impl Mobile {
                 ),
             )
         })
-        .when(r.choosing, |page| page.child(self.model_sheet(cx)))
+        .when(r.choosing, |page| {
+            page.child(self.sheet("Choose a model", self.models(cx), cx))
+        })
+        .when(r.actions.visible && !preview, |page| {
+            page.child(self.sheet("Attachments", self.attachments(cx), cx))
+        })
+        .when(r.actions.timing && !preview, |page| {
+            page.child(self.sheet("Send next message", self.delivery(cx), cx))
+        })
     }
 
     pub(super) fn model_button(&self, cx: &Context<Self>) -> Stateful<Div> {

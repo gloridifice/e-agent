@@ -189,7 +189,9 @@ impl Mobile {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(page) = self.reader.catalog.take() {
+        if matches!(target, Target::Chat { .. })
+            && let Some(page) = self.reader.catalog.take()
+        {
             self.sidebar.recent = Some(page);
         }
         self.reader.close(w, cx);
@@ -219,6 +221,7 @@ impl Mobile {
         let r = &mut self.reader;
         match signal {
             Signal::Catalog(page, models, tx) => {
+                self.sidebar.recent = None;
                 r.catalog = Some(page);
                 r.ops = Some(tx);
                 r.route = models.as_ref().and_then(|m| {
@@ -398,6 +401,8 @@ impl Mobile {
         } else if r.preview.is_some() || r.image.is_some() {
             r.preview = None;
             r.image = None;
+        } else if r.actions.timing {
+            r.actions.timing = false;
         } else if r.actions.visible {
             r.actions.visible = false;
         } else {

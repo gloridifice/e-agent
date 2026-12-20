@@ -142,7 +142,7 @@ impl Mobile {
                         })
                         .child(
                             activity::line(px(ACTIVITY_PADDING), cx)
-                                .h(px(34.))
+                                .h(px(44.))
                                 .text_color(rgb(theme::colors(cx).activity_detail))
                                 .child(label),
                         ),
@@ -205,9 +205,9 @@ impl Mobile {
                     .id(("inspect", i))
                     .flex()
                     .items_center()
-                    .min_w_0()
                     .max_w_full()
-                    .min_h(px(32.))
+                    .min_h(px(44.))
+                    .min_w(px(44.))
                     .px(px(ACTIVITY_PADDING))
                     .rounded(px(5.))
                     .when(items.len() == 1, |d| d.flex_1())
