@@ -38,9 +38,10 @@ node tools/acceptance/client-composition.mjs native-ui
 node tools/acceptance/client-composition.mjs terminal
 node tools/acceptance/client-composition.mjs tui
 node tools/acceptance/client-composition.mjs mobile --package e-client --no-default-features --features direct
+node tools/acceptance/client-composition.mjs mobile --package e-mobile --graph-only
 ```
 
-The last command checks the visitor library for the iOS simulator, not a linked app. A passing graph alone does not verify pairing, platform identity storage or session recovery.
+Check the visitor library and app separately. Use the [iOS packaging tool](mobile-ios.md) for the application identifier and [loopback acceptance](ios-acceptance.md) for pairing, platform identity storage and session recovery. A passing graph does not verify runtime behavior.
 
 ## Loopback visitor recovery on macOS
 

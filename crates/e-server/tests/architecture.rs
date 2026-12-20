@@ -1186,6 +1186,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             "e-client",
             "e-desktop",
             "e-frontend",
+            "e-mobile",
             "e-native-ui",
             "e-runtime",
             "e-server",
@@ -1228,6 +1229,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
                 "e-native-ui",
                 "e-runtime",
             ]),
+            "e-mobile" => BTreeSet::from(["e-client", "e-native-ui", "e-runtime"]),
             "e-native-ui" => BTreeSet::from(["e-frontend"]),
             "e-tui" => BTreeSet::from(["e-frontend", "e-runtime"]),
             "e-runtime" | "e-frontend" => BTreeSet::new(),
@@ -1272,7 +1274,8 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
         [
             ("e-agent", "e"),
             ("e-agent", "e-server"),
-            ("e-desktop", "e-desktop")
+            ("e-desktop", "e-desktop"),
+            ("e-mobile", "e-mobile")
         ]
     );
     assert_eq!(packages["e-agent"]["default_run"], "e");

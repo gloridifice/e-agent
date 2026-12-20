@@ -2478,6 +2478,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "e-mobile"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "cc",
+ "e-client",
+ "e-native-ui",
+ "e-runtime",
+ "gpui-pre-ios",
+ "image",
+ "tokio",
+ "yummy-gpui",
+]
+
+[[package]]
 name = "e-native-ui"
 version = "0.2.1"
 dependencies = [

@@ -22,7 +22,7 @@ pub(super) fn run_isolated() -> Result<bool> {
     }
     let root = tempfile::tempdir_in("/private/tmp")?;
     let peer = root.path().join("pi");
-    fs::write(&peer, include_bytes!("pi.py"))?;
+    fs::write(&peer, include_bytes!("../../../../tests/fixtures/pi.py"))?;
     fs::write(
         root.path().join("config.toml"),
         "[permissions]\nlevel = 'manual'\n",
@@ -54,8 +54,7 @@ pub(super) fn run_isolated() -> Result<bool> {
 }
 
 // A 512 x 1 grayscale strip: the thumbnail and original have distinct widths.
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\0\x01\x08\0\0\0\0\x8d\xd0I\xaa\
-    \0\0\0\x0eIDATx\x9cc`\x18\x05#\x1a\0\0\x02\x01\0\x01\xc1\xa4\x0c\x08\0\0\0\0IEND\xaeB`\x82";
+const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/sample.png");
 
 pub(super) async fn seed_host(
     endpoint: &Endpoint,

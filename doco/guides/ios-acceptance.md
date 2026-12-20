@@ -1,0 +1,70 @@
+# iOS loopback acceptance
+
+Run from the checkout being accepted on Apple Silicon with Xcode and an installed iOS simulator runtime. Use only disposable simulators, synthetic prompts and the loopback address printed by this host. This does not qualify physical devices, network routing, provider accounts or signing.
+
+## Execution host
+
+In one terminal, build and start the real `e-server` and the test-only manager:
+
+```sh
+export PATH="$(dirname "$(rustup which cargo)"):$PATH"
+export DYLD_FALLBACK_LIBRARY_PATH="$(dirname "$(rustup which cargo)")/../lib"
+export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export IPHONEOS_DEPLOYMENT_TARGET=17.0 CARGO_NET_OFFLINE=true
+cargo build --locked -p e-agent --bin e-server
+cargo build --locked -p e-client --features lan --example mobile_acceptance_host
+target/debug/examples/mobile_acceptance_host target/debug/e-server
+```
+
+The manager creates an owner-only `/private/tmp/emh.*` run. The service gets a fresh home, state, config, project and native Pi JSONL peer; it does not start Desktop, load account credentials or advertise. It listens on an ephemeral `127.0.0.1` port and registers `Synthetic Project` through same-user management. The manager saves the Pi `Sample` and `Alternate` routes through the live service catalog API. The fixture never executes `echo sample` or calls a model provider.
+
+The manager publishes a loopback relay address and one-time code in `invitation.json` (0600). Use this address, not the service's underlying listener, to exercise reply loss. Do not print the file or record the code in shared evidence. Issue another invitation with `issue`. Watch `Status:` lines for the pending request, then type `allow ID` or `deny ID` with that request's number. Consent is never automatic. Only approve the request made by your disposable simulator. `disconnect FINGERPRINT` closes an admitted link; `revoke FINGERPRINT` also removes trust. These are production management operations, **not** packet loss or faults at a delivery-acknowledgement boundary.
+
+For automation without an interactive terminal, create a separate private run directory and FIFO; keep the writer open for the lifetime of the host:
+
+```sh
+umask 077
+control=$(mktemp -d /private/tmp/emctl.XXXXXX)
+mkfifo "$control/in"
+exec 3<>"$control/in"
+target/debug/examples/mobile_acceptance_host target/debug/e-server <&3 >"$control/host.log" 2>&1 &
+host_pid=$!
+# After reviewing the pending request in host.log: printf 'allow %s\n' "$request" >&3
+# At the end: printf 'quit\n' >&3; wait "$host_pid"; exec 3>&-
+```
+
+## Simulator
+
+Create one device at a time. The runner records and validates the identity of the device it creates; it never targets `booted`, opens Simulator.app or connects to a physical device. Use `--runtime` if not running iOS 18.2. Run `settings-smoke.json` separately to check real touch, OCR and foreground automation without the e app or host.
+
+```sh
+runner=tools/acceptance/mobile/simulator.py
+phone=$(python3 "$runner" create phone)
+python3 "$runner" run "$phone" tools/acceptance/mobile/settings-smoke.json --bundle com.apple.Preferences
+python3 tools/mobile/ios.py
+# APP is its path, HOST is the printed /private/tmp/emh.* run directory:
+python3 "$runner" run "$phone" path/to/plan.json --app "$APP" --invitation "$HOST/invitation.json"
+python3 "$runner" delete "$phone"
+
+pad=$(python3 "$runner" create pad)
+python3 "$runner" run "$pad" tools/acceptance/mobile/ipad-rotation.json --app "$APP"
+python3 "$runner" delete "$pad"
+```
+
+A plan is a JSON array of steps. `launch`, `activate`, `terminate`, `home`, `portrait`, `landscape`, `swipeUp` and `swipeDown` take no arguments. `tap` and `expect` take visible `text` and an optional timeout in seconds; OCR matches ignoring case and spaces. `absent` checks continuously for its timeout. For unlabeled inputs and icons, inspect a fresh screenshot (`xcrun simctl io <owned-uuid> screenshot <private-path>`) and use `point` with normalized `x`/`y` coordinates in the app's displayed orientation. `type` takes synthetic `text`; `address` and `code` type the supplied invitation fields without putting them in the plan. `capture` names a screenshot attachment. System diagnostics are disabled. XCTest outputs and failure screenshots may still record typed fixture secrets; keep all `ui.*` logs and `.xcresult` bundles private. The example smoke plan only tests the runner, not e Mobile.
+
+## Product observations
+
+- Before consent no project is available. Cancel or deny the first request and verify it clears at the host. Reissue and approve remembered access; manually mount the one project.
+- Open an existing conversation as observer, then explicitly take control. A new conversation starts under its creator's control. Select `Alternate` before sending one synthetic message such as `inspect once`. Observe `checking workspace` while work is still live; open the tool row and verify authorized Preview shows `echo sample` and `sample output`. Approve the one-time read of `sample.png`, check that the review disappears, and inspect the authorized image. Stop and check settlement. For that run, `$HOST/wire` must contain exactly `fixture/alternate: inspect once`, `read-once True` and `abort`, on separate lines. If another model was intentionally selected, use its actual ID in the expectation. No native dispatch or abort should be inferred from a button tap alone.
+- Background with Home and reactivate the app. Check fresh access, transcript, role, pending state and Preview. Also terminate and relaunch with the remembered, mounted host. The previous link may still occupy its slot during the recovery window. If the visitor is offline, verify controls are absent and retry Reconnect after `incoming` clears on the host. Compare the synthetic visitor fingerprint in successive host `incoming` states and confirm no new consent or extra Pi dispatch. That checks identity continuity, not the Keychain protection class or lock behavior. After revocation, retry must not silently repair trust. Check narrow and wide presentation separately.
+- Record unsupported actions and unexercised cases as such. The fixture keeps the turn open until stopped. While it is running, queue a follow-up, edit it and remove it before stopping. The fixture must receive no second prompt. For the lost-reply case, follow the steps below instead of sending the follow-up over a healthy link.
+
+## Lost queue acknowledgement
+
+1. While the first turn is running and its review is resolved, enter a distinctive follow-up in the composer with delivery set to After turn. Issue `drop-replies` in the manager and wait for `Relay: drop-replies` before tapping Send. This keeps the visitor-to-host direction open.
+2. Check that Waiting for host changes to Connecting without a Send control. Issue `restore-replies` immediately, within the continuation window. Do not submit again.
+3. After reconnect, verify the delivery warning, original draft, no Send control, and a single matching waiting item under Queue. Remove that item and stop the running turn. The warning must remain until explicitly dismissed. Verify the original draft is still present and compare the complete native log as above.
+4. Use the [adapter checks](testing.md#loopback-visitor-recovery-on-macos) for the separate expiry case with fresh consent and explicit takeover. Do not report those as simulator tests.
+
+Record the app and host revisions, simulator type/runtime, steps, observations and the fixture `wire` comparison. Keep the evidence directories private, and stop the host (`quit`) and delete your simulator after the run. Remove the printed temp directories when the synthetic evidence is no longer needed.

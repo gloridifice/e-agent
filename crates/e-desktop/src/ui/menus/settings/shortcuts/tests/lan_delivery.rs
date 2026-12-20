@@ -170,7 +170,7 @@ fn live_proxy_unknown_delivery_recovers_without_resending(cx: &mut TestAppContex
             &peer,
             include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../e-client/src/fleet/tests/host/pi.py"
+                "/../e-client/tests/fixtures/pi.py"
             )),
         )
         .unwrap();

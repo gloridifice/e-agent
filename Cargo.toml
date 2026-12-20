@@ -11,6 +11,7 @@ members = [
     "crates/e-desktop",
     "crates/e-frontend",
     "crates/e-native-ui",
+    "crates/e-mobile",
     "crates/e-runtime",
     "crates/e-server",
     "crates/e-tui",
