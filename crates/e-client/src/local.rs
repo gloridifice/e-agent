@@ -29,6 +29,11 @@ impl LocalHost {
     }
 
     #[cfg(feature = "lan")]
+    pub(crate) fn endpoint(&self) -> Arc<Endpoint> {
+        self.endpoint.clone()
+    }
+
+    #[cfg(feature = "lan")]
     pub async fn management(&self) -> io::Result<e_runtime::local_ipc::Connection> {
         let mut connection = self.endpoint.connect_or_launch().await?;
         connection

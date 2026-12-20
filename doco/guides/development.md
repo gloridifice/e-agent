@@ -118,9 +118,20 @@ For local conversations, the composer’s `+` picker, file drops and clipboard i
 
 ### LAN workspaces
 
-Use matching live Debug or Preview Desktop and `e-server` builds on two devices running Windows or Apple Silicon macOS. On Mac, run in a signed-in desktop session with the default Keychain unlocked. macOS may request access for both `e-server` and `e-desktop`, particularly after an ad hoc rebuild. Verify the requesting program before granting access. A locked SSH session cannot substitute for that approval. Use separate test state directories and disposable projects. The globe beside Projects opens device management. On the execution host, open **Share this PC**. Review **Shared projects**, check the suggested private IPv4 address and choose a free UDP port before turning on **Allow LAN connections**. If the host has multiple interfaces, enter the address on the intended network. Shared agents can execute commands with the host user's permissions. Only share with devices you trust.
+Use matching live Debug or Preview Desktop and `e-server` builds on two devices running Windows or Apple Silicon macOS. With the default macOS identity store, run in a signed-in desktop session with the default Keychain unlocked. Only `e-server` requests Keychain access for LAN identity, including when visiting. An ad hoc rebuild or service restart may prompt again. Verify the requesting program before granting access. A locked SSH session cannot substitute for that approval. Use separate test state directories and disposable projects. The globe beside Projects opens device management. On the execution host, open **Share this PC**. Review **Shared projects**, check the suggested private IPv4 address and choose a free UDP port before turning on **Allow LAN connections**. If the host has multiple interfaces, enter the address on the intended network. Shared agents can execute commands with the host user's permissions. Only share with devices you trust.
 
 Generate a one-time code or set a custom password under **Share this PC** and share it privately with the visitor. On the visiting desktop, open **Connect**, select a discovered host or enter its address manually, then enter the secret and choose temporary or remembered access. On the host, review the requesting device, requested persistence and execution risk before deciding. On the visitor, expand the admitted host under **Devices** to add a project. Use device details to inspect fingerprints when needed. See [remote workspaces](../specs/interaction-and-sessions.md#remote-workspaces) for control and disconnect behavior.
+
+**Optional macOS file storage.** This stores the LAN private key **unencrypted**. Any process running as you, and anyone with access to an unprotected backup, may be able to impersonate your device. Keep Keychain protection unless you accept that risk. Quit all clients using this state directory and wait for `e-server` to exit. Use the matching server binary and the exact absolute [state directory](../specs/configuration-and-storage.md#macos-environment-selection). Choose **one** command:
+
+```sh
+# Existing Keychain identity: approve one read and keep the same fingerprint.
+e-server --state-dir "$STATE" --lan-file-import --accept-plaintext
+# New root only: create a file identity without accessing Keychain.
+e-server --state-dir "$STATE" --lan-file-create --accept-plaintext
+```
+
+Import leaves the original Keychain item and reference intact. Compare the printed public fingerprint with the prior device details before reconnecting. The [selection persists](../specs/configuration-and-storage.md#execution-host-bookmarks) across service restarts. A running service holds the root lock. On denial, missing files or verification failure, stop and check the selected root and storage; do not delete identity files, create a replacement or switch to an older build. This command does not migrate agent or dictation credentials.
 
 Discovery uses UDP broadcast on port 47621. If broadcasts are blocked, use the explicit host address and port. Check the firewall rule for the chosen private network and UDP port. Do not expose the listener to the Internet. Neither hidden fixtures nor loopback verify two-device discovery, routing or firewall behavior.
 

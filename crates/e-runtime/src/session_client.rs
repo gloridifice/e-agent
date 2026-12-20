@@ -342,7 +342,7 @@ async fn preamble(
 
 pub struct SessionClient {
     #[cfg(feature = "lan")]
-    remote: Option<(quinn::Connection, String, u64)>,
+    remote: Option<(crate::lan::visit::Transport, String, u64)>,
     reader: Reader,
     writer: Writer,
     cursor: Cursor,

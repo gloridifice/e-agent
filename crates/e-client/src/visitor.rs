@@ -1,33 +1,29 @@
-//! A remote subscription never passes through LocalHost or opens a local database.
-use crate::directory::{Directory, Link, Mount, ServerId, WorkspaceKey};
+//! The visiting service supplies dedicated streams, never local session authority.
+use crate::directory::{Directory, Link, Mount, WorkspaceKey};
 use anyhow::{bail, ensure, Result};
 use e_runtime::{
     host_catalog::{ConversationCursor, ConversationPage, Models, WorkspaceId},
     lan::{
-        peer_id,
-        quinn::Connection,
-        streams::{self, call, Listing, Reply, Request},
+        streams::{Reply, Request},
+        visit::Visit,
     },
     session_client::{remote::Open, Attachment, ResumePoint, SessionClient},
     shared_session::Route,
 };
-use std::time::Duration;
-use tokio::time::{interval, timeout, MissedTickBehavior};
 
 mod content;
 
 #[derive(Clone)]
-pub struct Visitor {
+pub(crate) struct Visitor {
     pub(crate) link: Link,
-    connection: Connection,
-    server: ServerId,
+    pub(crate) connection: Visit,
 }
 
 #[derive(Clone)]
 pub struct RemoteWorkspace {
     mount: Mount,
     revision: u64,
-    connection: Connection,
+    connection: Visit,
 }
 
 pub struct RemoteResume {
@@ -37,36 +33,13 @@ pub struct RemoteResume {
 }
 
 impl Visitor {
-    pub fn admitted(link: Link, connection: Connection) -> Result<Self> {
-        let server = peer_id(&connection)?
-            .parse::<ServerId>()
-            .map_err(anyhow::Error::msg)?;
-        ensure!(&server == link.server(), "unexpected host");
-        Ok(Self {
-            link,
-            connection,
-            server,
-        })
-    }
-
-    pub async fn directory(&self) -> Result<Vec<Listing>> {
-        Self::read_directory(&self.connection).await
-    }
-
-    pub(crate) async fn read_directory(connection: &Connection) -> Result<Vec<Listing>> {
-        let Reply::Directory(items) = call(connection, Request::Directory).await? else {
-            bail!("directory unavailable")
-        };
-        Ok(items)
-    }
-
     pub(crate) fn workspace(
         &self,
         directory: &Directory,
         key: &WorkspaceKey,
         revision: u64,
     ) -> Option<RemoteWorkspace> {
-        if key.server != self.server
+        if &key.server != self.link.server()
             || !directory
                 .available(&self.link)?
                 .contains_key(&key.workspace)
@@ -85,8 +58,8 @@ impl Visitor {
         key: &WorkspaceKey,
         revision: u64,
         enabled: bool,
-    ) -> Result<u64> {
-        ensure!(key.server == self.server, "wrong execution host");
+    ) -> Result<Option<u64>> {
+        ensure!(&key.server == self.link.server(), "wrong execution host");
         let workspace = WorkspaceId(key.workspace.clone());
         let request = if enabled {
             Request::Mount {
@@ -99,60 +72,13 @@ impl Visitor {
                 revision,
             }
         };
-        match call(&self.connection, request)
-            .await
-            .inspect_err(|_| self.abandon())?
-        {
-            Reply::Ok if enabled => Ok(revision),
-            Reply::Unmounted { revision: next } if !enabled && next >= revision => Ok(next),
+        match self.connection.call(request).await {
+            Ok(Reply::Ok) if enabled => Ok(Some(revision)),
+            Ok(Reply::Unmounted { revision: next }) if !enabled && next >= revision => {
+                Ok(Some(next))
+            }
+            Err(_) => Ok(None),
             _ => bail!("workspace unavailable"),
-        }
-    }
-
-    pub async fn disconnect(&self) {
-        let _ = timeout(
-            Duration::from_secs(2),
-            call(&self.connection, Request::Disconnect),
-        )
-        .await;
-        self.connection.close(0u32.into(), b"disconnect");
-    }
-
-    pub(crate) fn abandon(&self) {
-        self.connection.close(1u32.into(), b"link unavailable");
-    }
-
-    pub(crate) fn closed(&self) -> bool {
-        self.connection.close_reason().is_some()
-    }
-
-    pub(crate) fn terminated(&self) -> bool {
-        matches!(self.connection.close_reason(), Some(e_runtime::lan::quinn::ConnectionError::ApplicationClosed(reason)) if reason.error_code == 0u32.into())
-    }
-
-    /// Detect loss independently of slow directory or resource streams.
-    pub async fn lost(&self) {
-        let mut timer = interval(Duration::from_secs(3));
-        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut missed = 0;
-        loop {
-            tokio::select! {
-                _ = self.connection.closed() => break,
-                _ = timer.tick() => (),
-            }
-            match timeout(
-                Duration::from_secs(3),
-                call(&self.connection, Request::Ping),
-            )
-            .await
-            {
-                Ok(Ok(Reply::Ok)) => missed = 0,
-                _ => missed += 1,
-            }
-            if missed >= 3 {
-                self.abandon();
-                break;
-            }
         }
     }
 }
@@ -163,7 +89,7 @@ impl RemoteWorkspace {
     }
 
     pub fn live(&self) -> bool {
-        self.mount.live() && self.connection.close_reason().is_none()
+        self.mount.live()
     }
 
     fn id(&self) -> WorkspaceId {
@@ -172,7 +98,7 @@ impl RemoteWorkspace {
 
     async fn read(&self, request: Request) -> Result<Reply> {
         ensure!(self.live(), "workspace offline");
-        let reply = call(&self.connection, request).await?;
+        let reply = self.connection.call(request).await?;
         ensure!(self.live(), "workspace retired");
         Ok(reply)
     }
@@ -241,10 +167,7 @@ impl RemoteWorkspace {
                 route,
             },
         };
-        let subscription = streams::session(&self.connection)
-            .await?
-            .attach(request)
-            .await?;
+        let subscription = self.connection.session().await?.attach(request).await?;
         ensure!(self.live(), "workspace retired");
         Ok(subscription)
     }
@@ -262,7 +185,9 @@ impl RemoteWorkspace {
             self.live() && self.key() == &saved.workspace && self.revision == saved.revision,
             "wrong or retired workspace"
         );
-        let subscription = streams::session(&self.connection)
+        let subscription = self
+            .connection
+            .session()
             .await?
             .resume(self.key().workspace.clone(), self.revision, &saved.point)
             .await?;

@@ -1,18 +1,18 @@
 use super::*;
 use e_client::{
     directory::WorkspaceKey,
-    fleet::{self, Fleet, WorkspaceUpdates},
+    fleet::{self, WorkspaceUpdates},
     visitor::RemoteWorkspace,
 };
 use e_runtime::{host_catalog::ConversationCursor, session_client::ResumePoint};
 
 pub(super) async fn publish(
-    fleet: Option<&Fleet>,
+    devices: Option<e_client::devices::Devices>,
     event: fleet::Event,
     out: &Sender<Event>,
 ) -> Result<()> {
-    if let Some(fleet) = fleet {
-        out.send(Event::Devices(Box::new(fleet.view()))).await?;
+    if let Some(devices) = devices {
+        out.send(Event::Devices(Box::new(devices))).await?;
     }
     match event {
         fleet::Event::Issued {
@@ -42,8 +42,8 @@ pub(super) async fn publish(
         fleet::Event::Failed => {
             let message = if cfg!(target_os = "macos") {
                 tr(
-                    "设备操作失败，请检查钥匙串访问权限、地址与主机状态",
-                    "Device operation failed. Check Keychain access, address and host status.",
+                    "设备操作失败，请检查设备身份存储、地址与主机状态",
+                    "Device operation failed. Check identity storage, address and host status.",
                 )
             } else {
                 tr(
@@ -122,7 +122,21 @@ impl Source<'_> {
                     .await?
                     .clone()
                     .context("workspace retired")?;
-                current.resume(&saved).await
+                let result = current.resume(&saved).await;
+                // A session pipe can close just before its separate owner pipe
+                // reports transport loss. Only retry the read on a new mount.
+                if result.is_err() && current.live() {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), changes.changed()).await;
+                }
+                if result.is_err() && !current.live() {
+                    let replacement = changes
+                        .wait_for(|next| next.as_ref().is_some_and(RemoteWorkspace::live))
+                        .await?
+                        .clone()
+                        .context("workspace retired")?;
+                    return replacement.resume(&saved).await;
+                }
+                result
             }
             _ => bail!("execution host changed"),
         }

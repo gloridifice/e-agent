@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Result};
 pub(crate) use content::upload;
-pub use content::{download, Transfer, TransferRequest};
+pub use content::{download, relay_content, Transfer, TransferRequest};
 use quinn::{Connection, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

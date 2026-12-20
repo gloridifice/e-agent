@@ -21,14 +21,18 @@ pub mod admission;
 pub mod discovery;
 #[cfg(target_os = "macos")]
 mod keychain;
+#[cfg(target_os = "macos")]
+pub use keychain::{select_file, FileSelection};
 mod proof;
 #[cfg(windows)]
 mod storage;
 pub mod streams;
 #[cfg(test)]
 mod tests;
+pub mod visit;
 
 pub use quinn;
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
 const ALPN: &[u8] = b"e-remote/5";
 
@@ -76,8 +80,6 @@ pub struct Identity {
 }
 
 impl Identity {
-    pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
-
     /// `private_root` must already be a trusted, owner-only state directory.
     pub fn load_or_create(private_root: &Path) -> Result<Self> {
         #[cfg(windows)]

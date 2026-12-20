@@ -45,6 +45,8 @@ pub enum ClientMessage {
     },
     ReadPermissionLevel,
     ManageHost,
+    VisitHost,
+    VisitStream,
     Act {
         generation: u64,
         id: u64,

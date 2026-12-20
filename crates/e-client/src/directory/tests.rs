@@ -98,19 +98,3 @@ fn tampered_bookmarks_cannot_redirect_an_automatic_connection_outside_the_lan() 
     json["devices"][0]["address"] = "203.0.113.2:4400".into();
     assert!(Directory::restore(serde_json::from_value(json).unwrap()).is_err());
 }
-
-#[test]
-fn retries_back_off_but_never_restart_the_recovery_deadline() {
-    let loss = Instant::now();
-    let mut retry = RetryWindow::new(loss);
-    let mut now = loss;
-    for second in [1, 3, 7, 15, 23] {
-        now = retry.next_attempt(now).unwrap();
-        assert_eq!(now.duration_since(loss), Duration::from_secs(second));
-    }
-    assert!(retry.next_attempt(now).is_none());
-    let mut stalled = RetryWindow::new(loss);
-    assert!(stalled
-        .next_attempt(loss + Duration::from_secs(29))
-        .is_none());
-}

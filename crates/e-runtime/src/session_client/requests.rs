@@ -315,14 +315,21 @@ impl SessionClient {
     #[cfg(feature = "lan")]
     pub fn remote_stream(
         &self,
-        connection: &quinn::Connection,
+        connection: impl Into<crate::lan::visit::Transport>,
+        workspace: &str,
+    ) -> io::Result<u64> {
+        self.stream_on(&connection.into(), workspace)
+    }
+
+    #[cfg(feature = "lan")]
+    fn stream_on(
+        &self,
+        connection: &crate::lan::visit::Transport,
         workspace: &str,
     ) -> io::Result<u64> {
         self.remote
             .as_ref()
-            .filter(|(owner, root, _)| {
-                !self.retired && owner.stable_id() == connection.stable_id() && root == workspace
-            })
+            .filter(|(owner, root, _)| !self.retired && owner.same(connection) && root == workspace)
             .map(|(_, _, index)| *index)
             .ok_or_else(|| invalid("wrong remote subscription"))
     }
@@ -341,7 +348,7 @@ impl SessionClient {
         live: impl Fn() -> bool,
     ) -> Result<RequestKey, SendError> {
         let staged = self
-            .stage_files(connection, workspace, intent, files)
+            .stage_files(connection.into(), workspace, intent, files)
             .await
             .map_err(SendError::Unsent)?;
         if !live() {
@@ -355,7 +362,7 @@ impl SessionClient {
     #[cfg(feature = "lan")]
     pub fn stage_files(
         &self,
-        connection: &quinn::Connection,
+        connection: crate::lan::visit::Transport,
         workspace: &str,
         intent: Intent,
         files: Vec<(
@@ -365,14 +372,13 @@ impl SessionClient {
         )>,
     ) -> impl std::future::Future<Output = io::Result<StagedFiles>> + Send + 'static {
         let start = self.ready().and_then(|_| {
-            let session = self.remote_stream(connection, workspace)?;
+            let session = self.stream_on(&connection, workspace)?;
             let (message, request) = self.requests.prepare(intent)?;
             if !matches!(request.expected, Expected::Submit) {
                 return Err(invalid("attachments require a submission"));
             }
             Ok((session, self.requests.key(request.id), message, request))
         });
-        let connection = connection.clone();
         async move {
             let (session, key, message, request) = start?;
             let batch = crate::lan::streams::upload(

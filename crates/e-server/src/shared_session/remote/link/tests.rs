@@ -346,7 +346,7 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
     let key = other.request(Intent::TakeControl).await.unwrap();
     assert!(reply(&mut other, key, None).await?);
     let staged = other
-        .stage_files(&client, &id.0, send("stale"), files())
+        .stage_files((&client).into(), &id.0, send("stale"), files())
         .await?;
     assert_eq!(attachments(saved.as_str())?.len(), 1);
     let key = other.request(Intent::TakeControl).await.unwrap();

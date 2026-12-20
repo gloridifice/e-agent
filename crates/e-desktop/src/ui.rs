@@ -428,7 +428,7 @@ impl Desktop {
                     .child(tr("项目", "Projects")),
             );
         #[cfg(any(debug_assertions, feature = "device-entry"))]
-        let head = head.when(e_runtime::lan::Identity::SUPPORTED || self.demo, |row| {
+        let head = head.when(e_runtime::lan::SUPPORTED || self.demo, |row| {
             row.child(self.device_globe(w, cx))
         });
         let head = head.child(

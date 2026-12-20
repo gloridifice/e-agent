@@ -192,17 +192,18 @@ async fn run(
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
     let mut lists = JoinSet::new();
-    let mut fleet = if e_runtime::lan::Identity::SUPPORTED {
+    let mut fleet = if e_runtime::lan::SUPPORTED {
         Fleet::open(host.clone()).await.ok()
     } else {
         None
     };
-    if fleet
+    if let Some(devices) = fleet
         .as_ref()
-        .is_some_and(|f| !f.view().outgoing.is_empty())
+        .map(Fleet::view)
+        .filter(|d| !d.outgoing.is_empty())
     {
-        remote::publish(fleet.as_ref(), fleet::Event::Changed, &out).await?;
-    } else if e_runtime::lan::Identity::SUPPORTED && fleet.is_none() {
+        remote::publish(Some(devices), fleet::Event::Changed, &out).await?;
+    } else if e_runtime::lan::SUPPORTED && fleet.is_none() {
         remote::publish(None, fleet::Event::Failed, &out).await?;
     }
     loop {
@@ -210,7 +211,7 @@ async fn run(
             _ = out.closed() => break,
             Some(_) = lists.join_next(), if !lists.is_empty() => continue,
             Some(event) = async { Some(fleet.as_mut()?.next().await) }, if fleet.is_some() => {
-                remote::publish(fleet.as_ref(), event, &out).await?;
+                remote::publish(fleet.as_ref().map(Fleet::view), event, &out).await?;
                 continue;
             }
             command = inbox.recv() => match command { Ok(command) => command, Err(_) => break },
@@ -526,7 +527,7 @@ async fn run(
                 } else {
                     fleet::Event::Failed
                 };
-                remote::publish(fleet.as_ref(), event, &out).await?;
+                remote::publish(fleet.as_ref().map(Fleet::view), event, &out).await?;
                 continue;
             }
             Command::RemoteList(workspace, cursor, request) => {

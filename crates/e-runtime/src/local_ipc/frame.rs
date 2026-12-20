@@ -67,6 +67,24 @@ impl Connection {
         self.reader.diagnostic.span(phase)
     }
 
+    #[cfg(feature = "lan")]
+    pub(crate) async fn read_resource(&mut self, length: u64) -> io::Result<Vec<u8>> {
+        if length > crate::remote_resources::MAX_RESOURCE_BYTES {
+            return Err(invalid_data("oversized visitor resource"));
+        }
+        let mut bytes = vec![0; length as usize];
+        self.reader.stream.read_exact(&mut bytes).await?;
+        Ok(bytes)
+    }
+
+    #[cfg(feature = "lan")]
+    pub(crate) async fn write_resource(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.len() as u64 > crate::remote_resources::MAX_RESOURCE_BYTES {
+            return Err(invalid_data("oversized visitor resource"));
+        }
+        self.writer.stream.write_all(bytes).await
+    }
+
     pub fn split(self) -> (Reader, Writer) {
         (self.reader, self.writer)
     }
@@ -91,6 +109,25 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Relay only complete, bounded frames between dedicated visitor streams.
+    #[cfg(feature = "lan")]
+    pub(crate) async fn relay(mut self, mut output: Writer) -> io::Result<()> {
+        let mut bytes = Vec::new();
+        loop {
+            let length = self.stream.read_u32().await? as usize;
+            if length == 0 || length > self.limit.min(output.limit) {
+                return Err(invalid_data("invalid visitor frame length"));
+            }
+            bytes.resize(length, 0);
+            self.stream.read_exact(&mut bytes).await?;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                output.stream.write_u32(length as u32).await?;
+                output.stream.write_all(&bytes).await
+            })
+            .await??;
+        }
+    }
+
     /// Returns `None` only at a frame boundary. A partial frame survives a
     /// cancelled wait; discard the connection after a receive error.
     pub async fn recv<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {

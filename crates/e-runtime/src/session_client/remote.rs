@@ -70,7 +70,7 @@ pub struct SessionStream {
     #[cfg(feature = "lan")]
     index: Option<u64>,
     #[cfg(feature = "lan")]
-    connection: Option<quinn::Connection>,
+    connection: Option<crate::lan::visit::Transport>,
     reader: Reader,
     writer: Writer,
 }
@@ -96,8 +96,35 @@ impl SessionStream {
 
     #[cfg(feature = "lan")]
     pub(crate) fn on_connection(mut self, connection: quinn::Connection) -> Self {
-        self.connection = Some(connection);
+        self.connection = Some(crate::lan::visit::Transport::Direct(connection));
         self
+    }
+
+    #[cfg(feature = "lan")]
+    pub(crate) fn proxied(
+        ipc: crate::local_ipc::Connection,
+        visit: crate::lan::visit::Visit,
+        index: u64,
+    ) -> Self {
+        let (reader, writer) = ipc.split();
+        Self {
+            reader,
+            writer,
+            index: Some(index),
+            connection: Some(crate::lan::visit::Transport::Local(visit)),
+        }
+    }
+
+    #[cfg(feature = "lan")]
+    pub async fn relay(self, ipc: crate::local_ipc::Connection, open: Open) -> io::Result<()> {
+        open.validate()?;
+        let (local_read, local_write) = ipc.split();
+        let (remote_read, mut remote_write) = self.split();
+        timeout(WRITE_TIMEOUT, remote_write.send(&open)).await??;
+        tokio::select! {
+            result = local_read.relay(remote_write) => result,
+            result = remote_read.relay(local_write) => result,
+        }
     }
 
     #[cfg(feature = "lan")]

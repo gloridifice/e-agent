@@ -103,7 +103,7 @@ impl Gateway {
             .join("config.toml");
         let catalog = HostCatalog::open(Some(root.clone()), config).await?;
         let gate = Gate::open(root.clone()).await?;
-        let key = tokio::task::spawn_blocking(move || Identity::load_or_create(&root)).await??;
+        let key = service.0.identity.get().await?;
         Ok(Arc::new(Self {
             manager: Semaphore::new(1),
             catalog,
