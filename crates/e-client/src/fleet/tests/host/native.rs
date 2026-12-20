@@ -1,5 +1,6 @@
+use super::super::recovery::ReplyGate;
 use super::*;
-use crate::visitor::RemoteWorkspace;
+use crate::{fleet::Visitors, visitor::RemoteWorkspace};
 use e_runtime::{
     agent::{ActivityState, TimelineEvent, TimelineFact},
     remote_resources::{Inspection, PreviewBody, PreviewSection},
@@ -19,7 +20,7 @@ pub(super) fn run_isolated() -> Result<bool> {
         assert_eq!(env::var_os("EAGENT_CONFIG_DIR"), Some(root));
         return Ok(false);
     }
-    let root = tempfile::tempdir()?;
+    let root = tempfile::tempdir_in("/private/tmp")?;
     let peer = root.path().join("pi");
     fs::write(&peer, include_bytes!("pi.py"))?;
     fs::set_permissions(&peer, fs::Permissions::from_mode(0o700))?;
@@ -32,7 +33,7 @@ pub(super) fn run_isolated() -> Result<bool> {
         ])
         .env_clear()
         .env("HOME", root.path())
-        .env("TMPDIR", env::temp_dir())
+        .env("TMPDIR", root.path())
         .env("PATH", "/usr/bin:/bin")
         .env("EAGENT_CONFIG_DIR", root.path())
         .env("EAGENT_PI_EXECUTABLE", peer)
@@ -90,7 +91,7 @@ async fn act_until(
     Ok(())
 }
 
-pub(super) async fn turn(
+pub(super) async fn start_turn(
     workspace: &RemoteWorkspace,
     client: &mut SessionClient,
     route: Route,
@@ -156,12 +157,94 @@ pub(super) async fn turn(
         "{sections:?}"
     );
 
-    act_until(client, Action::StopAll, |_, fact| {
+    Ok(())
+}
+
+pub(super) async fn recover(
+    visitors: &mut Visitors,
+    gate: &ReplyGate,
+    workspace: RemoteWorkspace,
+    mut client: SessionClient,
+    local: &mut SessionClient,
+    route: Route,
+) -> Result<(RemoteWorkspace, SessionClient)> {
+    const QUEUED: &str = "wait for current turn";
+    gate.block(true);
+    let request = client
+        .request(Intent::Act(Action::Submit {
+            text: QUEUED.into(),
+            route,
+            delivery: PromptDelivery::AfterTurn,
+        }))
+        .await
+        .unwrap();
+    // Independent same-user evidence: the host admitted the complete request.
+    let id = loop {
+        let delivery = local.next().await?;
+        local.commit(delivery.token)?;
+        if let ServerMessage::Update {
+            update: Update::Submissions(queue),
+            ..
+        } = delivery.message
+        {
+            if let Some(entry) = queue.iter().find(|entry| entry.text == QUEUED) {
+                assert!(entry.editable());
+                break entry.id;
+            }
+        }
+    };
+    while let Ok(delivery) = client.next().await {
+        assert_ne!(delivery.request.as_ref(), Some(&request));
+        client.commit(delivery.token)?;
+    }
+    let mut point = client.resume_point();
+    point.require_snapshot();
+    let saved = workspace.checkpoint(point);
+    assert!(matches!(visitors.next().await, Event::Changed));
+    assert!(!workspace.live() && visitors.view().outgoing[0].reconnecting);
+    gate.block(false);
+    assert!(matches!(visitors.next().await, Event::Changed));
+    let restored = visitors
+        .workspace(workspace.key())
+        .and_then(|ws| ws.borrow().clone())
+        .context("mount not restored")?;
+    let (mut client, snapshot) = restored.resume(&saved).await?;
+    assert!(snapshot.control.controller);
+    // This short conversation reopens from its initial page plus ordered replay.
+    assert!(snapshot.page.is_some());
+    let mut prompts = Vec::new();
+    loop {
+        let delivery = client.next().await?;
+        client.commit(delivery.token)?;
+        let ServerMessage::Update { update, .. } = delivery.message else {
+            continue;
+        };
+        match update {
+            Update::SubmissionEcho { record, .. }
+            | Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
+                if let TimelineFact::UserMessage { text, .. } = record.fact {
+                    prompts.push(text);
+                }
+            }
+            Update::Submissions(queue) if queue.iter().any(|entry| entry.id == id) => {
+                let [entry] = queue.as_slice() else {
+                    bail!("unexpected recovered queue: {queue:?}")
+                };
+                assert!(entry.editable() && entry.text == QUEUED);
+                break;
+            }
+            _ => (),
+        }
+    }
+    assert_eq!(prompts, ["inspect once"]);
+
+    act_until(&mut client, Action::StopAll, |_, fact| {
         let TimelineFact::TurnEnd { reason, .. } = fact else {
             return false;
         };
         assert_eq!(reason.as_deref(), Some("aborted"));
         true
     })
-    .await
+    .await?;
+    Ok((restored, client))
 }
