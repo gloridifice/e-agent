@@ -129,7 +129,7 @@ pub(super) fn remove_empty_scratch(root: &Path, path: &Path) -> Result<()> {
     }
 }
 
-pub(crate) fn ensure_directory(path: &Path) -> Result<()> {
+pub fn ensure_directory(path: &Path) -> Result<()> {
     match fs::create_dir(path) {
         Ok(()) => sync_parent(path)?,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
@@ -138,7 +138,7 @@ pub(crate) fn ensure_directory(path: &Path) -> Result<()> {
     check(path, true)
 }
 
-pub(crate) fn check(path: &Path, directory: bool) -> Result<()> {
+pub fn check(path: &Path, directory: bool) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     #[cfg(windows)]
     let reparse = {
@@ -161,7 +161,7 @@ pub(crate) fn check(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn check_if_exists(path: &Path, directory: bool) -> Result<bool> {
+pub fn check_if_exists(path: &Path, directory: bool) -> Result<bool> {
     match check(path, directory) {
         Ok(()) => Ok(true),
         Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -169,7 +169,7 @@ pub(crate) fn check_if_exists(path: &Path, directory: bool) -> Result<bool> {
     }
 }
 
-pub(crate) fn sync_parent(path: &Path) -> Result<()> {
+pub fn sync_parent(path: &Path) -> Result<()> {
     #[cfg(unix)]
     fs::File::open(
         path.parent()

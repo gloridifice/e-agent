@@ -9,10 +9,10 @@ use anyhow::{ensure, Context};
 use tokio::{io::AsyncReadExt, time::timeout};
 
 pub struct Worktree {
-    pub(crate) path: PathBuf,
+    pub path: PathBuf,
     revision: String,
     branch: Option<String>,
-    pub(crate) unavailable: bool,
+    pub unavailable: bool,
 }
 
 pub async fn discover(cwd: &Path) -> anyhow::Result<Option<GitCheckout>> {
@@ -91,7 +91,7 @@ pub async fn resolve(project: &GitProject, selector: &str) -> anyhow::Result<Pat
         .path)
 }
 
-pub(crate) async fn delegated(
+pub async fn delegated(
     cwd: &Path,
     saved: Option<&GitCheckout>,
     selector: &str,
@@ -257,7 +257,7 @@ async fn checkout(cwd: &Path) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
     Ok(Some((root, common)))
 }
 
-pub(crate) async fn list(common_dir: &Path) -> anyhow::Result<Vec<Worktree>> {
+pub async fn list(common_dir: &Path) -> anyhow::Result<Vec<Worktree>> {
     ensure!(
         common_dir.is_dir(),
         "Saved Git project is unavailable: {}",

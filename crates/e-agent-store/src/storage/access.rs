@@ -62,7 +62,7 @@ impl Inspection {
             .await
     }
 
-    pub(crate) async fn host_picker_roots(
+    pub async fn host_picker_roots(
         &self,
         conversation: Option<ConversationId>,
     ) -> Result<Vec<PathBuf>> {
@@ -70,7 +70,7 @@ impl Inspection {
             .await
     }
 
-    pub(crate) async fn host_picker_page(
+    pub async fn host_picker_page(
         &self,
         workspace: &Path,
         before: Option<(i64, ConversationId)>,
@@ -82,7 +82,7 @@ impl Inspection {
         .await
     }
 
-    pub(crate) async fn temporary_roots(&self) -> Result<Vec<PathBuf>> {
+    pub async fn temporary_roots(&self) -> Result<Vec<PathBuf>> {
         self.read(|db, version| {
             if version < 16 {
                 return Ok(Vec::new());
@@ -220,7 +220,8 @@ impl Inspection {
         .await
     }
 
-    pub(crate) async fn publication(&self, id: ConversationId) -> Result<Conversation> {
+    #[cfg(feature = "host")]
+    pub async fn publication(&self, id: ConversationId) -> Result<Conversation> {
         let state = self.root.clone();
         let key = id.clone();
         let (root, lease) = blocking(move || {
@@ -315,26 +316,8 @@ impl CatalogRefresh {
         Self(WriteAccess::new(root))
     }
 
-    /// Retry read-only startup once if SQLite needs to roll back an interrupted write.
     pub async fn load(&self) -> Result<(Option<UsedModel>, Vec<(BackendId, Vec<ModelProvider>)>)> {
-        let inspection = Inspection::new(self.0.root.clone());
-        let read = async || {
-            Ok((
-                inspection.last_used_model().await?,
-                inspection.detached_model_catalogs().await?,
-            ))
-        };
-        match read().await {
-            Err(Error::Sqlite(e))
-                if e.sqlite_extended_error_code()
-                    == Some(rusqlite::ffi::SQLITE_READONLY_ROLLBACK) =>
-            {
-                let root = self.0.root.clone();
-                blocking(move || Database::recover_rollback(root)).await?;
-                read().await
-            }
-            result => result,
-        }
+        Inspection::new(self.0.root.clone()).startup_catalog().await
     }
 
     pub async fn save(&self, backend: BackendId, providers: &[ModelProvider]) -> Result<()> {
@@ -343,6 +326,31 @@ impl CatalogRefresh {
             .await?
             .save_detached_model_catalog(backend, providers)
             .await
+    }
+}
+
+impl Inspection {
+    /// Retry read-only startup once if SQLite needs to roll back an interrupted write.
+    pub async fn startup_catalog(
+        &self,
+    ) -> Result<(Option<UsedModel>, Vec<(BackendId, Vec<ModelProvider>)>)> {
+        let read = async || {
+            Ok((
+                self.last_used_model().await?,
+                self.detached_model_catalogs().await?,
+            ))
+        };
+        match read().await {
+            Err(Error::Sqlite(e))
+                if e.sqlite_extended_error_code()
+                    == Some(rusqlite::ffi::SQLITE_READONLY_ROLLBACK) =>
+            {
+                let root = self.root.clone();
+                blocking(move || Database::recover_rollback(root)).await?;
+                read().await
+            }
+            result => result,
+        }
     }
 }
 
