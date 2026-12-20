@@ -72,11 +72,11 @@ Installez au moins un agent et authentifiez-vous avec son outil en ligne de comm
 
 - **Pi (par défaut) :** `npm install --global @earendil-works/pi-coding-agent`
 - **Codex, Claude Code, Cursor ou Antigravity :** installez l’outil correspondant (`codex`, `claude`, Cursor Agent ou `agy`) et ajoutez-le au `PATH`.
-- **DSH :** installez [Git](https://git-scm.com/), puis exécutez `npm install --global pnpm @deepseek-ai/dsh` et `e dsh setup`. La passerelle ne permet actuellement qu’une tentative d’envoi par connexion. Consultez le [guide DSH](../doco/guides/dsh-integration.md).
+- **DSH :** installez DeepSeek Harness avec `npm install --global @deepseek-ai/dsh`. e utilise automatiquement le profil ACP intégré à DSH. Consultez le [guide DSH](../doco/guides/dsh-integration.md).
 
 ### Mise à jour
 
-Fermez les deux clients et arrêtez `e-server`. Relancez le programme d’installation, remplacez le paquet portable ou les deux exécutables CLI d’une même version, ou répétez la commande Cargo. Si Cargo répertorie `e-server` comme paquet distinct, désinstallez d’abord ce paquet. Si vous utilisez DSH, relancez `e dsh setup` et redémarrez DSH après chaque mise à jour de e ou de DSH.
+Fermez les deux clients et arrêtez `e-server`. Relancez le programme d’installation, remplacez le paquet portable ou les deux exécutables CLI d’une même version, ou répétez la commande Cargo. Si Cargo répertorie `e-server` comme paquet distinct, désinstallez d’abord ce paquet.
 
 ## Fonctionnalités
 

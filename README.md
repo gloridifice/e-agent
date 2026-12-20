@@ -72,11 +72,11 @@ Install at least one agent and sign in through its native CLI. Each agent manage
 
 - **Pi (default):** `npm install --global @earendil-works/pi-coding-agent`
 - **Codex, Claude Code, Cursor, or Antigravity:** Install the corresponding CLI (`codex`, `claude`, Cursor Agent, or `agy`) and put it on `PATH`.
-- **DSH:** Install [Git](https://git-scm.com/), run `npm install --global pnpm @deepseek-ai/dsh`, then `e dsh setup`. The bridge currently supports one prompt attempt per connection. See the [DSH guide](doco/guides/dsh-integration.md).
+- **DSH:** Install DeepSeek Harness with `npm install --global @deepseek-ai/dsh`. e uses the built-in ACP profile automatically. See the [DSH guide](doco/guides/dsh-integration.md).
 
 ### Update
 
-Close both clients and stop `e-server`. Rerun the installer, replace the portable package or both CLI binaries from the same release, or repeat the Cargo install command. If Cargo lists `e-server` as a separate package, uninstall that package first. DSH users should rerun `e dsh setup` and restart DSH after updating e or DSH.
+Close both clients and stop `e-server`. Rerun the installer, replace the portable package or both CLI binaries from the same release, or repeat the Cargo install command. If Cargo lists `e-server` as a separate package, uninstall that package first.
 
 ## Features
 

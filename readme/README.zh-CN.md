@@ -72,11 +72,11 @@ cargo install e-agent --locked
 
 - **Pi（默认）：** `npm install --global @earendil-works/pi-coding-agent`
 - **Codex、Claude Code、Cursor 或 Antigravity：** 安装对应的 CLI（`codex`、`claude`、Cursor Agent 或 `agy`），并将其加入 `PATH`。
-- **DSH：** 安装 [Git](https://git-scm.com/)，依次运行 `npm install --global pnpm @deepseek-ai/dsh` 和 `e dsh setup`。当前桥接组件在每次连接中仅允许尝试发送一次提示，详见 [DSH 集成指南](../doco/guides/dsh-integration.md)。
+- **DSH：** 运行 `npm install --global @deepseek-ai/dsh` 安装 DeepSeek Harness。e 会自动使用 DSH 内置的 ACP 配置，详见 [DSH 集成指南](../doco/guides/dsh-integration.md)。
 
 ### 更新
 
-关闭两个客户端并停止 `e-server`。根据安装方式，重新运行安装程序、替换整个便携包、同时替换同一版本的两个命令行程序，或重新运行 Cargo 安装命令。如果 Cargo 将 `e-server` 列为独立安装的包，请先卸载该包。使用 DSH 的用户在更新 e 或 DSH 后还需重新运行 `e dsh setup` 并重启 DSH。
+关闭两个客户端并停止 `e-server`。根据安装方式，重新运行安装程序、替换整个便携包、同时替换同一版本的两个命令行程序，或重新运行 Cargo 安装命令。如果 Cargo 将 `e-server` 列为独立安装的包，请先卸载该包。
 
 ## 功能
 
