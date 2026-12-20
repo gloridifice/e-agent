@@ -2,22 +2,22 @@
 mod access;
 mod config_edit;
 pub use config_edit::ConfigEdit;
-pub(crate) mod context;
+pub mod context;
 pub use context::{ContextKind, ContextMessage, ContextQuery, ContextRange};
 mod db;
 mod environment;
-pub(crate) mod error;
-pub(crate) mod model;
+pub mod error;
+pub mod model;
 pub use environment::{config_root, initialize_environment};
-pub(crate) mod root;
+pub mod root;
 mod tasks;
 mod temporary;
 #[cfg(windows)]
-pub(crate) use temporary::directory_handle;
-pub(crate) use temporary::identity as directory_identity;
+pub use temporary::directory_handle;
+pub use temporary::identity as directory_identity;
 #[cfg(test)]
 mod tests;
-pub(crate) mod tracking;
+pub mod tracking;
 
 pub use access::{CatalogRefresh, HistoryReader, Inspection, WorkspaceMaintenance};
 pub use error::{ConflictReason, Error, Result};
@@ -44,8 +44,8 @@ use db::Database;
 
 const QUEUE_CAPACITY: usize = 8;
 const MAX_HANDOFF_ITEMS: usize = 256;
-pub(crate) const MAX_INDEX_PARTS: usize = 64;
-pub(crate) const MAX_INDEX_ATTACHMENTS: usize = 64;
+pub const MAX_INDEX_PARTS: usize = 64;
+pub const MAX_INDEX_ATTACHMENTS: usize = 64;
 type IndexAttachments = HashMap<(BindingId, ArtifactId), Artifact>;
 
 type Job = Box<dyn FnOnce(&mut Database) + Send>;
@@ -62,9 +62,9 @@ pub fn ensure_private_directory(path: &Path) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Store {
-    pub(crate) root: PathBuf,
+    pub root: PathBuf,
     tx: mpsc::Sender<Job>,
-    pub(crate) tracking: tracking::Tracker,
+    pub tracking: tracking::Tracker,
 }
 
 impl Store {
@@ -290,10 +290,7 @@ impl Store {
         Ok(Conversation::new(self.clone(), id, file))
     }
 
-    pub(crate) async fn recoverable_ids(
-        &self,
-        ids: Vec<ConversationId>,
-    ) -> Result<Vec<ConversationId>> {
+    pub async fn recoverable_ids(&self, ids: Vec<ConversationId>) -> Result<Vec<ConversationId>> {
         self.request(move |db| {
             let mut recoverable = Vec::new();
             for id in ids {
@@ -433,7 +430,7 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    pub(crate) fn store(&self) -> &Store {
+    pub fn store(&self) -> &Store {
         &self.store
     }
 
@@ -462,14 +459,14 @@ impl Conversation {
         &self.id
     }
 
-    pub(crate) async fn title_state(&self) -> Result<(bool, bool)> {
+    pub async fn title_state(&self) -> Result<(bool, bool)> {
         self.request(|db, id| Ok(db.sql.query_row(
             "SELECT manual_title, EXISTS(SELECT 1 FROM records WHERE conversation = ?1 AND CASE WHEN json_valid(body) THEN json_extract(body, '$.kind') END = 'user') FROM conversations WHERE id = ?1",
             [id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)),
         )?)).await
     }
 
-    pub(crate) async fn save_title(&self, title: String, manual: bool) -> Result<()> {
+    pub async fn save_title(&self, title: String, manual: bool) -> Result<()> {
         label(&title, 512)?;
         self.request(move |db, id| {
             db.sql.execute(
@@ -567,11 +564,7 @@ impl Conversation {
         }).await
     }
 
-    pub(crate) async fn retire_failed_binding(
-        &self,
-        binding: BindingId,
-        confirmed: bool,
-    ) -> Result<()> {
+    pub async fn retire_failed_binding(&self, binding: BindingId, confirmed: bool) -> Result<()> {
         self.request(move |db, id| {
             let changed = db.sql.execute(
                 "INSERT INTO retired_bindings (conversation, binding)
@@ -589,7 +582,7 @@ impl Conversation {
         }).await
     }
 
-    pub(crate) async fn requires_fresh_binding(&self) -> Result<bool> {
+    pub async fn requires_fresh_binding(&self) -> Result<bool> {
         self.request(|db, id| {
             Ok(db.sql.query_row(
                 "SELECT EXISTS(SELECT 1 FROM retired_bindings r JOIN conversations c
@@ -615,7 +608,7 @@ impl Conversation {
             .await
     }
 
-    pub(crate) async fn activate_with_route(
+    pub async fn activate_with_route(
         &self,
         expected: Option<BindingId>,
         target: BindingId,
@@ -626,7 +619,7 @@ impl Conversation {
             .await
     }
 
-    pub(crate) async fn finish_btw(
+    pub async fn finish_btw(
         &self,
         position: Watermark,
         state: e_runtime::shared_session::BtwState,
@@ -646,7 +639,7 @@ impl Conversation {
         .await
     }
 
-    pub(crate) async fn interrupt_orphaned_btw(&self) -> Result<()> {
+    pub async fn interrupt_orphaned_btw(&self) -> Result<()> {
         self.request(|db, id| {
             db.sql.execute(
                 "UPDATE records SET body = json_set(body, '$.exchange.state', 'interrupted')
@@ -663,7 +656,7 @@ impl Conversation {
         self.append_with_context(record, None).await
     }
 
-    pub(crate) async fn append_with_context(
+    pub async fn append_with_context(
         &self,
         record: Record,
         context_text: Option<String>,
@@ -685,13 +678,11 @@ impl Conversation {
             .await
     }
 
-    pub(crate) async fn branch_choices(
-        &self,
-    ) -> Result<Vec<e_runtime::shared_session::BranchChoice>> {
+    pub async fn branch_choices(&self) -> Result<Vec<e_runtime::shared_session::BranchChoice>> {
         self.request(|db, id| db.branch_choices(id)).await
     }
 
-    pub(crate) async fn branch_history(
+    pub async fn branch_history(
         &self,
         target: ConversationId,
         point: e_runtime::shared_session::BranchPoint,
@@ -712,7 +703,7 @@ impl Conversation {
         .await
     }
 
-    pub(crate) async fn native_context_seal(&self, binding: BindingId) -> Result<Option<[u8; 32]>> {
+    pub async fn native_context_seal(&self, binding: BindingId) -> Result<Option<[u8; 32]>> {
         self.request(move |db, id| {
             Ok(db.sql.query_row(
                 "SELECT context_seal FROM bindings WHERE conversation = ? AND id = ?",
@@ -723,7 +714,7 @@ impl Conversation {
         .await
     }
 
-    pub(crate) async fn save_native_context_seal(
+    pub async fn save_native_context_seal(
         &self,
         binding: BindingId,
         seal: Option<[u8; 32]>,
@@ -785,7 +776,7 @@ impl Conversation {
         self.pi_branch_dir(self.id.clone()).await
     }
 
-    pub(crate) async fn pi_branch_dir(&self, target: ConversationId) -> Result<PathBuf> {
+    pub async fn pi_branch_dir(&self, target: ConversationId) -> Result<PathBuf> {
         self.request(move |db, _| {
             let root = db.root.join("native-pi");
             root::ensure_directory(&root)?;
@@ -796,7 +787,7 @@ impl Conversation {
         .await
     }
 
-    pub(crate) async fn shared_route(&self) -> Result<Option<String>> {
+    pub async fn shared_route(&self) -> Result<Option<String>> {
         self.request(|db, id| {
             Ok(db.sql.query_row(
                 "SELECT shared_route FROM conversations WHERE id = ? AND deleted = 0",
@@ -807,7 +798,7 @@ impl Conversation {
         .await
     }
 
-    pub(crate) async fn save_shared_route(&self, route: String) -> Result<()> {
+    pub async fn save_shared_route(&self, route: String) -> Result<()> {
         self.request(move |db, id| {
             let changed = db.sql.execute(
                 "UPDATE conversations SET shared_route = ? WHERE id = ? AND deleted = 0",
@@ -870,7 +861,7 @@ impl Conversation {
             .await
     }
 
-    pub(crate) async fn prepare_model_handoff(&self, handoff: Handoff) -> Result<()> {
+    pub async fn prepare_model_handoff(&self, handoff: Handoff) -> Result<()> {
         debug_assert!(handoff.history_index.is_none() && handoff.omitted.is_empty());
         self.request(move |db, id| db.prepare_handoff(id, handoff))
             .await
@@ -929,7 +920,7 @@ impl Conversation {
     }
 
     /// Also record the exact model for this admission, if known.
-    pub(crate) async fn accept_input_with_model(
+    pub async fn accept_input_with_model(
         &self,
         operation: OperationId,
         record: Record,
@@ -1025,7 +1016,7 @@ impl Conversation {
             .await
     }
 
-    pub(crate) async fn build_index<T: Send + 'static>(
+    pub async fn build_index<T: Send + 'static>(
         &self,
         revision: ArtifactId,
         mark: Watermark,

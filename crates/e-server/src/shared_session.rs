@@ -700,6 +700,9 @@ fn closed(_: impl std::fmt::Debug) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "conversation actor stopped")
 }
 
+#[cfg(test)]
+mod tracking_tests;
+
 fn measure(message: &ServerMessage) -> anyhow::Result<usize> {
     let size = serde_json::to_vec(message)?.len();
     anyhow::ensure!(

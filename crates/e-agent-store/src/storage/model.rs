@@ -182,13 +182,17 @@ pub struct Record {
     pub attachments: Vec<ArtifactId>,
 }
 
+pub fn record_json(record: Record) -> serde_json::Value {
+    serde_json::json!({"binding": record.binding, "run": record.run, "record": record.id, "content": record.content, "artifacts": record.attachments})
+}
+
 /// An immutable upper bound for chronological record pages, not a native head.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Watermark(pub(super) i64);
 
 impl Watermark {
-    pub(crate) fn from_sequence(sequence: u64) -> Option<Self> {
+    pub fn from_sequence(sequence: u64) -> Option<Self> {
         i64::try_from(sequence)
             .ok()
             .filter(|sequence| *sequence > 0)
@@ -299,7 +303,7 @@ impl UsedModel {
     }
 }
 
-pub(crate) fn label(s: &str, max: usize) -> Result<()> {
+pub fn label(s: &str, max: usize) -> Result<()> {
     if s.is_empty() || s.len() > max || s.chars().any(char::is_control) {
         Err(Error::Invalid("invalid or oversized provenance label"))
     } else {

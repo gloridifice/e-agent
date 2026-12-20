@@ -1,5 +1,4 @@
 use super::*;
-use crate::history::{context, record_json};
 use e_runtime::{
     shared_session::{BranchPoint, ToolFacts, ToolKind, ToolStatus},
     tool_snapshot::ToolSnapshot,
@@ -158,26 +157,6 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
         &local[legacy.len()..],
         &[(typed, true), (ToolFacts::default(), true)]
     );
-    let handoff = context::prepare(
-        &chat,
-        BackendId::Pi,
-        mark,
-        last,
-        context::Input::new("continue", None),
-    )
-    .await?
-    .unwrap();
-    assert_eq!(handoff.selected.len(), 2);
-    let prompt = handoff.prompt(BackendId::Pi, "continue")?;
-    assert!(prompt.contains("Completed"));
-    for private in [
-        "local · operand",
-        "private-label",
-        "tool_facts",
-        "tool_preview",
-    ] {
-        assert!(!prompt.contains(private));
-    }
     let branch = ConversationId::random()?;
     chat.branch_history(
         branch.clone(),
