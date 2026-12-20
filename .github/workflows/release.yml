@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ['v*.*.*']
+    branches: ['release/**']
   workflow_call:
     inputs:
       preview:
@@ -13,15 +14,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.preview && 'preview-release' || 'stable-release' }}
+  group: ${{ inputs.preview && 'preview-release' || (github.ref_type == 'tag' && 'stable-release' || github.ref) }}
   cancel-in-progress: false
 
 jobs:
   validate:
     runs-on: ubuntu-24.04
     outputs:
-      tag: ${{ steps.preview.outputs.tag || github.ref_name }}
-      mode: ${{ inputs.preview && 'preview' || 'stable' }}
+      tag: ${{ steps.preview.outputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
+      mode: ${{ inputs.preview && 'preview' || (github.ref_type == 'tag' && 'stable' || 'manual') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,7 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python -I tools/package.py preview-tag
       - name: Check tag and package versions
-        if: ${{ !inputs.preview }}
+        if: ${{ !inputs.preview && github.ref_type == 'tag' }}
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python -I tools/package.py check --mode stable
@@ -82,7 +83,8 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-        run: python -I tools/package.py cli --mode stable --target '${{ matrix.target }}'
+          MODE: ${{ needs.validate.outputs.mode }}
+        run: python -I tools/package.py cli --mode "$MODE" --target '${{ matrix.target }}'
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -107,6 +109,7 @@ jobs:
   sign:
     name: Sign verified desktop manifests
     needs: [validate, desktop, macos]
+    if: needs.validate.outputs.mode == 'stable' || needs.validate.outputs.mode == 'preview'
     environment: ${{ inputs.preview && 'preview-signing' || 'release-signing' }}
     runs-on: ubuntu-24.04
     env:

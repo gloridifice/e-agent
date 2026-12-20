@@ -72,6 +72,10 @@ def distribution(phase, folder, build):
         warning += ' macOS builds are ad hoc signed, not notarized. Gatekeeper may block first launch.'
     with notes.open('a', encoding='utf-8') as stream:
         stream.write(f'\n\n**Installation:** {warning} Verify downloads against `SHA256SUMS`.\n')
+        if not build.preview_tag:
+            stream.write('\n**Upgrading:** Close e Desktop, e and e-server before replacing them together. '
+                         'Back up your e state directory first; older versions may not read migrated history. '
+                         'LAN workspaces are available in Preview only.\n')
         stream.write(f'\nSource: `{os.environ["GITHUB_SHA"]}`\n')
     args = ['--verify-tag', '--title', build.tag]
     if build.preview_tag:

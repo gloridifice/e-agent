@@ -130,6 +130,8 @@ def build_clients(binaries, pins, build, cargo_target):
     flags = ['cargo', 'build', '--locked', '--target-dir', cargo_target]
     if build.variant != 'debug':
         flags.append('--release')
+    if build.variant != 'release':
+        flags += ['--features', 'e-agent/lan']
     run(*flags, '-p', 'e-agent', '--bin', 'e-server', env=env)
     if build.variant == 'preview':
         flags += ['--features', 'e-desktop/preview']

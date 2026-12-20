@@ -175,7 +175,7 @@ The shared actor correlates bounded title requests outside the submission queue,
 
 ## LAN admission and control
 
-Desktop on Windows and Apple Silicon macOS can explicitly enable sharing on a private IPv4 interface. Only ordinary projects on local volumes qualify for sharing. Discovery broadcasts untrusted hints only. Require QUIC with TLS 1.3, X25519MLKEM768, AES-256-GCM and mutual ML-DSA-65 device proof without fallback. Both peers must use LAN admission v5. The ALPN and the bounded, versioned admission stream reject incompatible peers before authorization.
+Debug and Preview Desktop on Windows and Apple Silicon macOS can explicitly enable sharing on a private IPv4 interface when using a LAN-enabled service. The service shipped with Stable does not accept LAN management, sharing or visiting requests. Only ordinary projects on local volumes qualify for sharing. Discovery broadcasts untrusted hints only. Require QUIC with TLS 1.3, X25519MLKEM768, AES-256-GCM and mutual ML-DSA-65 device proof without fallback. Both peers must use LAN admission v5. The ALPN and the bounded, versioned admission stream reject incompatible peers before authorization.
 
 The local `e-server` process performs all LAN device authentication, whether sharing or visiting. A same-user owner connection requests one pairing or pinned return and holds service activity through admission, use and recovery. Closing it cancels pending consent or disconnects the link. Only the service retains the continuation credential. The client receives public peer and directory state and a fresh opaque local handle for each admitted transport. No private key or general signing operation crosses IPC.
 

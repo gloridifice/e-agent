@@ -192,7 +192,8 @@ async fn run(
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
     let mut lists = JoinSet::new();
-    let mut fleet = if e_runtime::lan::SUPPORTED {
+    let lan = cfg!(any(debug_assertions, feature = "device-entry")) && e_runtime::lan::SUPPORTED;
+    let mut fleet = if lan {
         Fleet::open(host.clone()).await.ok()
     } else {
         None
@@ -203,7 +204,7 @@ async fn run(
         .filter(|d| !d.outgoing.is_empty())
     {
         remote::publish(Some(devices), fleet::Event::Changed, &out).await?;
-    } else if e_runtime::lan::SUPPORTED && fleet.is_none() {
+    } else if lan && fleet.is_none() {
         remote::publish(None, fleet::Event::Failed, &out).await?;
     }
     loop {

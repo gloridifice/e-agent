@@ -14,11 +14,11 @@ Use local release/preview/debug variants with disabled channels. Reserve publish
 
 ## 4. Algorithms and rules
 
-Never run uploaded code in signing jobs. Keep Apple signing phases isolated and fail closed on missing credentials. Reuse one workflow for both channels, serialize each channel, stage drafts and verify downloaded assets before publication.
+Never run uploaded code in signing jobs. Keep Apple signing phases isolated and fail closed on missing credentials. Reuse one workflow for both channels, serialize each channel, stage drafts and verify downloaded assets before publication. A release branch exercises the build matrix and signed-baseline Windows upgrade without access to production signing or publication.
 
 ## 5. Fixed decisions and discretion
 
-No automated deployment as part of development. Use native platform tools, not shell packagers. Keep storage independent of channel.
+No automated deployment as part of development. Use native platform tools, not shell packagers. Keep storage independent of channel. Stable excludes LAN; Preview and Debug pair the active device driver with a LAN-enabled service.
 
 ## 6. Verification and documentation impact
 

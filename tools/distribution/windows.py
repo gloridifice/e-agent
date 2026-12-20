@@ -133,7 +133,7 @@ def package(args, build):
         else:
             release.validate(out, build, finalize=True)
             from .windows_smoke import smoke
-            smoke(out, names, profile, product)
+            smoke(out, names, profile, product, build)
             if build.mode == 'manual':
                 signing.sign([release.manifest_path(out, build)], test=True)
                 from .publish import checksums

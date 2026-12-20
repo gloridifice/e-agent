@@ -1,10 +1,17 @@
 """Destructive Setup checks restricted to a fresh hosted Windows runner."""
+import json
 import os
+import re
+import sqlite3
 import subprocess
+import tempfile
+import time
 import winreg
+from contextlib import closing
 from pathlib import Path
 from zipfile import ZipFile
 
+from . import release
 from .build import digest, require, run
 from .release import FILES
 
@@ -37,7 +44,54 @@ def installed(product):
         return False
 
 
-def smoke(out, names, profile, product):
+def start_and_read_schema(app, state, minimum=1):
+    database = state / 'history.sqlite3'
+    with subprocess.Popen([app / 'e-server.exe', '--state-dir', state]) as process:
+        try:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and process.poll() is None:
+                if database.exists():
+                    with closing(sqlite3.connect(database, timeout=1)) as db:
+                        version = db.execute('PRAGMA user_version').fetchone()[0]
+                        if version >= minimum:
+                            return version
+                time.sleep(0.1)
+            raise ValueError('Installed e-server did not open history')
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=10)
+
+
+def upgrade_from_previous(app, state, options, build):
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        previous = release.baseline(folder, build.version)
+        require(previous, 'Upgrade rehearsal needs a signed Stable baseline')
+        version = previous['version']
+        name = release.names(version)['setup']
+        run('gh', 'release', 'download', 'v' + version, '--pattern', name, '--dir', folder)
+        setup = folder / name
+        require({'size': setup.stat().st_size, 'sha256': digest(setup)} == previous['assets'][name],
+                'Previous Setup does not match its signed manifest')
+        run(setup, *options, '/TASKS=addpath', f'/DIR={app}')
+    schema = start_and_read_schema(app, state)
+    chat, binding, record = '1' * 32, '2' * 32, '3' * 32
+    marker = 'History preserved across the Stable upgrade'
+    with closing(sqlite3.connect(state / 'history.sqlite3')) as db, db:
+        db.execute('INSERT INTO conversations (id, workspace, title, saved) VALUES (?, ?, ?, 1)',
+                   (chat, str(state.parent), 'Upgrade rehearsal'))
+        db.execute('INSERT INTO bindings (conversation, id, agent_instance, compatibility) VALUES (?, ?, ?, ?)',
+                   (chat, binding, 'pi', 'branch-history'))
+        db.execute('INSERT INTO records (conversation, id, binding, body) VALUES (?, ?, ?, ?)',
+                   (chat, record, binding, json.dumps({'kind': 'user', 'text': marker})))
+    history = [app / 'e.exe', '--state-dir', state, 'history', 'read', chat]
+    before = subprocess.check_output(history, timeout=15)
+    require(marker.encode() in before, 'Previous release did not read the test history')
+    return schema, history, before
+
+
+def smoke(out, names, profile, product, build):
     require(os.getenv('GITHUB_ACTIONS') == 'true' and os.getenv('RUNNER_ENVIRONMENT') == 'github-hosted',
             'Setup smoke requires a disposable GitHub-hosted runner')
     temp = Path(os.environ['RUNNER_TEMP'])
@@ -65,12 +119,24 @@ def smoke(out, names, profile, product):
     before = user_path()
     options = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART']
     try:
-        for _ in range(2):
+        upgrade = build.mode == 'manual' and os.getenv('GITHUB_REF', '').startswith('refs/heads/release/')
+        state = temp / 'upgrade-state'
+        if upgrade:
+            schema, command, previous_history = upgrade_from_previous(app, state, options, build)
+        for _ in range(1 if upgrade else 2):
             run(out / names['setup'], *options, '/TASKS=addpath', f'/DIR={app}')
             require(installed(product) and user_path().casefold().split(';').count(str(app).casefold()) == 1,
                     'Incorrect Setup registration')
             for name in FILES:
                 require(digest(app / name) == digest(portable / name), 'Setup mismatch: ' + name)
+        if upgrade:
+            expected = int(re.search(r'const SCHEMA_VERSION: i64 = (\d+);',
+                                     Path('crates/e-server/src/storage/db.rs').read_text('utf-8'))[1])
+            require(start_and_read_schema(app, state, expected) >= schema, 'History schema regressed')
+            require(subprocess.check_output(command, timeout=15) == previous_history,
+                    'Setup upgrade changed existing history')
+            require(original.read_text() == '# original', 'Setup upgrade changed existing configuration')
+            print('Upgraded previous Stable Setup and verified saved history, config and PATH')
         history(app / 'e.exe', prod)
         require(not (app / 'data').exists(), 'Setup created private data')
         run(app / 'e-server.exe', '--help')
