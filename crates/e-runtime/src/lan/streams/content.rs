@@ -1,6 +1,8 @@
 use super::*;
+use crate::lan::visit::Transport;
+#[cfg(feature = "local")]
 use crate::{
-    lan::visit::{Operation, Transport, Visit},
+    lan::visit::{Operation, Visit},
     local_ipc,
 };
 use crate::{
@@ -10,6 +12,7 @@ use crate::{
     },
     Binding,
 };
+#[cfg(feature = "local")]
 use anyhow::Context;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -130,6 +133,7 @@ pub(crate) async fn upload(
         };
         enum Target {
             Direct(SendStream, RecvStream),
+            #[cfg(feature = "local")]
             Local(local_ipc::Connection),
         }
         let mut target = match connection {
@@ -137,6 +141,7 @@ pub(crate) async fn upload(
                 let (send, recv) = start(link, request).await?;
                 Target::Direct(send, recv)
             }
+            #[cfg(feature = "local")]
             Transport::Local(visit) => {
                 Target::Local(visit.open(Operation::Content(request)).await?)
             }
@@ -177,6 +182,7 @@ pub(crate) async fn upload(
                     put(send, &meta).await?;
                     send.write_all(&data).await?;
                 }
+                #[cfg(feature = "local")]
                 Target::Local(ipc) => {
                     ipc.send(&meta).await?;
                     ipc.write_resource(&data).await?;
@@ -185,6 +191,7 @@ pub(crate) async fn upload(
         }
         match target {
             Target::Direct(send, recv) => finish_upload(send, recv).await,
+            #[cfg(feature = "local")]
             Target::Local(mut ipc) => ipc.recv().await?.context("upload rejected"),
         }
     })
@@ -210,6 +217,7 @@ fn validate_download(resource: &Resource, kind: ResourceKind) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "local")]
 impl Visit {
     pub async fn download(
         &self,
@@ -236,6 +244,7 @@ impl Visit {
 }
 
 /// The caller owns the admitted link and fences this transfer to its live session.
+#[cfg(feature = "local")]
 pub async fn relay_content(
     connection: &Connection,
     mut ipc: local_ipc::Connection,

@@ -40,6 +40,7 @@ impl Access {
         streams::session(&self.0).await
     }
 
+    #[cfg(feature = "local")]
     pub async fn relay_content(
         &self,
         ipc: crate::local_ipc::Connection,

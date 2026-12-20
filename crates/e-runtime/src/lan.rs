@@ -4,7 +4,11 @@
 use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
-use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use quinn::crypto::rustls::QuicClientConfig;
+#[cfg(feature = "local")]
+use quinn::crypto::rustls::QuicServerConfig;
+#[cfg(feature = "local")]
+use rustls::server::NoServerSessionStorage;
 use rustls::{
     client::{AlwaysResolvesClientRawPublicKeys, Resumption},
     crypto::{
@@ -12,7 +16,6 @@ use rustls::{
         CryptoProvider,
     },
     pki_types::CertificateDer,
-    server::NoServerSessionStorage,
     sign::CertifiedKey,
 };
 use sha2::{Digest, Sha256};
@@ -25,7 +28,7 @@ mod proof;
 #[cfg(windows)]
 mod storage;
 pub mod streams;
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod tests;
 pub mod visit;
 
@@ -140,6 +143,7 @@ impl Identity {
 
     /// Bind only to an explicit loopback or private address selected by the host.
     /// The caller must bound pending handshakes and admission time independently.
+    #[cfg(feature = "local")]
     pub fn listen(&self, addr: SocketAddr) -> Result<quinn::Endpoint> {
         Self::check_address(addr)?;
         let crypto = QuicServerConfig::try_from(self.server_tls()?)?;
@@ -152,6 +156,7 @@ impl Identity {
         Ok(quinn::Endpoint::server(config, addr)?)
     }
 
+    #[cfg(feature = "local")]
     fn server_tls(&self) -> Result<rustls::ServerConfig> {
         let mut tls = rustls::ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?

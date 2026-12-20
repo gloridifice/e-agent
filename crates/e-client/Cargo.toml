@@ -7,10 +7,13 @@ publish = false
 description = "Headless client for local and remote e execution hosts"
 
 [features]
-lan = ["e-runtime/lan", "dep:anyhow", "dep:tokio"]
+default = ["local"]
+local = ["e-runtime/local"]
+lan = ["local", "e-runtime/lan", "dep:anyhow", "dep:tokio"]
+direct = ["e-runtime/lan", "dep:anyhow", "dep:tokio"]
 
 [dependencies]
-e-runtime.workspace = true
+e-runtime = { path = "../e-runtime", default-features = false }
 anyhow = { version = "1", optional = true }
 tokio = { version = "1", features = ["time", "sync", "rt", "macros"], optional = true }
 serde = { version = "1", features = ["derive"] }

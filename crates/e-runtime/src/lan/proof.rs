@@ -1,22 +1,29 @@
+#[cfg(feature = "local")]
 use std::sync::Arc;
 
 use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     crypto::{aws_lc_rs, verify_tls13_signature_with_raw_key},
     pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime},
+    CertificateError, DigitallySignedStruct, Error, SignatureScheme,
+};
+#[cfg(feature = "local")]
+use rustls::{
     server::{
         danger::{ClientCertVerified, ClientCertVerifier},
         ClientHello, ResolvesServerCert,
     },
     sign::CertifiedKey,
-    CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme,
+    DistinguishedName,
 };
 
 pub(super) const SCHEME: SignatureScheme = SignatureScheme::ML_DSA_65;
 
+#[cfg(feature = "local")]
 #[derive(Debug)]
 pub(super) struct HostKey(pub(super) Arc<CertifiedKey>);
 
+#[cfg(feature = "local")]
 impl ResolvesServerCert for HostKey {
     fn only_raw_public_keys(&self) -> bool {
         true
@@ -36,6 +43,7 @@ pub(super) struct Host(pub(super) String);
 #[derive(Debug)]
 pub(super) struct PairingHost;
 
+#[cfg(feature = "local")]
 #[derive(Debug)]
 pub(super) struct Visitor;
 
@@ -122,6 +130,7 @@ impl ServerCertVerifier for PairingHost {
     }
 }
 
+#[cfg(feature = "local")]
 impl ClientCertVerifier for Visitor {
     raw_key_proof!();
 

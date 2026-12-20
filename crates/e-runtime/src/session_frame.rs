@@ -1,13 +1,14 @@
 //! Shared bounded stream I/O. Only the local endpoint negotiates same-user authority.
-use std::{
-    io::{self, Write},
-    sync::Arc,
-};
+use std::io::{self, Write};
+#[cfg(feature = "local")]
+use std::sync::Arc;
 
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::io::{self as aio, AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use crate::session_diagnostics::{Owner, Phase, Span};
+use crate::session_diagnostics::Owner;
+#[cfg(feature = "local")]
+use crate::session_diagnostics::{Phase, Span};
 
 pub(crate) trait AsyncStream: AsyncRead + aio::AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + aio::AsyncWrite + Send + Unpin> AsyncStream for T {}
@@ -37,7 +38,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "local"))]
     pub(super) fn new(stream: Stream) -> Self {
         Self::with_owner(
             stream,
@@ -54,6 +55,7 @@ impl Connection {
                 limit: MAX_HANDSHAKE_BYTES,
                 eof: false,
                 failed: false,
+                #[cfg(feature = "local")]
                 guard: None,
                 diagnostic: owner,
             },
@@ -61,6 +63,7 @@ impl Connection {
                 stream: write,
                 limit: MAX_HANDSHAKE_BYTES,
                 failed: false,
+                #[cfg(feature = "local")]
                 guard: None,
             },
         }
@@ -72,17 +75,19 @@ impl Connection {
         self
     }
 
+    #[cfg(feature = "local")]
     pub(super) fn keep_alive(mut self, guard: Arc<dyn Send + Sync>) -> Self {
         self.reader.guard = Some(guard.clone());
         self.writer.guard = Some(guard);
         self
     }
 
+    #[cfg(feature = "local")]
     pub(crate) fn diagnostic_span(&self, phase: Phase) -> Span {
         self.reader.diagnostic.span(phase)
     }
 
-    #[cfg(feature = "lan")]
+    #[cfg(all(feature = "lan", feature = "local"))]
     pub(crate) async fn read_resource(&mut self, length: u64) -> io::Result<Vec<u8>> {
         if length > crate::remote_resources::MAX_RESOURCE_BYTES {
             return Err(invalid_data("oversized visitor resource"));
@@ -92,7 +97,7 @@ impl Connection {
         Ok(bytes)
     }
 
-    #[cfg(feature = "lan")]
+    #[cfg(all(feature = "lan", feature = "local"))]
     pub(crate) async fn write_resource(&mut self, bytes: &[u8]) -> io::Result<()> {
         if bytes.len() as u64 > crate::remote_resources::MAX_RESOURCE_BYTES {
             return Err(invalid_data("oversized visitor resource"));
@@ -104,10 +109,12 @@ impl Connection {
         (self.reader, self.writer)
     }
 
+    #[cfg(feature = "local")]
     pub async fn recv<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {
         self.reader.recv().await
     }
 
+    #[cfg(feature = "local")]
     pub async fn send<T: Serialize + ?Sized>(&mut self, message: &T) -> io::Result<()> {
         self.writer.send(message).await
     }
@@ -119,13 +126,18 @@ pub struct Reader {
     limit: usize,
     eof: bool,
     failed: bool,
+    #[cfg(feature = "local")]
     guard: Option<Arc<dyn Send + Sync>>,
+    #[cfg_attr(
+        not(feature = "local"),
+        expect(dead_code, reason = "kept until reader drop")
+    )]
     diagnostic: Owner,
 }
 
 impl Reader {
     /// Relay only complete, bounded frames between dedicated visitor streams.
-    #[cfg(feature = "lan")]
+    #[cfg(all(feature = "lan", feature = "local"))]
     pub(crate) async fn relay(mut self, mut output: Writer) -> io::Result<()> {
         let mut bytes = Vec::new();
         loop {
@@ -212,6 +224,7 @@ pub struct Writer {
     stream: aio::WriteHalf<Stream>,
     limit: usize,
     failed: bool,
+    #[cfg(feature = "local")]
     guard: Option<Arc<dyn Send + Sync>>,
 }
 

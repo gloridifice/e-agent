@@ -3,10 +3,12 @@
 
 pub mod devices;
 pub mod directory;
-#[cfg(feature = "lan")]
+#[cfg(any(feature = "lan", feature = "direct"))]
 pub mod fleet;
+#[cfg(feature = "local")]
 mod local;
-#[cfg(feature = "lan")]
+#[cfg(any(feature = "lan", feature = "direct"))]
 pub mod visitor;
 
+#[cfg(feature = "local")]
 pub use local::LocalHost;

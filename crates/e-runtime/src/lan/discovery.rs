@@ -1,19 +1,27 @@
 //! One-way hints. No query responses, credentials, authority or workspace metadata.
+#[cfg(feature = "local")]
 use crate::remote::Peer;
+#[cfg(feature = "local")]
 use anyhow::{ensure, Result};
+#[cfg(feature = "local")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "local")]
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     time::Duration,
 };
+#[cfg(feature = "local")]
 use tokio::{
     net::UdpSocket,
     time::{timeout_at, Instant},
 };
 
+#[cfg(feature = "local")]
 const PORT: u16 = 47621;
+#[cfg(feature = "local")]
 const LIMIT: usize = 512;
 
+#[cfg(feature = "local")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Advertisement {
@@ -41,10 +49,12 @@ pub fn valid_name(name: &str) -> bool {
         && crate::tool_data::literal_tool_text(name, 128, false).is_some()
 }
 
+#[cfg(feature = "local")]
 fn private(ip: &Ipv4Addr) -> bool {
     ip.is_private() || ip.is_link_local()
 }
 
+#[cfg(feature = "local")]
 pub async fn advertise(peer: Peer, address: SocketAddrV4) -> Result<()> {
     ensure!(
         private(address.ip()) && valid_name(&peer.name),
@@ -64,6 +74,7 @@ pub async fn advertise(peer: Peer, address: SocketAddrV4) -> Result<()> {
     }
 }
 
+#[cfg(feature = "local")]
 pub async fn discover() -> Result<Vec<(Peer, SocketAddrV4)>> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT)).await?;
     let deadline = Instant::now() + Duration::from_millis(2600);
