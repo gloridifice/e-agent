@@ -10,7 +10,7 @@ English | [简体中文](readme/README.zh-CN.md) | [日本語](readme/README.ja-
 
 **e is a performance-focused, auditable, and attention-friendly multi-agent frontend, available as both a desktop app and a TUI.**
 
-Use Pi, Codex, Claude Code, Cursor, Antigravity, and [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) through their native CLIs. Start a conversation on desktop and pick it up in the terminal, or vice versa.
+Use [Pi](https://pi.dev/), [Codex](https://developers.openai.com/codex/cli/), [Claude Code](https://code.claude.com/docs/en/overview), [Cursor](https://cursor.com/cli), [Antigravity](https://antigravity.google/docs/getting-started/?tab=cli), and [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) through their native CLIs. Start a conversation on desktop and pick it up in the terminal, or vice versa.
 
 <div align="center">
 

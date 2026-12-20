@@ -10,7 +10,7 @@
 
 **e は、処理性能と実行履歴の検証しやすさを重視し、作業中の集中を妨げないよう設計したマルチエージェント用フロントエンドです。デスクトップアプリとターミナル UI（TUI）を提供しています。**
 
-Pi、Codex、Claude Code、Cursor、Antigravity、[DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) をそれぞれの純正 CLI 経由で利用できます。デスクトップで始めた会話をターミナルで続けることも、その逆も可能です。
+[Pi](https://pi.dev/)、[Codex](https://developers.openai.com/codex/cli/)、[Claude Code](https://code.claude.com/docs/en/overview)、[Cursor](https://cursor.com/cli)、[Antigravity](https://antigravity.google/docs/getting-started/?tab=cli)、[DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) をそれぞれの純正 CLI 経由で利用できます。デスクトップで始めた会話をターミナルで続けることも、その逆も可能です。
 
 <div align="center">
 

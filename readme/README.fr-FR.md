@@ -10,7 +10,7 @@
 
 **e est une interface multi-agent conçue pour rester réactive, faciliter la vérification des actions et limiter les distractions. Elle existe en application de bureau et en interface de terminal (TUI).**
 
-Utilisez Pi, Codex, Claude Code, Cursor, Antigravity et [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) via leurs outils en ligne de commande natifs. Commencez une conversation sur le bureau et poursuivez-la dans le terminal, ou inversement.
+Utilisez [Pi](https://pi.dev/), [Codex](https://developers.openai.com/codex/cli/), [Claude Code](https://code.claude.com/docs/en/overview), [Cursor](https://cursor.com/cli), [Antigravity](https://antigravity.google/docs/getting-started/?tab=cli) et [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) via leurs outils en ligne de commande natifs. Commencez une conversation sur le bureau et poursuivez-la dans le terminal, ou inversement.
 
 <div align="center">
 

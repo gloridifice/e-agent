@@ -10,7 +10,7 @@
 
 **e 是一款多智能体前端，专注于性能、执行过程的可追溯性，以及减少不必要的注意力消耗。支持桌面应用和终端界面（TUI）。**
 
-通过原生 CLI 使用 Pi、Codex、Claude Code、Cursor、Antigravity 和 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness)。桌面端和终端共享会话历史，可以在一端开始对话，在另一端继续。
+通过原生 CLI 使用 [Pi](https://pi.dev/)、[Codex](https://developers.openai.com/codex/cli/)、[Claude Code](https://code.claude.com/docs/en/overview)、[Cursor](https://cursor.com/cli)、[Antigravity](https://antigravity.google/docs/getting-started/?tab=cli) 和 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness)。桌面端和终端共享会话历史，可以在一端开始对话，在另一端继续。
 
 <div align="center">
 
