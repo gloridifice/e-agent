@@ -215,20 +215,41 @@ impl Mobile {
                 card = card.child(
                     row()
                         .gap(px(6.))
-                        .child(div().flex_1().min_w_0().child(
-                            if project.path.is_some() && host.connected {
-                                let project = project.clone();
-                                button(("browse", j), project.label.clone(), cx)
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.browse(project.clone(), w, cx)
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                if project.path.is_some() && host.connected {
+                                    let project = project.clone();
+                                    button(("browse", j), project.label.clone(), cx)
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.browse(project.clone(), w, cx)
+                                        }))
+                                        .into_any_element()
+                                } else if host.connected
+                                    && host
+                                        .available
+                                        .iter()
+                                        .any(|workspace| workspace.id.0 == key.workspace)
+                                {
+                                    let mount = key.clone();
+                                    button(
+                                        ("remount", j),
+                                        format!("Remount · {}", project.label),
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.send(
+                                            Command::Device(Device::Attach(mount.clone())),
+                                            cx,
+                                        )
                                     }))
                                     .into_any_element()
-                            } else {
-                                div()
-                                    .child(format!("{} · Offline", project.label))
-                                    .into_any_element()
-                            },
-                        ))
+                                } else {
+                                    div()
+                                        .child(format!("{} · Offline", project.label))
+                                        .into_any_element()
+                                },
+                            ),
+                        )
                         .child(button(("remove", j), "Remove", cx).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.send(Command::Device(Device::Remove(key.clone())), cx)

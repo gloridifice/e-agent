@@ -15,6 +15,12 @@ Choose an installed runtime and device type (`xcrun simctl list`). Without `--de
 
 On another machine, enable LAN sharing and issue an invitation. Enter the private IPv4 address with port and the code or exact password. Tap Temporary to switch to remembered access before pairing. Allow local network access if prompted. Approve the request on the host, then mount an authorized project. Disconnect keeps remembered devices. No host service or agent runs on the phone.
 
+Tap a mounted project to browse titles. Search includes hidden titles; Load more fetches another page. Hide and Show affect this visitor only and last until the app exits. A tablet keeps Devices beside the workspace when space allows. Tap the model row to choose a host route and effort, then New conversation. Opening history does not require a model. Use Take control if you are observing. Stop requests a host stop, not just a local cancellation.
+
+Use Actions (or the Files, Queue or Review button) for host file suggestions, local attachments, queue edits and pending decisions. Files imports a copy, not a persistent reference. Only Send begins an upload. A tool's Preview and View image controls ask the host for the projected occurrence; a displayed path is never opened locally. Copy uses the source rather than rendered Markdown.
+
+Foregrounding or recovering a subscription refreshes host state. If delivery is unknown, check the queue and history before choosing whether to send again. Drafts are held in memory, not saved across process termination. A rapid restart while the host still retains a previous link can require an explicit Reconnect after that link expires. Do not re-pair to bypass a failed device pin.
+
 For a hardware build, install `aarch64-apple-ios` and use `--unsigned`. This produces an unprovisioned app, not an installable or App Store package. Device testing requires separate developer provisioning and signing with a private app identifier and no shared Keychain groups. Simulator launch does not verify device permissions, signing or lifecycle.
 
 Remove only the simulator you created:
