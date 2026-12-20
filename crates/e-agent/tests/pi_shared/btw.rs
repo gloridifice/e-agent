@@ -199,6 +199,11 @@ async fn run() {
 pub(super) fn native(request: &Value) {
     let text = request["message"].as_str().unwrap();
     assert!(text.contains("initial"));
+    assert!(
+        text.contains("Inspect only")
+            && text.contains("state-changing")
+            && text.contains("delegate")
+    );
     assert!(!text.contains("private-answer-"));
     assert_eq!(text.matches("private-marker-").count(), 1);
     let id = text

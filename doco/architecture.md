@@ -99,7 +99,7 @@ A terminal workspace can own two independent IPC subscriptions. Focus, split lay
 
 The session actor owns shared Pi resource controls and prompt Records. Typed compaction and reload operations, skills, extension commands, macros and temporary model/effort routes hold dependent work through correlated adapter state confirmation and worker settlement. Temporary Record baselines and restoration remain server-owned across frontend disconnects; direct commands retain their own native route effects. The frontend expands macros once and captures overrides without running a local native queue; it projects the server barrier instead of speculating that a command started. Pure Record route validation belongs to `e-runtime`.
 
-The conversation actor owns [one-shot side questions](specs/interaction-and-sessions.md#one-shot-side-questions) for both local frontends. It runs independent, read-only workers with application context and publishes only ordered display exchanges. They use neither the submission scheduler nor the task callback path.
+The conversation actor owns [one-shot side questions](specs/interaction-and-sessions.md#one-shot-side-questions) for both local frontends. It runs independent native workers with inspect-only instructions, not a write barrier, with application context and publishes only ordered display exchanges. They use neither the submission scheduler nor the task callback path.
 
 The shared MCP panel uses the current Pi or Codex binding. Backend adapters own MCP configuration, discovery and native connections. The actor fences MCP operations and routes private results to the requesting controller without putting them in the shared transcript or replay.
 

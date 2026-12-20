@@ -68,7 +68,7 @@ impl Launch {
     pub(crate) fn open(
         self,
         binding: Binding,
-        conversation: &str,
+        conversation: Option<&str>,
     ) -> anyhow::Result<RuntimeHandle> {
         match self {
             Self::Pi {
@@ -94,7 +94,9 @@ impl Launch {
                 ))
             }
             Self::Native(launch, route) => {
-                let policy = crate::permissions::registry::launch(launch.backend, conversation);
+                let policy = conversation.map_or(e_runtime::LaunchPolicy::NativeDefault, |id| {
+                    crate::permissions::registry::launch(launch.backend, id)
+                });
                 launch.open(binding, None, route, policy, None, Vec::new())
             }
         }
@@ -163,7 +165,7 @@ pub(super) async fn run(
     let outcome = if *ports.cancel.borrow() {
         Outcome(State::Cancelled, None, None)
     } else {
-        match launch.open(binding, lease.id().as_str()) {
+        match launch.open(binding, Some(lease.id().as_str())) {
             Ok(mut child) => {
                 let activity = ports.activity.clone();
                 let outcome = execute(
@@ -415,6 +417,12 @@ pub(crate) async fn confirm_launch(
                 }
                 return Ok((narrowed, current));
             }
+            RuntimeEventKind::WorkspaceTrustRequired => {
+                return Err("Workspace trust required; no input was sent".into())
+            }
+            RuntimeEventKind::Agent(AgentEvent::Interaction(
+                InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },
+            )) => return Err("Interactive startup is not supported".into()),
             RuntimeEventKind::Error(error) => return Err(error.message),
             _ => {}
         }

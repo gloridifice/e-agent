@@ -1018,8 +1018,8 @@ impl Demo {
                 return false;
             };
             let message = tr(
-                "**模拟回复**：只读旁问不会打断当前任务。",
-                "**Demo reply**: Read-only questions leave the main task running.",
+                "**模拟回复**：旁问不会打断当前任务。",
+                "**Demo reply**: Side questions leave the main task running.",
             );
             exchange.state = e_runtime::shared_session::BtwState::Answered(format!(
                 "{message}\n\n```rust\nlet shared = Arc::new(value);\n```"

@@ -264,9 +264,9 @@ A controller can change the [default tool permissions](configuration-and-storage
 
 ## One-shot side questions
 
-On Desktop and TUI, a local controller can use <code>/btw &lt;question&gt;</code> on an attached Pi, Codex or Claude Code binding, idle or busy. The command takes nonempty text only. Preserve the draft and explain refusals, including unsupported agents, attachments and a fourth concurrent question. Never fall through to a prompt. Admission does not pause, steer or queue work, open a pane, take focus or change the main Stop action.
+On Desktop and TUI, a local controller can use <code>/btw &lt;question&gt;</code> on any attached shared agent, idle or busy. The command takes nonempty text only. Preserve the draft and explain refusals, including unsupported agents, attachments and a fourth concurrent question. Never fall through to a prompt. Admission does not pause, steer or queue work, open a pane, take focus or change the main Stop action.
 
-Each question uses the confirmed agent, model, effort and working directory with an independent [read-only worker](runtime-and-adapters.md#execution-boundaries). It can inspect code but cannot edit, escalate or delegate. Only the final answer or failure replaces the waiting indicator in the original position. The terminal marks the group `[BTW]`; [Desktop](presentation.md#native-desktop-workspace) uses paired bubbles. The exchange survives reopening for display, not as input to the main agent or later questions.
+Each question uses the confirmed agent, model, effort and working directory in an independent worker. It is instructed to inspect only, not edit, run state-changing commands, seek permission or delegate. This is guidance, **not a write guarantee**. Native permissions still apply and interactive requests fail. Only the final answer or failure replaces the waiting indicator in the original position. The terminal marks the group `[BTW]`; [Desktop](presentation.md#native-desktop-workspace) uses paired bubbles. The exchange survives reopening for display, not as input to the main agent or later questions.
 
 ## Background commands and independent sessions
 

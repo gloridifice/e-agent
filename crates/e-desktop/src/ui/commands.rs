@@ -37,8 +37,8 @@ impl Desktop {
             Source::Local,
             "/btw",
             tr(
-                "只读旁问，不打断当前任务",
-                "Ask a read-only question without interrupting work",
+                "旁问：提示仅查看，不强制只读",
+                "Ask on the side · inspect-only guidance, not enforced",
             ),
         ));
         let close = if self.chats.get(&k).is_some_and(|c| c.session.info.temporary) {

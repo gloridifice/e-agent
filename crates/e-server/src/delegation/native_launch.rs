@@ -122,10 +122,25 @@ impl NativeLaunch {
                 None,
             ));
         }
+        if self.backend == BackendId::Cursor {
+            let (worker, _) = crate::backends::cursor::open(
+                self.executable,
+                LaunchRequest {
+                    binding,
+                    cwd: self.cwd,
+                    continuation,
+                    initial_route,
+                    policy,
+                    execution: self.execution,
+                    host_tools: Vec::new(),
+                    host_mcp,
+                    system_guidance,
+                },
+            )?;
+            return Ok(worker);
+        }
         let factory: Box<dyn e_runtime::RuntimeFactory> = match (self.backend, self.executable) {
-            (BackendId::Claude, executable)
-                if self.execution == e_runtime::ExecutionBoundary::ReadOnly =>
-            {
+            (BackendId::Claude, executable) => {
                 Box::new(crate::backends::claude::ClaudeFactory { executable })
             }
             (BackendId::Codex, Some(path)) => {

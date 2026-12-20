@@ -40,6 +40,8 @@ mod checkpoints;
 mod controls;
 #[path = "pi_shared/convergence.rs"]
 mod convergence;
+#[path = "pi_shared/parity.rs"]
+mod parity;
 
 const CHILD_BRIEF: &str = "Return the shared Pi fixture's child answer";
 const CHILD_ANSWER: &str = "Deterministic Codex child answer";
@@ -53,7 +55,15 @@ async fn main() {
             checkpoints::native_codex()
         }
         Some("app-server") => codex_fixture(),
-        Some("acp") => checkpoints::native_acy(),
+        Some("acp") if Path::new("checkpoint-fixture").exists() => checkpoints::native_acy(),
+        Some("acp" | "--profile") => parity::acp(),
+        Some("parity") => parity::check().await,
+        _ if args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--version" | "--input-format")) =>
+        {
+            parity::claude(&args[1..])
+        }
         Some("checkpoints") => checkpoints::check().await,
         Some("steering") => check_steering().await,
         Some("queue") => tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
@@ -1892,7 +1902,13 @@ fn codex_fixture() {
 
 fn native_fixture(args: &[String]) {
     let restricted = args.iter().any(|arg| arg == "--no-session");
-    if restricted {
+    if restricted && (Path::new("btw-fixture").exists() || Path::new("checkpoint-fixture").exists())
+    {
+        assert!(!args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--tools" | "--no-extensions" | "--session")));
+        assert!(std::env::var_os("EAGENT_APP_BRIDGE_TOKEN").is_none());
+    } else if restricted {
         assert!(args
             .windows(2)
             .any(|p| p == ["--tools", "read,grep,find,ls"]));

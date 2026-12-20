@@ -56,13 +56,14 @@ pub(super) async fn run(
         (Ok(Err(rpc)), Some(target)) if target.qualifies(&rpc) => {
             close(transport).await?;
             let (retry, start) = target.wait(executable);
-            if review.send(retry).is_err() {
-                return Ok(());
-            }
+            let interactive = review.send(retry).is_ok();
             endpoint
                 .events
                 .send(None, RuntimeEventKind::WorkspaceTrustRequired)
                 .await?;
+            if !interactive {
+                return Ok(());
+            }
             // No process or handshake deadline runs while the controller reviews.
             let Ok(start) = (tokio::select! {
                 biased;
