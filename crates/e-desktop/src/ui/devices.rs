@@ -44,6 +44,7 @@ impl Page {
 #[derive(Default)]
 pub(crate) struct DeviceState {
     pub(crate) data: Devices,
+    pub(crate) sharing: Option<crate::settings::LanSharing>,
     panel: Option<Panel>,
     serial: u64,
     deadline: Option<(u64, Instant)>,
@@ -187,9 +188,9 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn register_local_projects(&mut self) {
+    pub(crate) fn register_local_projects(&mut self) -> bool {
         if self.demo || !self.loaded {
-            return;
+            return false;
         }
         let paths =
             self.projects
@@ -206,7 +207,7 @@ impl Desktop {
                 })
                 .cloned()
                 .collect();
-        self.device_command(Device::Host(Host::Register { paths }));
+        self.dispatch(Command::Device(Device::Host(Host::Register { paths })))
     }
 
     pub(crate) fn update_devices(&mut self, data: Devices, cx: &mut Cx) {
@@ -231,6 +232,18 @@ impl Desktop {
             && let Some(panel) = &mut self.devices.panel
         {
             panel.issuing = None;
+        }
+        if let (Some(address), Some(peer)) = (data.host.listening, &data.host.identity)
+            && self.devices.data.host.listening.is_none()
+        {
+            self.save_lan_sharing(
+                crate::settings::LanSharing {
+                    enabled: true,
+                    address,
+                    name: peer.name.clone(),
+                },
+                cx,
+            );
         }
         self.devices.data = data;
         self.schedule_pairing_countdown(cx);
@@ -274,6 +287,7 @@ impl Desktop {
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         let d = &self.devices.data;
+        let saved = self.devices.sharing.as_ref();
         self.devices.panel = Some(Panel {
             focus,
             opened: Instant::now(),
@@ -294,10 +308,9 @@ impl Desktop {
             scroll: ScrollHandle::new(),
             name: cx.new(|cx| {
                 InputState::new(w, cx).default_value(
-                    d.host
-                        .identity
-                        .as_ref()
-                        .map(|p| p.name.clone())
+                    saved
+                        .map(|s| s.name.clone())
+                        .or_else(|| d.host.identity.as_ref().map(|p| p.name.clone()))
                         .unwrap_or_else(|| {
                             if self.demo {
                                 "Studio-PC".into()
@@ -307,7 +320,12 @@ impl Desktop {
                         }),
                 )
             }),
-            listen: listen::field(d.host.listening, self.demo, w, cx),
+            listen: listen::field(
+                d.host.listening.or_else(|| saved.map(|s| s.address)),
+                self.demo,
+                w,
+                cx,
+            ),
             custom: secret(w, cx),
             code: None,
             issuing: None,

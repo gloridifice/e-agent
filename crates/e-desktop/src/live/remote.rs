@@ -39,6 +39,17 @@ pub(super) async fn publish(
             ))
             .await?
         }
+        fleet::Event::HostFailed => {
+            out.send(Event::Error(
+                None,
+                tr(
+                    "共享操作失败。请在「共享本机」中检查本机 IP 与端口，必要时重新选择。",
+                    "Sharing failed. Check the local IP and port in Share this PC and change them if needed.",
+                )
+                .into(),
+            ))
+            .await?
+        }
         fleet::Event::Failed => {
             let message = if cfg!(target_os = "macos") {
                 tr(

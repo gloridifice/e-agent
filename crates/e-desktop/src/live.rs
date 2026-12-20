@@ -192,9 +192,7 @@ async fn run(
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
     let mut lists = JoinSet::new();
-    let lan = cfg!(any(debug_assertions, feature = "device-entry")) && e_runtime::lan::SUPPORTED;
-    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
-    let lan = lan && std::env::var_os("EAGENT_ACCEPTANCE").is_none();
+    let lan = crate::lan_enabled();
     let mut fleet = if lan {
         Fleet::open(host.clone()).await.ok()
     } else {

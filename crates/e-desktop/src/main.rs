@@ -38,6 +38,14 @@ use yummy_gpui::kit::{self, component::TitleBar, *};
 
 use e_desktop::{DesktopAssets, theme, typography};
 
+fn lan_enabled() -> bool {
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    if std::env::var_os("EAGENT_ACCEPTANCE").is_some() {
+        return false;
+    }
+    cfg!(any(debug_assertions, feature = "device-entry")) && e_runtime::lan::SUPPORTED
+}
+
 fn build_info() -> anyhow::Result<()> {
     let variant = if cfg!(debug_assertions) {
         "debug"

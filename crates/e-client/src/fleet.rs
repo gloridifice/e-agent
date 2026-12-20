@@ -42,6 +42,7 @@ pub enum Event {
     },
     IssueFailed(u64),
     Incompatible,
+    HostFailed,
     Failed,
 }
 
@@ -530,6 +531,9 @@ impl Fleet {
                     }));
                 }
                 HostEvent::IssueFailed { request } => return Ok(Some(Event::IssueFailed(request))),
+                HostEvent::Failed if self.devices.host.listening.is_none() => {
+                    return Ok(Some(Event::HostFailed));
+                }
                 HostEvent::Failed => return Ok(Some(Event::Failed)),
             },
             Done::Discovery(hints) => {

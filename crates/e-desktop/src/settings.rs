@@ -60,6 +60,13 @@ impl Default for AttachmentStyle {
 mod visibility;
 pub(crate) use visibility::Visibility;
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanSharing {
+    pub enabled: bool,
+    pub address: std::net::SocketAddrV4,
+    pub name: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
     pub layout: Layout,
@@ -76,6 +83,8 @@ pub struct Saved {
     pub settled: HashMap<String, Settlement>,
     #[serde(default, skip_serializing_if = "Visibility::is_empty")]
     pub remote_visibility: Visibility,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_sharing: Option<LanSharing>,
     pub projects: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub session_order: HashMap<PathBuf, Vec<String>>,

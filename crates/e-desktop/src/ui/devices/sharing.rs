@@ -3,6 +3,9 @@ use super::{
     *,
 };
 
+#[cfg(test)]
+mod tests;
+
 fn copy(
     id: &'static str,
     label: &'static str,
@@ -41,6 +44,34 @@ pub(super) fn identity(me: &e_runtime::remote::Peer, w: &mut Window, cx: &Cx) ->
 }
 
 impl Desktop {
+    pub(crate) fn sync_lan_projects(&mut self, first: bool) {
+        if self.demo || !crate::lan_enabled() {
+            return;
+        }
+        let restore = self.devices.sharing.as_ref().filter(|s| first && s.enabled);
+        let Some(saved) = restore else {
+            if self.devices.open() || self.devices.data.host.listening.is_some() {
+                self.register_local_projects();
+            }
+            return;
+        };
+        let address = saved.address;
+        let name = saved.name.clone();
+        if !address.ip().is_private() || address.port() == 0 || !discovery::valid_name(&name) {
+            self.error = Some(
+                tr(
+                    "请在「共享本机」中检查设备名称、局域网地址和端口。",
+                    "Check the device name, LAN address and port in Share this PC.",
+                )
+                .into(),
+            );
+            return;
+        }
+        if self.register_local_projects() {
+            self.device_command(Device::Host(Host::Start { address, name }));
+        }
+    }
+
     fn toggle_host(&mut self, _: &mut Window, cx: &mut Cx) {
         let Some(panel) = self.devices.panel.as_mut() else {
             return;
@@ -49,6 +80,10 @@ impl Desktop {
             panel.code = None;
             panel.issuing = None;
             self.device_command(Device::Host(Host::Stop));
+            if let Some(mut saved) = self.devices.sharing.clone() {
+                saved.enabled = false;
+                self.save_lan_sharing(saved, cx);
+            }
             return;
         }
         let Some(address) = address(&panel.listen, cx) else {
@@ -184,8 +219,8 @@ impl Desktop {
         let host = &self.devices.data.host;
         let c = crate::theme::colors(cx);
         let warning = tr(
-            "本地项目默认共享，非沙箱。访客可通过 Agent 在本机执行命令。",
-            "Local projects are shared by default, not sandboxed. Visitors can run commands on this PC through agents.",
+            "开启后，下次启动将自动恢复共享。本地项目默认共享，非沙箱。访客可通过 Agent 在本机执行命令。",
+            "Sharing resumes on startup. Local projects are shared by default, not sandboxed. Visitors can run commands on this PC through agents.",
         );
         body = body
             .child(

@@ -498,6 +498,21 @@ impl Desktop {
         }
         crate::theme::apply(preset, cx);
     }
+    pub(crate) fn save_lan_sharing(&mut self, sharing: crate::settings::LanSharing, cx: &App) {
+        if self.demo || !self.loaded || self.devices.sharing.as_ref() == Some(&sharing) {
+            return;
+        }
+        self.devices.sharing = Some(sharing);
+        if let Err(e) = self.snapshot(cx).save(&self.settings_path) {
+            self.error = Some(format!(
+                "{}: {e}",
+                tr(
+                    "无法保存局域网共享设置",
+                    "Could not save LAN sharing settings"
+                )
+            ));
+        }
+    }
     fn snapshot(&self, cx: &App) -> Saved {
         let mut layout = self.layout.clone();
         for &key in self.panels.keys() {
@@ -533,6 +548,7 @@ impl Desktop {
             tabs,
             settled,
             remote_visibility: self.remote_visibility.clone(),
+            lan_sharing: self.devices.sharing.clone(),
             preview,
             projects: self.projects.clone(),
             session_order: ordered
@@ -666,6 +682,9 @@ impl Desktop {
             self.projects = s.projects.clone();
             self.hidden_projects = s.hidden_projects.clone();
             self.remote_visibility = s.remote_visibility.clone();
+            if !self.demo {
+                self.devices.sharing = s.lan_sharing.clone();
+            }
         }
         if first
             && saved.is_none()
@@ -1827,11 +1846,10 @@ impl Desktop {
             PairingIssueFailed(request) => self.pairing_issue_failed(request),
             PairingUnavailable(request) => self.pairing_unavailable(request),
             Sessions(rows) => {
+                let first = !self.loaded;
                 self.list(rows, w, cx);
                 self.publish_visibility();
-                if self.devices.open() || self.devices.data.host.listening.is_some() {
-                    self.register_local_projects();
-                }
+                self.sync_lan_projects(first);
             }
             Title(k, title) => {
                 let old = self.title(k);
