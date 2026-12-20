@@ -16,10 +16,22 @@ use e_runtime::{
     BackendId,
 };
 
+fn private_root() -> Result<tempfile::TempDir> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(std::env::temp_dir().canonicalize()?)?)
+    }
+    #[cfg(windows)]
+    Ok(tempfile::tempdir()?)
+}
+
 #[tokio::test]
 async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let visitor = tempfile::tempdir()?;
+    let root = private_root()?;
+    let visitor = private_root()?;
     let host = Identity::load_or_create(root.path())?;
     let guest = Identity::load_or_create(visitor.path())?;
     let listener = host.listen("127.0.0.1:0".parse()?)?;
@@ -45,7 +57,10 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
     let git = |args: &[&str]| -> Result<()> {
         let result = e_runtime::host_catalog::Branch::command(&workspace)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
             .args([
                 "-c",
                 "user.name=Test",
@@ -384,11 +399,23 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
         .sequence();
     drop(lease);
     // Hold startup before dispatch so the queue is cancellable across a transport loss.
-    let worker = root.path().join("pending.cmd");
-    std::fs::write(
-        &worker,
-        "@echo off\r\n:read\r\nset /p line= || exit /b\r\ngoto read\r\n",
-    )?;
+    #[cfg(windows)]
+    let worker = {
+        let path = root.path().join("pending.cmd");
+        std::fs::write(
+            &path,
+            "@echo off\r\n:read\r\nset /p line= || exit /b\r\ngoto read\r\n",
+        )?;
+        path
+    };
+    #[cfg(unix)]
+    let worker = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.path().join("pending");
+        std::fs::write(&path, "#!/bin/sh\nexec /bin/cat >/dev/null\n")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+        path
+    };
     service.0.start_branch(
         saved.clone(),
         BranchLaunch {
