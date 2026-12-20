@@ -37,8 +37,8 @@ fn marker(active: bool, status: ToolStatus, cx: &App) -> Div {
     } else {
         let (symbol, color) = match status {
             ToolStatus::Failed => ("×", c.error),
-            ToolStatus::Cancelled => ("–", c.activity),
-            _ => ("•", c.activity),
+            ToolStatus::Cancelled => ("–", c.message_secondary),
+            _ => ("•", c.message_secondary),
         };
         div().text_center().text_color(rgb(color)).child(symbol)
     };
@@ -143,7 +143,7 @@ impl Mobile {
                         .child(
                             activity::line(px(ACTIVITY_PADDING), cx)
                                 .h(px(44.))
-                                .text_color(rgb(theme::colors(cx).activity_detail))
+                                .text_color(rgb(theme::colors(cx).message_secondary))
                                 .child(label),
                         ),
                 );
@@ -164,7 +164,8 @@ impl Mobile {
         } else {
             px(0.)
         };
-        let mut line = activity::line(indent, cx).text_color(rgb(c.activity));
+        // Use the desktop's emphasized ink on touch screens without hover.
+        let mut line = activity::line(indent, cx).text_color(rgb(c.message));
         let active = items.iter().any(|item| {
             matches!(item, Item::Tool { timing, .. } if timing.active())
                 || matches!(item, Item::Progress(_))
@@ -219,12 +220,12 @@ impl Mobile {
                             .flex_none()
                             .max_w_full()
                             .truncate()
-                            .text_color(rgb(c.activity_detail))
+                            .text_color(rgb(c.message_secondary))
                             .child(verb.to_owned()),
                     )
                     .when_some(skill, |d, name| {
                         d.child(div().ml(px(4.)).min_w_0().truncate().child(
-                            activity::skill_identity(name, None, c, rgb(c.activity_detail)),
+                            activity::skill_identity(name, None, c, rgb(c.message_secondary)),
                         ))
                     })
                     .when(!operand.is_empty(), |d| {
@@ -300,10 +301,13 @@ impl Mobile {
             && !foldable_file(label)
             && let Some(duration) = timing.elapsed()
         {
-            line = line.flex_nowrap().w_full().child(activity::elapsed(
-                e_runtime::format_duration_ms(duration.as_millis() as u64),
-                cx,
-            ));
+            line = line.flex_nowrap().w_full().child(
+                activity::elapsed(
+                    e_runtime::format_duration_ms(duration.as_millis() as u64),
+                    cx,
+                )
+                .text_color(rgb(c.message_secondary)),
+            );
         }
         if items[0].remote_image().is_some() {
             column().child(line).child(images)
