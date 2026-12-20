@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the arm64 iOS visitor. Install only on an explicit simulator."""
+"""Package the arm64 visitor for a simulator or a user-signed Xcode device run."""
 import argparse
 import json
 import os
@@ -72,14 +72,33 @@ def package(release, physical):
     return app
 
 
+def device_project(app):
+    from uuid import uuid4
+    project = app.parent / 'eMobile.xcodeproj'
+    project.mkdir(exist_ok=True)
+    settings = project / 'project.pbxproj'
+    # Leave the developer's team and app identifier in the local build directory.
+    if not settings.exists():
+        template = Path(__file__).with_name('device.pbxproj').read_text()
+        settings.write_text(template.replace('@BUNDLE@', f'{BUNDLE}.test{uuid4().hex[:12]}'))
+    info = plistlib.loads((app / 'Info.plist').read_bytes())
+    info.pop('UIDeviceFamily')
+    info['CFBundleIdentifier'] = '$(PRODUCT_BUNDLE_IDENTIFIER)'
+    (app.parent / 'DeviceInfo.plist').write_bytes(plistlib.dumps(info))
+    print(project)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', action='store_true')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--device', metavar='SIMULATOR_UDID', help='Install and launch on a booted simulator')
     mode.add_argument('--unsigned', action='store_true', help='Build for hardware without provisioning')
+    mode.add_argument('--xcode', action='store_true', help='Prepare an Xcode project for device signing and Run')
     args = parser.parse_args()
-    app = package(args.release, args.unsigned)
+    app = package(args.release, args.unsigned or args.xcode)
+    if args.xcode:
+        device_project(app)
     if args.device:
         from uuid import UUID
         udid = str(UUID(args.device)).upper()

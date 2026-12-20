@@ -21,11 +21,22 @@ Use Actions (or the Files, Queue or Review button) for host file suggestions, lo
 
 Foregrounding or recovering a subscription refreshes host state. If delivery is unknown, check the queue and history before choosing whether to send again. Drafts are held in memory, not saved across process termination. A rapid restart while the host still retains a previous link can require an explicit Reconnect after that link expires. Do not re-pair to bypass a failed device pin.
 
-For a hardware build, install `aarch64-apple-ios` and use `--unsigned`. This produces an unprovisioned app, not an installable or App Store package. Device testing requires separate developer provisioning and signing with a private app identifier and no shared Keychain groups. Simulator launch does not verify device permissions, signing or lifecycle.
-
 Remove only the simulator you created:
 
 ```sh
 xcrun simctl shutdown "$udid"
 xcrun simctl delete "$udid"
 ```
+
+## Run on an iPhone
+
+Pair the phone with Xcode and enable Developer Mode. Prepare a local signing project:
+
+```sh
+rustup target add aarch64-apple-ios
+python3 tools/mobile/ios.py --xcode
+```
+
+Open the printed `eMobile.xcodeproj` in Xcode. Select the **eMobile** target, open **Signing & Capabilities**, choose your development team and keep automatic signing enabled. Use the generated private bundle identifier and leave Keychain Sharing off. Select the paired phone as the destination and run. If prompted, allow access to the local network for the test host. Never send account credentials, signing keys or profiles to another operator.
+
+Xcode packages the already linked Rust executable; run `--xcode` again after source changes, then rebuild in Xcode. The generated project stays in the Cargo target directory so subsequent builds retain the selected team and bundle identifier. Removing that project or switching Cargo profiles can create a different app identity. `--unsigned` alone produces an unprovisioned device bundle, not an installable or App Store package. Neither a build nor simulator launch verifies device permissions, signing or lifecycle.
