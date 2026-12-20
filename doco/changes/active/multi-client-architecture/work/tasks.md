@@ -14,7 +14,7 @@
   - Acceptance: A standalone headless visitor and desktop proxy pass [visitor and recovery scenarios](specs/client-boundaries.md#acceptance-scenarios) against an actual host; the standalone visitor requires no local service.
 - [ ] 3.1 Separate desktop offline access and move live service operations behind local IPC.
   - Dependencies: 1.1
-  - Blocked: A prior v51 service accepts the handshake but cannot answer the new local catalog request. See the [pending compatibility decision](#local-catalog-compatibility).
+  - Compatibility: Verify matching local IPC v52 and both mixed-version rejections per the [approved boundary](specs/client-boundaries.md#boundaries-errors-and-compatibility).
   - Acceptance: No production path from desktop to the server library. Existing data, exclusive access, fixture isolation, probes and local workflows satisfy [continuity](specs/client-boundaries.md#acceptance-scenarios).
 - [ ] 3.2 Share headless conversation state and adopt delivery outcomes in terminal composition.
   - Dependencies: 2.2
@@ -47,8 +47,4 @@
 
 3.3 Verification: [Native candidate checks](acceptance-baseline.md) covered rich content, copy, links, protected resources, fixture behavior and gallery builds. The macOS and iOS simulator native UI dependency checks, site build and license staging passed; current docs point to the moved assets. Live gallery styling and Windows hidden fixtures remain unverified.
 
-## Local catalog compatibility
-
-The design assumed existing negotiated IPC would suffice for detached catalog operations. In candidate `fc43f1fe`, both endpoints advertise v51. Independent testing against the previous service completed the handshake but `LocalCatalog::Installed` closed without a reply. This also affects model, usage and save requests; offline storage extraction and LAN visiting do not require these messages.
-
-Pending approval: prefer a local IPC version bump to v52, with matching CLI, Desktop and service binaries upgraded together and old services stopped before relaunch. Test both mixed-version directions for rejection during negotiation, plus matching-version operation. Leave LAN admission and persisted formats unchanged. If v51 interoperability is required, design capability negotiation before sending any catalog request. Do not substitute an offline write or fall back to embedded server code.
+The v51 service accepted the handshake but closed `LocalCatalog::Installed` without a reply. The approved v52 upgrade must reject mismatches before that request; do not substitute an offline write or fall back to embedded server code.
