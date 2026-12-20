@@ -101,7 +101,7 @@ def run(args):
             plistlib.dump(config, file)
         xcode(evidence / "test.log", "test-without-building", "-xctestrun", str(test),
               "-destination", destination, "-parallel-testing-enabled", "NO",
-              "-resultBundlePath", str(evidence / "run.xcresult"))
+              "-collect-test-diagnostics", "never", "-resultBundlePath", str(evidence / "run.xcresult"))
     finally:
         test.unlink(missing_ok=True)
     print("Plan passed")
