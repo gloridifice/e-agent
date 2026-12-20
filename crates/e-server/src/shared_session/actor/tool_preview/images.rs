@@ -11,18 +11,28 @@ use e_runtime::{
 };
 
 async fn emit(actor: &mut Actor, fact: TimelineFact) -> Result<()> {
+    capture(actor, fact, None).await
+}
+
+async fn capture(
+    actor: &mut Actor,
+    fact: TimelineFact,
+    payload: Option<serde_json::Value>,
+) -> Result<()> {
+    let record = TimelineRecord {
+        sequence: None,
+        time_ms: None,
+        surface: None,
+        source_sequences: vec![],
+        fact,
+    };
     let mut event = RuntimeEvent {
         binding: actor.binding().unwrap(),
         operation: None,
-        kind: RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(
-            TimelineRecord {
-                sequence: None,
-                time_ms: None,
-                surface: None,
-                source_sequences: vec![],
-                fact,
-            },
-        ))),
+        kind: match payload {
+            Some(payload) => RuntimeEventKind::CapturedTool { record, payload },
+            None => RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
+        },
     };
     if tool_preview::needs_write(&event) {
         let mut pending = tool_preview::start(actor, event);
@@ -122,6 +132,48 @@ async fn first_image_request_replays_only_shared_successful_reads() -> Result<()
         )
         .await?;
     }
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let outside = pair._tmp.path().join("observer-2200.png");
+    image::RgbImage::new(12, 12).save(&outside)?;
+    let image = serde_json::json!({"type":"image", "mimeType":"image/png", "data":STANDARD.encode(std::fs::read(&path)?)});
+    for (key, shared, output, payload) in [
+        ("no-bytes", true, "", None),
+        (
+            "private",
+            false,
+            "",
+            Some(serde_json::json!({"content":[image]})),
+        ),
+        (
+            "protected",
+            true,
+            "password: withheld",
+            Some(serde_json::json!({"content":[image]})),
+        ),
+        (
+            "captured",
+            true,
+            "",
+            Some(serde_json::json!({"content":[image]})),
+        ),
+    ] {
+        catalog.set_shared(&project, shared).await?;
+        let call = ToolCall::Read {
+            targets: Targets::one(outside.to_str()),
+            view: true,
+        };
+        emit(&mut actor, call.invoke(key, ActivityState::Running).fact()).await?;
+        capture(
+            &mut actor,
+            ToolResult {
+                output: Some(output.into()),
+                ..Default::default()
+            }
+            .project(key.into(), ActivityState::Success, false),
+            payload,
+        )
+        .await?;
+    }
     image::RgbImage::new(12, 12).save(&path)?;
     actor.bindings.stop().await?;
     drop(actor);
@@ -147,7 +199,7 @@ async fn first_image_request_replays_only_shared_successful_reads() -> Result<()
         .await?,
         Reply::Ok
     ));
-    let (subscription, opened) = streams::session(client)
+    let (mut subscription, opened) = streams::session(client)
         .await?
         .attach(Open::Observe {
             workspace: project.0.clone(),
@@ -157,10 +209,21 @@ async fn first_image_request_replays_only_shared_successful_reads() -> Result<()
         })
         .await?;
     let stream = subscription.remote_stream(client, &project.0)?;
-    let mut records = opened
-        .page
-        .unwrap()
-        .entries
+    let mut entries = opened.page.unwrap().entries;
+    while subscription.can_page() {
+        subscription.older().await?;
+        loop {
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(5), subscription.next())
+                    .await??;
+            subscription.commit(event.token)?;
+            if let ServerMessage::History { entries: older, .. } = event.message {
+                entries.extend(older);
+                break;
+            }
+        }
+    }
+    let mut records = entries
         .into_iter()
         .filter_map(|entry| match entry.fact {
             HistoryFact::Tool { facts, .. } => Some((entry.sequence, facts.status)),
@@ -168,9 +231,9 @@ async fn first_image_request_replays_only_shared_successful_reads() -> Result<()
         })
         .collect::<Vec<_>>();
     records.sort_by_key(|row| row.0);
-    assert_eq!(records.len(), 4);
+    assert_eq!(records.len(), 8);
     assert_eq!(records[1].1, ToolStatus::Failed);
-    for &(sequence, _) in &records[..2] {
+    for &(sequence, _) in records[..2].iter().chain(&records[4..7]) {
         assert!(streams::download(
             client,
             stream,
@@ -184,6 +247,8 @@ async fn first_image_request_replays_only_shared_successful_reads() -> Result<()
         (2, ResourceKind::ThumbnailPng, 256),
         (2, ResourceKind::ImagePng, 400),
         (3, ResourceKind::ImagePng, 600),
+        (7, ResourceKind::ThumbnailPng, 256),
+        (7, ResourceKind::ImagePng, 600),
     ] {
         let (_, bytes) =
             streams::download(client, stream, Occurrence::History(records[index].0), kind).await?;

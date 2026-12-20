@@ -58,6 +58,21 @@ pub(crate) fn prepare(
     owner: u64,
     mut load: impl FnMut(&Path) -> Option<usize>,
 ) -> Option<Display> {
+    prepare_with(body, owner, local_path, |path| {
+        let Target::File(file) = resolve_local(path.to_owned(), cwd, LocalUse::ImagePreview)?
+        else {
+            return None;
+        };
+        load(&file)
+    })
+}
+
+pub(crate) fn prepare_with(
+    body: &str,
+    owner: u64,
+    destination: fn(&str) -> Option<std::path::PathBuf>,
+    mut load: impl FnMut(&Path) -> Option<usize>,
+) -> Option<Display> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_flow = true;
     options.constructs.math_text = true;
@@ -118,7 +133,7 @@ pub(crate) fn prepare(
         if url.len() > 4096 || url.chars().any(char::is_control) || !raw.starts_with(['[', '!']) {
             continue;
         }
-        let Some(path) = local_path(url) else {
+        let Some(path) = destination(url) else {
             continue;
         };
         if alt.is_none()
@@ -134,12 +149,7 @@ pub(crate) fn prepare(
                 .map_or(name, String::as_str),
         );
         let photo = if files.len() < MAX_FILES {
-            *files.entry(path.clone()).or_insert_with(|| {
-                let Target::File(file) = resolve_local(path, cwd, LocalUse::ImagePreview)? else {
-                    return None;
-                };
-                load(&file)
-            })
+            *files.entry(path.clone()).or_insert_with(|| load(&path))
         } else {
             files.get(&path).copied().flatten()
         };

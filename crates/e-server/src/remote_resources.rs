@@ -2,6 +2,8 @@
 //! membership on every operation; neither publication references nor paths are RPCs.
 mod files;
 #[cfg(feature = "lan")]
+mod images;
+#[cfg(feature = "lan")]
 pub(crate) mod inspection;
 #[cfg(test)]
 mod tests;
@@ -194,13 +196,7 @@ impl ConversationResources {
                 .unwrap_or(&target);
             let format = ImageFormat::from_path(relative)?;
             let bytes = owner.workspace.read(relative, MAX_RESOURCE_BYTES)?;
-            let image = decode(&bytes, Some(format))?;
-            let full = png(&image)?;
-            let thumbnail = png(&image.thumbnail(256, 256))?;
-            Ok(vec![
-                (ResourceKind::ImagePng, full),
-                (ResourceKind::ThumbnailPng, thumbnail),
-            ])
+            image_bodies(&bytes, format)
         })
         .await
     }
@@ -359,6 +355,15 @@ fn sanitized(activity: &ToolActivity) -> Result<ToolPreview> {
         "private preview"
     );
     Ok(sanitized)
+}
+
+fn image_bodies(bytes: &[u8], format: ImageFormat) -> Result<Vec<(ResourceKind, Vec<u8>)>> {
+    ensure!(bytes.len() as u64 <= MAX_RESOURCE_BYTES, "oversized image");
+    let image = decode(bytes, Some(format))?;
+    Ok(vec![
+        (ResourceKind::ImagePng, png(&image)?),
+        (ResourceKind::ThumbnailPng, png(&image.thumbnail(256, 256))?),
+    ])
 }
 
 fn decode(bytes: &[u8], expected: Option<ImageFormat>) -> Result<DynamicImage> {

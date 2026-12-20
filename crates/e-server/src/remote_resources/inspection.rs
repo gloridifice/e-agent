@@ -313,6 +313,11 @@ fn plain_terminal(mut text: &str) -> Checked<String> {
     Ok(plain)
 }
 
+pub(super) fn public_image(tool: &ToolActivity, result: &TimelineFact) -> bool {
+    matches!(tool.capability, ToolCapability::Read | ToolCapability::View)
+        && display(tool, Some(result)).is_ok()
+}
+
 fn display(tool: &ToolActivity, result: Option<&TimelineFact>) -> Checked<PreviewBody> {
     let mut out = Display::default();
     check(&tool.label)?;

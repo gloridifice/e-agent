@@ -760,14 +760,12 @@ pub fn transcript(
                         window.with_element_namespace(token, |window| {
                             let body = shared_body("source", &answer.text, window);
                             let prose = rich::prose(body.clone(), "tex", window, cx);
-                            let (prose, images) = if chat.markdown().cwd.is_some()
-                                && !answer.unfinished
-                                && links::images::candidate(&prose)
-                            {
-                                crate::ui::ReplyImages::prepare(chat, i, prose, window, cx)
-                            } else {
-                                (prose, None)
-                            };
+                            let (prose, images) =
+                                if !answer.unfinished && links::images::candidate(&prose) {
+                                    crate::ui::ReplyImages::prepare(chat, i, prose, window, cx)
+                                } else {
+                                    (prose, None)
+                                };
                             let (prose, icons) = links::icons::decorate(
                                 prose,
                                 chat.markdown().cwd.as_deref(),

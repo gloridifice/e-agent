@@ -44,7 +44,14 @@ impl ImageCapture {
             .store
             .get_or_try_init(|| crate::remote_resources::ConversationResources::open(lease))
             .await?;
-        resources.publish_image(&call, path.into()).await?;
+        let target = PathBuf::from(path);
+        if target.is_absolute() && !target.starts_with(&self.workspace) {
+            resources
+                .publish_result_image(&call, snapshot.clone())
+                .await?;
+        } else {
+            resources.publish_image(&call, target).await?;
+        }
         Ok(())
     }
 }

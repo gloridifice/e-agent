@@ -1,19 +1,37 @@
 use super::*;
 use crate::content::links::images;
+use crate::port::Media;
 use base::{
     InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
 };
+use e_runtime::remote_resources::Occurrence;
 use markdown::mdast::Node;
 use tokio::sync::OwnedSemaphorePermit;
 
+mod linked;
+
+type Decoded = (images::Display, Vec<(DecodedPhoto, OwnedSemaphorePermit)>);
+
+enum DecodedPhoto {
+    Local(Photo),
+    Remote(remote::Origin, Occurrence, Arc<RenderImage>),
+}
+
+enum Installed {
+    Local(Entity<Photo>),
+    Remote(Entity<remote::Thumbnail>, Arc<RenderImage>),
+}
+
 struct Loaded {
     display: images::Display,
-    photos: Vec<(Entity<Photo>, OwnedSemaphorePermit)>,
+    photos: Vec<(Installed, OwnedSemaphorePermit)>,
 }
 
 struct Reply {
     source: Source,
     cwd: PathBuf,
+    media: Option<Media>,
+    first: Option<Source>,
     input: SharedString,
     loaded: Option<Loaded>,
     task: Option<Task<()>>,
@@ -24,7 +42,7 @@ async fn decode(
     cwd: PathBuf,
     row: WeakEntity<Reply>,
     budget: ImageBudget,
-) -> Option<(images::Display, Vec<(Photo, OwnedSemaphorePermit)>)> {
+) -> Option<Decoded> {
     let _permit = budget.decoders.acquire().await.ok()?;
     let mut photos = Vec::new();
     let display = images::prepare(&input, &cwd, row.entity_id().as_u64(), |path| {
@@ -38,7 +56,7 @@ async fn decode(
             .try_acquire_many_owned(photo.resident_bytes().try_into().ok()?)
             .ok()?;
         let id = photos.len();
-        photos.push((photo, memory));
+        photos.push((DecodedPhoto::Local(photo), memory));
         Some(id)
     })?;
     Some((display, photos))
@@ -62,16 +80,37 @@ impl ReplyImages {
     ) -> (SharedString, Option<Self>) {
         let source = chat.transcript.index.source(index);
         let cwd = &chat.session.info.cwd;
+        let media = if chat.remote.is_some() {
+            let Some(media) = chat.media.as_ref().filter(|m| !m.0.is_closed()) else {
+                return (body, None);
+            };
+            Some(media)
+        } else {
+            None
+        };
+        let first = media.map(|_| chat.transcript.index.source(0));
         let init = || Reply {
             source,
             cwd: cwd.clone(),
+            media: media.cloned(),
+            first,
             input: body.clone(),
             loaded: None,
             task: None,
         };
         let row = w.use_keyed_state("reply-images", cx, |_, _| init());
         let state = row.read(cx);
-        if state.source != source || state.cwd != *cwd || state.input != body {
+        let same_channel = match (&state.media, media) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.0.same_channel(&new.0),
+            _ => false,
+        };
+        if !same_channel
+            || state.first != first
+            || state.source != source
+            || state.cwd != *cwd
+            || state.input != body
+        {
             row.update(cx, |row, _| *row = init());
         }
         let images = Self {
@@ -103,16 +142,42 @@ impl ReplyImages {
         if row.read(cx).task.is_some() {
             return;
         }
+        let origin = row.read(cx).media.clone().map(|media| remote::Origin {
+            key: k,
+            source: row.read(cx).source,
+            media,
+        });
+        let links = if let Some(origin) = &origin {
+            let Some(desktop) = self.desktop.upgrade() else {
+                return;
+            };
+            let Some(links) = linked::Links::for_reply(desktop.read(cx), origin.clone()) else {
+                return;
+            };
+            Some(links)
+        } else {
+            None
+        };
         row.update(cx, |reply, cx| {
             let source = reply.source;
             let budget = cx.default_global::<ImageBudget>().clone();
-            let work = decode(reply.input.clone(), reply.cwd.clone(), self.row, budget);
+            let input = reply.input.clone();
+            let cwd = reply.cwd.clone();
+            let work = async move {
+                match links {
+                    Some(links) => links.decode(input, self.row, budget).await,
+                    None => decode(input, cwd, self.row, budget).await,
+                }
+            };
             reply.task = Some(cx.spawn_in(w, async move |target, cx| {
                 let result = cx.background_spawn(work).await;
                 let (Some((display, photos)), Some(row)) = (result, target.upgrade()) else {
                     return;
                 };
                 let _ = self.desktop.update_in(cx, |desktop, w, cx| {
+                    if origin.as_ref().is_some_and(|o| !o.current(desktop)) {
+                        return None;
+                    }
                     let chat = desktop.chats.get_mut(&k)?;
                     let index = chat.transcript.index.current(source)?;
                     if row.read(cx).source != source || row.read(cx).cwd != chat.session.info.cwd {
@@ -122,7 +187,24 @@ impl ReplyImages {
                         display,
                         photos: photos
                             .into_iter()
-                            .map(|(photo, memory)| (photo.install(w, cx), memory))
+                            .map(|(photo, memory)| {
+                                let tile = match photo {
+                                    DecodedPhoto::Local(photo) => {
+                                        Installed::Local(photo.install(w, cx))
+                                    }
+                                    DecodedPhoto::Remote(origin, call, image) => Installed::Remote(
+                                        remote::Thumbnail::install(
+                                            origin,
+                                            call,
+                                            image.clone(),
+                                            w,
+                                            cx,
+                                        ),
+                                        image,
+                                    ),
+                                };
+                                (tile, memory)
+                            })
                             .collect(),
                     };
                     row.update(cx, |row, _| row.loaded = Some(loaded));
@@ -175,14 +257,28 @@ impl MarkdownPlugin for ReplyImages {
             .groups
             .get(group)?
             .iter()
-            .map(|&i| (i as u64, loaded.photos[i].0.read(cx).ratio))
+            .map(|&i| {
+                let ratio = match &loaded.photos[i].0 {
+                    Installed::Local(photo) => photo.read(cx).ratio,
+                    Installed::Remote(_, image) => {
+                        let size = image.size(0);
+                        size.height.0 as f32 / size.width.0 as f32
+                    }
+                };
+                (i as u64, ratio)
+            })
             .collect();
         let (tiles, height) = masonry(self.width, &photos);
         let width = tiles.iter().map(|t| t.x + t.width).fold(0., f32::max);
         let mut gallery = div().relative().w(px(width)).h(px(height));
         for tile in tiles {
             let photo = &loaded.photos[tile.id as usize].0;
-            gallery = gallery.child(tile.render(photo, self.desktop.clone(), w, cx));
+            gallery = gallery.child(match photo {
+                Installed::Local(photo) => tile.render(photo, self.desktop.clone(), w, cx),
+                Installed::Remote(entity, image) => {
+                    tile.interactive(entity, image.clone(), self.desktop.clone(), w, cx)
+                }
+            });
         }
         Some(InlineElement::new(gallery))
     }

@@ -4,9 +4,9 @@ use e_runtime::remote_resources::{Occurrence, ResourceKind};
 
 #[derive(Clone)]
 pub(super) struct Origin {
-    key: Key,
-    source: crate::port::transcript::Source,
-    media: Media,
+    pub(super) key: Key,
+    pub(super) source: crate::port::transcript::Source,
+    pub(super) media: Media,
 }
 
 impl Origin {
@@ -46,12 +46,7 @@ impl Picture {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.on_release_in(w, |picture, w, cx| {
-            if let Self::Ready(image) = picture {
-                cx.drop_image(image.clone(), Some(w));
-            }
-        })
-        .detach();
+        Self::release_on_drop(w, cx);
         let handle = w.window_handle();
         let decoders = cx.default_global::<ImageBudget>().decoders.clone();
         let task = cx.spawn(async move |picture, cx| {
@@ -85,13 +80,39 @@ impl Picture {
     }
 }
 
-struct Thumbnail {
+pub(super) struct Thumbnail {
     origin: Origin,
     occurrence: Occurrence,
     picture: Entity<Picture>,
     desktop: WeakEntity<Desktop>,
     copying: Option<Task<()>>,
     copied: bool,
+}
+
+impl Thumbnail {
+    pub(super) fn install(
+        origin: Origin,
+        occurrence: Occurrence,
+        image: Arc<RenderImage>,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> Entity<Self> {
+        let desktop = cx.weak_entity();
+        let picture = cx.new(|cx| {
+            Picture::release_on_drop(w, cx);
+            Picture::Ready(image)
+        });
+        let entity = cx.new(|_| Self {
+            origin,
+            occurrence,
+            picture,
+            desktop,
+            copying: None,
+            copied: false,
+        });
+        cx.observe(&entity, |_, _, cx| cx.notify()).detach();
+        entity
+    }
 }
 
 impl gallery::TileSource for Thumbnail {

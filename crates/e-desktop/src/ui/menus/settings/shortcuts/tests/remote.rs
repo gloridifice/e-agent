@@ -248,6 +248,15 @@ fn remote_preview_refreshes_and_copies_only_the_current_projection(cx: &mut Test
     }
 }
 
+#[cfg(debug_assertions)]
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(width, height)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
 #[gpui::test]
 fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestAppContext) {
     use crate::port::{Media, ResourceRequest, ToolDetail};
@@ -318,13 +327,6 @@ fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestA
     assert!(!pending[1].2.is_closed());
     #[cfg(debug_assertions)]
     {
-        let png = |width, height| {
-            let mut bytes = std::io::Cursor::new(Vec::new());
-            image::RgbImage::new(width, height)
-                .write_to(&mut bytes, image::ImageFormat::Png)
-                .unwrap();
-            bytes.into_inner()
-        };
         cx.update(|cx| cx.set_reduce_motion(true));
         let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
         let open =
@@ -368,6 +370,143 @@ fn remote_workspace_thumbnail_reloads_on_subscription_replacement(cx: &mut TestA
         let displayed = window.debug_bounds("viewer-image").unwrap();
         assert!((displayed.size.height / displayed.size.width - 2.).abs() < 0.01);
         press(app.handle, &mut window, "escape", false);
+        assert!(window.debug_bounds("viewer-image").is_none());
+    }
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn remote_reply_images_use_only_the_matching_host_read(cx: &mut TestAppContext) {
+    use crate::port::{Media, ResourceRequest, ToolDetail};
+    use e_runtime::remote_resources::{Occurrence, ResourceKind};
+    let app = open_desktop(cx);
+    let ws = WorkspaceKey {
+        server: "1".repeat(64).parse().unwrap(),
+        workspace: "project".into(),
+    };
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        app.view.update(cx, |s, _| {
+            s.devices.data = mounted(&ws, "C:\\host".into());
+            s.chats.get_mut(&app.k).unwrap().remote = Some(ws);
+        });
+    });
+    let local = app._dir.path().join("different");
+    std::fs::create_dir(&local).unwrap();
+    std::fs::write(local.join("a b.png"), png(20, 100)).unwrap();
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    for (origin, occurrence, body) in [
+        (
+            TranscriptOrigin::Live,
+            Occurrence::Timeline {
+                sequence: Some(7),
+                activity: "read".into(),
+            },
+            "![demo](images/a%20b.png)",
+        ),
+        (
+            TranscriptOrigin::History,
+            Occurrence::History(8),
+            "[label](<C:/host/images/a b.png>)",
+        ),
+        (
+            TranscriptOrigin::History,
+            Occurrence::History(9),
+            "![other](different/a%20b.png)",
+        ),
+    ] {
+        let tool = Item::Tool {
+            label: "Image".into(),
+            detail: ToolDetail {
+                remote: Some(occurrence.clone()),
+                succeeded: true,
+                ..Default::default()
+            },
+            timing: Default::default(),
+            snapshot: None,
+        };
+        let (tx, mut requests) = tokio::sync::mpsc::channel(8);
+        app.tx
+            .try_send(snapshot(
+                app.k,
+                vec![tool, Item::Answer(body.into())],
+                false,
+                origin,
+            ))
+            .unwrap();
+        app.tx
+            .try_send(Event::RemoteMedia(app.k, Media(tx)))
+            .unwrap();
+        window.run_until_parked();
+        // Leave the activity tile unavailable so only the Markdown tile can receive clicks.
+        while let Ok(ResourceRequest::Read {
+            occurrence: id,
+            kind,
+            reply,
+        }) = requests.try_recv()
+        {
+            assert_eq!(id, occurrence);
+            if kind == ResourceKind::Preview {
+                let path = r"C:\host\images\a b.png";
+                let preview = serde_json::json!({
+                    "name":"read", "primary":{"Location":{"path":path,"lines":null}},
+                    "secondary":null,
+                    "inspection":{"Available":{"sections":[["Path",path]],"truncated":false}}
+                });
+                let _ = reply.send(serde_json::to_vec(&preview).unwrap());
+            } else {
+                assert_eq!(kind, ResourceKind::ThumbnailPng);
+            }
+        }
+        window.run_until_parked();
+        if body.contains("different") {
+            assert!(requests.is_empty());
+            assert!(window.debug_bounds("gallery-image").is_none());
+            continue;
+        }
+        let mut respond = |kind, bytes| {
+            let ResourceRequest::Read {
+                occurrence: id,
+                kind: actual,
+                reply,
+            } = requests.try_recv().expect("reply image request")
+            else {
+                panic!()
+            };
+            assert_eq!((id, actual), (occurrence.clone(), kind));
+            reply.send(bytes).unwrap();
+        };
+        respond(ResourceKind::ThumbnailPng, png(120, 40));
+        window.run_until_parked();
+        let tile = window.debug_bounds("gallery-image").unwrap();
+        assert!((tile.size.width / tile.size.height - 3.).abs() < 0.01);
+        window.update(|_, cx| {
+            assert_eq!(
+                crate::content::text(&app.view.read(cx).chats[&app.k].transcript.items[1]),
+                body
+            )
+        });
+        let copy = tile.top_right() + gpui::point(-px(17.), px(17.));
+        window.simulate_mouse_move(copy, None, Default::default());
+        window.run_until_parked();
+        window.simulate_click(copy, Default::default());
+        window.run_until_parked();
+        respond(ResourceKind::ImagePng, png(600, 200));
+        window.run_until_parked();
+        let clipboard = window.read_from_clipboard().unwrap();
+        let [gpui::ClipboardEntry::Image(image)] = clipboard.entries.as_slice() else {
+            panic!("expected an image")
+        };
+        assert_eq!(image::load_from_memory(image.bytes()).unwrap().width(), 600);
+        window.simulate_mouse_move(tile.center(), None, Default::default());
+        window.simulate_click(tile.center(), Default::default());
+        window.run_until_parked();
+        respond(ResourceKind::ImagePng, png(600, 200));
+        window.run_until_parked();
+        assert!(window.debug_bounds("viewer-image").is_some());
+        drop(requests);
+        window.update(|_, cx| app.view.update(cx, |_, cx| cx.notify()));
+        window.run_until_parked();
         assert!(window.debug_bounds("viewer-image").is_none());
     }
 }

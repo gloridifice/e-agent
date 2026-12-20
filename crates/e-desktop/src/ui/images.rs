@@ -134,17 +134,21 @@ pub(super) enum Picture {
 }
 
 impl Picture {
-    fn load_with(
-        w: &Window,
-        cx: &mut Context<Self>,
-        load: impl FnOnce() -> Option<Arc<RenderImage>> + Send + std::panic::UnwindSafe + 'static,
-    ) -> Self {
+    fn release_on_drop(w: &Window, cx: &mut Context<Self>) {
         cx.on_release_in(w, |picture, w, cx| {
             if let Self::Ready(image) = picture {
                 cx.drop_image(image.clone(), Some(w));
             }
         })
         .detach();
+    }
+
+    fn load_with(
+        w: &Window,
+        cx: &mut Context<Self>,
+        load: impl FnOnce() -> Option<Arc<RenderImage>> + Send + std::panic::UnwindSafe + 'static,
+    ) -> Self {
+        Self::release_on_drop(w, cx);
         let decoders = cx.default_global::<ImageBudget>().decoders.clone();
         let work = cx.background_spawn(async move {
             let _permit = decoders.acquire().await.ok()?;
