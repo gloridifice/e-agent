@@ -70,8 +70,28 @@ pub fn sized_button(
     variant: Variant,
     size: ControlSize,
 ) -> Stateful<Div> {
-    let c = theme::colors(cx);
     let (button, t) = interactive(id, w, cx);
+    style_button(button, variant, size, t, cx)
+}
+
+/// Touch targets share desktop paint and press feedback, without sticky hover.
+pub fn touch_button(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> {
+    style_button(row().id(id), variant, ControlSize::Default, 0., cx)
+        .role(Role::Button)
+        .min_w(px(44.))
+        .min_h(px(44.))
+        .justify_center()
+        .text_size(px(15.))
+}
+
+fn style_button(
+    button: Stateful<Div>,
+    variant: Variant,
+    size: ControlSize,
+    t: f32,
+    cx: &App,
+) -> Stateful<Div> {
+    let c = theme::colors(cx);
     let (ink, fill, pressed) = match variant {
         Variant::Ghost => (
             mix(c.text_secondary, c.text, t),

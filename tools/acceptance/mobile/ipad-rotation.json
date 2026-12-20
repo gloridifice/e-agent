@@ -2,6 +2,7 @@
  {"action":"portrait"}, {"action":"launch","language":"en"},
  {"action":"expect","text":"Connect to a host"},
  {"action":"landscape"}, {"action":"expect","text":"Pairing code"},
- {"action":"tap","text":"Temporary"}, {"action":"expect","text":"Remember","timeout":5},
+ {"action":"expect","text":"Temporary access"}, {"action":"tap","text":"Remember this host"},
+ {"action":"expect","text":"Reconnect without","timeout":5},
  {"action":"tap","text":"Pair"}, {"action":"expect","text":"Enter the LAN IPv4","timeout":5}
 ]
