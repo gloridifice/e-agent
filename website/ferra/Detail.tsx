@@ -27,11 +27,11 @@ function Measurement({ speed, t }: { speed: boolean; t: Translate }) {
     <div className="spread measurement">
       <h2>{t(speed ? 'scrollTime' : 'idle')}</h2>
       <div className="reading">
-        {speed ? '5.597' : '38.434'} <i>{speed ? 'ms' : 'MiB'}</i>
+        {speed ? '8.648' : '80.203'} <i>{speed ? 'ms' : 'MiB'}</i>
       </div>
       <p>{t(speed ? 'scrollNote' : 'memoryNote')}</p>
       <small>
-        {t('recorded')} · Windows · c86a06f · {speed ? 'desktop_interaction_v1' : '1500 × 1000 px / 125%'}
+        {t('recorded')} · Windows Release · 2400 × 1600 px / 200%
       </small>
     </div>
   )

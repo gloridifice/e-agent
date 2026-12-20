@@ -13,6 +13,9 @@ Ferris (Flat) by Karen Rustad Tölva, CC0, https://rustacean.net/
 Instrument Serif and Pinyon Script: SIL Open Font License, see the
 accompanying license files.
 
-The native measurements are from the Ferra visual study (2026-12-17),
-e Desktop c86a06fe19be2e8baede7c29cbbaa68d9a86fa6b. The interactive
-examples use mock sessions and are not measurements of the browser demo.
+Native measurements from the e Desktop Tide film (95-second cut, V2):
+- Offscreen scrolling: instrumented e Desktop 1d0886efd46269d4b84da73af4fa31606f3ca8f2,
+  from scroll event dispatch through GPU frame readback (tide-scroll.json).
+- Idle memory: desktop process USS with 10 mock sessions open (idle-10-tabs.json).
+  Executable SHA-256: 9598a72d8c295e0fee2080ae415bc3eb56a31363a408e03f7fad123465e1ae86.
+These results do not measure the interactive browser demo.
