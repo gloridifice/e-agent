@@ -25,9 +25,17 @@ def package(release, physical):
     meta = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--no-deps', '--locked', '--format-version=1'], cwd=ROOT))
     version = next(p['version'] for p in meta['packages'] if p['name'] == NAME)
-    run('cargo', 'build', '--locked', '-p', NAME, '--target', target,
-        *(['--release'] if release else []))
     output = Path(meta['target_directory']) / target / profile
+    output.mkdir(parents=True, exist_ok=True)
+    flags = []
+    if not physical:
+        # CoreSimulator reads simulated entitlements from the main Mach-O, not the ad-hoc signature.
+        entitlements = output / 'e-mobile.simulated.plist'
+        entitlements.write_bytes(plistlib.dumps({'application-identifier': 'SIMULATOR.' + BUNDLE}))
+        for arg in ('-sectcreate', '__TEXT', '__entitlements', str(entitlements)):
+            flags.extend(['-C', 'link-arg=' + arg])
+    run('cargo', 'rustc', '--locked', '-p', NAME, '--bin', NAME, '--target', target,
+        *(['--release'] if release else []), '--', *flags)
     app = output / 'e-mobile.app'
     if app.exists():
         shutil.rmtree(app)
