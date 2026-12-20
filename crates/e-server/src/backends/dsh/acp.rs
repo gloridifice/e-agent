@@ -23,27 +23,26 @@ const CANCEL_LIMIT: Duration = Duration::from_secs(8);
 const MAX_TOOLS: usize = 128;
 pub(crate) const MAX_TEXT: usize = 256 * 1024;
 
-pub(crate) fn requested() -> bool {
-    std::env::var("EAGENT_EXPERIMENTAL_DSH_ACP").as_deref() == Ok("1")
-}
-
 pub(crate) fn configured_executable() -> Option<PathBuf> {
     std::env::var_os("EAGENT_DSH_ACP_EXECUTABLE").map(PathBuf::from)
 }
 
 pub(crate) fn locate_executable(override_path: Option<PathBuf>) -> Option<PathBuf> {
-    if !cfg!(windows) {
-        return None;
-    }
+    use e_runtime::platform::is_executable;
     if let Some(path) = override_path {
-        return (path.is_absolute()
-            && path.is_file()
-            && path.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("cmd")
-            }))
+        return (is_executable(&path)
+            && (!cfg!(windows)
+                || path.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("cmd")
+                })))
         .then_some(path);
     }
-    super::dsh_env::installed_executable()
+    #[cfg(windows)]
+    return std::env::split_paths(&e_runtime::platform::search_path())
+        .flat_map(|dir| ["dsh.exe", "dsh.cmd"].map(|name| dir.join(name)))
+        .find(|path| is_executable(path));
+    #[cfg(unix)]
+    e_runtime::platform::find_executable("dsh")
 }
 
 pub(crate) fn open(
@@ -65,14 +64,12 @@ async fn run(
     guidance: Option<crate::backends::Guidance>,
     mut endpoint: RuntimeEndpoint,
 ) -> Result<(), RuntimeError> {
-    if !cfg!(windows) {
-        return Err(error(
-            RuntimeErrorKind::Unsupported,
-            "DSH ACP process-tree settlement is only qualified on Windows",
-        ));
-    }
-    let executable =
-        locate_executable(executable).ok_or_else(|| install_hint(dsh_notice::MISSING))?;
+    let hint = executable.as_ref().map(|path| format!(
+        "DSH executable {} is not usable; configure an absolute launcher path in EAGENT_DSH_ACP_EXECUTABLE.",
+        path.display()
+    ));
+    let executable = locate_executable(executable)
+        .ok_or_else(|| install_hint(hint.as_deref().unwrap_or(dsh_notice::MISSING)))?;
     let mut cmd = e_runtime::background_process::async_command(&executable);
     cmd.args(["--profile", "acp"]).current_dir(&cwd);
     let mut io = Transport::spawn(cmd, "DSH", 8 * 1024 * 1024).map_err(|cause| {
@@ -86,10 +83,11 @@ async fn run(
         ))
     })?;
     let mut stop = endpoint.shutdown.clone();
+    let mut unsettled = false;
     let outcome = tokio::select! {
         biased;
         _ = stop.wait_for(|stop| *stop) => Ok(None),
-        result = drive(&mut io, &cwd, host_mcp, guidance, &mut endpoint) => result,
+        result = drive(&mut io, &cwd, host_mcp, guidance, &mut unsettled, &mut endpoint) => result,
     };
     io.close().await.map_err(|cause| {
         error(
@@ -97,6 +95,14 @@ async fn run(
             format!("DSH ACP process-tree teardown could not be verified: {cause}"),
         )
     })?;
+    // A Unix tool can start in a new session or scope outside our process group.
+    // Group disappearance alone cannot certify cancellation of an unsettled turn.
+    if cfg!(unix) && unsettled {
+        return Err(error(
+            RuntimeErrorKind::CleanupUnconfirmed,
+            "DSH ACP stopped its process group, but could not verify termination of work outside the group; this conversation remains held",
+        ));
+    }
     if let Some((session, prompt)) = outcome? {
         // Only this settlement releases the actor's cancellation fence.
         settle(&endpoint, &session, prompt, "cancelled", false).await?;
@@ -161,6 +167,7 @@ async fn drive(
     cwd: &std::path::Path,
     host_mcp: Option<HostMcpServer>,
     guidance: Option<crate::backends::Guidance>,
+    unsettled: &mut bool,
     ep: &mut RuntimeEndpoint,
 ) -> Result<Option<(String, Prompt)>, RuntimeError> {
     let initialized = setup(
@@ -238,6 +245,7 @@ async fn drive(
                         let text = prompt.plain_text().unwrap().to_owned();
                         let (native_text, delivered) = e_runtime::delegation_guidance::acp_prompt_with_instructions(&text, &instructions, instructed);
                         if native_text.len() > MAX_TEXT { return Err(err("DSH ACP input with guidance exceeds the prompt limit")); }
+                        *unsettled = true;
                         let id = io.request("session/prompt", json!({"sessionId":session,"prompt":[{"type":"text","text":native_text}]})).await?;
                         instructed = delivered;
                         requests.clear();
@@ -285,6 +293,7 @@ async fn drive(
                     if p.cancel.is_some() || !matches!(reason, "end_turn" | "max_tokens" | "max_turn_requests" | "refusal") || !p.tools.is_empty() || !p.approvals.is_empty() {
                         return Err(err("DSH ACP did not confirm settlement of the owned prompt and its work"));
                     }
+                    *unsettled = false;
                     settle(ep, &session, p, reason, true).await?;
                 }
                 Frame::Notification { method, params } if method == "session/update" && params["sessionId"] == session => {
@@ -593,7 +602,6 @@ async fn review(
     let Some((allow, deny)) = Acp::choices(&params["options"]) else {
         return Ok(false);
     };
-    use super::permission::DshCall;
     use crate::permissions::handlers::{AcpCall, Handler};
     let conflict = !tool.evidence.observe(call);
     if tool.evidence.consent {
@@ -648,12 +656,12 @@ async fn review(
             .keys()
             .all(|k| matches!(k.as_str(), "command" | "cwd" | "shell" | "justification"));
     let conflict = conflict || label != tool.label;
-    let operation = super::permission::Handler.operation(DshCall::Acp(AcpCall {
+    let operation = Acp.operation(AcpCall {
         kind: tool.kind.as_deref(),
         mcp: Acp::mcp(call),
         command: input.get("command").and_then(Value::as_str),
         exact: command && !input.contains_key("shell"),
-    }));
+    });
     let Ok(operation) = Acp::correlate(operation, conflict) else {
         return Ok(false);
     };

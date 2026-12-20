@@ -60,12 +60,12 @@ impl OwnedProcess {
         let deadline = Instant::now() + CLOSE_LIMIT;
         #[cfg(windows)]
         let members = self.tree.members();
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         let group = self.tree.0;
         let terminated = self.tree.terminate();
         let _ = self.child.start_kill();
         timeout_at(deadline, self.child.wait()).await??;
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         if let Some(group) = group {
             return ProcessTree::wait_empty(group, deadline, terminated).await;
         }
@@ -97,7 +97,6 @@ impl ProcessTree {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
     async fn wait_empty(
         group: i32,
         deadline: Instant,

@@ -9,33 +9,25 @@ fn a_runtime_advertisement_cannot_expand_shared_operations() {
         approvals: available(),
         questions: available(),
         steering: available(),
-        prompt_settlement: available(),
         ..Capabilities::default()
     };
-    let mut socket = Evidence::ready(BackendId::Dsh, false, &caps);
-    socket.set_steering(true);
-    assert_eq!(socket.steering(), Err(Hold::Unsupported));
-    assert_eq!(socket.review, Err(Hold::Unsupported));
-    assert_eq!(socket.questions, Err(Hold::Unsupported));
-    assert!(!socket.dsh_admission && !socket.dsh_settlement);
-    assert!(!implements(BackendId::Dsh, false, &Action::Interrupt));
-    assert!(implements(BackendId::Dsh, true, &Action::Interrupt));
-    caps.prompt_admission = available();
-    let acp = Evidence::ready(BackendId::Dsh, true, &caps);
-    assert!(acp.dsh_admission && acp.dsh_settlement && acp.review.is_ok());
+    let mut dsh = Evidence::ready(BackendId::Dsh, &caps);
+    dsh.set_steering(true);
+    assert_eq!(dsh.steering(), Err(Hold::Unsupported));
+    assert_eq!(dsh.questions, Err(Hold::Unsupported));
 
-    let mut codex = Evidence::ready(BackendId::Codex, false, &caps);
+    let mut codex = Evidence::ready(BackendId::Codex, &caps);
     assert_eq!(codex.steering(), Err(Hold::Unavailable));
     codex.set_steering(true);
     assert!(codex.steering().is_ok());
     caps.steering = Support::Unavailable("disabled by this worker".into());
     caps.approvals = Support::Unavailable("incomplete context".into());
-    let mut replacement = Evidence::ready(BackendId::Codex, false, &caps);
+    let mut replacement = Evidence::ready(BackendId::Codex, &caps);
     replacement.set_steering(true);
     assert_eq!(replacement.steering(), Err(Hold::Unavailable));
     assert_eq!(replacement.review, Err(Hold::Unavailable));
     assert_eq!(
-        Evidence::ready(BackendId::Antigravity, false, &caps).questions,
+        Evidence::ready(BackendId::Antigravity, &caps).questions,
         Err(Hold::Unsupported)
     );
 }
@@ -48,7 +40,6 @@ fn a_record_can_reconcile_itself_but_not_release_unrelated_work() {
     };
     let mut facts = Facts {
         backend: BackendId::Pi,
-        routed: true,
         binding: Some(source),
         worker: true,
         starting: false,

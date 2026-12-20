@@ -6,7 +6,6 @@ Project guidance for coding agents. Human-facing documentation starts at [README
 
 ## Project map
 
-- `bridge/` — Node.js DSH host-composition plugin.
 - `website/` — static homepage and interactive desktop replica. See [website development, build and preview](doco/guides/development.md#static-desktop-demo).
 - `crates/e-agent/` — application composition and product executable `e`.
 - `crates/e-runtime/` — headless runtime contracts and worker infrastructure.
@@ -15,7 +14,7 @@ Project guidance for coding agents. Human-facing documentation starts at [README
 - `crates/e-tui/` — runtime-neutral TUI frontend.
 - `crates/e-desktop/` — native GPUI frontend for the shared service, with isolated fixture mode. Initialize the `vendor/yummy-gpui` submodule before running Cargo in a new checkout.
 
-DSH uses JSON WebSocket; Pi uses JSONL over child-process stdio. The canonical DSH wire contract is [`bridge/protocol-contract.json`](bridge/protocol-contract.json); [`doco/specs/wire-protocol.md`](doco/specs/wire-protocol.md) is generated.
+DSH uses ACP over child-process stdio; Pi uses its native JSONL RPC over stdio.
 
 ## Architecture routing
 
@@ -26,9 +25,8 @@ Start from [current architecture](doco/architecture.md). Before changing a subsy
 - Native desktop visual hierarchy, alignment, handles and motion: [desktop style guide](doco/guides/desktop-style.md).
 - Input, pages, queues, commands, and sessions: [interaction and sessions](doco/specs/interaction-and-sessions.md).
 - Config, themes, key mapping, and execution history: [configuration and storage](doco/specs/configuration-and-storage.md).
-- Bridge composition, lifecycle, framing, and trimming: [DSH bridge](doco/specs/dsh-bridge.md).
 
-Changes under `bridge/` also require the deployment lifecycle in [DSH integration](doco/guides/dsh-integration.md). Exact fields, defaults, registries, and capacities come from source, tests, schema, generated output, or `--help`, not prose summaries.
+Exact fields, defaults, registries, and capacities come from source, tests, schema, generated output, or `--help`, not prose summaries.
 
 ## Working policy
 
@@ -69,14 +67,14 @@ Choose validation proportionally to the change and read [doco/guides/testing.md]
   checks complement, but do not replace, end-to-end acceptance.
 - Add tests only for real risk or regression prevention, not formal coverage.
 - Prefer scoped Rust tests. Do not run `cargo test --lib` or `cargo test` by default; trivial changes may need no tests.
-- Bridge tests use `node:test`; protocol changes also require the generated-contract check.
+- Adapter changes need scoped service tests and, where available, isolated native CLI checks.
 - Large Rust changes require workspace formatting and Clippy; small and medium changes do not require broad end-of-task checks.
 
 ## Task guides
 
 - Build, install, dependency, debug, and performance entry points: [doco/guides/development.md](doco/guides/development.md)
 - Test and validation policy, including terminal compatibility: [doco/guides/testing.md](doco/guides/testing.md)
-- DSH profiles, setup, bridge deployment, and upgrades: [doco/guides/dsh-integration.md](doco/guides/dsh-integration.md)
+- DSH ACP installation and validation: [doco/guides/dsh-integration.md](doco/guides/dsh-integration.md)
 - Operational diagnosis: [doco/guides/troubleshooting.md](doco/guides/troubleshooting.md)
 
 <!-- DOCO:START -->

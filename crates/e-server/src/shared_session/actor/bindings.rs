@@ -197,16 +197,7 @@ impl Preparation {
                 if backend == BackendId::Pi && self.snapshot => {}
             RuntimeEventKind::Agent(AgentEvent::Session(
                 SessionEvent::Status(AgentStatus::Idle) | SessionEvent::Title(_),
-            )) if !candidate && matches!(backend, BackendId::Pi | BackendId::Dsh) => {}
-            RuntimeEventKind::Agent(AgentEvent::Catalog(
-                CatalogEvent::Commands(_) | CatalogEvent::Skills(_) | CatalogEvent::Presets(_),
-            )) if backend == BackendId::Dsh => {}
-            RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::AsapQueue {
-                prompts,
-                operation: None,
-                error: None,
-                ..
-            })) if backend == BackendId::Dsh && prompts.is_empty() => {}
+            )) if !candidate && backend == BackendId::Pi => {}
             RuntimeEventKind::Ready(capabilities) => {
                 ensure!(
                     self.attached.is_some(),
@@ -291,14 +282,9 @@ impl Preparation {
 }
 
 impl Bindings {
-    pub(super) async fn open(
-        recoverable: bool,
-        lease: Option<&Conversation>,
-    ) -> anyhow::Result<Self> {
+    pub(super) async fn open(lease: Option<&Conversation>) -> anyhow::Result<Self> {
         let intent = match lease {
-            Some(lease) if recoverable && !lease.unsettled(None).await?.is_empty() => {
-                Intent::AwaitingSend
-            }
+            Some(lease) if !lease.unsettled(None).await?.is_empty() => Intent::AwaitingSend,
             Some(lease) if lease.requires_fresh_binding().await? => Intent::Fresh,
             _ => Intent::Normal,
         };

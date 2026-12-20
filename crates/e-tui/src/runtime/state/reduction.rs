@@ -1404,17 +1404,6 @@ impl RuntimeState {
             }
             LifecycleProjection::Goal(goal) => self.goal = goal,
             LifecycleProjection::Plan(plan) => self.plan_mode = plan,
-            LifecycleProjection::Preset(preset) => {
-                let is_newest = match (event.sequence, self.session.current_mode_seq) {
-                    (Some(incoming), Some(current)) => incoming >= current,
-                    (Some(_), None) | (None, None) => true,
-                    (None, Some(_)) => false,
-                };
-                if is_newest && !preset.is_empty() {
-                    self.session.current_mode = Some(preset);
-                    self.session.current_mode_seq = event.sequence;
-                }
-            }
             LifecycleProjection::SessionState(event_type) => {
                 self.session_state_events.insert(event_type);
             }

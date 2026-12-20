@@ -300,13 +300,8 @@ impl RuntimeState {
         !self.application_conversation && self.frontend == crate::FrontendKind::Pi
     }
 
-    pub(crate) fn open_settings(
-        &self,
-        modes: &[crate::command_catalog::NewMode],
-        themes: &[crate::ThemeFile],
-    ) -> InputPageSession {
+    pub(crate) fn open_settings(&self, themes: &[crate::ThemeFile]) -> InputPageSession {
         InputPageSession::settings(crate::settings::SettingsState {
-            modes: modes.iter().map(|mode| mode.id.clone()).collect(),
             themes: themes.iter().map(|theme| theme.name.clone()).collect(),
             error_recovery_available: self.supports_error_recovery(),
             ..Default::default()
@@ -1058,7 +1053,6 @@ impl RuntimeState {
         self.goal = None;
         self.plan_mode = None;
         self.session.current_mode = None;
-        self.session.current_mode_seq = None;
         self.session.token_usage = TokenUsage::default();
         self.session.cost_usd = None;
         self.session.extension_fast = false;

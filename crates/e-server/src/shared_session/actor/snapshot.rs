@@ -53,8 +53,7 @@ impl LiveState {
                 &mut self.status
             }
             AgentEvent::Session(SessionEvent::ExtensionStatus { key, .. })
-                if (backend == BackendId::Antigravity && key == "antigravity-settlement")
-                    || (backend == BackendId::Dsh && key == super::dsh::STATUS_KEY) =>
+                if backend == BackendId::Antigravity && key == "antigravity-settlement" =>
             {
                 &mut self.settlement
             }

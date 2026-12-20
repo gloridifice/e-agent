@@ -1,4 +1,4 @@
-//! Testable runtime inputs, effects, and bridge-message controller.
+//! Testable runtime inputs, effects, and agent-event controller.
 //!
 //! The Tokio loop in `main.rs` owns waiting and concrete I/O. This module
 //! mutates typed client state and returns effects that the runner executes only
@@ -15,7 +15,6 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
 
 use crate::{
-    command_catalog::NewMode,
     input::{InputAction, InputState},
     input_page::{InputPageSession, PageEffect},
     interaction::{ApprovalCard, PendingPromptQueue},
@@ -48,7 +47,7 @@ mod selection_tests;
 mod terminal;
 
 pub enum RuntimeInput {
-    Bridge(AgentEvent),
+    Native(AgentEvent),
     Terminal(Event),
     EffectCompleted(EffectResult),
     AnimationDeadline,
@@ -82,11 +81,11 @@ fn agent_action(request: AgentRequest) -> UiAction {
     UiAction::Agent(request)
 }
 
-/// Mutable UI-local state affected by bridge frames. Keeping it separate from
-/// RuntimeState makes session-switch behavior explicit without giving the bridge
+/// Mutable UI-local state affected by native events. Keeping it separate from
+/// RuntimeState makes session-switch behavior explicit without giving the adapter
 /// handler ownership of terminal or transport infrastructure. The interaction
 /// fields (approval/question/queue) are borrowed from the same InteractionModel
-/// the terminal path uses, so bridge frames and key handling mutate the same
+/// the terminal path uses, so native events and key handling mutate the same
 /// object — never a transient default.
 pub struct RuntimeUiState<'a> {
     pub scroll: &'a mut ScrollState,

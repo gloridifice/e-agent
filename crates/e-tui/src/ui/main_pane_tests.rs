@@ -1077,7 +1077,7 @@ fn extracted_main_pane_preserves_status_spacing_and_hidden_cursor() {
     let main_row = |y| row(y).chars().take(48).collect::<String>();
     assert!(main_row(37).trim().is_empty());
     assert!(
-        main_row(34).contains("e·dsh standard"),
+        main_row(34).contains("e·pi"),
         "input header: {:?}",
         main_row(34)
     );

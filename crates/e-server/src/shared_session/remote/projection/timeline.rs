@@ -341,7 +341,6 @@ fn fact(value: &F, receipts: Receipts<'_>) -> Option<F> {
         | F::CompactionSummary { .. }
         | F::GoalChanged { .. }
         | F::ModeChanged { .. }
-        | F::PresetSelected { .. }
         | F::SessionState { .. }
         | F::Audit { .. }
         | F::Custom { .. } => return None,

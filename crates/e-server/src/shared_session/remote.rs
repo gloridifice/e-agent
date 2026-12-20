@@ -95,7 +95,8 @@ impl Service {
                 cwd: Some(path), ..
             }
             | AttachTarget::NewDsh {
-                cwd: Some(path), ..
+                cwd: Some(path),
+                executable: None,
             }
             | AttachTarget::NewAntigravity {
                 cwd: Some(path), ..

@@ -74,8 +74,6 @@ fn qualify(implemented: bool, support: &Support) -> Eligible {
 }
 
 pub(super) struct Evidence {
-    pub dsh_admission: bool,
-    pub dsh_settlement: bool,
     pub full_access: bool,
     pub review: Eligible,
     pub questions: Eligible,
@@ -87,8 +85,6 @@ pub(super) struct Evidence {
 impl Default for Evidence {
     fn default() -> Self {
         Self {
-            dsh_admission: false,
-            dsh_settlement: false,
             full_access: false,
             review: Err(Hold::Unavailable),
             questions: Err(Hold::Unavailable),
@@ -100,23 +96,11 @@ impl Default for Evidence {
 }
 
 impl Evidence {
-    pub(super) fn ready(backend: BackendId, dsh_acp: bool, caps: &Capabilities) -> Self {
+    pub(super) fn ready(backend: BackendId, caps: &Capabilities) -> Self {
         let interactive = matches!(backend, BackendId::Pi | BackendId::Codex);
-        let dsh_admission = qualify(backend == BackendId::Dsh, &caps.prompt_admission).is_ok();
-        let reviews = matches!(
-            backend,
-            BackendId::Pi
-                | BackendId::Codex
-                | BackendId::Antigravity
-                | BackendId::Claude
-                | BackendId::Cursor
-        ) || dsh_admission
-            || (backend == BackendId::Dsh && dsh_acp);
         Self {
-            dsh_admission,
-            dsh_settlement: qualify(dsh_admission, &caps.prompt_settlement).is_ok(),
             full_access: backend == BackendId::Codex && caps.full_access,
-            review: qualify(reviews, &caps.approvals),
+            review: qualify(true, &caps.approvals),
             questions: qualify(interactive, &caps.questions),
             steering: qualify(interactive, &caps.steering),
             ..Self::default()
@@ -133,20 +117,7 @@ impl Evidence {
     }
 }
 
-pub(super) fn implements(backend: BackendId, dsh_acp: bool, action: &Action) -> bool {
-    if backend == BackendId::Dsh {
-        return matches!(
-            action,
-            Action::DismissTask { .. } | Action::DecideApproval { .. }
-        ) || (dsh_acp
-            && matches!(
-                action,
-                Action::Interrupt
-                    | Action::StopAll
-                    | Action::CancelChild { .. }
-                    | Action::RespondToChild { .. }
-            ));
-    }
+pub(super) fn implements(backend: BackendId, action: &Action) -> bool {
     match action {
         Action::ResumeCallbacks => matches!(
             backend,
@@ -154,15 +125,9 @@ pub(super) fn implements(backend: BackendId, dsh_acp: bool, action: &Action) -> 
         ),
         Action::DelegateCodex { .. } => backend == BackendId::Codex,
         Action::Delegate { .. } => matches!(backend, BackendId::Pi | BackendId::Codex),
-        Action::DecideApproval { .. } => matches!(
-            backend,
-            BackendId::Pi
-                | BackendId::Codex
-                | BackendId::Antigravity
-                | BackendId::Claude
-                | BackendId::Cursor
-        ),
-        Action::CancelChild { .. } | Action::RespondToChild { .. } => true,
+        Action::DecideApproval { .. }
+        | Action::CancelChild { .. }
+        | Action::RespondToChild { .. } => true,
         Action::AnswerQuestions { .. } | Action::CancelQuestions { .. } => {
             matches!(backend, BackendId::Pi | BackendId::Codex)
         }
@@ -197,7 +162,6 @@ pub(super) enum Operation {
 
 pub(super) struct Facts {
     backend: BackendId,
-    routed: bool,
     binding: Option<Binding>,
     worker: bool,
     starting: bool,
@@ -226,7 +190,6 @@ impl Actor {
     pub(super) fn facts(&self) -> Facts {
         Facts {
             backend: self.backend,
-            routed: self.routed_backend(),
             binding: self.binding(),
             worker: self.bindings.worker().is_some(),
             starting: self.bindings.starting(),
@@ -348,9 +311,6 @@ impl Facts {
             Handoff(source) | Refresh(source) => {
                 if self.binding != Some(source) {
                     return Err(Hold::Stale);
-                }
-                if !self.routed && matches!(operation, Handoff(_)) {
-                    return Err(Hold::Unsupported);
                 }
                 self.settled_source()
             }

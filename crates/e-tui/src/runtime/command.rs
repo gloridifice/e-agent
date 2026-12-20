@@ -2,9 +2,9 @@
 //!
 //! Every optimized (built-in) command is declared exactly once in
 //! [`BUILTIN_COMMANDS`]: the same entry owns its description, argument
-//! completion policy, and runtime effect. DSH/plugin commands arrive as
+//! completion policy, and runtime effect. Native commands arrive as
 //! [`CommandDescriptor`] descriptors and are merged into discovery automatically;
-//! built-ins win name collisions while unknown names use the generic bridge
+//! built-ins win name collisions while unknown names use the generic command
 //! executor.
 
 use std::sync::{Arc, Mutex};
@@ -20,9 +20,7 @@ use crate::{
 };
 use crate::{
     catalog::resolve_model_reference,
-    command_catalog::{
-        parse_command_line as parse_line, resolve_fixed_subcommand, CommandAction, NewMode,
-    },
+    command_catalog::{parse_command_line as parse_line, resolve_fixed_subcommand, CommandAction},
     i18n::{tr, tr_args, Language},
     input_page::InputPageSession,
     model_picker::{ModelRouteIntent, ModelRouteTarget},
@@ -53,7 +51,6 @@ pub struct LocalCommandContext<'a> {
     pub integrated_commands: &'a [CommandDescriptor],
     pub config: &'a mut Config,
     pub themes: &'a mut Vec<ThemeFile>,
-    pub new_modes: &'a [NewMode],
     pub model_providers: &'a [ModelProvider],
     pub current_model: Option<&'a ModelSelection>,
     pub input_paste_placeholder_chars: &'a mut usize,
@@ -276,18 +273,6 @@ fn application_effort(
             &[("reference", reference.to_owned())],
         ));
     }
-}
-
-fn new_command_line(raw_input: &str, default_mode: &str) -> Option<String> {
-    let mode = raw_input.trim();
-    if mode.is_empty() {
-        let default_mode = match default_mode.trim() {
-            "" => "standard",
-            configured => configured,
-        };
-        return Some(format!("/new {default_mode}"));
-    }
-    (mode.split_whitespace().count() == 1).then(|| format!("/new {mode}"))
 }
 
 pub(crate) fn open_shared_mcp(app: &mut RuntimeState, input: &str) -> Option<AgentRequest> {
@@ -614,7 +599,7 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                 return outcome;
             }
             let app = context.state.lock().unwrap();
-            let mut page = app.open_settings(context.new_modes, context.themes);
+            let mut page = app.open_settings(context.themes);
             if let (CommandAction::Permissions, crate::input_page::InputPage::Settings(settings)) =
                 (command.action, &mut page.page)
             {
@@ -1018,17 +1003,17 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                     context.state,
                     tr(context.language, "command.new.in_progress"),
                 );
-            } else if let Some(line) = new_command_line(raw_input, &context.config.default_mode) {
-                let mode = line.trim_start_matches("/new ").to_owned();
-                context.state.lock().unwrap().begin_new_conversation(mode);
+            } else if raw_input.trim().is_empty() {
+                context
+                    .state
+                    .lock()
+                    .unwrap()
+                    .begin_new_conversation("standard");
                 outcome.new_conversation = true;
             } else {
                 push_error(context.state, tr(context.language, "command.new.usage"));
             }
         }
-        // Bridge-optimized commands and known DSH commands still use the
-        // command plane; their declaration remains local so richer argument
-        // completion can be added without duplicating metadata elsewhere.
         CommandAction::Skill | CommandAction::Forward => {
             if has_new_conversation(context.state) {
                 set_new_conversation_notice(
@@ -1036,9 +1021,6 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                     tr(context.language, "command.new.must_send"),
                 );
             } else {
-                // `/skill` is injected as a model follow-up and is covered by
-                // agent status. Other forwarded commands run directly through
-                // DSH's abortable command executor.
                 forward(line, &mut outcome, command.action == CommandAction::Forward);
             }
         }
@@ -1072,7 +1054,6 @@ mod tests {
                         integrated_commands: &[],
                         config: &mut config,
                         themes: &mut Vec::new(),
-                        new_modes: &[],
                         model_providers: &[],
                         current_model: None,
                         input_paste_placeholder_chars: &mut paste,
@@ -1136,7 +1117,6 @@ mod tests {
                 }],
                 config: &mut config,
                 themes: &mut themes,
-                new_modes: &[],
                 model_providers: &[],
                 current_model: None,
                 input_paste_placeholder_chars: &mut paste_placeholder_chars,
@@ -1175,7 +1155,6 @@ mod tests {
                     integrated_commands: &[],
                     config: &mut config,
                     themes: &mut themes,
-                    new_modes: &[],
                     model_providers: &[],
                     current_model: None,
                     input_paste_placeholder_chars: &mut paste_placeholder_chars,
@@ -1220,7 +1199,6 @@ mod tests {
                     integrated_commands: &[],
                     config: &mut config,
                     themes: &mut Vec::new(),
-                    new_modes: &[],
                     model_providers: &[],
                     current_model: None,
                     input_paste_placeholder_chars: &mut paste,
@@ -1270,7 +1248,6 @@ mod tests {
                     integrated_commands: &[],
                     config: &mut config,
                     themes: &mut themes,
-                    new_modes: &[],
                     model_providers: &[],
                     current_model: None,
                     input_paste_placeholder_chars: &mut paste,
@@ -1343,7 +1320,6 @@ mod tests {
                     integrated_commands: &[],
                     config,
                     themes: &mut themes,
-                    new_modes: &[],
                     model_providers: &providers,
                     current_model: None,
                     input_paste_placeholder_chars: &mut paste_placeholder_chars,
@@ -1411,7 +1387,6 @@ mod tests {
                     integrated_commands: &[],
                     config: &mut config,
                     themes: &mut Vec::new(),
-                    new_modes: &[],
                     model_providers: &providers,
                     current_model: None,
                     input_paste_placeholder_chars: &mut paste,
@@ -1466,7 +1441,6 @@ mod tests {
                     integrated_commands: &[],
                     config: &mut config,
                     themes: &mut Vec::new(),
-                    new_modes: &[],
                     model_providers: &providers,
                     current_model: None,
                     input_paste_placeholder_chars: &mut paste,
@@ -1523,7 +1497,6 @@ mod tests {
                     integrated_commands: &[],
                     config: &mut config,
                     themes: &mut Vec::new(),
-                    new_modes: &[],
                     model_providers: &providers,
                     current_model: None,
                     input_paste_placeholder_chars: &mut paste,
@@ -1606,7 +1579,6 @@ mod tests {
                 integrated_commands: &[],
                 config: &mut config,
                 themes: &mut themes,
-                new_modes: &[],
                 model_providers: &providers,
                 current_model: Some(&current),
                 input_paste_placeholder_chars: &mut paste_placeholder_chars,
@@ -1647,7 +1619,6 @@ mod tests {
                     integrated_commands: &[],
                     config: &mut config,
                     themes: &mut themes,
-                    new_modes: &[],
                     model_providers: &[],
                     current_model: None,
                     input_paste_placeholder_chars: &mut paste,

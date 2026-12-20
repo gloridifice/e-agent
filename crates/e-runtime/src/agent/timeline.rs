@@ -304,9 +304,6 @@ pub enum TimelineFact {
     ModeChanged {
         mode: String,
     },
-    PresetSelected {
-        preset: String,
-    },
     SessionState {
         state: String,
     },
@@ -366,7 +363,6 @@ impl TimelineRecord {
                 | TimelineFact::AutoCompactionFinished { .. }
                 | TimelineFact::GoalChanged { .. }
                 | TimelineFact::ModeChanged { .. }
-                | TimelineFact::PresetSelected { .. }
                 | TimelineFact::SessionState { .. }
         )
     }

@@ -43,13 +43,6 @@ For an isolation check, run the synthetic `codex_native` fixture with the `faile
 Run release builds for timing comparisons:
 
 ```powershell
-# Bridge attach and startup path
-node tools/probe-startup.mjs
-
-# Capture a real snapshot, then measure parse -> reduction -> first frame
-node tools/dump-snapshot.mjs
-cargo run --release --example timing_snapshot -- tools/cache/snapshot-sample.json
-
 # Continuous streaming, scrolling, animation, Preview, and syntax work
 cargo run --release --example timing_frames
 cargo run --release --example timing_syntax
@@ -73,7 +66,7 @@ Alternate revisions on the same machine and compare paired process results over 
 
 Separate the stages before optimizing:
 
-- bridge attach and snapshot production;
+- service attachment, native startup and history production;
 - JSON parsing and event reduction;
 - semantic materialization and layout/cache work;
 - visible-row rendering;

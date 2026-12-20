@@ -1,22 +1,6 @@
 use e_runtime::agent::{ModelDescriptor, ModelProvider, ReasoningEffort, Skill};
 
-use crate::command_catalog::{rank_candidates, rank_fields, NewMode};
-
-/// Ranked fuzzy match against the `/new` modes: id-prefix matches first,
-/// then id/display-name substring matches, then subsequence matches; each
-/// group keeps the roster order. An empty query returns every mode.
-pub fn match_new_modes<'a>(query: &str, modes: &'a [NewMode]) -> Vec<&'a NewMode> {
-    let query = query.to_lowercase();
-    rank_candidates(&query, modes.iter(), |query, mode| {
-        rank_fields(
-            query,
-            [
-                mode.id.to_lowercase(),
-                mode.name.as_deref().unwrap_or_default().to_lowercase(),
-            ],
-        )
-    })
-}
+use crate::command_catalog::{rank_candidates, rank_fields};
 
 /// Fuzzy-rank model routes using model/provider IDs, canonical routes, and
 /// display names. The result keeps provider roster order inside each rank.

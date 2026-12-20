@@ -16,7 +16,6 @@ pub(super) struct Scheduler {
     echo: Option<(OperationId, u64, String)>,
     deferred: Option<u64>,
     interrupt: Option<Interrupt>,
-    dsh_reply: Option<(u64, u64)>,
     timings: Vec<SubmissionTiming>,
     admission: Option<Span>,
     trust_owners: Vec<(u64, (u64, u64))>,
@@ -396,18 +395,6 @@ impl Scheduler {
             SubmissionPhase::Failed
         };
         true
-    }
-
-    pub fn defer_reply(&mut self, client: u64, id: u64) {
-        self.dsh_reply = Some((client, id));
-    }
-
-    pub fn awaiting_reply(&self, client: u64, id: u64) -> bool {
-        self.dsh_reply == Some((client, id))
-    }
-
-    pub fn take_reply(&mut self) -> Option<(u64, u64)> {
-        self.dsh_reply.take()
     }
 
     pub fn prompt(&self) -> Option<OperationId> {

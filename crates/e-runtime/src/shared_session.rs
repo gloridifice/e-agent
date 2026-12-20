@@ -93,8 +93,7 @@ pub enum AttachTarget {
     },
     NewDsh {
         cwd: Option<PathBuf>,
-        url: String,
-        mode: String,
+        executable: Option<PathBuf>,
     },
     Existing {
         conversation: String,
@@ -485,8 +484,6 @@ pub enum ServerMessage {
 pub enum BranchContinuation {
     Native,
     HistoryHandoff,
-    FreshWithoutHistory,
-    HistoryOnly,
 }
 
 /// Per read-only connection; the application resume list fits in one request.

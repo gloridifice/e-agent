@@ -28,7 +28,6 @@ pub(crate) struct Preferences {
     startup_model: Option<Startup>,
     #[serde(deserialize_with = "scopes")]
     runtime_models: Vec<Scope>,
-    pub(super) default_mode: Option<String>,
     paste_file_bytes: Option<toml::Value>,
 }
 

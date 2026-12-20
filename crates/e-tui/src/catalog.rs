@@ -5,8 +5,6 @@ use e_runtime::agent::{
     ReasoningEffort, SessionSummary, Skill,
 };
 
-use crate::command_catalog::NewMode;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffortStatus {
     pub id: Option<String>,
@@ -19,7 +17,6 @@ pub struct EffortStatus {
 #[derive(Debug, Clone, Default)]
 pub struct CatalogModel {
     pub sessions: Vec<SessionSummary>,
-    pub new_modes: Vec<NewMode>,
     pub integrated_commands: Vec<CommandDescriptor>,
     pub side_arguments: Option<&'static [&'static str]>,
     pub skills: Vec<Skill>,

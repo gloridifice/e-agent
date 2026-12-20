@@ -16,7 +16,7 @@ import { gunzipSync } from 'node:zlib'
 import { parse } from 'smol-toml'
 import { request as httpsRequest } from 'node:https'
 
-const UA = 'dsh-tui-vendor/0.1 (node)'
+const UA = 'e-agent-vendor/0.1 (node)'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const CLIENT_ROOT = join(here, '..', 'client')

@@ -57,7 +57,6 @@ pub enum TipPrerequisite {
     ModelMark,
     QuickLinks,
     Compaction,
-    NewModes,
     UserMessages,
     NativeMcp,
     ErrorRecovery,

@@ -24,17 +24,9 @@ impl Actor {
         let source = self.binding().context("No committed source binding")?;
         let refresh = route.backend == self.backend;
         if refresh {
-            ensure!(
-                self.needs_refresh() && (self.backend != BackendId::Dsh || self.uses_dsh_acp()),
-                "No eligible prompt refresh"
-            );
+            ensure!(self.needs_refresh(), "No eligible prompt refresh");
             self.facts().check(Operation::Refresh(source))?;
         } else {
-            ensure!(
-                route.backend != BackendId::Dsh
-                    || self.dsh.as_ref().is_some_and(dsh::Options::routed),
-                "DSH handoff requires desktop ACP"
-            );
             self.facts().check(Operation::Handoff(source))?;
         }
         ensure!(
@@ -64,7 +56,6 @@ impl Actor {
             self.pi_approval.as_ref().and_then(|(owner, approve)| {
                 (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
             }),
-            self.dsh.clone(),
             if refresh {
                 activation::Launch::Refresh
             } else if fresh || route.backend != BackendId::Pi {
@@ -211,11 +202,7 @@ impl Actor {
             .replace_parent(binding, ready.bridge, ready.aliases);
         self.pi_decision_ids.clear();
         self.native_children_unverified = ready.collaboration;
-        self.evidence = Evidence::ready(
-            ready.route.backend,
-            self.dsh.as_ref().is_some_and(dsh::Options::is_acp),
-            &capabilities,
-        );
+        self.evidence = Evidence::ready(ready.route.backend, &capabilities);
         self.models = match &ready.catalog {
             Some(CatalogEvent::Models { providers, .. }) => providers.clone(),
             _ => Vec::new(),

@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,14 +75,23 @@ export async function terminalCase({ bin, log, signal, fixture }, scenario) {
     for (const other of ['pi', 'codex', 'antigravity']) {
       if (agent !== other) env[`EAGENT_${other.toUpperCase()}_EXECUTABLE`] = path.join(home, 'disabled', exe(other));
     }
+    // Match installed startup without consulting Cargo's per-user development root.
+    for (const name of ['e', 'e-server']) copyFileSync(path.join(bin, exe(name)), path.join(home, exe(name)));
     const args = ['--state-dir', state];
-    server = spawn(path.join(bin, exe('e-server')), args, { env, cwd, windowsHide: true, detached: !windows, stdio: ['ignore', 'ignore', 'pipe'] });
+    server = spawn(path.join(home, exe('e-server')), args, { env, cwd, windowsHide: true, detached: !windows, stdio: ['ignore', 'ignore', 'pipe'] });
     server.stderr.setEncoding('utf8');
     server.stderr.on('data', chunk => { serverDiagnostic = (serverDiagnostic + chunk).slice(-2048); });
     server.on('error', error => { serviceError = error; });
-    cleanup.push(() => terminate(server));
+    cleanup.push(async () => {
+      if (!windows && server.exitCode === null && server.signalCode === null) {
+        const closed = once(server, 'close');
+        server.kill('SIGTERM');
+        await Promise.race([closed, delay(6000, null, { ref: false })]);
+      }
+      await terminate(server);
+    });
     await until(() => existsSync(path.join(state, '.e-session-server.lock')), 'service startup');
-    proc = pty.spawn(path.join(bin, exe('e')), [...args, '--agent', agent], {
+    proc = pty.spawn(path.join(home, exe('e')), [...args, '--agent', agent], {
       env, cwd, cols: terminal.cols, rows: terminal.rows, name: env.TERM,
     });
     terminal.onData(response => proc.write(response));

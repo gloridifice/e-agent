@@ -294,12 +294,6 @@ impl InputPageSession {
         outcome
     }
 
-    pub fn apply_modes(&mut self, modes: Vec<String>) {
-        if let InputPage::Settings(settings) = &mut self.page {
-            settings.modes = modes;
-        }
-    }
-
     pub fn apply_sessions(&mut self, sessions: Vec<SessionSummary>, titles_pending: bool) {
         if let InputPage::Resume(resume) = &mut self.page {
             resume.apply_sessions(sessions, titles_pending);

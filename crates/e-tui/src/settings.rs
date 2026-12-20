@@ -26,11 +26,7 @@ pub enum ItemKind {
     Choice {
         options: &'static [ChoiceOption],
     },
-    /// Choice over the live agent-preset roster (`/new` modes): the options
-    /// are not static — they come from `SettingsState.modes`, fed by the
-    /// bridge's `presets` message.
-    ModeChoice,
-    /// Choice over the discovered theme files (`%APPDATA%\dshe\themes\`):
+    /// Choice over discovered theme files:
     /// options come from `SettingsState.themes`.
     ThemeChoice,
     Input,
@@ -186,19 +182,6 @@ pub static ITEMS: &[ItemDef] = &[
         apply: |c, v| {
             if let Ok(language) = v.parse() {
                 c.language = language;
-            }
-        },
-    },
-    ItemDef {
-        category: 1,
-        key: "default_mode",
-        label: "settings.item.default_mode.label",
-        desc: "settings.item.default_mode.desc",
-        kind: ItemKind::ModeChoice,
-        get: |c| c.default_mode.clone(),
-        apply: |c, v| {
-            if !v.is_empty() {
-                c.default_mode = v;
             }
         },
     },
@@ -450,9 +433,7 @@ pub fn option_label(def: &ItemDef, value: &str, language: crate::Language) -> St
             .find(|(candidate, _)| *candidate == value)
             .map(|(_, key)| crate::i18n::tr(language, key))
             .unwrap_or_else(|| value.to_owned()),
-        ItemKind::ModeChoice | ItemKind::ThemeChoice | ItemKind::Input | ItemKind::ReadOnly => {
-            value.to_owned()
-        }
+        ItemKind::ThemeChoice | ItemKind::Input | ItemKind::ReadOnly => value.to_owned(),
     }
 }
 
@@ -461,30 +442,13 @@ pub fn items_in(category: usize) -> Vec<&'static ItemDef> {
     ITEMS.iter().filter(|i| i.category == category).collect()
 }
 
-/// Option list of a choice/mode/theme-choice item: the static labels, the
-/// live mode roster (`SettingsState.modes`, the ids of the presets the
-/// bridge sent), or the live theme list (`SettingsState.themes`). The
-/// current value is appended when the roster lacks it, so a configured mode
-/// or theme that no longer exists stays visible (the bridge falls back to
-/// `standard`; the theme resolver falls back to a built-in).
-pub fn dynamic_options(
-    def: &ItemDef,
-    config: &Config,
-    modes: &[String],
-    themes: &[String],
-) -> Vec<String> {
+/// Preserve a configured theme in the picker even when its file is absent.
+pub fn dynamic_options(def: &ItemDef, config: &Config, themes: &[String]) -> Vec<String> {
     match def.kind {
         ItemKind::Choice { options } => options
             .iter()
             .map(|(value, _)| (*value).to_string())
             .collect(),
-        ItemKind::ModeChoice => {
-            let mut list: Vec<String> = modes.to_vec();
-            if !list.iter().any(|m| *m == config.default_mode) {
-                list.push(config.default_mode.clone());
-            }
-            list
-        }
         ItemKind::ThemeChoice => {
             let mut list: Vec<String> = themes.to_vec();
             if !list.iter().any(|t| *t == config.theme) {
@@ -517,9 +481,6 @@ pub struct SettingsState {
     /// First visible row of the items area (display-only; the renderer
     /// re-anchors it so the focused item stays visible).
     pub scroll: usize,
-    /// Agent-preset mode ids from the bridge's `presets` roster — the
-    /// option list of the 默认模式 item.
-    pub modes: Vec<String>,
     /// Theme names discovered from the themes directory — the option list
     /// of the 主题 item.
     pub themes: Vec<String>,
@@ -533,7 +494,6 @@ impl Default for SettingsState {
             pos: [0; 4],
             editing: None,
             scroll: 0,
-            modes: Vec::new(),
             themes: Vec::new(),
             error_recovery_available: false,
         }
@@ -605,7 +565,7 @@ impl SettingsState {
         if let Some(edit) = self.editing.take() {
             let def = self.current_item();
             let options: Vec<String> = def
-                .map(|d| dynamic_options(d, config, &self.modes, &self.themes))
+                .map(|d| dynamic_options(d, config, &self.themes))
                 .unwrap_or_default();
             match edit {
                 Edit::Input { buf } => {
@@ -697,17 +657,9 @@ impl SettingsState {
                                 .unwrap_or(0);
                             self.editing = Some(Edit::Choice { cursor });
                         }
-                        ItemKind::ModeChoice => {
-                            let current = (def.get)(config);
-                            let cursor = dynamic_options(def, config, &self.modes, &self.themes)
-                                .iter()
-                                .position(|mode| *mode == current)
-                                .unwrap_or(0);
-                            self.editing = Some(Edit::Choice { cursor });
-                        }
                         ItemKind::ThemeChoice => {
                             let current = (def.get)(config);
-                            let cursor = dynamic_options(def, config, &self.modes, &self.themes)
+                            let cursor = dynamic_options(def, config, &self.themes)
                                 .iter()
                                 .position(|theme| *theme == current)
                                 .unwrap_or(0);
@@ -945,25 +897,6 @@ mod tests {
     }
 
     #[test]
-    fn mode_choice_edits_over_the_roster() {
-        let mut s = SettingsState::default();
-        s.modes = vec!["standard".into(), "minimal".into(), "cordis".into()];
-        s.category = 1; // 行为
-        let mut config = Config::default();
-        assert_eq!(config.default_mode, "standard");
-        s.pos[1] = 1; // 默认模式 (行为 category, second item after Language)
-        s.handle_key(&key(KeyCode::Enter), &mut config);
-        assert_eq!(
-            s.editing,
-            Some(Edit::Choice { cursor: 0 }),
-            "cursor on the current mode"
-        );
-        s.handle_key(&key(KeyCode::Right), &mut config); // minimal
-        s.handle_key(&key(KeyCode::Enter), &mut config);
-        assert_eq!(config.default_mode, "minimal", "Enter confirms the mode");
-    }
-
-    #[test]
     fn thinking_display_choice_edits_and_line_budget_input() {
         let mut s = SettingsState::default();
         s.category = 2; // 显示
@@ -996,30 +929,11 @@ mod tests {
     }
 
     #[test]
-    fn stale_default_mode_stays_selectable() {
-        let mut config = Config::default();
-        config.default_mode = "gone".into();
-        let modes = vec!["standard".to_string(), "minimal".to_string()];
-        let no_themes: Vec<String> = vec![];
-        let mode_def = ITEMS
-            .iter()
-            .find(|item| item.key == "default_mode")
-            .expect("默认模式 item exists");
-        let opts = dynamic_options(mode_def, &config, &modes, &no_themes);
-        assert_eq!(opts, vec!["standard", "minimal", "gone"]);
-        // Static choices pass through unchanged.
-        assert_eq!(
-            dynamic_options(&ITEMS[1], &config, &modes, &no_themes),
-            vec!["on", "off"]
-        );
-    }
-
-    #[test]
     fn stale_theme_stays_selectable() {
         let mut config = Config::default();
         config.theme = "custom-mine".into();
         let themes = vec!["dracula".to_string(), "ferra".to_string()];
-        let opts = dynamic_options(&ITEMS[0], &config, &[], &themes);
+        let opts = dynamic_options(&ITEMS[0], &config, &themes);
         assert_eq!(opts, vec!["dracula", "ferra", "custom-mine"]);
     }
 }

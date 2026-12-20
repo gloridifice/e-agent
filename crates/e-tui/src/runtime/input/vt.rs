@@ -891,7 +891,7 @@ mod tests {
     }
 
     /// The observed Windows Terminal byte table, captured with
-    /// `cargo run -p e-dsh --example input_probe`. These four rows are the
+    /// `cargo run -p e-agent --example input_probe`. These four rows are the
     /// ground truth this parser must reproduce.
     #[test]
     fn windows_terminal_backspace_byte_table() {

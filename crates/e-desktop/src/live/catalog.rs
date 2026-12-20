@@ -152,22 +152,7 @@ impl Catalog {
             BackendId::Antigravity => "EAGENT_ANTIGRAVITY_EXECUTABLE",
             BackendId::Claude => "EAGENT_CLAUDE_EXECUTABLE",
             BackendId::Cursor => "EAGENT_CURSOR_EXECUTABLE",
-            BackendId::Dsh => {
-                ensure!(
-                    route.model.is_none(),
-                    "{}",
-                    tr("DSH 不支持指定模型", "DSH does not support exact models")
-                );
-                return Ok(AttachTarget::NewDsh {
-                    cwd,
-                    url: "ws://127.0.0.1:3080/dsh-tui".into(),
-                    mode: self
-                        .prefs
-                        .default_mode
-                        .clone()
-                        .unwrap_or_else(|| "standard".into()),
-                });
-            }
+            BackendId::Dsh => "EAGENT_DSH_ACP_EXECUTABLE",
         };
         let executable = env::var_os(var).map(PathBuf::from);
         ensure!(
@@ -202,7 +187,14 @@ impl Catalog {
                 executable,
                 route: route.model,
             },
-            BackendId::Dsh => unreachable!(),
+            BackendId::Dsh => {
+                ensure!(
+                    route.model.is_none(),
+                    "{}",
+                    tr("DSH 不支持指定模型", "DSH does not support exact models")
+                );
+                AttachTarget::NewDsh { cwd, executable }
+            }
         })
     }
 }

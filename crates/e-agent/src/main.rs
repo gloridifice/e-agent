@@ -1,7 +1,6 @@
 #![deny(clippy::significant_drop_in_scrutinee)]
 
 mod composer_artifacts;
-mod dsh;
 mod effects;
 mod file_opener;
 mod frontend_config;
@@ -20,13 +19,12 @@ use e_runtime::BackendId;
 
 const HELP: &str = "e [--state-dir <path>] [--agent pi|dsh|codex|antigravity|claude|cursor] [native options]\n\n\
     Pi (default): --cwd <dir>, --approve | --no-approve, --pi <absolute path>\n\
-    DSH:         --url <ws-url>\n\
+    DSH:         --cwd <dir>, --executable <absolute path> (requires DSH with the ACP profile)\n\
     Codex:       --cwd <dir>, --executable <absolute path>\n\
     Antigravity: --cwd <dir>, --executable <absolute path> (requires installed agy; live ACP unverified)\n\
     Claude Code: e claude [--cwd <dir>] [--executable <absolute path>] (requires native CLI)\n\
     Cursor:      e cursor [--cwd <dir>] [--executable <absolute path>] (requires official Cursor Agent CLI)\n\n\
     Interactive sessions require a compatible local e-server; install both binaries together.\n\
-    DSH currently supports one prompt attempt per live conversation; settlement is unconfirmed.\n\
     --state-dir <absolute path>  Override the private application storage root\n\n\
     Scratch workspace: e [--state-dir <path>] new [--agent <backend>] [native options except --cwd]\n\n\
     List recent conversations (offline): e [--state-dir <path>] resume\n\
@@ -35,8 +33,7 @@ const HELP: &str = "e [--state-dir <path>] [--agent pi|dsh|codex|antigravity|cla
     History: e [--state-dir <path>] history list [after-id]\n\
              e [--state-dir <path>] history read|index|guidance|pending|pastes <conversation-id>\n\
              e [--state-dir <path>] history paste <conversation-id> <artifact-id>\n\
-             e [--state-dir <path>] history tasks <conversation-id> [after-task-id]\n\n\
-    Maintenance: e dsh setup | e dsh clean";
+             e [--state-dir <path>] history tasks <conversation-id> [after-task-id]";
 
 fn main() -> anyhow::Result<()> {
     if std::env::args_os()
@@ -119,18 +116,14 @@ async fn run() -> anyhow::Result<()> {
             _ => bail!("expected `history list [after-id]`, `history read|index|guidance|pending|pastes <conversation-id>`, `history paste <conversation-id> <artifact-id>`, or `history tasks <conversation-id> [after-task-id]`"),
         };
     }
-    if args.peek().is_some_and(|value| value == "dsh") {
-        if state_dir.is_some() {
-            bail!("--state-dir does not apply to DSH maintenance");
-        }
-        args.next();
-        return dsh::maintenance(args);
-    }
     let scratch = args.peek().is_some_and(|arg| arg == "new");
     if scratch {
         args.next();
     }
-    let mut agent = if matches!(args.peek().map(String::as_str), Some("claude" | "cursor")) {
+    let mut agent = if matches!(
+        args.peek().map(String::as_str),
+        Some("claude" | "cursor" | "dsh")
+    ) {
         args.next()
     } else {
         None

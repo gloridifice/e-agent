@@ -1,12 +1,11 @@
 {
-  "name": "dsh-tui-tools",
+  "name": "e-agent-tools",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "dependencies": {
     "pi-grok-mermaid": "^0.1.0",
-    "smol-toml": "^1.8.0",
-    "undici": "^8.10.0"
+    "smol-toml": "^1.8.0"
   },
   "devDependencies": {
     "@xterm/headless": "6.0.0",

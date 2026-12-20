@@ -11,7 +11,7 @@
   - Acceptance: Each backend both calls the managed tool and executes a child. Verify normal result, duplicate admission, cancellation, unresolved child work, frontend detach/reattach and binding replacement. Confirm only the original binding can consume a result. Keep worktree ownership and one-time approval boundaries intact.
   - Blocked: The installed DSH CLI passed with a loopback model, but this environment has no configured authorized live DeepSeek Messages endpoint and credential for the live qualification. Do not treat the loopback model as live qualification.
 - [ ] 3.1 Switch the product route and retire the DSH bridge integration.
-  - Dependencies: 2.2
+  - Dependency adjustment: The user approved the single ACP route and removal of compatibility before authorized live qualification (2.2 remains pending).
   - Acceptance: A clean install needs only the DSH CLI for this route. An incompatible or absent CLI yields an actionable error, never fallback. No legacy migration, profile deletion, bridge setup requirement or stale release hook. Align overlapping shared-session planning with the cutover.
 - [ ] 3.2 Verify the release path and synchronize current contracts.
   - Dependencies: 3.1

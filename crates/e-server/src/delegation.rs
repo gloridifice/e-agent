@@ -680,22 +680,18 @@ pub fn status(task: &AppTask) -> Value {
     payload
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Targets {
-    dsh_acp: bool,
-}
+#[derive(Clone, Copy)]
+pub(crate) struct Targets;
 
 impl Targets {
-    fn shared() -> Self {
-        Self {
-            dsh_acp: cfg!(windows) && crate::backends::dsh::acp::requested(),
-        }
-    }
-
     fn iter(self) -> impl Iterator<Item = BackendId> {
-        [BackendId::Codex, BackendId::Pi, BackendId::Antigravity]
-            .into_iter()
-            .chain(self.dsh_acp.then_some(BackendId::Dsh))
+        [
+            BackendId::Codex,
+            BackendId::Pi,
+            BackendId::Antigravity,
+            BackendId::Dsh,
+        ]
+        .into_iter()
     }
 
     pub(crate) fn names(self) -> Vec<&'static str> {
@@ -705,13 +701,7 @@ impl Targets {
     pub(crate) fn resolve(self, agent: &str) -> anyhow::Result<BackendId> {
         self.iter()
             .find(|backend| backend.name() == agent)
-            .with_context(|| {
-                if agent == BackendId::Dsh.name() {
-                    DSH_UNAVAILABLE.to_owned()
-                } else {
-                    format!("Unknown target; choose {}", self.names().join(", "))
-                }
-            })
+            .with_context(|| format!("Unknown target; choose {}", self.names().join(", ")))
     }
 
     pub(crate) fn resolve_child(
@@ -758,37 +748,25 @@ impl Targets {
                 target
             })
             .collect();
-        let unavailable = if self.dsh_acp {
-            vec![]
-        } else {
-            vec![json!({"agent":"dsh", "available":false, "reason":DSH_UNAVAILABLE})]
-        };
         json!({"parent_agent":parent.name(), "max_active_tasks":ACTIVE_TASK_LIMIT,
             "default_execution":"native", "execution_guidance":EXECUTION_GUIDANCE,
-            "active_tasks":active, "targets":targets, "unavailable_agents":unavailable})
+            "active_tasks":active, "targets":targets})
     }
 }
 
 pub async fn capabilities(
     lease: &Conversation,
     parent_agent: BackendId,
-    targets: [NativeLaunch; 3],
+    targets: [NativeLaunch; 4],
 ) -> anyhow::Result<Value> {
     Ok(
-        Targets::default().capabilities(
-            parent_agent,
-            lease.active_task_count().await?,
-            |backend| {
-                Ok(targets.iter().any(|launch| {
-                    launch.backend == backend && launch.locate_executable().is_some()
-                }))
-            },
-        ),
+        Targets.capabilities(parent_agent, lease.active_task_count().await?, |backend| {
+            Ok(targets
+                .iter()
+                .any(|launch| launch.backend == backend && launch.locate_executable().is_some()))
+        }),
     )
 }
-
-pub const DSH_UNAVAILABLE: &str =
-    "DSH does not expose correlated task settlement over WebSocket; delegation requires the experimental Windows ACP route and a managed tool call";
 
 pub fn missing_executable(backend: BackendId) -> &'static str {
     match backend {

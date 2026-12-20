@@ -176,7 +176,6 @@ async fn picker_scope_precedes_paging_and_follows_worktree_switches() -> Result<
                 backend: BackendId::Pi,
                 model: None,
             },
-            None,
         )
         .await?;
     let catalog = host.catalog().await?;

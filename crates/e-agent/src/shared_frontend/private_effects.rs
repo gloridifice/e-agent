@@ -9,17 +9,16 @@ use e_tui::{
     link_copy::{CandidateGroupValidation, LinkValidationRequest},
     path_completion::{PathCandidate, PathCompletionRequest},
     runtime::UiActionPorts,
-    ClipboardPaste, Config, FrontendKind, PreviewContent, PreviewRequest, ThemeFile,
+    ClipboardPaste, Config, PreviewContent, PreviewRequest, ThemeFile,
 };
 
 use crate::{
-    dsh, effects,
+    effects,
     file_opener::{Request, Worker},
     frontend_config as config, path_completion,
 };
 
 pub(super) struct PrivatePorts {
-    pub(super) frontend: FrontendKind,
     pub(super) root: PathBuf,
     pub(super) conversation: String,
     pub(super) cwd: PathBuf,
@@ -68,25 +67,15 @@ impl UiActionPorts for PrivatePorts {
         &mut self,
         request: &LinkValidationRequest,
     ) -> Vec<CandidateGroupValidation> {
-        let validate = if self.frontend == FrontendKind::Dsh {
-            dsh::path_completion::validate_links
-        } else {
-            path_completion::validate_links
-        };
         let request = request.clone();
-        tokio::task::spawn_blocking(move || validate(&request))
+        tokio::task::spawn_blocking(move || path_completion::validate_links(&request))
             .await
             .unwrap_or_default()
     }
 
     async fn complete_paths(&mut self, request: &PathCompletionRequest) -> Vec<PathCandidate> {
-        let complete = if self.frontend == FrontendKind::Dsh {
-            dsh::path_completion::complete
-        } else {
-            path_completion::complete
-        };
         let request = request.clone();
-        tokio::task::spawn_blocking(move || complete(&request))
+        tokio::task::spawn_blocking(move || path_completion::complete(&request))
             .await
             .unwrap_or_default()
     }
@@ -102,11 +91,7 @@ impl UiActionPorts for PrivatePorts {
             )
             .await;
         }
-        if self.frontend == FrontendKind::Dsh {
-            dsh::preview_resolver::resolve(request).await
-        } else {
-            effects::resolve_preview(request).await
-        }
+        effects::resolve_preview(request).await
     }
 
     fn load_config(&mut self) -> Result<(Config, Vec<ThemeFile>), String> {
@@ -114,7 +99,7 @@ impl UiActionPorts for PrivatePorts {
     }
 
     fn persist_config(&mut self, config: &Config) -> Result<(), String> {
-        config::save(config, self.frontend)
+        config::save(config)
     }
 
     fn persist_session_id(&mut self, _: String) {}

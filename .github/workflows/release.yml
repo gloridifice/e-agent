@@ -29,9 +29,6 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -46,11 +43,6 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python -I tools/package.py check --mode stable
-      - name: Check generated assets, protocol and bridge
-        run: |
-          node tools/sync-release-assets.mjs --check
-          node tools/sync-protocol-contract.mjs --check
-          npm test --prefix bridge
 
   build:
     name: Build ${{ matrix.target }}

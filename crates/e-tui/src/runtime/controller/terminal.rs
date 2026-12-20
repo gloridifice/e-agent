@@ -550,7 +550,7 @@ pub(super) fn apply_terminal_route(
                 }
                 Action::OpenSettings => {
                     let app = state.lock().unwrap();
-                    *ui.input_page = Some(app.open_settings(&app.catalogs.new_modes, ui.themes));
+                    *ui.input_page = Some(app.open_settings(ui.themes));
                 }
                 _ => {}
             }
@@ -947,9 +947,7 @@ pub(super) fn apply_ordinary_key(
                             .push_error_message("Temporary routes require an attached Pi binding"),
                     }
                 } else if app.first_send.is_none()
-                    && (!app.starting_backend
-                        || (app.application_conversation
-                            && app.frontend != crate::FrontendKind::Dsh))
+                    && (!app.starting_backend || app.application_conversation)
                 {
                     app.first_send = Some(prompt);
                 }
@@ -1076,7 +1074,6 @@ pub(super) fn apply_ordinary_key(
                 integrated_commands: &catalogs.integrated_commands,
                 config: ui.config,
                 themes: ui.themes,
-                new_modes: &catalogs.new_modes,
                 model_providers: &catalogs.model_providers,
                 current_model: catalogs.current_model.as_ref(),
                 input_paste_placeholder_chars: &mut ui.input.paste_placeholder_chars,

@@ -372,13 +372,6 @@ async fn fresh_target(
     } else {
         None
     };
-    if backend == BackendId::Dsh {
-        return Ok(AttachTarget::NewDsh {
-            cwd: (!scratch).then_some(default_cwd),
-            url: crate::dsh::parse_url(args)?,
-            mode: config.default_mode,
-        });
-    }
     let (mut cwd, mut executable, mut project_approval) = (None, None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -389,7 +382,11 @@ async fn fresh_target(
             }
             (_, "--cwd") => &mut cwd,
             (
-                BackendId::Codex | BackendId::Antigravity | BackendId::Claude | BackendId::Cursor,
+                BackendId::Codex
+                | BackendId::Antigravity
+                | BackendId::Claude
+                | BackendId::Cursor
+                | BackendId::Dsh,
                 "--executable",
             )
             | (BackendId::Pi, "--pi") => &mut executable,
@@ -423,7 +420,7 @@ async fn fresh_target(
         BackendId::Antigravity => "EAGENT_ANTIGRAVITY_EXECUTABLE",
         BackendId::Claude => "EAGENT_CLAUDE_EXECUTABLE",
         BackendId::Cursor => "EAGENT_CURSOR_EXECUTABLE",
-        _ => bail!("Unsupported shared-session backend"),
+        BackendId::Dsh => "EAGENT_DSH_ACP_EXECUTABLE",
     };
     let executable = executable
         .or_else(|| {
@@ -465,7 +462,7 @@ async fn fresh_target(
             executable,
             route,
         },
-        _ => bail!("Unsupported shared-session backend"),
+        BackendId::Dsh => AttachTarget::NewDsh { cwd, executable },
     };
     Ok(target)
 }
@@ -1041,8 +1038,6 @@ impl Client {
             self.notice(match branch.continuation {
                 BranchContinuation::Native => "Side conversation inherited native context",
                 BranchContinuation::HistoryHandoff => "Side conversation copied e history; the next send starts a fresh agent with a history reference",
-                BranchContinuation::FreshWithoutHistory => "Side conversation copied e history; DSH starts fresh and does not inherit that context",
-                BranchContinuation::HistoryOnly => "Side conversation copied e history only; this branch is read-only on the current backend",
             });
         } else {
             self.notice(format!(
@@ -1338,9 +1333,7 @@ impl Client {
             self.task_command(task, state_dir).await?;
         }
         if let Some(selection) = model {
-            if (selection.backend == BackendId::Dsh) != (self.backend == BackendId::Dsh) {
-                self.error("Shared DSH does not participate in routed handoffs");
-            } else if self.backend == BackendId::Dsh
+            if selection.backend == BackendId::Dsh
                 && matches!(selection.target, ModelRouteTarget::Exact(_))
             {
                 self.error("Shared DSH does not support model or effort selection");
@@ -1756,15 +1749,12 @@ impl Client {
                     display.progress == SubmissionProgress::Sending && display.failure.is_none()
                 })
         });
-        if self.backend != BackendId::Dsh {
-            state.starting_backend = self.binding.is_none()
-                && entries.iter().any(|entry| {
-                    entry.display.as_ref().is_some_and(|display| {
-                        display.progress == SubmissionProgress::Starting
-                            && display.failure.is_none()
-                    })
-                });
-        }
+        state.starting_backend = self.binding.is_none()
+            && entries.iter().any(|entry| {
+                entry.display.as_ref().is_some_and(|display| {
+                    display.progress == SubmissionProgress::Starting && display.failure.is_none()
+                })
+            });
         self.queued = entries;
     }
 
@@ -1898,11 +1888,7 @@ impl Client {
             },
             None => Route {
                 backend: self.backend,
-                model: if self.backend == BackendId::Dsh {
-                    None
-                } else {
-                    self.route.clone()
-                },
+                model: self.route.clone(),
             },
         };
         let action = Action::Submit {
@@ -2097,7 +2083,6 @@ impl Client {
 
     async fn effects(&mut self, actions: Vec<UiAction>) -> anyhow::Result<bool> {
         let mut ports = PrivatePorts {
-            frontend: frontend(self.backend),
             root: self.state_root.clone(),
             conversation: self.conversation.as_str().to_owned(),
             cwd: self.cwd.clone(),

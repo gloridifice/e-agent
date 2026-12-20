@@ -79,4 +79,3 @@ embed-resource = "3"
 e-tui = { workspace = true, features = ["test-support"] }
 futures-util = { version = "0.3", features = ["sink"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
-tokio-tungstenite = "0.30"

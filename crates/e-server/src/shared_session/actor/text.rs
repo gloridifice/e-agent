@@ -7,7 +7,6 @@ pub(super) struct Jobs {
     pub(super) manual: bool,
     sent: bool,
     summary: Option<String>,
-    pending_summary: Option<(String, String)>,
     title: Option<(u64, Instant)>,
 }
 
@@ -32,26 +31,7 @@ impl Jobs {
             self.summary = Some(summary.chars().take(3000).collect());
         }
     }
-    pub(super) fn observe_compaction(&mut self, fact: &e_runtime::agent::TimelineFact) {
-        use e_runtime::agent::TimelineFact;
-        match fact {
-            TimelineFact::CompactionSummary { id, summary } if !self.manual => {
-                self.pending_summary = Some((id.clone(), summary.chars().take(3000).collect()))
-            }
-            TimelineFact::CompactionFinished { id, error, .. } => {
-                if let Some((_, summary)) = self
-                    .pending_summary
-                    .take()
-                    .filter(|(key, _)| key == id && error.is_none())
-                {
-                    self.compacted(&summary);
-                }
-            }
-            _ => {}
-        }
-    }
     pub(super) fn reset_binding(&mut self) {
-        self.pending_summary = None;
         self.title = None;
         self.summary = None;
     }
@@ -85,9 +65,7 @@ impl Actor {
         if crate::acceptance::active() {
             return None;
         }
-        let supported = self.backend == BackendId::Pi
-            || (self.backend == BackendId::Dsh && !self.uses_dsh_acp());
-        if !supported
+        if self.backend != BackendId::Pi
             || self.live_model.is_none()
             || self.bindings.starting()
             || self.bindings.cleanup_unconfirmed()

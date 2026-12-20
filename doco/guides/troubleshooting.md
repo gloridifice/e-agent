@@ -13,38 +13,13 @@ The report includes the panic location, thread, full captured stack and executab
 
 Run `e history pending <conversation-id>` from another terminal. If the session uses `--state-dir`, pass the same absolute path before `history`. The command reads the delivery ledger without taking control. `Uncertain` means native admission could not be confirmed; `Accepted` without settlement means the input was admitted but its completion is unknown. Reconnecting restores the recorded state, not proof that an interrupted native process finished. Do not repeat the prompt or remove the lock file to clear the warning.
 
-If the Pi, Codex or Antigravity worker has failed, check for any effects of the interrupted work, then send a new ordinary message in the same e conversation. If prompted, press **Y** to start a fresh native session with the existing history and resume queued work. **N** or **Esc** keeps the draft and leaves the queue on hold. The failed input is not resent. A still-running worker or a lost frontend connection alone does not qualify for recovery.
+If the worker failed and the service verified cleanup, check for any effects of the interrupted work, then send a new ordinary message in the same e conversation. If prompted, press **Y** to start a fresh native session with the existing history and resume queued work. **N** or **Esc** keeps the draft and leaves the queue on hold. The failed input is not resent. A still-running worker or a lost frontend connection alone does not qualify for recovery.
 
-## Bridge changes do not appear
+## DSH refuses to start or stop
 
-A running DSH service does not reload a replaced bridge automatically. Use either the packaged `cargo install` + `e dsh setup` flow or the development mount flow, then restart DSH. See [DSH integration](dsh-integration.md).
+Make sure the service can find a compatible CLI with the `acp` profile; see [DSH ACP installation](dsh-integration.md). If startup fails after a send is accepted, inspect the failed submission before sending a new prompt. The service does not retry it.
 
-If the route is still unavailable, inspect the selected profile and reinstall its plugin:
-
-```powershell
-dsh --profile e --dump-config | Select-String tui-bridge
-dsh plugin --profile e install
-```
-
-Use the same profile name throughout the mount, install, inspection, and smoke-test commands.
-
-## DSH mode refuses to start
-
-On the first send from a detached DSH conversation, `e` validates `%DSH_HOME%\profiles\e\.dshe-setup.json` and the installed profile structure before service acquisition. Missing, stale, malformed, or damaged setup leaves the draft in place and produces guidance to run:
-
-```powershell
-e dsh setup
-```
-
-Restart DSH after repair. See [setup readiness](dsh-integration.md#setup-readiness) for the ownership model.
-
-## Managed DSH service or lock is stuck
-
-```powershell
-e dsh clean
-```
-
-This force-stops only the project-managed DSH process recorded by the launcher and removes stale `%DSH_HOME%\e.lock` state. It does not stop a DSH service started outside the application.
+If the service cannot verify DSH cleanup, it holds the conversation. Check for outstanding native work in the original workspace before starting another conversation. An idle window or vanished launcher does not establish that detached work stopped.
 
 ## Image captions appear but thumbnails are blank
 
@@ -65,4 +40,4 @@ $env:EAGENT_TIMING='1'
 e --agent dsh
 ```
 
-Use `node tools/probe-startup.mjs` to isolate bridge attach and snapshot production. For snapshot capture, frame timing, Tracy, and interpretation guidance, follow the [performance measurement methodology](performance.md). Use comparable current workloads rather than treating measurements from an older revision as current targets.
+Use [session diagnostics and the performance workloads](performance.md) to isolate attachment, native startup and frame costs. Use comparable current workloads rather than treating measurements from an older revision as current targets.

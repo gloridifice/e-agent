@@ -8,11 +8,12 @@ import { parseArgs } from 'node:util';
 import { terminalCase, terminate } from './acceptance/terminal.mjs';
 import { command, handled, route, settings } from './acceptance/pi.mjs';
 import { runCodex } from './acceptance/codex.mjs';
-import { antigravity, dsh } from './acceptance/acp.mjs';
+import { antigravity, dsh, dshNative } from './acceptance/acp.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const terminal = { settings, 'pi-handled': handled, 'pi-command': command, 'pi-route': route,
   codex: runCodex, 'antigravity-tui': antigravity, 'dsh-tui': dsh };
+const optional = { 'dsh-native-tui': dshNative };
 const peers = {
   'antigravity-tui': { pkg: 'e-agent', test: 'antigravity_native', workspace: 'shared-acp' },
   'dsh-tui': { pkg: 'e-server', test: 'dsh_acp' },
@@ -25,11 +26,6 @@ const checks = {
     .map(name => cargo('-p', 'e-agent', '--test', 'codex_native', '--', name)),
   antigravity: ['shared', 'managed'].map(name => cargo('-p', 'e-agent', '--test', 'antigravity_native', '--', name)),
   'dsh-acp': [cargo('-p', 'e-server', '--test', 'dsh_acp')],
-  bridge: [
-    [process.execPath, 'tools/sync-protocol-contract.mjs', '--check'],
-    [process.execPath, 'tools/sync-release-assets.mjs', '--check'],
-    [process.execPath, '--test', '--experimental-test-isolation=none', 'test/*.test.js'],
-  ],
   architecture: [cargo('-p', 'e-server', '--test', 'architecture')],
   keys: [cargo('-p', 'e-tui', '--lib', 'key_mapping')],
   rendering: [cargo('-p', 'e-tui', '--lib', 'ui::main_pane_tests')],
@@ -41,11 +37,11 @@ const { values } = parseArgs({ options: {
 if (values.help) {
   console.log(`node tools/accept.mjs [--only tui|<comma-separated modules>] [--out <parent directory>] [--no-build]
 Default: build both binaries, drive the native offline TUI scenarios, then run all applicable integration checks.
-TUI: ${Object.keys(terminal).join(', ')}\nChecks: ${Object.keys(checks).join(', ')}`);
+TUI: ${Object.keys(terminal).join(', ')}\nChecks: ${Object.keys(checks).join(', ')}\nExplicit native CLI checks: ${Object.keys(optional).join(', ')}`);
   process.exit(0);
 }
 const selected = values.only === undefined ? modules : values.only === 'tui' ? Object.keys(terminal) : values.only.split(',');
-if (selected.some(name => !modules.includes(name)) || new Set(selected).size !== selected.length) {
+if (selected.some(name => !modules.includes(name) && !Object.hasOwn(optional, name)) || new Set(selected).size !== selected.length) {
   throw Error('Expected distinct module names. See --help.');
 }
 const parent = path.resolve(values.out ?? os.tmpdir());
@@ -70,7 +66,7 @@ function report(module, event, data = {}, screen) {
 }
 
 async function runCheck(module, [file, ...args], target) {
-  const cwd = module === 'bridge' && args[0] === '--test' ? path.join(root, 'bridge') : root;
+  const cwd = root;
   const log = path.join(dir, `${module}.log`);
   report(module, 'command', { description: `${path.basename(file)} ${args.join(' ')}` });
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^EAGENT_/i.test(key)));
@@ -95,12 +91,12 @@ async function runCheck(module, [file, ...args], target) {
   } finally { await terminate(child); }
 }
 
-const build = !values['no-build'] && selected.some(name => Object.hasOwn(terminal, name));
+const build = !values['no-build'] && selected.some(name => Object.hasOwn(terminal, name) || Object.hasOwn(optional, name));
 if (build) checks.build = [['cargo', 'build', '--locked', '-p', 'e-agent', '--bins']];
 report('run', 'start', { ...metadata, selected, build });
 console.log(`Evidence: ${dir}`);
 for (const name of build ? ['build', ...selected] : selected) {
-  const scenario = terminal[name];
+  const scenario = terminal[name] ?? optional[name];
   const peer = peers[name];
   let kind = 'check';
   if (peer) kind = 'pty-protocol-fixture';
@@ -113,10 +109,6 @@ for (const name of build ? ['build', ...selected] : selected) {
   try {
     if (stop.signal.aborted || (scenario && results[0]?.name === 'build' && results[0].status !== 'pass')) {
       entry.status = 'blocked';
-    } else if (name.startsWith('dsh-') && process.platform !== 'win32') {
-      if (values.only && values.only !== 'tui') throw Error('DSH ACP requires Windows');
-      entry.status = 'skip';
-      entry.description = 'DSH ACP requires Windows';
     } else {
       if (scenario) {
         let fixture;

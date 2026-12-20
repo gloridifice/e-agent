@@ -539,8 +539,18 @@ fn approval_overlay(
         if allow && !readable {
             continue;
         }
+        let button = button_with(w, cx, format!("decision-{k}-{nonce}-{allow}"), variant);
+        #[cfg(all(feature = "acceptance", windows, debug_assertions))]
+        let button = if allow {
+            button
+        } else {
+            button.on_prepaint(move |bounds, _, _| {
+                let center = bounds.center();
+                crate::acceptance::deny_button(k, nonce, [center.x.into(), center.y.into()]);
+            })
+        };
         actions = actions.child(
-            button_with(w, cx, format!("decision-{k}-{nonce}-{allow}"), variant)
+            button
                 .justify_center()
                 .min_w(type_size(86.))
                 .child(glyph(icon, 15.))
