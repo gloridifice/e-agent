@@ -4,16 +4,21 @@ use super::{
     quinn,
     streams::{Listing, Reply, Request, TransferRequest},
 };
+#[cfg(feature = "local")]
 use crate::{
     local_ipc::{Connection, Endpoint},
-    remote::Peer,
-    session_client::remote::SessionStream,
     shared_session::ClientMessage,
 };
-use anyhow::{Context, Result};
+use crate::{remote::Peer, session_client::remote::SessionStream};
+#[cfg(feature = "local")]
+use anyhow::Context;
+use anyhow::Result;
 pub use driver::{Access, Driver, Publisher};
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddrV4, sync::Arc, time::Duration};
+use std::net::SocketAddrV4;
+#[cfg(feature = "local")]
+use std::{sync::Arc, time::Duration};
+#[cfg(feature = "local")]
 use tokio::time::timeout;
 use zeroize::Zeroize;
 
@@ -110,12 +115,14 @@ pub enum Operation {
     Content(TransferRequest),
 }
 
+#[cfg(feature = "local")]
 #[derive(Clone)]
 pub struct Visit {
     endpoint: Arc<Endpoint>,
     handle: String,
 }
 
+#[cfg(feature = "local")]
 impl Visit {
     pub fn new(endpoint: Arc<Endpoint>, handle: String) -> Self {
         Self { endpoint, handle }
@@ -165,18 +172,56 @@ impl Visit {
 #[derive(Clone)]
 pub enum Transport {
     Direct(quinn::Connection),
+    #[cfg(feature = "local")]
     Local(Visit),
 }
 
 impl Transport {
+    pub async fn call(&self, request: Request) -> Result<Reply> {
+        match self {
+            Self::Direct(link) => Access(link.clone()).call(request).await,
+            #[cfg(feature = "local")]
+            Self::Local(visit) => visit.call(request).await,
+        }
+    }
+
+    pub async fn session(&self) -> Result<SessionStream> {
+        match self {
+            Self::Direct(link) => super::streams::session(link).await,
+            #[cfg(feature = "local")]
+            Self::Local(visit) => visit.session().await,
+        }
+    }
+
+    pub async fn download(
+        &self,
+        session: u64,
+        occurrence: crate::remote_resources::Occurrence,
+        kind: crate::remote_resources::ResourceKind,
+    ) -> Result<(crate::remote_resources::Resource, Vec<u8>)> {
+        match self {
+            Self::Direct(link) => super::streams::download(link, session, occurrence, kind).await,
+            #[cfg(feature = "local")]
+            Self::Local(visit) => visit.download(session, occurrence, kind).await,
+        }
+    }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Direct(a), Self::Direct(b)) => a.stable_id() == b.stable_id(),
+            #[cfg(feature = "local")]
             (Self::Local(a), Self::Local(b)) => {
                 Arc::ptr_eq(&a.endpoint, &b.endpoint) && a.handle == b.handle
             }
+            #[cfg(feature = "local")]
             _ => false,
         }
+    }
+}
+
+impl From<Access> for Transport {
+    fn from(access: Access) -> Self {
+        Self::Direct(access.0)
     }
 }
 
@@ -185,6 +230,7 @@ impl From<&quinn::Connection> for Transport {
         Self::Direct(value.clone())
     }
 }
+#[cfg(feature = "local")]
 impl From<&Visit> for Transport {
     fn from(value: &Visit) -> Self {
         Self::Local(value.clone())
