@@ -77,7 +77,7 @@ pub struct SessionStream {
 
 impl SessionStream {
     pub fn new(io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static) -> Self {
-        let (reader, writer) = crate::local_ipc::session_frames(io);
+        let (reader, writer) = crate::session_frame::session_frames(io);
         Self {
             #[cfg(feature = "lan")]
             index: None,

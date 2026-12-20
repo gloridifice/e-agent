@@ -3,8 +3,9 @@ use std::{io, path::PathBuf, time::Duration};
 
 use crate::{
     agent::ModelSelection,
-    local_ipc::{Connection, Reader, Writer},
+    local_ipc::Connection,
     session_diagnostics::Phase,
+    session_frame::{Reader, Writer},
     shared_session::{
         AttachMode, AttachTarget, ChildDecision, ChildTaskStatus, ClientMessage, Control, Cursor,
         HistoryEntry, ServerMessage, Submission, MAX_SNAPSHOT_FRAMES,

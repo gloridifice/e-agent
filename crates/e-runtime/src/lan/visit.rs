@@ -1,5 +1,5 @@
-//! Same-user requests to the visiting service. Only the owner channel can
-//! receive a fresh link handle. A handle never survives transport replacement.
+//! Outbound visitor lifecycle and same-user proxy protocol.
+mod driver;
 use super::{
     quinn,
     streams::{Listing, Reply, Request, TransferRequest},
@@ -11,6 +11,7 @@ use crate::{
     shared_session::ClientMessage,
 };
 use anyhow::{Context, Result};
+pub use driver::{Access, Driver, Publisher};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddrV4, sync::Arc, time::Duration};
 use tokio::time::timeout;
@@ -40,11 +41,13 @@ pub enum Dial {
     },
 }
 
+pub type Status = Update<String>;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub enum Status {
+pub enum Update<H> {
     Connected {
-        handle: String,
+        handle: H,
         peer: Peer,
         remembered: bool,
         available: Vec<Listing>,
@@ -54,6 +57,37 @@ pub enum Status {
     Closed,
     Failed,
     Incompatible,
+}
+
+impl<H> Update<H> {
+    pub fn terminal(result: Result<()>) -> Self {
+        match result {
+            Ok(()) => Self::Closed,
+            Err(error) if error.is::<super::IncompatibleAdmission>() => Self::Incompatible,
+            Err(_) => Self::Failed,
+        }
+    }
+
+    pub fn map<T>(self, convert: impl FnOnce(H) -> Result<T>) -> Result<Update<T>> {
+        Ok(match self {
+            Self::Connected {
+                handle,
+                peer,
+                remembered,
+                available,
+            } => Update::Connected {
+                handle: convert(handle)?,
+                peer,
+                remembered,
+                available,
+            },
+            Self::Directory(rows) => Update::Directory(rows),
+            Self::Recovering => Update::Recovering,
+            Self::Closed => Update::Closed,
+            Self::Failed => Update::Failed,
+            Self::Incompatible => Update::Incompatible,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]

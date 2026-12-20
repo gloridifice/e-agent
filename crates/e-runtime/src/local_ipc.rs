@@ -9,21 +9,18 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf},
-    time::{self, Instant},
-};
+use tokio::time::{self, Instant};
 
 use crate::session_diagnostics::{Owner, Phase, Scope};
 
-mod frame;
+use crate::session_frame::Stream;
 #[cfg_attr(unix, path = "local_ipc/unix.rs")]
 #[cfg_attr(windows, path = "local_ipc/windows.rs")]
 mod platform;
 #[cfg(test)]
 mod tests;
 
-pub use frame::{Connection, Reader, Writer, MAX_FRAME_BYTES};
+pub use crate::session_frame::{Connection, Reader, Writer, MAX_FRAME_BYTES};
 
 pub const PROTOCOL_VERSION: u32 = 51;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -35,21 +32,6 @@ const LAUNCH_LOCK: &str = ".e-session-launch.lock";
 const SERVICE_EXE: &str = "e-server";
 #[cfg(windows)]
 const SERVICE_EXE: &str = "e-server.exe";
-
-trait AsyncStream: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> AsyncStream for T {}
-type Stream = Box<dyn AsyncStream>;
-type ReadStream = ReadHalf<Stream>;
-type WriteStream = WriteHalf<Stream>;
-
-/// Reuse bounded session framing without conferring same-user endpoint authority.
-pub(crate) fn session_frames(
-    io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
-) -> (Reader, Writer) {
-    Connection::with_owner(Box::new(io), Owner::new(Scope::Connection))
-        .negotiated()
-        .split()
-}
 
 /// Endpoint identity is scoped to the current OS user and canonical state root.
 pub struct Endpoint {
@@ -232,7 +214,7 @@ impl Incoming {
                             version: PROTOCOL_VERSION,
                         })
                         .await?;
-                    Ok(connection.negotiated().hold_lock(self.lock))
+                    Ok(connection.negotiated().keep_alive(self.lock))
                 }
                 Some(Handshake::Hello { version }) => {
                     connection
