@@ -270,10 +270,8 @@ impl Visitors {
     }
 
     fn cancel_pair(&mut self, request: u64) {
-        if self.pairing.as_ref().is_some_and(|(id, _)| *id == request) {
-            if let Some((_, task)) = self.pairing.take() {
-                task.abort();
-            }
+        if let Some((_, task)) = self.pairing.take_if(|(id, _)| *id == request) {
+            task.abort();
         }
         if self.devices.pairing.is_some_and(|(id, _)| id == request) {
             self.devices.pairing = None;
