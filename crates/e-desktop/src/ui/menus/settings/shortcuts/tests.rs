@@ -13,6 +13,8 @@ use yummy_gpui::kit;
 
 mod completion;
 mod images;
+#[cfg(target_os = "macos")]
+mod lan_delivery;
 mod remote;
 
 fn press(handle: AnyWindowHandle, cx: &mut TestAppContext, key: &'static str, repeat: bool) {

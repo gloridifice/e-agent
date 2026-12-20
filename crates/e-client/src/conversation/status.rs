@@ -1,4 +1,3 @@
-use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -39,7 +38,7 @@ impl Status {
         }
     }
 
-    pub fn text(&self, now: Instant) -> (Option<String>, String) {
+    pub fn text(&self, now: Instant, tr: super::Translate) -> (Option<String>, String) {
         use Phase::*;
         let Some(retry) = &self.retry else {
             let label = match self.phase {

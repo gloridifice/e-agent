@@ -3,9 +3,12 @@ use e_runtime::{
     tool_data::{MutationDiff, MutationHunk, ToolPreviewPrimary as Primary, ToolPreviewSecondary},
 };
 
-use crate::port::{Section, ToolDetail};
+use super::{ReadImage, Section, ToolDetail, Translate};
 
-pub(super) fn images(tool: &ToolActivity) -> std::sync::Arc<[crate::port::ReadImage]> {
+pub(super) fn images(
+    tool: &ToolActivity,
+    image_path: fn(&str) -> bool,
+) -> std::sync::Arc<[ReadImage]> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     if !matches!(tool.capability, ToolCapability::Read | ToolCapability::View) {
@@ -28,20 +31,16 @@ pub(super) fn images(tool: &ToolActivity) -> std::sync::Arc<[crate::port::ReadIm
     let mut seen = std::collections::HashSet::new();
     references
         .chain(locations)
-        .filter(|p| {
-            p.len() <= 4096
-                && image::ImageFormat::from_path(p).is_ok_and(crate::attachments::image_format)
-                && seen.insert(*p)
-        })
+        .filter(|p| p.len() <= 4096 && image_path(p) && seen.insert(*p))
         .take(32)
-        .map(|path| crate::port::ReadImage {
+        .map(|path| ReadImage {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             path: path.clone(),
         })
         .collect()
 }
 
-pub(super) fn call(tool: &ToolActivity) -> ToolDetail {
+pub(super) fn call(tool: &ToolActivity, tr: Translate) -> ToolDetail {
     let mut detail = ToolDetail {
         skill_read: (tool.capability == ToolCapability::SkillRead).then(|| tool.summary.clone()),
         ..ToolDetail::default()
@@ -83,10 +82,7 @@ pub(super) fn call(tool: &ToolActivity) -> ToolDetail {
     {
         detail.push(Section::Terminal, output);
         if *truncated {
-            detail.push(
-                Section::Plain,
-                crate::i18n::tr("[输出已截断]", "[Output truncated]"),
-            );
+            detail.push(Section::Plain, tr("[输出已截断]", "[Output truncated]"));
         }
     }
     if detail.raw.trim().is_empty() {
@@ -95,12 +91,11 @@ pub(super) fn call(tool: &ToolActivity) -> ToolDetail {
     detail
 }
 
-pub(crate) fn remote_preview(bytes: &[u8]) -> Result<ToolDetail, &'static str> {
-    use crate::i18n::tr;
+pub fn remote_preview(bytes: &[u8], tr: Translate) -> Result<ToolDetail, &'static str> {
     let unavailable = tr("主机未提供预览", "Preview unavailable on host");
     use e_runtime::remote_resources::{
-        Inspection, MAX_PREVIEW_BYTES, MAX_PREVIEW_SECTIONS, PreviewBody, public_preview,
-        valid_section,
+        public_preview, valid_section, Inspection, PreviewBody, MAX_PREVIEW_BYTES,
+        MAX_PREVIEW_SECTIONS,
     };
     if bytes.len() > MAX_PREVIEW_BYTES {
         return Err(unavailable);
@@ -136,10 +131,7 @@ pub(crate) fn remote_preview(bytes: &[u8]) -> Result<ToolDetail, &'static str> {
                 detail.push(kind, &text);
             }
             if truncated {
-                detail.push(
-                    Section::Plain,
-                    crate::i18n::tr("[输出已截断]", "[Output truncated]"),
-                );
+                detail.push(Section::Plain, tr("[输出已截断]", "[Output truncated]"));
             }
         }
     }
