@@ -1,0 +1,17 @@
+# Delivery and evidence
+
+- [x] 1.1 Confirm the baseline and identify the shared command and tool policies.
+  - Acceptance: Reconcile [the matrix and ownership](implement.md) with the integrated base. Distinguish native tool observation from a working application bridge, and prompt guidance from execution enforcement. Identify the CLI versions and transport evidence for Claude, Cursor and Antigravity. Do not start or broaden trust, login or credential capture.
+  - Verification: `git diff --exit-code 7f939597 HEAD` scoped to crates, tools and current specs found no difference on the clean product baseline `cdf9f64d`. Checked controls, eligibility, child launch, activation, MCP listing/dispatch, handoff and both command surfaces against that tree. Isolated Windows initialization showed Cursor and Antigravity ACP HTTP support and Claude dynamic stdio inventory only; see [transport findings](implement.md#application-tools). These do not establish a successful tool call. No new permissions, hosted inference or user configuration changes.
+- [ ] 2.1 Deliver side questions on all six shared adapters.
+  - Dependencies: 1.1
+  - Acceptance: Exercise the actual worker launch, prompt receipt, final settlement and display-only recovery on each adapter. Include DSH default, explicit route mismatch, Cursor trust refusal, Pi native vs explicitly restricted children, busy-parent concurrency, no interactive acceptance, interrupted cleanup and later handoff exclusion. Update UI text and current contracts with the lack of a write guarantee.
+- [ ] 2.2 Deliver native and application compaction and expose the right controls.
+  - Dependencies: 1.1
+  - Acceptance: Both local clients submit bare compact for each backend, without enabling unrelated Pi commands. Verify Pi options, Codex completion and refusal of options, and the actual next prompt on a fresh context for all four application paths. Include reopened and switched sessions, retained history, repeated invocation, active work, stale/failed preparation, Unicode, transport pressure, and no duplicate delivery. Synchronize interaction, storage and runtime documentation.
+- [ ] 2.3 Connect and qualify e tools across all shared parents.
+  - Dependencies: 1.1
+  - Acceptance: Prove live invocation, correlated results and cleanup on each parent; cover authenticated non-Pi connections, refusal on side workers and stale calls, history paging, approval-scoped raw reads, delegation callbacks, session launches and aliases. Check native-policy-preserving command execution separately. Verify no unsupported calls or false claims in the prompt, tool listing or capability response. Capture parent vs target restrictions and remaining gaps with evidence. Update current contracts and guidance only for delivered behavior.
+- [ ] 3.1 Exercise the integrated feature with isolated clients and independent review.
+  - Dependencies: 2.1, 2.2, 2.3
+  - Acceptance: Record per-agent command, context, application-tool and native-tool results against a clean commit, including actual observer-visible outcomes. Use scoped service tests, isolated CLI peers, terminal interactions and Desktop offline workflows with separate visual review. Run the architecture and feature boundary checks, formatting, workspace Clippy and Doco checks. Independent high-effort QA must qualify the committed implementation and affected reruns. Unavailable environments and unsupported operations are not passes.
