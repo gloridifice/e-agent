@@ -13,7 +13,12 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+#[path = "../../e-agent/tests/support/reply_gate.rs"]
+mod reply_gate;
+
+#[cfg(target_os = "macos")]
 mod macos {
+    use super::reply_gate::ReplyGate;
     use anyhow::{bail, ensure, Context, Result};
     use e_runtime::{
         local_catalog::{Reply, Request},
@@ -164,6 +169,7 @@ mod macos {
             }
         });
         let mut status = HostStatus::default();
+        let mut gate = None;
         let mut request = 0;
         let startup = time::sleep(Duration::from_secs(10));
         tokio::pin!(startup);
@@ -180,14 +186,16 @@ mod macos {
                             && status.projects.iter().any(|(workspace, enabled)| *enabled && Path::new(&workspace.path) == project)
                         {
                             request = 1;
-                            println!("Commands: issue | allow ID | deny ID | disconnect FINGERPRINT | revoke FINGERPRINT | quit");
+                            gate = Some(ReplyGate::open(status.listening.context("missing listener")?).await?);
+                            println!("Commands: issue | allow ID | deny ID | disconnect FINGERPRINT | revoke FINGERPRINT | drop-replies | restore-replies | quit");
                             HostCommand::Issue { request, password: None }
                         } else { continue; }
                     }
                     HostEvent::Issued { code: Some(code), .. } => {
                         let (path, staging) = (root.join("invitation.json"), root.join("invitation.tmp"));
                         let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&staging)?;
-                        serde_json::to_writer(&mut file, &serde_json::json!({"address": status.listening, "code": code}))?;
+                        let address = gate.as_ref().context("missing loopback relay")?.address;
+                        serde_json::to_writer(&mut file, &serde_json::json!({"address": address, "code": code}))?;
                         file.write_all(b"\n")?;
                         fs::rename(staging, &path)?;
                         println!("Invitation ready in {} (private; do not log contents)", path.display());
@@ -199,6 +207,13 @@ mod macos {
                     let Some(line) = line else { break Ok(()); };
                     match line.split_whitespace().collect::<Vec<_>>().as_slice() {
                         ["quit"] => break Ok(()),
+                        [mode @ ("drop-replies" | "restore-replies")] => {
+                            if let Some(gate) = &gate {
+                                gate.block(*mode == "drop-replies");
+                                println!("Relay: {mode}");
+                            }
+                            continue;
+                        }
                         ["issue"] => {
                             request += 1;
                             HostCommand::Issue { request, password: None }
