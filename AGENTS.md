@@ -24,7 +24,7 @@ DSH uses ACP over child-process stdio; Pi uses its native JSONL RPC over stdio.
 Start from [current architecture](doco/architecture.md). Before changing a subsystem, read its current contract:
 
 - Runtime, adapter, and lock discipline: [runtime and adapters](doco/specs/runtime-and-adapters.md).
-- Before adding an Agent or enabling it for general selection, apply the [P0 adapter admission checklist](doco/specs/agent-admission.md).
+- Before advertising a new Agent as supported or enabling it for general selection, apply the [P0 adapter admission checklist](doco/specs/agent-admission.md).
 - Frontend surfaces, layout, reveal, Preview, and copy: [presentation](doco/specs/presentation.md).
 - Native desktop visual hierarchy, alignment, handles and motion: [desktop style guide](doco/guides/desktop-style.md).
 - Input, pages, queues, commands, and sessions: [interaction and sessions](doco/specs/interaction-and-sessions.md).
