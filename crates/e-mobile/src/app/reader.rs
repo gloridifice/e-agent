@@ -31,6 +31,10 @@ mod workspace;
 use controls::*;
 pub(super) use sidebar::Sidebar;
 
+fn has_work(chat: &Chat) -> bool {
+    chat.busy || chat.review.is_some() || !chat.children.is_empty()
+}
+
 pub(super) struct Reader {
     actions: actions::Panel,
     image: Option<std::sync::Arc<Image>>,
@@ -63,14 +67,10 @@ impl Reader {
     pub fn new(w: &mut Window, cx: &mut Context<Mobile>) -> Self {
         let search = cx.new(|cx| InputState::new(w, cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        let composer = cx.new(|cx| {
-            TextareaState::new(w, cx)
-                .auto_grow(1, 4)
-                .submit_on_enter(false)
-        });
+        let composer = Self::new_composer(w, cx);
         Self {
             project: None,
-            actions: actions::Panel::new(w, cx),
+            actions: actions::Panel::default(),
             image: None,
             confirm: None,
             listener: None,
@@ -97,6 +97,16 @@ impl Reader {
         }
     }
 
+    fn new_composer(w: &mut Window, cx: &mut Context<Mobile>) -> Entity<TextareaState> {
+        let editor = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .auto_grow(1, 4)
+                .submit_on_enter(false)
+        });
+        cx.observe_in(&editor, w, Mobile::composer_changed).detach();
+        editor
+    }
+
     pub fn resume(&self) {
         if let Some(tx) = &self.ops {
             let _ = tx.try_send(Op::Refresh);
@@ -117,11 +127,7 @@ impl Reader {
         w.blur(cx);
         w.dismiss_virtual_keyboard();
         self.resource = None;
-        self.composer = cx.new(|cx| {
-            TextareaState::new(w, cx)
-                .auto_grow(1, 4)
-                .submit_on_enter(false)
-        });
+        self.composer = Self::new_composer(w, cx);
         self.listener = None;
         self.project = None;
         self.chat = None;
@@ -134,7 +140,7 @@ impl Reader {
         self.uncertain = false;
         self.choosing = false;
         self.preview = None;
-        self.actions = actions::Panel::new(w, cx);
+        self.actions = actions::Panel::default();
         self.image = None;
         self.confirm = None;
         self.scroll = ScrollHandle::new();
@@ -273,9 +279,6 @@ impl Mobile {
                     }
                 }
                 r.actions.reconcile(r.chat.as_ref(), &chat);
-                if !chat.controller {
-                    r.actions.visible = false;
-                }
                 r.chat = Some(*chat);
             }
             Signal::Receipt(success) => {
@@ -323,11 +326,7 @@ impl Mobile {
                     )));
                 }
             }
-            Signal::Suggestions(query, rows) => {
-                if r.actions.query.read(cx).value().as_str() == query {
-                    r.actions.suggestions = rows;
-                }
-            }
+            Signal::Suggestions(id, rows) => r.actions.mentions.receive(id, rows),
             Signal::Confirm(key) => r.confirm = Some(key),
             Signal::Preview(source, text) => {
                 if r.index.current(source).is_some() {
@@ -362,6 +361,7 @@ impl Mobile {
             vec![]
         };
         if self.reader.pending.is_none() && self.op(Op::Write(Box::new(intent), files), cx) {
+            self.reader.actions.mentions.close();
             self.reader.pending = Some(draft);
         }
     }
