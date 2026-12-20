@@ -88,6 +88,8 @@ Fermez les deux clients et arrêtez `e-server`. Relancez le programme d’instal
 
 ### Application de bureau
 
+![Une conversation avec une formule, du code Rust et un diagramme Mermaid. Le volet de droite montre les modifications apportées au fichier par l’outil.](desktop.webp)
+
 - Classez les conversations par projet, organisez les onglets et les volets et ancrez le terminal intégré.
 - Consultez les galeries d’images, les graphiques et les formules. Glissez des fichiers locaux dans la zone de saisie pour les référencer.
 - Dictez vos demandes en local ou dans le cloud et consultez la consommation de votre abonnement pour les agents compatibles.

@@ -88,6 +88,8 @@ Close both clients and stop `e-server`. Rerun the installer, replace the portabl
 
 ### Desktop
 
+![A desktop conversation with a formula, Rust code and a Mermaid flowchart. Tool Preview shows the file diff on the right.](readme/desktop.webp)
+
 - Organize conversations by project, arrange tabs and panes, and dock an integrated terminal.
 - Browse image galleries, charts, and formulas. Reference local files by dropping them into the composer.
 - Dictate prompts locally or in the cloud and check subscription usage for supported agents.
