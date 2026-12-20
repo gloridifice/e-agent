@@ -56,11 +56,16 @@ mod macos {
             fs::create_dir(dir)?;
         }
         fs::write(project.join("example.txt"), "synthetic workspace file\n")?;
-        let peer = root.join("pi");
         fs::write(
-            &peer,
-            include_bytes!("../../e-client/src/fleet/tests/host/pi.py"),
+            project.join("sample.png"),
+            include_bytes!("../tests/fixtures/sample.png"),
         )?;
+        fs::write(
+            root.join("config/config.toml"),
+            "[permissions]\nlevel = 'manual'\n",
+        )?;
+        let peer = root.join("pi");
+        fs::write(&peer, include_bytes!("../tests/fixtures/pi.py"))?;
         fs::set_permissions(&peer, fs::Permissions::from_mode(0o700))?;
         let server_log = fs::File::create(root.join("server.log"))?;
         let mut server = Command::new(binary)

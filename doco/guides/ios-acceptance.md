@@ -11,7 +11,8 @@ export PATH="$(dirname "$(rustup which cargo)"):$PATH"
 export DYLD_FALLBACK_LIBRARY_PATH="$(dirname "$(rustup which cargo)")/../lib"
 export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 export IPHONEOS_DEPLOYMENT_TARGET=17.0 CARGO_NET_OFFLINE=true
-cargo build --locked -p e-agent --bin e-server --example mobile_acceptance_host
+cargo build --locked -p e-agent --bin e-server
+cargo build --locked -p e-client --features lan --example mobile_acceptance_host
 target/debug/examples/mobile_acceptance_host target/debug/e-server
 ```
 
@@ -40,7 +41,7 @@ Create one device at a time. The runner records and validates the identity of th
 runner=tools/acceptance/mobile/simulator.py
 phone=$(python3 "$runner" create phone)
 python3 "$runner" run "$phone" tools/acceptance/mobile/settings-smoke.json --bundle com.apple.Preferences
-# Build the production simulator .app with tools/mobile/ios.py when available.
+python3 tools/mobile/ios.py
 # APP is its path, HOST is the printed /private/tmp/emh.* run directory:
 python3 "$runner" run "$phone" path/to/plan.json --app "$APP" --invitation "$HOST/invitation.json"
 # Repeat with create pad. Use --bundle dev.eagent.mobile for an already installed app.
@@ -52,8 +53,8 @@ A plan is a JSON array of steps. `launch`, `activate`, `terminate`, `home`, `por
 ## Product observations
 
 - Before consent no project is available. Cancel or deny the first request and verify it clears at the host. Reissue and approve remembered access; manually mount the one project.
-- Open an existing conversation as observer, then explicitly take control. A new conversation starts under its creator's control. Select `Alternate` before sending one synthetic message such as `inspect once`. Observe `checking workspace` while work is still live; open the tool row and verify authorized Preview shows `echo sample` and `sample output`. Stop and check settlement. For that run, `$HOST/wire` must contain exactly `fixture/alternate: inspect once` and `abort`, on separate lines. If another model was intentionally selected, use its actual ID in the expectation. No native dispatch or abort should be inferred from a button tap alone.
+- Open an existing conversation as observer, then explicitly take control. A new conversation starts under its creator's control. Select `Alternate` before sending one synthetic message such as `inspect once`. Observe `checking workspace` while work is still live; open the tool row and verify authorized Preview shows `echo sample` and `sample output`. Approve the one-time read of `sample.png`, check that the review disappears, and inspect the authorized image. Stop and check settlement. For that run, `$HOST/wire` must contain exactly `fixture/alternate: inspect once`, `read-once True` and `abort`, on separate lines. If another model was intentionally selected, use its actual ID in the expectation. No native dispatch or abort should be inferred from a button tap alone.
 - Background with Home and reactivate the app. Check fresh access, transcript, role, pending state and Preview. Also terminate and relaunch with the remembered, mounted host: compare the synthetic visitor fingerprint in successive host `incoming` states and confirm no new consent or extra Pi dispatch. That checks identity continuity, not the Keychain protection class or lock behavior. After revocation, retry must not silently repair trust. Check narrow and wide presentation separately.
-- Record unsupported actions and unexercised cases as such. This fixture provides a basic command Preview, not an image publisher or one-time decision source. It does not qualify queue edits, attachments, images, ambiguous writes, continuation expiry or physical devices. Use the separate parity fixtures for those risks.
+- Record unsupported actions and unexercised cases as such. The fixture keeps the turn open until stopped. While it is running, queue a follow-up, edit it and remove it before stopping. The fixture must receive no second prompt. Use the headless fleet tests for controlled packet loss and continuation expiry; record these separately from UI exercises.
 
 Record the app and host revisions, simulator type/runtime, steps, observations and the fixture `wire` comparison. Keep the evidence directories private, and stop the host (`quit`) and delete your simulator after the run. Remove the printed temp directories when the synthetic evidence is no longer needed.

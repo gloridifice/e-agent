@@ -6,6 +6,10 @@ license.workspace = true
 publish = false
 description = "Headless client for local and remote e execution hosts"
 
+[[example]]
+name = "mobile_acceptance_host"
+required-features = ["lan"]
+
 [features]
 default = ["local"]
 local = ["e-runtime/local"]
