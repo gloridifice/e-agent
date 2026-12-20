@@ -4,7 +4,7 @@ use e_client::{
     conversation::{Applied, Index, Item},
     devices::ProjectView,
 };
-use e_native_ui::content::rich;
+use e_native_ui::{Glyph, components::glyph, content::rich};
 use e_runtime::{
     BackendId,
     host_catalog::{ConversationPage, Models},
@@ -24,6 +24,10 @@ struct Draft {
 }
 
 mod actions;
+mod chat;
+mod controls;
+mod workspace;
+use controls::*;
 
 pub(super) struct Reader {
     actions: actions::Panel,
@@ -305,6 +309,7 @@ impl Mobile {
             Signal::Image(source, bytes) => {
                 if r.index.current(source).is_some() {
                     r.resource = Some(source);
+                    r.preview = None;
                     r.image = Some(std::sync::Arc::new(Image::from_bytes(
                         ImageFormat::Png,
                         bytes,
@@ -320,6 +325,7 @@ impl Mobile {
             Signal::Preview(source, text) => {
                 if r.index.current(source).is_some() {
                     r.resource = Some(source);
+                    r.image = None;
                     r.preview = Some(text)
                 }
             }
@@ -382,10 +388,12 @@ impl Mobile {
         self.notice = None;
         if r.choosing {
             r.choosing = false;
+        } else if r.preview.is_some() || r.image.is_some() {
+            r.preview = None;
+            r.image = None;
         } else if r.actions.visible {
             r.actions.visible = false;
-            w.dismiss_virtual_keyboard();
-        } else if r.preview.take().is_none() && r.image.take().is_none() {
+        } else {
             if r.chat_id.is_some()
                 && let Some(project) = r.project.clone()
             {
@@ -396,375 +404,4 @@ impl Mobile {
         }
         cx.notify();
     }
-
-    pub(super) fn workspace(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let r = &self.reader;
-        let title = if r.choosing {
-            "Choose a model".into()
-        } else if r.actions.visible {
-            "Session actions".into()
-        } else if r.preview.is_some() || r.image.is_some() {
-            "Preview".into()
-        } else if let Some(chat) = &r.chat {
-            chat.title.clone()
-        } else {
-            r.project.as_ref().unwrap().label.clone()
-        };
-        let header = row()
-            .flex_shrink_0()
-            .gap(px(8.))
-            .p(px(8.))
-            .child(
-                button("back", "Back", cx).on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(title))
-            .child(button("hide", "Done", cx).on_click(|_, w, cx| {
-                w.blur(cx);
-                w.dismiss_virtual_keyboard();
-            }));
-        let page = column().flex_1().child(header);
-        if r.choosing {
-            return page.child(self.models(cx));
-        }
-        if let Some(image) = &r.image {
-            return page.child(
-                img(image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            );
-        }
-        if let Some(source) = &r.preview {
-            return page.child(
-                column()
-                    .flex_1()
-                    .id("preview")
-                    .overflow_y_scroll()
-                    .p(px(16.))
-                    .gap(px(12.))
-                    .child(copy("copy-preview", source.clone(), cx))
-                    .child(div().font(typography::mono_font(cx)).child(source.clone())),
-            );
-        }
-        if let Some(chat) = &r.chat {
-            if r.actions.visible {
-                return page.child(self.actions(chat, cx));
-            }
-            return page.child(self.chat(chat, w, cx));
-        }
-        if let Some(catalog) = &r.catalog {
-            return page.child(self.catalog(catalog, cx));
-        }
-        page.child(
-            div()
-                .p(px(20.))
-                .child(if r.listener.as_ref().is_some_and(|t| !t.is_ready()) {
-                    "Connecting…"
-                } else {
-                    "Offline"
-                }),
-        )
-    }
-
-    fn model_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        button(
-            "model",
-            self.reader
-                .route
-                .as_ref()
-                .map(model_name)
-                .unwrap_or_else(|| "No models".into()),
-            cx,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.reader.choosing = true;
-            cx.notify();
-        }))
-    }
-
-    fn models(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut list = column()
-            .flex_1()
-            .id("models")
-            .overflow_y_scroll()
-            .p(px(12.))
-            .gap(px(8.));
-        if let Some(models) = &self.reader.models {
-            for (i, choice) in models.choices.iter().enumerate() {
-                let mut routes = vec![choice.route.clone()];
-                for effort in &choice.efforts {
-                    let mut route = choice.route.clone();
-                    if let Some(m) = &mut route.model {
-                        m.reasoning_effort = Some(effort.clone());
-                        if route != choice.route {
-                            routes.push(route);
-                        }
-                    }
-                }
-                for (j, route) in routes.into_iter().enumerate() {
-                    list = list.child(
-                        button(
-                            SharedString::from(format!("model-{i}-{j}")),
-                            model_name(&route),
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.reader.route = Some(route.clone());
-                            this.reader.choosing = false;
-                            cx.notify();
-                        })),
-                    );
-                }
-            }
-        }
-        list
-    }
-
-    fn catalog(&self, catalog: &ConversationPage, cx: &mut Context<Self>) -> impl IntoElement {
-        let r = &self.reader;
-        let query = r.search.read(cx).value().trim().to_lowercase();
-        let mut page = column()
-            .flex_1()
-            .id("catalog")
-            .overflow_y_scroll()
-            .p(px(14.))
-            .gap(px(10.))
-            .when_some(r.branch.clone(), |p, b| p.child(b))
-            .when(r.route.is_some(), |p| {
-                p.child(self.model_button(cx)).child(
-                    button("create", "New conversation", cx)
-                        .on_click(cx.listener(|this, _, w, cx| this.enter(None, w, cx))),
-                )
-            })
-            .child(row().justify_between().child("Search titles").child(
-                button("refresh", "Refresh", cx).on_click(cx.listener(|this, _, _, cx| {
-                    this.op(Op::Refresh, cx);
-                })),
-            ))
-            .child(input::input(&r.search, cx).h(px(44.)));
-        for (i, item) in catalog.conversations.iter().enumerate() {
-            let key = (r.project.as_ref().unwrap().key.clone(), item.id.clone());
-            let visible = r.visibility.get(&key).copied().unwrap_or(!item.hidden);
-            if (query.is_empty() && !visible) || !item.title.to_lowercase().contains(&query) {
-                continue;
-            }
-            let id = item.id.clone();
-            let selected = key.clone();
-            page = page.child(
-                row()
-                    .gap(px(6.))
-                    .child(
-                        button(("conversation", i), item.title.clone(), cx)
-                            .min_w_0()
-                            .flex_1()
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if !visible {
-                                    this.reader.visibility.insert(selected.clone(), true);
-                                }
-                                this.enter(Some(id.clone()), w, cx);
-                            })),
-                    )
-                    .child(
-                        button(("hide-row", i), if visible { "Hide" } else { "Show" }, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.reader.visibility.insert(key.clone(), !visible);
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-        page.when_some(catalog.next.clone(), |p, cursor| {
-            p.child(
-                button("more", "Load more", cx).on_click(cx.listener(move |this, _, _, cx| {
-                    if this.op(Op::More(cursor.clone()), cx) {
-                        this.reader.catalog.as_mut().unwrap().next = None;
-                    }
-                })),
-            )
-        })
-    }
-
-    fn chat(&self, chat: &Chat, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let r = &self.reader;
-        let mut list = column()
-            .id("transcript")
-            .flex_1()
-            .overflow_y_scroll()
-            .track_scroll(&r.scroll)
-            .p(px(12.))
-            .gap(px(10.))
-            .when(chat.older, |l| {
-                l.child(button("older", "Older messages", cx).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.op(Op::Older, cx);
-                    },
-                )))
-            });
-        for (at, msg) in r.items.iter().enumerate() {
-            let i = r.index.token(at);
-            let source = r.index.source(at);
-            let (role, body) = match msg {
-                Item::User(text) | Item::Skill { original: text, .. } => ("You", text.clone()),
-                Item::Answer(answer) => ("Assistant", answer.text.clone()),
-                Item::Thinking(text) => ("Thinking", text.clone()),
-                Item::Tool { label, .. } => ("Tool", label.clone()),
-                Item::Notice(text) | Item::Progress(text) | Item::TurnOutcome(text) => {
-                    ("Host", text.clone())
-                }
-                Item::Status(s) => ("Status", s.text(std::time::Instant::now(), |_, en| en).1),
-                Item::ChildResult { summary, .. } => ("Task", summary.clone()),
-                Item::Btw(exchange) => ("Side question", exchange.question.clone()),
-            };
-            let text = SharedString::from(body);
-            let mut card = section(cx).child(row().justify_between().child(role).child(copy(
-                ("copy", i),
-                text.clone(),
-                cx,
-            )));
-            if let Some(occ) = msg.remote_image().cloned() {
-                card = card.child(button(("image", i), "View image", cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.op(
-                            Op::Resource(source, occ.clone(), ResourceKind::ImagePng),
-                            cx,
-                        );
-                    },
-                )));
-            }
-            if let Item::Tool { detail, .. } = msg
-                && let Some(occ) = detail.remote.clone()
-            {
-                card = card
-                    .child(text)
-                    .child(button(("inspect", i), "Preview", cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.op(Op::Resource(source, occ.clone(), ResourceKind::Preview), cx);
-                        },
-                    )));
-            } else if role == "Assistant" {
-                let prose = rich::prose(text, ("prose", i), w, cx);
-                card = card.child(
-                    r.markdown
-                        .clone()
-                        .view(base::TextView::markdown(("body", i), prose), cx),
-                );
-            } else {
-                card = card.child(text);
-            }
-            list = list.child(card);
-        }
-        let mut page = column().flex_1().child(list);
-        if r.uncertain {
-            page = page.child(
-                button("ack", "Delivery unknown. Review history, then dismiss.", cx).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.reader.uncertain = false;
-                        cx.notify();
-                    }),
-                ),
-            );
-        }
-        if let Some(key) = &r.confirm {
-            let mut confirmation = section(cx).child(
-                "Host requires session recovery. Continue without the original native session?",
-            );
-            for proceed in [false, true] {
-                let original = key.clone();
-                confirmation = confirmation.child(
-                    button(
-                        if proceed { "proceed" } else { "cancel" },
-                        if proceed { "Continue" } else { "Cancel" },
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.op(
-                            Op::Write(
-                                Box::new(Intent::Confirm {
-                                    original: original.clone(),
-                                    proceed,
-                                }),
-                                vec![],
-                            ),
-                            cx,
-                        ) {
-                            this.reader.confirm = None;
-                        }
-                    })),
-                );
-            }
-            return page.child(confirmation);
-        }
-        if r.pending.is_some() {
-            return page.child(div().p(px(14.)).child("Waiting for host…"));
-        }
-        if !chat.controller {
-            return page.child(button("take", "Observing · Take control", cx).on_click(
-                cx.listener(|this, _, _, cx| this.write(Intent::TakeControl, None, cx)),
-            ));
-        }
-        let mut bar = row()
-            .gap(px(8.))
-            .flex_wrap()
-            .child(button("stop", "Stop", cx).on_click(
-                cx.listener(|this, _, _, cx| this.write(Intent::Act(Action::StopAll), None, cx)),
-            ));
-        if r.route.is_some() && !r.uncertain {
-            bar = bar.child(
-                button("send", "Send", cx).on_click(cx.listener(|this, _, w, cx| {
-                    let text = this.reader.composer.read(cx).text().to_string();
-                    if !text.trim().is_empty()
-                        && let Some(route) = this.reader.route.clone()
-                    {
-                        w.blur(cx);
-                        w.dismiss_virtual_keyboard();
-                        this.write(
-                            Intent::Act(Action::Submit {
-                                text: text.clone(),
-                                route,
-                                delivery: if this.reader.actions.asap {
-                                    PromptDelivery::Asap
-                                } else {
-                                    PromptDelivery::AfterTurn
-                                },
-                            }),
-                            Some(text),
-                            cx,
-                        );
-                    }
-                })),
-            );
-        }
-        let label = if chat.review.is_some() || !chat.children.is_empty() {
-            "Review".into()
-        } else if !r.actions.files.is_empty() {
-            format!("Files · {}", r.actions.files.len())
-        } else if !chat.queue.is_empty() {
-            format!("Queue · {}", chat.queue.len())
-        } else {
-            "Actions".into()
-        };
-        bar = bar.child(
-            button("actions", label, cx).on_click(cx.listener(|this, _, w, cx| {
-                w.blur(cx);
-                w.dismiss_virtual_keyboard();
-                this.reader.actions.visible = true;
-                cx.notify();
-            })),
-        );
-        page.child(
-            column()
-                .flex_shrink_0()
-                .gap(px(6.))
-                .p(px(8.))
-                .child(self.model_button(cx))
-                .child(input::textarea(&r.composer))
-                .child(bar),
-        )
-    }
-}
-
-fn copy(id: impl Into<ElementId>, source: impl Into<SharedString>, cx: &App) -> impl IntoElement {
-    let source = source.into();
-    button(id, "Copy", cx).on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(source.to_string()))
-    })
 }

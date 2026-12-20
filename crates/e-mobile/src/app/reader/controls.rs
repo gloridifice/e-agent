@@ -1,0 +1,146 @@
+use super::*;
+use yummy_gpui::kit::component::input::Input;
+
+pub(super) fn target(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let c = theme::colors(cx);
+    row()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.into())
+        .min_h(px(44.))
+        .min_w(px(44.))
+        .flex_shrink_0()
+        .gap(px(8.))
+        .rounded(px(12.))
+        .text_color(rgb(c.accent))
+        .active(move |s| s.bg(rgb(c.active)))
+}
+
+pub(super) fn icon(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    symbol: Glyph,
+    cx: &App,
+) -> Stateful<Div> {
+    target(id, label, cx)
+        .size(px(44.))
+        .justify_center()
+        .child(glyph(symbol, 20.))
+}
+
+pub(super) fn action(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let label = label.into();
+    target(id, label.clone(), cx)
+        .justify_center()
+        .px(px(8.))
+        .text_size(px(15.))
+        .child(div().min_w_0().child(label))
+}
+
+pub(super) fn primary(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
+    let c = theme::colors(cx);
+    action(id, label, cx)
+        .bg(rgb(c.accent))
+        .text_color(rgb(c.background))
+        .font_weight(FontWeight::SEMIBOLD)
+        .active(move |s| s.bg(rgb(c.link_hover)))
+}
+
+pub(super) fn caption(label: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .min_w_0()
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .text_color(rgb(theme::colors(cx).text_secondary))
+        .child(label.into())
+}
+
+pub(super) fn heading(label: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(17.))
+        .child(label.into())
+}
+
+pub(super) fn empty(symbol: Glyph, title: &'static str, detail: &'static str, cx: &App) -> Div {
+    column()
+        .flex_shrink_0()
+        .items_center()
+        .text_center()
+        .py(px(32.))
+        .gap(px(8.))
+        .child(
+            div()
+                .mb(px(4.))
+                .text_color(rgb(theme::colors(cx).accent))
+                .child(glyph(symbol, 28.)),
+        )
+        .child(heading(title))
+        .child(caption(detail, cx))
+}
+
+pub(super) fn search(state: &Entity<InputState>, hint: &'static str, cx: &App) -> Div {
+    let c = theme::colors(cx);
+    row()
+        .flex_shrink_0()
+        .pl(px(12.))
+        .rounded(px(13.))
+        .bg(rgb(c.surface))
+        .child(
+            div()
+                .text_color(rgb(c.text_secondary))
+                .child(glyph(Glyph::Search, 17.)),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .when(state.read(cx).value().is_empty(), |v| {
+                    v.child(
+                        row()
+                            .absolute()
+                            .inset_0()
+                            .pl(px(12.))
+                            .child(caption(hint, cx)),
+                    )
+                })
+                .child(
+                    Input::new(state)
+                        .appearance(false)
+                        .bordered(false)
+                        .aria_label(hint)
+                        .h(px(44.)),
+                ),
+        )
+}
+
+pub(super) fn copy(
+    id: impl Into<ElementId>,
+    source: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let source = source.into();
+    target(id, "Copy", cx)
+        .w(px(44.))
+        .justify_center()
+        .text_color(rgb(theme::colors(cx).text_secondary))
+        .child(glyph(Glyph::Copy, 16.))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(source.to_string()))
+        })
+}
+
+pub(super) fn dismiss(w: &mut Window, cx: &mut App) {
+    w.blur(cx);
+    w.dismiss_virtual_keyboard();
+}
