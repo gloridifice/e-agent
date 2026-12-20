@@ -1186,6 +1186,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             "e-client",
             "e-desktop",
             "e-frontend",
+            "e-native-ui",
             "e-runtime",
             "e-server",
             "e-tui"
@@ -1220,7 +1221,14 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             "e-agent" => BTreeSet::from(["e-runtime", "e-server", "e-tui"]),
             "e-server" => BTreeSet::from(["e-agent-store", "e-runtime"]),
             "e-client" => BTreeSet::from(["e-runtime"]),
-            "e-desktop" => BTreeSet::from(["e-client", "e-frontend", "e-runtime", "e-server"]),
+            "e-desktop" => BTreeSet::from([
+                "e-client",
+                "e-frontend",
+                "e-native-ui",
+                "e-runtime",
+                "e-server",
+            ]),
+            "e-native-ui" => BTreeSet::from(["e-frontend"]),
             "e-tui" => BTreeSet::from(["e-frontend", "e-runtime"]),
             "e-runtime" | "e-frontend" => BTreeSet::new(),
             _ => BTreeSet::from(["e-runtime"]),
