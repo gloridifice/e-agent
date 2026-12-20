@@ -39,7 +39,11 @@
 
 2.1 Verification: Independent `e-agent --test lan_service` and scoped `e-runtime` driver and `e-client` fleet tests passed for two services, consent cancellation, owner loss, stale handles, revocation, interrupted mounts and the original retry deadline. Desktop retains the service-owned visit.
 
-2.2 Verification: Both adapters passed `cargo test --locked -p e-client --features lan,direct --lib fleet::tests` against loopback hosts. Covered control transfer, observer rejection, upload staging, remount invalidation, remembered return and revoke. Still outstanding: model send/stream/stop, successful Preview, changed identity, uncertain writes, expired continuation and retirement during a transfer.
+2.2 Verification: Integrated the independently checked scenarios in `fc4fee9b`. On macOS with IPC v52, `cargo test --locked -p e-client --features lan,direct --lib fleet::tests` passed eight cases; both real-window cases also passed with `expired_continuation -- --ignored` as the filter and harness arguments. The regular cases passed separately with `--no-default-features --features direct` and `--no-default-features --features lan`.
+
+- Real loopback services: control transfer, observer refusal, upload staging, remount invalidation, remembered return, revocation and changed-host rejection. After expiration, an unremembered visitor needed fresh consent and recovered history without control. With an isolated Pi process, both adapters selected a host model, streamed one prompt, rejected a mismatched Preview, read the authorized command and output, and stopped the turn. No hosted inference was used.
+- Scripted loopback peer: loss after reading the submit but before its reply did not cause replay. Remount canceled the proxy download or discarded a late direct result. A separate GPUI test injected the unknown-delivery event and verified draft and warning retention after reattachment.
+- Still open: verify real host history, control and pending queue after an ambiguous submit within the recovery window, including the complete path to the frontend warning. Check the remaining remote actions (images, queue edits and one-time decisions) through both adapters; projection tests alone do not establish parity.
 
 2.2 Prerequisite: The iOS visitor identity builds and the implementation's isolated simulator checks passed. The independent attempt timed out before launch. No physical-device result.
 
