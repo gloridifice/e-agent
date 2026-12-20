@@ -1,3 +1,6 @@
+#[cfg(feature = "local-catalog")]
+mod catalog;
+
 use std::{io, path::Path, sync::Arc};
 
 use e_runtime::{

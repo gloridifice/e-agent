@@ -22,6 +22,7 @@ use crate::storage::{ConversationId, Store};
 mod activation;
 mod actor;
 mod antigravity;
+mod catalog;
 mod claude;
 mod codex;
 #[cfg(feature = "lan")]
@@ -473,6 +474,9 @@ impl Service {
                     .await
                     .map_err(io::Error::other)
             }
+            Some(ClientMessage::LocalCatalog { request }) => {
+                return self.catalog(connection, request).await;
+            }
             Some(ClientMessage::ReadPermissionLevel) => {
                 let value = tokio::task::spawn_blocking(crate::permissions::preference)
                     .await
@@ -692,6 +696,9 @@ fn closed_service() -> io::Error {
 fn closed(_: impl std::fmt::Debug) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "conversation actor stopped")
 }
+
+#[cfg(test)]
+mod tracking_tests;
 
 fn measure(message: &ServerMessage) -> anyhow::Result<usize> {
     let size = serde_json::to_vec(message)?.len();

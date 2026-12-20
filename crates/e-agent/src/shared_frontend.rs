@@ -14,7 +14,7 @@ use e_runtime::{
     mcp::{McpEvent, McpRequest},
     prompt_queue::{PendingPrompt, PromptDelivery, SharedQueueRow},
     session_client::{
-        self, Advertisement, Delivery, HistoryPage, Intent, RequestKey, ResumePoint, SendError,
+        self, Advertisement, Delivery, HistoryPage, Intent, PendingWrite, RequestKey, ResumePoint,
         SessionClient,
     },
     shared_session::{
@@ -2003,13 +2003,9 @@ impl Client {
             }
             intent => {
                 let subscription = self.subscription.as_mut().expect("connected request");
-                let id = match subscription.request(intent).await {
-                    Ok(key) => key.id(),
-                    Err(SendError::Unknown(key, _)) => {
-                        self.disconnect();
-                        key.id()
-                    }
-                    Err(SendError::Unsent(error)) => {
+                let write = match PendingWrite::track(subscription.request(intent).await) {
+                    Ok(write) => write,
+                    Err(error) => {
                         if let Some(shell) = shell {
                             self.finish_shell_admission(shell, Some(error.to_string()));
                         }
@@ -2020,7 +2016,10 @@ impl Client {
                 if prompt.is_some() && self.binding.is_none() {
                     self.state.lock().unwrap().starting_backend = true;
                 }
-                PendingRequest::Sent(id)
+                if write.failure.is_some() {
+                    self.disconnect();
+                }
+                PendingRequest::Sent(write.key.id())
             }
         };
         self.pending = Some(Pending {
@@ -2359,21 +2358,21 @@ impl Client {
             });
             return Ok(());
         }
-        match self
+        let result = self
             .subscription
             .as_mut()
             .expect("connected MCP request")
             .request(Intent::Act(Action::Mcp { request }))
-            .await
-        {
-            Ok(key) => {
-                self.mcp_replies.insert(key.id(), local_id);
+            .await;
+        match PendingWrite::track(result) {
+            Ok(write) if write.failure.is_some() => self.disconnect(),
+            Ok(write) => {
+                self.mcp_replies.insert(write.key.id(), local_id);
             }
-            Err(SendError::Unsent(error)) => self.apply_mcp(McpEvent::Finished {
+            Err(error) => self.apply_mcp(McpEvent::Finished {
                 id: local_id,
                 error: Some(error.to_string()),
             }),
-            Err(SendError::Unknown(..)) => self.disconnect(),
         }
         Ok(())
     }

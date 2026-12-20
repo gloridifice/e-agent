@@ -4,7 +4,11 @@
 use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
-use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use quinn::crypto::rustls::QuicClientConfig;
+#[cfg(feature = "local")]
+use quinn::crypto::rustls::QuicServerConfig;
+#[cfg(feature = "local")]
+use rustls::server::NoServerSessionStorage;
 use rustls::{
     client::{AlwaysResolvesClientRawPublicKeys, Resumption},
     crypto::{
@@ -12,20 +16,21 @@ use rustls::{
         CryptoProvider,
     },
     pki_types::CertificateDer,
-    server::NoServerSessionStorage,
     sign::CertifiedKey,
 };
 use sha2::{Digest, Sha256};
 
 pub mod admission;
 pub mod discovery;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(target_os = "macos")]
 mod macos;
 mod proof;
 #[cfg(windows)]
 mod storage;
 pub mod streams;
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod tests;
 pub mod visit;
 
@@ -78,7 +83,8 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// `private_root` must already be a trusted, owner-only state directory.
+    /// Blocking. Desktop requires a trusted, owner-only `private_root`.
+    /// iOS uses one app-private Keychain identity regardless of the path.
     pub fn load_or_create(private_root: &Path) -> Result<Self> {
         #[cfg(windows)]
         {
@@ -88,14 +94,19 @@ impl Identity {
         {
             macos::load_or_create(private_root)
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "ios")]
+        {
+            let _ = private_root;
+            ios::load_or_create()
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
         {
             let _ = private_root;
             anyhow::bail!("protected LAN identity storage is unavailable on this platform")
         }
     }
 
-    #[cfg(any(windows, target_os = "macos", test))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
     fn generate() -> Result<aws_lc_rs::pkcs8::Document> {
         use aws_lc_rs::signature::{PqdsaKeyPair, ML_DSA_65_SIGNING};
         PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
@@ -103,7 +114,7 @@ impl Identity {
             .map_err(|_| anyhow::anyhow!("ML-DSA-65 key generation failed"))
     }
 
-    #[cfg(any(windows, target_os = "macos", test))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
     fn from_der(der: &[u8]) -> Result<Self> {
         use rustls::pki_types::PrivatePkcs8KeyDer;
         let signer = aws::sign::any_supported_type(&PrivatePkcs8KeyDer::from(der).into())?;
@@ -140,7 +151,9 @@ impl Identity {
 
     /// Bind only to an explicit loopback or private address selected by the host.
     /// The caller must bound pending handshakes and admission time independently.
+    #[cfg(feature = "local")]
     pub fn listen(&self, addr: SocketAddr) -> Result<quinn::Endpoint> {
+        ensure!(!cfg!(target_os = "ios"), "iOS LAN identity is visitor-only");
         Self::check_address(addr)?;
         let crypto = QuicServerConfig::try_from(self.server_tls()?)?;
         let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
@@ -152,6 +165,7 @@ impl Identity {
         Ok(quinn::Endpoint::server(config, addr)?)
     }
 
+    #[cfg(feature = "local")]
     fn server_tls(&self) -> Result<rustls::ServerConfig> {
         let mut tls = rustls::ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?

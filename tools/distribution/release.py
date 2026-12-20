@@ -35,8 +35,8 @@ def names(label):
 
 def inputs(stage, build):
     version = build.version
-    # The TUI and Desktop both link the server library. Only the server entry point
-    # is exclusive to the service; changing a shared library invalidates both.
+    # The client archive includes the CLI, which links the server library.
+    # Only the server entry point is exclusive to the service.
     lock = tomllib.loads(Path('Cargo.lock').read_text('utf-8'))['package']
     workspace = tomllib.loads(Path('Cargo.toml').read_text('utf-8'))['workspace']
     workspace['package'].pop('version')
@@ -57,14 +57,14 @@ def inputs(stage, build):
                   submodule=run('git', 'rev-parse', 'HEAD:vendor/yummy-gpui'),
                   engines={name: info((stage / name).read_bytes()) for name in ENGINES})
     server = dict(common, crt=info((stage / 'vcruntime140.dll').read_bytes()),
-                  lock=[p for p in lock if (p['name'], p['version']) in server_ids or p['name'] in ('e-runtime', 'e-server')])
+                  lock=[p for p in lock if (p['name'], p['version']) in server_ids or p['name'] in ('e-agent-store', 'e-runtime', 'e-server')])
     for path in sorted(run('git', 'ls-files', '-z', 'crates', '.cargo').split('\0')):
         if not path or '/tests/' in path or '/examples/' in path or path.endswith('.md'):
             continue
         digest = info(Path(path).read_bytes())['sha256']
         if path != 'crates/e-agent/src/bin/e-server.rs':
             client[path] = digest
-        if path.startswith(('crates/e-server/', 'crates/e-runtime/', '.cargo/')) or path in (
+        if path.startswith(('crates/e-agent-store/', 'crates/e-server/', 'crates/e-runtime/', '.cargo/')) or path in (
                 'crates/e-agent/Cargo.toml', 'crates/e-agent/src/bin/e-server.rs'):
             server[path] = digest
     return {key: info(json.dumps(value, sort_keys=True).encode())['sha256']

@@ -41,6 +41,13 @@ def semver(version):
     return tuple(map(int, version.split('.')))
 
 
+def copy_native_licenses(licenses):
+    assets = ROOT / 'crates/e-native-ui/assets'
+    shutil.copyfile(assets / 'fonts/Inter-OFL.txt', licenses / 'Inter-OFL.txt')
+    shutil.copyfile(assets / 'fonts/OFL.txt', licenses / 'JetBrainsMono-OFL.txt')
+    shutil.copyfile(assets / 'agents/LICENSE-LobeHub', licenses / 'LobeHub-MIT.txt')
+
+
 def workspace_version():
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text('utf-8'))['workspace']['package']['version']
     semver(version)

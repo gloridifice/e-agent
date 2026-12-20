@@ -3,9 +3,8 @@ use anyhow::{ensure, Context, Result};
 use e_runtime::{
     host_catalog::WorkspaceId,
     lan::{
-        quinn::Connection,
         streams::{self, Reply, Request, TransferRequest},
-        visit::Operation,
+        visit::{Access, Operation},
     },
     local_ipc,
     session_client::remote::Open,
@@ -37,7 +36,7 @@ impl Mounts {
 }
 
 pub(super) struct Active {
-    pub(super) connection: Connection,
+    connection: Access,
     mounts: Mounts,
     sessions: Mutex<HashMap<u64, Lifetime>>,
     retired: watch::Sender<bool>,
@@ -79,7 +78,7 @@ impl Active {
         }
     }
 
-    pub(super) fn new(connection: Connection, mounts: Mounts) -> Self {
+    pub(super) fn new(connection: Access, mounts: Mounts) -> Self {
         Self {
             connection,
             mounts,
@@ -121,7 +120,7 @@ impl Active {
                     biased;
                     _ = live.changed() => Ok(()),
                     _ = ipc.recv::<()>() => Ok(()),
-                    result = streams::call(&self.connection, request) => {
+                    result = self.connection.call(request) => {
                         timeout(WRITE_TIMEOUT, ipc.send(&result?)).await??;
                         Ok(())
                     },
@@ -131,11 +130,7 @@ impl Active {
                 anyhow::bail!("not a workspace request")
             }
         };
-        let result = streams::call(&self.connection, request)
-            .await
-            .inspect_err(|_| {
-                self.connection.close(1u32.into(), b"membership uncertain");
-            })?;
+        let result = self.connection.call(request).await?;
         {
             let mut mounts = self.mounts.0.lock().unwrap();
             if enabled && matches!(result, Reply::Ok) {
@@ -163,7 +158,7 @@ impl Active {
     }
 
     async fn session(&self, mut ipc: local_ipc::Connection) -> Result<()> {
-        let remote = streams::session(&self.connection).await?;
+        let remote = self.connection.session().await?;
         let index = remote.index().context("missing session stream")?;
         timeout(WRITE_TIMEOUT, ipc.send(&index)).await??;
         let open = timeout(WRITE_TIMEOUT, ipc.recv::<Open>())
@@ -201,7 +196,7 @@ impl Active {
         tokio::select! {
             biased;
             _ = live.changed() => Ok(()),
-            result = streams::relay_content(&self.connection, ipc, request) => result,
+            result = self.connection.relay_content(ipc, request) => result,
         }
     }
 }

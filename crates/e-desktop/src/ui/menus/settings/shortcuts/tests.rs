@@ -13,6 +13,8 @@ use yummy_gpui::kit;
 
 mod completion;
 mod images;
+#[cfg(target_os = "macos")]
+mod lan_delivery;
 mod remote;
 
 fn press(handle: AnyWindowHandle, cx: &mut TestAppContext, key: &'static str, repeat: bool) {
@@ -61,7 +63,7 @@ fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
     let (handle, view) = cx.update(|cx| {
         kit::init(cx);
         typography::Typography::default().install(&[], cx);
-        crate::theme::install(Default::default(), Some(&cwd), cx);
+        crate::theme::install(Default::default(), Default::default(), cx);
         kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(

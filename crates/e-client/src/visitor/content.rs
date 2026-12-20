@@ -28,7 +28,7 @@ impl RemoteWorkspace {
         files: Vec<(u64, UploadKind, UploadSource)>,
     ) -> impl std::future::Future<Output = io::Result<StagedFiles>> + Send + 'static {
         let upload = client.stage_files(
-            (&self.connection).into(),
+            self.connection.clone(),
             &self.key().workspace,
             intent,
             files,
@@ -53,7 +53,7 @@ impl RemoteWorkspace {
         occurrence: Occurrence,
         kind: ResourceKind,
     ) -> impl std::future::Future<Output = Result<(Resource, Vec<u8>)>> + Send + 'static {
-        let session = client.remote_stream(&self.connection, &self.key().workspace);
+        let session = client.remote_stream(self.connection.clone(), &self.key().workspace);
         let workspace = self.clone();
         async move {
             ensure!(workspace.live(), "workspace offline");

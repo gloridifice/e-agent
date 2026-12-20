@@ -1,5 +1,6 @@
 use std::{fmt, path::PathBuf};
 
+#[cfg(feature = "local")]
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
@@ -234,7 +235,7 @@ pub struct Capabilities {
     pub prompt_settlement: Support,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeErrorKind {
     Unsupported,
     Rejected,
@@ -353,14 +354,18 @@ pub struct NativeCompactionText {
 
 /// Factory validation is synchronous; native startup belongs in the spawned
 /// worker. Readiness is sent only after authoritative initialization.
+#[cfg(feature = "local")]
 pub trait RuntimeFactory: Send + Sync {
     fn backend(&self) -> BackendId;
     fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError>;
 }
 
+#[cfg(feature = "local")]
 pub const COMMAND_CAPACITY: usize = 64;
+#[cfg(feature = "local")]
 pub const EVENT_CAPACITY: usize = 256;
 
+#[cfg(feature = "local")]
 pub struct RuntimeHandle {
     binding: Binding,
     commands: mpsc::Sender<CommandEnvelope>,
@@ -369,6 +374,7 @@ pub struct RuntimeHandle {
     task: Option<JoinHandle<Result<(), RuntimeError>>>,
 }
 
+#[cfg(feature = "local")]
 impl RuntimeHandle {
     pub fn binding(&self) -> Binding {
         self.binding
@@ -407,18 +413,21 @@ impl RuntimeHandle {
     }
 }
 
+#[cfg(feature = "local")]
 impl Drop for RuntimeHandle {
     fn drop(&mut self) {
         self.request_shutdown();
     }
 }
 
+#[cfg(feature = "local")]
 pub struct RuntimeEndpoint {
     pub commands: mpsc::Receiver<CommandEnvelope>,
     pub shutdown: watch::Receiver<bool>,
     pub events: RuntimeEventSender,
 }
 
+#[cfg(feature = "local")]
 #[derive(Clone)]
 pub struct RuntimeEventSender {
     binding: Binding,
@@ -426,6 +435,7 @@ pub struct RuntimeEventSender {
     shutdown: watch::Receiver<bool>,
 }
 
+#[cfg(feature = "local")]
 impl RuntimeEventSender {
     pub fn binding(&self) -> Binding {
         self.binding
@@ -447,6 +457,7 @@ impl RuntimeEventSender {
 
 /// Spawn in an active Tokio runtime. The worker must observe shutdown even
 /// during native waits, and must clean up resources before returning.
+#[cfg(feature = "local")]
 pub fn spawn_runtime<F, Fut>(binding: Binding, run: F) -> RuntimeHandle
 where
     F: FnOnce(RuntimeEndpoint) -> Fut,

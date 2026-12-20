@@ -11,7 +11,7 @@ mod keyboard;
 mod models;
 mod settings;
 mod setup;
-use e_desktop::components::{
+use e_native_ui::components::{
     popup::{MenuMark, PopupOption, menu_option, options_popup},
     shortcut::menu_label,
 };

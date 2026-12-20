@@ -5,8 +5,8 @@ use crate::{
     desktop::{Chat, PanelTab, Takeover},
 };
 use crate::{i18n::tr, port::DecisionReview};
-pub(super) use e_desktop::components::action::{TOOL_HEIGHT, composer_button};
-use e_desktop::components::{
+pub(super) use e_native_ui::components::action::{TOOL_HEIGHT, composer_button};
+use e_native_ui::components::{
     action::{TOOL_INSET, Variant, icon_button, sized_button},
     input::hinted_textarea,
     surface::ControlSize,
@@ -63,6 +63,7 @@ pub(super) fn selection_pane(
         .text_selection_scope(scope)
 }
 
+mod pane;
 mod panels;
 mod queue;
 mod scrollbar;
@@ -146,7 +147,7 @@ impl Desktop {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(ty.pane(ty.conversation, transcript))
+                .child(pane::pane(ty.rem(ty.conversation), transcript))
                 .child(bar);
             body = body.child(selection_pane(
                 pane.key_context("Transcript"),
@@ -166,7 +167,7 @@ impl Desktop {
                         );
                     let ty = typography::current(cx);
                     let preview = selection_pane(preview, c.preview.preview_scope, owner, cx);
-                    ty.pane(ty.preview, preview).into_any_element()
+                    pane::pane(ty.rem(ty.preview), preview).into_any_element()
                 }
                 PanelTab::Instance(key) => {
                     Self::terminal_body(key, &self.panels[&key], cx).into_any_element()
@@ -491,7 +492,7 @@ fn approval_overlay(
     w: &mut Window,
     cx: &Cx,
 ) -> Div {
-    use e_desktop::components::action::{Variant, button_with};
+    use e_native_ui::components::action::{Variant, button_with};
     use e_runtime::{ApprovalAction, ApprovalScope};
 
     let colors = crate::theme::colors(cx);
@@ -1349,7 +1350,7 @@ fn composer(
         .child(
             icon_button(w, cx, ("attach", k))
                 .aria_label(attach_label)
-                .tooltip(e_desktop::components::tooltip(attach_label))
+                .tooltip(e_native_ui::components::tooltip(attach_label))
                 .child(glyph(Glyph::Plus, 16.))
                 .on_click(click(cx, move |s, w, cx| s.choose(Some(k), w, cx))),
         )
@@ -1402,7 +1403,7 @@ fn composer(
         controls = controls.child(
             menus::picker_button(w, cx, ("permissions", k), Menu::Permissions(k))
                 .aria_label(hint.clone())
-                .tooltip(e_desktop::components::tooltip(hint))
+                .tooltip(e_native_ui::components::tooltip(hint))
                 .flex_shrink_0()
                 .child(glyph(Glyph::Settings2, 15.))
                 .when(show_label, |b| {
@@ -1453,7 +1454,7 @@ fn composer(
                 .child(
                     icon_button(w, cx, ("dictate", k))
                         .aria_label(mic_label.clone())
-                        .tooltip(e_desktop::components::tooltip(mic_label))
+                        .tooltip(e_native_ui::components::tooltip(mic_label))
                         .child(
                             svg()
                                 .path(mic.path())
@@ -1626,7 +1627,7 @@ fn composer(
                             .child(div().truncate().child(token.token().label().clone()))
                             .id(("inline-label", token.range().start))
                             .when_some(token.token().id().strip_prefix("file:"), |label, path| {
-                                label.tooltip(e_desktop::components::tooltip(path.to_owned()))
+                                label.tooltip(e_native_ui::components::tooltip(path.to_owned()))
                             })
                     })
             },

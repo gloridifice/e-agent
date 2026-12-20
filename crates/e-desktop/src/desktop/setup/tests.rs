@@ -14,7 +14,7 @@ fn initial_setup_waits_for_confirmation_and_agent_save_before_creating_a_draft(
     let (handle, view) = cx.update(|cx| {
         kit::init(cx);
         crate::typography::Typography::default().install(&[], cx);
-        theme::install(Default::default(), Some(tmp.path()), cx);
+        theme::install(Default::default(), Default::default(), cx);
         kit::open_window(Default::default(), cx, |w, cx| {
             cx.new(|cx| {
                 let mut desktop = Desktop::new(

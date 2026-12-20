@@ -18,6 +18,8 @@ Exact registries, defaults, payload fields, and CLI options come from source, te
 - [Development](guides/development.md) — checkout install, build, dependencies, release, Pi workflows, and diagnostic entry points.
 - [Testing and validation](guides/testing.md) — scoped checks, protocol verification, DSH upgrades, and terminal compatibility.
 - [DSH integration](guides/dsh-integration.md) — native CLI installation, ACP startup, and troubleshooting.
+- [iOS visitor](guides/mobile-ios.md) — build and package the remote client.
+- [iOS loopback acceptance](guides/ios-acceptance.md) — run a private host and exercise the app on disposable simulators.
 - [Troubleshooting](guides/troubleshooting.md) — operational symptoms and diagnostic routes.
 - [Key mappings](guides/key-mapping.md) — customization, reload, model marks, link copy, and terminal limitations.
 - [Performance measurement](guides/performance.md) — repeatable profiling and frame measurement.

@@ -1,6 +1,6 @@
 # Desktop style guide
 
-Use this guide when adding or reviewing a surface in `e-desktop`. Start with the [application components](../../crates/e-desktop/src/components.rs) and try shared controls in the [native gallery](development.md#native-desktop-windows). Keep domain actions and focus decisions in the host. The [workspace contract](../specs/presentation.md#native-desktop-workspace) describes how docks and conversations behave. This guide explains how to make them look and feel related.
+Use this guide when adding or reviewing a surface in `e-desktop`. Start with the [application components](../../crates/e-native-ui/src/components.rs) and try shared controls in the [native gallery](development.md#native-desktop-windows). Keep domain actions and focus decisions in the host. The [workspace contract](../specs/presentation.md#native-desktop-workspace) describes how docks and conversations behave. This guide explains how to make them look and feel related.
 
 ## What should stand out?
 
@@ -41,9 +41,9 @@ Keep the composer in the reading flow. In a narrow split, let the side panel yie
 
 ## Settings
 
-Use a filled [default button](../../crates/e-desktop/src/components/action.rs) for property actions such as choosing a directory or restoring defaults. Give the main action a solid accent fill. Tint destructive actions and reserve solid danger fills for the final confirmation. Keep toolbar actions and navigation transparent at rest. Do not override action backgrounds at the call site: this hides hover feedback.
+Use a filled [default button](../../crates/e-native-ui/src/components/action.rs) for property actions such as choosing a directory or restoring defaults. Give the main action a solid accent fill. Tint destructive actions and reserve solid danger fills for the final confirmation. Keep toolbar actions and navigation transparent at rest. Do not override action backgrounds at the call site: this hides hover feedback.
 
-Match single-line fields, select triggers, adjacent actions and stepper frames with the standard [control size](../../crates/e-desktop/src/components/surface.rs). Use the same faint 2 px inset stroke as the surrounding surfaces. The fill distinguishes an action from its surroundings; the stroke only traces the edge. Keep the bounds steady on hover, press, focus and disablement. Use the multiline editor’s raised fill for single-line text inputs and keep the inset unchanged on focus. Select triggers keep their control fill and tint the inset on focus instead of drawing an outer ring that a scrolling parent can clip.
+Match single-line fields, select triggers, adjacent actions and stepper frames with the standard [control size](../../crates/e-native-ui/src/components/surface.rs). Use the same faint 2 px inset stroke as the surrounding surfaces. The fill distinguishes an action from its surroundings; the stroke only traces the edge. Keep the bounds steady on hover, press, focus and disablement. Use the multiline editor’s raised fill for single-line text inputs and keep the inset unchanged on focus. Select triggers keep their control fill and tint the inset on focus instead of drawing an outer ring that a scrolling parent can clip.
 
 Keep a short property label and its control on one row when they fit. Wrap controls below long labels and stack full-width editors under their labels. Put help text immediately below the property. A switch has one target spanning the row, including the label but not separate help text. Disabled rows and unavailable stepper directions have no pointer action. Keep the value centered between equal step targets.
 
@@ -63,7 +63,7 @@ A **handle** is a visible place to grab. Use a round-ended arc centered on the u
 | Hover | Peach | Unchanged |
 | Held, including outside the hit area | Peach | Thicker on both sides of the same centerline |
 
-Show an open hand over a dock arc and close it on press. Tabs keep the default arrow until dragging starts. Keep the hand closed throughout the drag, even beyond the source. Splitters and Preview dividers keep their resize cursors. On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-desktop/src/components/motion.rs) for new handles. Keep geometry and timing values in the implementation.
+Show an open hand over a dock arc and close it on press. Tabs keep the default arrow until dragging starts. Keep the hand closed throughout the drag, even beyond the source. Splitters and Preview dividers keep their resize cursors. On release or cancellation, return to the state under the pointer. The stroke never moves the surrounding content. Reuse the [shared handle styling](../../crates/e-native-ui/src/components/motion.rs) for new handles. Keep geometry and timing values in the implementation.
 
 ## Motion and review
 

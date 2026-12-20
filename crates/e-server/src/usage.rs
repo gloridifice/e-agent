@@ -8,7 +8,7 @@ use crate::backends::{antigravity, claude, codex};
 pub(crate) mod window;
 pub use window::Window;
 
-pub const SUPPORTED: [BackendId; 3] = [BackendId::Codex, BackendId::Claude, BackendId::Antigravity];
+pub use e_runtime::local_catalog::USAGE_AGENTS as SUPPORTED;
 
 /// Empty means no applicable windows; `None` indicates a failed probe.
 pub async fn read(id: BackendId, cwd: &Path) -> Option<Vec<Window>> {

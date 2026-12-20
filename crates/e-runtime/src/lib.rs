@@ -12,10 +12,13 @@ pub mod host_catalog;
 pub mod lan;
 pub mod lifecycle;
 pub mod link;
-#[cfg(any(unix, windows))]
+#[cfg(feature = "local")]
+pub mod local_catalog;
+#[cfg(all(feature = "local", any(unix, windows)))]
 pub mod local_ipc;
 pub mod mcp;
 pub mod model_preferences;
+#[cfg(feature = "local")]
 pub mod platform;
 pub mod prompt;
 pub mod prompt_queue;
@@ -25,6 +28,7 @@ pub mod resume;
 #[cfg(any(unix, windows))]
 pub mod session_client;
 pub mod session_diagnostics;
+mod session_frame;
 pub mod shared_session;
 pub mod side;
 pub mod temp_paste;
@@ -40,6 +44,7 @@ mod agent_registry;
 pub use agent_registry::{AgentLifecycle, AgentRegistry, AgentSettings};
 mod approval;
 #[doc(hidden)]
+#[cfg(feature = "local")]
 pub mod background_process;
 mod history;
 

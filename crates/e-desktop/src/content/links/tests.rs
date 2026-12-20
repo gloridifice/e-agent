@@ -46,6 +46,9 @@ fn local_links_reveal_files_across_workspaces_and_recheck_before_reveal() {
 fn only_file_urls_to_existing_html_pages_open_as_web_links() {
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path();
+    // The opener returns a canonical URL; macOS temporary roots can use /var aliases.
+    #[cfg(unix)]
+    let cwd = &cwd.canonicalize().unwrap();
     for name in ["review page.html", "index.HTM", "install.cmd"] {
         let path = cwd.join(name);
         let url = url::Url::from_file_path(&path).unwrap();
@@ -87,7 +90,7 @@ fn hover_is_local_to_one_occurrence_of_a_url(cx: &mut TestAppContext) {
     cx.update(|cx| {
         yummy_gpui::kit::init(cx);
         crate::typography::Typography::default().install(&[], cx);
-        crate::theme::install(Default::default(), None, cx);
+        crate::theme::install(Default::default(), Default::default(), cx);
         cx.set_reduce_motion(true);
     });
     let (_, cx) = cx.add_window_view(|_, _| {
@@ -116,7 +119,7 @@ fn output_links_distinguish_click_drag_and_open(cx: &mut TestAppContext) {
     cx.update(|cx| {
         yummy_gpui::kit::init(cx);
         crate::typography::Typography::default().install(&[], cx);
-        crate::theme::install(Default::default(), None, cx);
+        crate::theme::install(Default::default(), Default::default(), cx);
     });
     let (_, cx) = cx.add_window_view(|_, _| Reply("[example link](https://example.org/)\n\n[missing file](missing.md)\n\nhttps://example.net/path.\n\n`https://example.edu/`"));
     cx.run_until_parked();

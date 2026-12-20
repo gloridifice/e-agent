@@ -27,7 +27,9 @@ git submodule update --init --recursive
 
 `cargo install e-agent --locked` installs both `e` and `e-server` from crates.io. To install or upgrade both from a checkout, run `cargo dev` from the repository root. It is an alias for `cargo install --path crates/e-agent --locked`.
 
-Before upgrading, close `e` and stop any running `e-server`. If `cargo install --list` shows `e-server` as a separately installed package, run `cargo uninstall e-server` first to avoid a binary name conflict.
+Before upgrading, let active work finish, close `e` and Desktop, and stop any running `e-server`. If `cargo install --list` shows `e-server` as a separately installed package, run `cargo uninstall e-server` first to avoid a binary name conflict.
+
+Upgrade the CLI, Desktop and their sibling `e-server` binaries together. `cargo dev` does not update Desktop. For a development checkout, run `cargo build --locked -p e-agent -p e-desktop --bins` and launch from the same build directory. If you see `incompatible session protocol`, check for an older running service or a stale sibling binary before restarting. [Local IPC](../specs/runtime-and-adapters.md#shared-session-ipc) rejects mixed versions before any request; keep the existing state directory.
 
 ## Build and run
 
@@ -82,7 +84,7 @@ Use the Windows package below to test local dictation. Packaging [builds both CP
 
 For UI changes, follow the [desktop style guide](desktop-style.md) and check the result with the fixtures below. Run `cargo run --locked -p e-desktop --example components` to explore the [native gallery](../../crates/e-desktop/examples/components.rs). It uses the application's controls and bundled presets without starting the service or saving settings. Open **Control states** to exercise step limits, disabled switches and a draft-dependent action. Try the bundled presets, 75–200% zoom, both languages and reduced motion, then check the same controls in the desktop mock for focus and layout interactions.
 
-Declare new GPUI icons in [`define_icons!`](../../crates/e-desktop/src/icons.rs) and use `Glyph::Name` instead of `IconName::Name` so the desktop binary embeds the SVG.
+Declare new GPUI icons in [`define_icons!`](../../crates/e-native-ui/src/icons.rs) and use `Glyph::Name` instead of `IconName::Name` so the desktop binary embeds the SVG.
 
 On Windows, run binaries directly from Cargo's output directory for an [isolated development environment](../specs/configuration-and-storage.md#windows-environment-selection). This applies to `cargo run` and `target/release` as well as `target/debug`. Despite its name, `cargo dev` installs into Cargo's bin directory and uses production data. Copying executables out of a Cargo profile directory also loses development detection.
 
@@ -240,7 +242,7 @@ cargo release patch --workspace
 cargo release patch --workspace --execute
 ```
 
-Cargo-release publishes the independent libraries `e-runtime` and `e-frontend` before their dependents `e-tui` and `e-server`, then `e-agent`, using one shared `v<version>` tag. The pre-release hook clears cached local-registry sources for each selected package's current version and cleans that package's build artifacts when such sources exist. This prevents repeated dry runs from reusing an older same-version archive; downloaded crates.io sources are left intact, and normal publish verification stays enabled.
+Cargo-release publishes in dependency order under one shared `v<version>` tag. `e-agent-store` follows `e-runtime` and precedes `e-server`; `e-agent` follows both `e-server` and `e-tui`. The pre-release hook clears cached local-registry sources for each selected package's current version and cleans that package's build artifacts when such sources exist. This prevents repeated dry runs from reusing an older same-version archive; downloaded crates.io sources are left intact, and normal publish verification stays enabled.
 
 Never use `--allow-dirty` or `--no-verify` for an executed release. Uncommitted changes also make the dry run fail, even if all package builds pass. A crates.io version cannot be overwritten; yank a bad version and publish a new synchronized patch instead.
 

@@ -143,7 +143,7 @@ def smoke(out, names, profile, product, build):
                 require(digest(app / name) == digest(portable / name), 'Setup mismatch: ' + name)
         if upgrade:
             expected = int(re.search(r'const SCHEMA_VERSION: i64 = (\d+);',
-                                     Path('crates/e-server/src/storage/db.rs').read_text('utf-8'))[1])
+                                     Path('crates/e-agent-store/src/storage/db.rs').read_text('utf-8'))[1])
             require(start_and_read_schema(app, state, expected) >= schema, 'History schema regressed')
             require(read_history(command) == previous_history, 'Setup upgrade changed existing history')
             require(original.read_text() == '# original', 'Setup upgrade changed existing configuration')

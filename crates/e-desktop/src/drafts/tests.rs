@@ -95,7 +95,7 @@ fn desktop_release_reopens_an_unsent_draft_and_acceptance_removes_it(cx: &mut Te
     cx.update(|cx| {
         kit::init(cx);
         crate::typography::Typography::default().install(&[], cx);
-        crate::theme::install(Default::default(), Some(tmp.path()), cx);
+        crate::theme::install(Default::default(), Default::default(), cx);
     });
     for restart in 0..3 {
         let (commands, rx) = bounded(8);
@@ -133,6 +133,10 @@ fn desktop_release_reopens_an_unsent_draft_and_acceptance_removes_it(cx: &mut Te
         let Command::Attach { key, .. } = rx.try_recv().unwrap() else {
             panic!("expected attach")
         };
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::Device(e_client::devices::DeviceCommand::Visibility(hidden))) if hidden.is_empty()
+        ));
         tx.try_send(Event::Attached(key, session.clone())).unwrap();
         tx.try_send(Event::Control(key, true)).unwrap();
         cx.run_until_parked();

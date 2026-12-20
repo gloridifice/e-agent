@@ -1,6 +1,6 @@
 use super::*;
 use crate::{i18n::Language, theme};
-use e_desktop::components::{
+use e_native_ui::components::{
     action::{Variant, button_with},
     form::{
         Segments, Toggle, choice_button, choice_buttons, description, dialog, dialog_backdrop,
@@ -621,7 +621,7 @@ impl Desktop {
                         .child(tr("设置", "Settings")),
                 )
             })
-            .child(e_desktop::components::navigation::navigation(
+            .child(e_native_ui::components::navigation::navigation(
                 "settings-nav",
                 pages,
                 page,

@@ -1,10 +1,10 @@
 use super::*;
-pub(crate) use e_desktop::components::motion::entrance;
-pub(super) use e_desktop::components::motion::{
+pub(crate) use e_native_ui::components::motion::entrance;
+pub(super) use e_native_ui::components::motion::{
     Handle, SlotFrame, changed, fade, hover_state, interactive, mix, presence, scalar, slots,
     timed_slots,
 };
-use e_desktop::components::motion::{scalar_when, switch};
+use e_native_ui::components::motion::{scalar_when, switch};
 
 pub(super) fn row_height(w: &Window) -> f32 {
     (f32::from(w.rem_size()) * 1.35 + 6.).max(30.)

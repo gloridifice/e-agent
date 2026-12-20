@@ -8,6 +8,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender, bounded};
+use e_agent_store::offline::{
+    Inspection, MAX_TEXT_BYTES, WorkspaceMaintenance, resolve_state_root,
+};
 use e_client::{
     LocalHost,
     fleet::{self, Fleet},
@@ -22,14 +25,13 @@ use e_runtime::{
     },
     local_ipc::Endpoint,
     prompt_queue::PromptDelivery,
-    session_client::{self, Attachment, Intent, RequestKey, SendError, SessionClient},
+    session_client::{
+        self, Attachment, Intent, PendingWrite, RequestKey, SendError, SessionClient,
+    },
     shared_session::{
         Action, AttachTarget, ChildTaskStatus, Control, Route, ServerMessage, Update,
         cancellable_submission,
     },
-};
-use e_server::storage::{
-    CatalogRefresh, Inspection, MAX_TEXT_BYTES, WorkspaceMaintenance, resolve_state_root,
 };
 use tokio::task::JoinSet;
 #[cfg(test)]
@@ -54,43 +56,14 @@ use crate::{
 };
 use catalog::Catalog;
 use decisions::Decisions;
+use e_client::conversation::Transcript;
 pub(crate) use preferences::Preferences;
-use transcript::Transcript;
-pub(crate) use transcript::{remote_preview, snapshot_detail};
+pub(crate) use transcript::{completion_time, remote_preview, snapshot_detail};
 
 type Models = (BackendId, Vec<ModelProvider>);
 
-#[derive(Default)]
-struct UsageProbes {
-    cwd: Option<PathBuf>,
-    jobs: JoinSet<(BackendId, Option<Vec<e_server::usage::Window>>)>,
-    active: HashMap<BackendId, tokio::task::AbortHandle>,
-}
-
-impl AgentLifecycle for UsageProbes {
-    fn register(&mut self, id: BackendId) {
-        if e_server::usage::SUPPORTED.contains(&id) && !self.active.contains_key(&id) {
-            self.schedule(id, Duration::ZERO);
-        }
-    }
-
-    fn unregister(&mut self, id: BackendId) {
-        if let Some(handle) = self.active.remove(&id) {
-            handle.abort();
-        }
-    }
-}
-
-impl UsageProbes {
-    fn schedule(&mut self, id: BackendId, delay: Duration) {
-        let Some(cwd) = self.cwd.clone() else { return };
-        let handle = self.jobs.spawn(async move {
-            tokio::time::sleep(delay).await;
-            (id, e_server::usage::read(id, &cwd).await)
-        });
-        self.active.insert(id, handle);
-    }
-}
+mod probes;
+use probes::{Probe, Probes};
 
 pub fn start(state_dir: Option<PathBuf>, first_run: bool) -> (Commands, Events) {
     let (commands, inbox) = bounded(64);
@@ -151,14 +124,13 @@ pub fn start(state_dir: Option<PathBuf>, first_run: bool) -> (Commands, Events) 
 
 async fn start_probes(
     prefs: &Preferences,
-    usage: &mut UsageProbes,
+    host: &LocalHost,
+    cwd: &Option<PathBuf>,
     out: &Sender<Event>,
-) -> Result<Option<e_server::model_probes::ModelProbes>> {
-    let Some(cwd) = usage.cwd.clone() else {
-        return Ok(None);
-    };
-    prefs.agents.apply(None, usage);
-    let probes = e_server::model_probes::ModelProbes::for_desktop(&prefs.agents, cwd);
+) -> Result<Option<Probes>> {
+    let Some(cwd) = cwd else { return Ok(None) };
+    let mut probes = Probes::new(host.clone(), cwd.clone());
+    prefs.agents.apply(None, &mut probes);
     for id in prefs.agents.iter().filter(|&id| probes.pending(id)) {
         out.send(Event::Discovery(id, Discovery::Checking)).await?;
     }
@@ -183,18 +155,13 @@ async fn run(
 ) -> Result<()> {
     let host = local_host(Endpoint::new(&root)?);
     let inspection = Inspection::new(Some(root.clone()));
-    let refresh = CatalogRefresh::new(Some(root.clone()));
     let maintenance = WorkspaceMaintenance::new(Some(root));
     let mut paste_limit = prefs.paste_limit();
-    let mut catalog = Catalog::new(&refresh, prefs).await?;
-    let mut usage = UsageProbes {
-        cwd: probe_cwd,
-        ..Default::default()
-    };
+    let mut catalog = Catalog::new(&inspection, prefs).await?;
     let mut probes = if first_run {
         None
     } else {
-        start_probes(&catalog.prefs, &mut usage, &out).await?
+        start_probes(&catalog.prefs, &host, &probe_cwd, &out).await?
     };
     let (models, updates) = bounded::<Models>(16);
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
@@ -236,41 +203,39 @@ async fn run(
                 }
                 continue;
             }
-            Some(result) = usage.jobs.join_next_with_id(), if !usage.jobs.is_empty() => {
-                if let Ok((task, (backend, windows))) = result
-                    && usage.active.get(&backend).is_some_and(|h| h.id() == task)
-                {
-                    out.send(Event::Usage(backend, windows)).await?;
-                    usage.schedule(backend, Duration::from_secs(300));
-                }
-                continue;
-            }
             update = async {
                 tokio::select! {
-                    Some((backend, result)) = async { probes.as_mut()?.next().await } => (backend, result, false),
-                    Ok((backend, providers)) = updates.recv() => (backend, Ok(providers), true),
+                    Some(probe) = async { probes.as_mut()?.next().await } => (probe, false),
+                    Ok((backend, providers)) = updates.recv() => (Probe::Models(backend, Ok(providers)), true),
                 }
             } => {
-                let (backend, result, live) = update;
+                let (probe, live) = update;
+                let (backend, result) = match probe {
+                    Probe::Usage(backend, windows) => {
+                        out.send(Event::Usage(backend, windows)).await?;
+                        continue;
+                    }
+                    Probe::Models(backend, result) => (backend, result),
+                };
                 if !catalog.prefs.agents.contains(backend) || backend == BackendId::Dsh { continue; }
                 let providers = match result {
                     Ok(providers) => providers,
                     Err(error) => {
-                        out.send(Event::Discovery(backend, Discovery::Failed(error.kind))).await?;
+                        out.send(Event::Discovery(backend, Discovery::Failed(error))).await?;
                         continue;
                     }
                 };
                 let empty = providers.iter().all(|p| p.models.is_empty());
                 if let Some(probes) = &mut probes {
                     if live && !empty {
-                        probes.unregister(backend);
+                        probes.cancel_models(backend);
                     }
                     if !live || !empty {
                         let status = if empty { Discovery::Empty } else { Discovery::Ready };
                         out.send(Event::Discovery(backend, status)).await?;
                     }
                 }
-                if let Err(error) = catalog.replace(&refresh, backend, providers, live).await {
+                if let Err(error) = catalog.replace(&host, backend, providers, live).await {
                     out.send(Event::local_error(None, format!(
                         "{}: {error:#}",
                         tr("保存模型列表失败", "Failed to save model catalog")
@@ -296,11 +261,15 @@ async fn run(
             Command::ScanAgents(token) => {
                 let out = out.clone();
                 let fallback = catalog.prefs.agents.clone();
-                tokio::spawn(async move {
-                    let scan = tokio::task::spawn_blocking(move || {
-                        let configured = Preferences::configured_agents().unwrap_or(Some(fallback));
-                        (e_server::model_probes::installed_agents(), configured)
-                    });
+                let host = host.clone();
+                lists.spawn(async move {
+                    let scan = async {
+                        let configured = tokio::task::spawn_blocking(move || {
+                            Preferences::configured_agents().unwrap_or(Some(fallback))
+                        })
+                        .await?;
+                        Ok::<_, anyhow::Error>((host.installed_agents().await?, configured))
+                    };
                     let event = match tokio::time::timeout(Duration::from_secs(8), scan).await {
                         Ok(Ok((installed, configured))) => {
                             Event::SetupScan(token, installed, configured)
@@ -353,11 +322,8 @@ async fn run(
                     {
                         out.send(Event::Discovery(id, Discovery::Checking)).await?;
                     }
-                }
-                if !first_run {
-                    saved.agents.apply(Some(&catalog.prefs.agents), &mut usage);
-                } else if setup {
-                    probes = start_probes(&saved, &mut usage, &out).await?;
+                } else if first_run && setup {
+                    probes = start_probes(&saved, &host, &probe_cwd, &out).await?;
                     first_run = false;
                 }
                 catalog.prefs = saved;
@@ -370,7 +336,13 @@ async fn run(
             Command::ReadDictationContext(id, reply) => {
                 let inspection = inspection.clone();
                 lists.spawn(async move {
-                    use e_server::storage::{ContextKind, ContextQuery, ContextRange};
+                    use e_agent_store::offline::{
+                        ContextKind, ContextQuery, ContextRange, ConversationId,
+                    };
+                    let Ok(id) = ConversationId::parse(&id) else {
+                        let _ = reply.send(Vec::new());
+                        return;
+                    };
                     let query = ContextQuery {
                         kinds: vec![ContextKind::User, ContextKind::Assistant],
                         range: ContextRange::RecentTurns(3),
@@ -493,7 +465,7 @@ async fn run(
                 continue;
             }
             Command::DeleteProject(path) => {
-                use e_server::storage::{ConflictReason, Error};
+                use e_agent_store::offline::{ConflictReason, Error};
                 let result = maintenance
                     .delete_project(path.clone())
                     .await
@@ -759,7 +731,7 @@ async fn run(
 }
 
 async fn delete_temporary(maintenance: &WorkspaceMaintenance, id: &str) -> Result<(), String> {
-    use e_server::storage::{ConflictReason, ConversationId, Error};
+    use e_agent_store::offline::{ConflictReason, ConversationId, Error};
     let id = ConversationId::parse(id).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
@@ -1034,6 +1006,15 @@ impl Client {
                 .await?;
             return Ok(client);
         };
+        let mut transcript = match &origin {
+            Origin::Local { snapshots, .. } => {
+                let mut transcript = Transcript::new(&conversation, &stream, binding);
+                transcript.source(snapshots.clone(), conversation.clone());
+                transcript
+            }
+            Origin::Visitor(_) => Transcript::remote(&conversation, &stream, binding),
+        };
+        transcript.presentation = transcript::presentation();
         let mut client = Self {
             key,
             out,
@@ -1056,7 +1037,7 @@ impl Client {
             uploading: None,
             staging: JoinSet::new(),
             history_remaining: HISTORY_BATCH.saturating_sub(entries.len()),
-            transcript: Transcript::new(&conversation, &stream, binding),
+            transcript,
             waiting: vec![],
             decisions: Decisions::default(),
             context_window: None,
@@ -1081,13 +1062,8 @@ impl Client {
             client.decisions = old.decisions;
             client.decisions.retire();
         }
-        if let Origin::Local { snapshots, .. } = &client.origin {
-            client
-                .transcript
-                .source(snapshots.clone(), client.session.id.clone());
-        } else {
+        if matches!(client.origin, Origin::Visitor(_)) {
             client.session.cwd.clear();
-            client.transcript.remote = true;
         }
         client.transcript.history(entries, before.is_some());
         client.transcript.restoring = true;
@@ -1183,6 +1159,9 @@ impl Client {
                 Ok(command) = rx.recv() => self.command(subscription, command).await?,
                 delivery = subscription.next() => {
                     let delivery = delivery?;
+                    if let Some(owner) = &delivery.request {
+                        anyhow::ensure!(self.pending.as_ref().is_some_and(|request| &request.key == owner), "unmatched desktop reply");
+                    }
                     self.inbound(delivery.message).await?;
                     subscription.commit(delivery.token)?;
                 },
@@ -1222,8 +1201,13 @@ impl Client {
         Ok(())
     }
 
+    fn batch(&mut self, reset: bool) -> e_client::conversation::Batch {
+        zone!("Live.Publish");
+        self.transcript.publish(self.decisions.questions(), reset)
+    }
+
     async fn flush(&mut self) -> Result<()> {
-        let batch = self.transcript.publish(&self.decisions, false);
+        let batch = self.batch(false);
         self.out
             .send(Event::Responding(self.key, self.transcript.responding()))
             .await?;
@@ -1289,7 +1273,7 @@ impl Client {
     async fn command(&mut self, subscription: &mut SessionClient, command: Command) -> Result<()> {
         if let Command::Resync(_, view) = command {
             if view == self.transcript.view() {
-                let batch = self.transcript.publish(&self.decisions, true);
+                let batch = self.batch(true);
                 self.out.send(Event::Transcript(self.key, batch)).await?;
             }
             return Ok(());
@@ -1518,35 +1502,35 @@ impl Client {
             return Ok(());
         }
         let takeover = matches!(intent, Intent::TakeControl);
-        let (key, failure) = match subscription.request(intent).await {
-            Ok(key) => (key, None),
-            Err(SendError::Unknown(key, error)) => (key, Some(error)),
-            Err(SendError::Unsent(_)) => {
-                let reason = tr(
-                    "请求未发送，请检查会话状态",
-                    "Request not sent. Check session state.",
-                );
-                let event = if takeover {
-                    Event::TakeoverFailed(self.key, reason.into())
-                } else if prompt_edit.is_some() {
-                    Event::Prompts(Err(reason.into()))
-                } else if permission_edit {
-                    Event::local_error(None, reason)
-                } else if deciding {
-                    self.decisions.changed = true;
-                    self.publish_state().await?;
-                    Event::DecisionFailed(self.key, reason.into())
-                } else if edit {
-                    Event::Edited(self.key, Err(reason.into()))
-                } else if let Some(text) = text {
-                    Event::Rejected(self.key, text, reason.into(), NoticeSource::Local)
-                } else {
-                    Event::failure(NoticeSource::Local, failure_kind, Some(self.key), reason)
-                };
-                self.out.send(event).await?;
-                return Ok(());
-            }
-        };
+        let PendingWrite { key, failure } =
+            match PendingWrite::track(subscription.request(intent).await) {
+                Ok(write) => write,
+                Err(_) => {
+                    let reason = tr(
+                        "请求未发送，请检查会话状态",
+                        "Request not sent. Check session state.",
+                    );
+                    let event = if takeover {
+                        Event::TakeoverFailed(self.key, reason.into())
+                    } else if prompt_edit.is_some() {
+                        Event::Prompts(Err(reason.into()))
+                    } else if permission_edit {
+                        Event::local_error(None, reason)
+                    } else if deciding {
+                        self.decisions.changed = true;
+                        self.publish_state().await?;
+                        Event::DecisionFailed(self.key, reason.into())
+                    } else if edit {
+                        Event::Edited(self.key, Err(reason.into()))
+                    } else if let Some(text) = text {
+                        Event::Rejected(self.key, text, reason.into(), NoticeSource::Local)
+                    } else {
+                        Event::failure(NoticeSource::Local, failure_kind, Some(self.key), reason)
+                    };
+                    self.out.send(event).await?;
+                    return Ok(());
+                }
+            };
         if deciding {
             self.decisions.sent();
             if text.is_none()
@@ -1594,10 +1578,9 @@ impl Client {
                 "upload unavailable",
             ))),
         };
-        let (key, failure) = match result {
-            Ok(key) => (key, None),
-            Err(SendError::Unknown(key, error)) => (key, Some(error)),
-            Err(SendError::Unsent(_)) => {
+        let PendingWrite { key, failure } = match PendingWrite::track(result) {
+            Ok(write) => write,
+            Err(_) => {
                 self.out
                     .send(Event::Rejected(
                         self.key,

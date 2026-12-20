@@ -5,8 +5,10 @@ use crate::{
     session_client::remote::SessionStream,
 };
 use anyhow::{bail, ensure, Result};
+#[cfg(feature = "local")]
+pub use content::relay_content;
 pub(crate) use content::upload;
-pub use content::{download, relay_content, Transfer, TransferRequest};
+pub use content::{download, Transfer, TransferRequest};
 use quinn::{Connection, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

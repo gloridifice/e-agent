@@ -2378,6 +2378,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "e-agent-store"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "directories",
+ "e-runtime",
+ "getrandom 0.4.3",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "e-client"
 version = "0.3.0"
 dependencies = [
@@ -2402,8 +2421,10 @@ dependencies = [
  "chrono",
  "cpal",
  "directories",
+ "e-agent-store",
  "e-client",
  "e-frontend",
+ "e-native-ui",
  "e-runtime",
  "e-server",
  "embed-resource",
@@ -2414,16 +2435,10 @@ dependencies = [
  "ignore",
  "image",
  "markdown",
- "mermaid-svg",
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
  "percent-encoding",
  "portable-pty",
- "ratex-font",
- "ratex-layout",
- "ratex-parser",
- "ratex-render",
- "ratex-types",
  "raw-window-handle",
  "reqwest",
  "resvg 0.46.0",
@@ -2456,12 +2471,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "e-mobile"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "e-client",
+ "e-native-ui",
+ "e-runtime",
+ "gpui-pre-ios",
+ "image",
+ "tokio",
+ "yummy-gpui",
+]
+
+[[package]]
+name = "e-native-ui"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "e-frontend",
+ "image",
+ "markdown",
+ "mermaid-svg",
+ "ratex-font",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-render",
+ "ratex-types",
+ "resvg 0.46.0",
+ "serde",
+ "serde_json",
+ "toml 1.1.4+spec-1.1.0",
+ "tracy-client",
+ "yummy-gpui",
+]
+
+[[package]]
 name = "e-runtime"
 version = "0.3.0"
 dependencies = [
  "anyhow",
  "argon2",
  "aws-lc-rs",
+ "objc2-core-foundation",
+ "objc2-security",
  "opaque-ke",
  "pulldown-cmark",
  "quinn",
@@ -2486,6 +2540,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "directories",
+ "e-agent-store",
  "e-runtime",
  "e-tui",
  "futures-util",

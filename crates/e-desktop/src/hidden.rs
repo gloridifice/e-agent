@@ -29,7 +29,7 @@ pub(super) fn run(
     let result = Rc::new(Cell::new(None));
     let exit = result.clone();
     platform::application()?
-        .with_assets(e_desktop::DesktopAssets)
+        .with_assets(e_native_ui::NativeAssets)
         .run(move |cx| {
             cx.set_global(Hidden);
             let startup = open(cx).and_then(|(handle, view)| {

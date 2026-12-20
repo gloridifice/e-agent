@@ -27,6 +27,33 @@ Before committing Rust changes, `cargo fmt --all --check` must pass.
 
 Tests must not depend on external configuration or theme files. Do not add tests for theme styling.
 
+## Client composition
+
+Run [the composition check](../../tools/acceptance/client-composition.mjs) separately for each production target. A workspace build can unify Cargo features that an isolated app must not enable. The check follows normal dependency edges, rejects local IPC and sharing features on mobile and rejects the direct visitor on Desktop. It then builds the selected package unless `--graph-only` is supplied.
+
+```sh
+node tools/acceptance/client-composition.mjs desktop --features preview
+node tools/acceptance/client-composition.mjs desktop --target x86_64-pc-windows-msvc --graph-only
+node tools/acceptance/client-composition.mjs native-ui
+node tools/acceptance/client-composition.mjs terminal
+node tools/acceptance/client-composition.mjs tui
+node tools/acceptance/client-composition.mjs mobile --package e-client --no-default-features --features direct
+node tools/acceptance/client-composition.mjs mobile --package e-mobile --graph-only
+```
+
+Check the visitor library and app separately. Use the [iOS packaging tool](mobile-ios.md) for the application identifier and [loopback acceptance](ios-acceptance.md) for pairing, platform identity storage and session recovery. A passing graph does not verify runtime behavior.
+
+## Loopback visitor recovery on macOS
+
+Use the isolated deterministic Pi peer, not a configured account. The ignored tests include the real continuation timeout. Run from the repository root:
+
+```sh
+cargo test --locked -p e-client --features lan,direct --lib fleet::tests -- --include-ignored --test-threads=2
+cargo test --locked -p e-desktop --features e-server/lan --bin e-desktop live_proxy_unknown_delivery_recovers_without_resending -- --ignored --nocapture
+```
+
+The relay drops replies but leaves the outbound submission intact. Both visitors must reconcile the original host queue without resending. The Desktop test uses GPUI test input and real service connections to check the warning, draft and recovered controls. It does not qualify a native window or a second physical machine.
+
 ## Desktop agent acceptance
 
 The [supervisor skill](../../.agents/skills/desktop-agent-acceptance/SKILL.md) drives the [runner](../../tools/desktop-accept.mjs) in a Windows interactive DirectX session. Use Node.js 24, FFmpeg with `drawtext`, Windows Arial, and the [native build prerequisites](development.md#native-desktop-windows). The build stages matching debug-only binaries under the Cargo target directory. It does not install a CLI or log in. Rebuild after changing Rust or the GPUI submodule.
@@ -168,7 +195,7 @@ On Windows, run the remote checks with the same isolated Messages fixture and a 
 ```powershell
 $env:EAGENT_CLAUDE_EXECUTABLE = 'C:\path\to\claude.exe'
 cargo test --locked -p e-agent --no-default-features --test claude_native -- --real-claude-lan $env:EAGENT_CLAUDE_EXECUTABLE
-cargo build --locked -p e-agent --bin e-server
+cargo build --locked -p e-agent --bin e-server --features lan
 cargo test --locked -p e-desktop --bin e-desktop -- desktop_native_gallery --ignored --test-threads=1
 ```
 
@@ -176,7 +203,7 @@ The first test interrupts QUIC during an approval and after a write but before t
 
 ## Native LAN pairing acceptance
 
-Build matching Preview clients and services on Windows x64 and Apple Silicon macOS: `cargo build --locked --release -p e-agent -p e-desktop --bin e-server --bin e-desktop --features e-desktop/preview`. Follow the [LAN setup](development.md#lan-workspaces) with separate state and configuration roots and isolated projects. Swap the host and visitor roles between the physical machines. Across the two directions, pair through discovery with a generated code and through manual address entry with a custom password. Verify a rejection or cancellation, temporary access, approved listing and mount, disconnect, remembered reconnect after restart, and host revocation. Keep secrets out of screenshots and logs. The user must handle native access prompts and approval decisions. Loopback, protocol and fixture results do not establish live desktop or physical network acceptance.
+Build matching Preview clients and services on Windows x64 and Apple Silicon macOS: `cargo build --locked --release -p e-agent -p e-desktop --bin e-server --bin e-desktop --features e-agent/lan,e-desktop/preview`. Follow the [LAN setup](development.md#lan-workspaces) with separate state and configuration roots and isolated projects. Swap the host and visitor roles between the physical machines. Across the two directions, pair through discovery with a generated code and through manual address entry with a custom password. Verify a rejection or cancellation, temporary access, approved listing and mount, disconnect, remembered reconnect after restart, and host revocation. Keep secrets out of screenshots and logs. The user must handle native access prompts and approval decisions. Loopback, protocol and fixture results do not establish live desktop or physical network acceptance.
 
 ## Cursor compatibility gate
 

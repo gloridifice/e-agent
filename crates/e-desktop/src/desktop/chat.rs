@@ -254,7 +254,7 @@ impl SessionState {
     pub(super) fn observe_title(&mut self, items: &[Item]) {
         if (self.info.title.is_empty()
             || self.info.title == "新会话"
-            || self.info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE)
+            || self.info.title == e_agent_store::offline::DEFAULT_CONVERSATION_TITLE)
             && let Some(Item::User(text)) = items.iter().find(|i| matches!(i, Item::User(_)))
         {
             self.info.title = text

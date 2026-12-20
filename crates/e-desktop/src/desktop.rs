@@ -614,7 +614,7 @@ impl Desktop {
         } else {
             self.aliases.get(&info.id).unwrap_or(&info.title)
         };
-        if t.trim().is_empty() || t == e_server::storage::DEFAULT_CONVERSATION_TITLE {
+        if t.trim().is_empty() || t == e_agent_store::offline::DEFAULT_CONVERSATION_TITLE {
             tr("新会话", "New conversation").into()
         } else {
             t.lines()
@@ -1973,7 +1973,7 @@ impl Desktop {
             }
             Usage(id, windows) => self.usage.update(id, windows),
             Models(m) => {
-                for id in e_server::usage::SUPPORTED {
+                for id in e_runtime::local_catalog::USAGE_AGENTS {
                     if !m.iter().any(|r| r.backend == id) {
                         self.usage.remove(id);
                     }
@@ -2017,7 +2017,7 @@ impl Desktop {
                         }
                     }
                     if info.title.trim().is_empty()
-                        || info.title == e_server::storage::DEFAULT_CONVERSATION_TITLE
+                        || info.title == e_agent_store::offline::DEFAULT_CONVERSATION_TITLE
                     {
                         info.title.clone_from(&c.session.info.title);
                     }

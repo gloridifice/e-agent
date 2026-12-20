@@ -2,7 +2,7 @@
 
 #[cfg(feature = "acceptance")]
 pub mod acceptance;
-pub mod artifacts;
+pub use e_agent_store::{artifacts, storage, worktrees};
 mod backends;
 #[doc(hidden)]
 pub mod cli;
@@ -21,11 +21,8 @@ mod prompts;
 pub mod remote_resources;
 #[doc(hidden)]
 pub mod shared_session;
-pub mod storage;
 mod tool_privacy;
 pub mod usage;
-#[doc(hidden)]
-pub mod worktrees;
 
 /// In-process composition entry points used until the frontend migrates to IPC.
 #[doc(hidden)]

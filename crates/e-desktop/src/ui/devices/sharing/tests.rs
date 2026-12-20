@@ -17,7 +17,7 @@ fn lan_sharing_survives_restart_and_stop_preserves_fields(cx: &mut TestAppContex
     cx.update(|cx| {
         kit::init(cx);
         crate::typography::Typography::default().install(&[], cx);
-        crate::theme::install(Default::default(), Some(dir.path()), cx);
+        crate::theme::install(Default::default(), Default::default(), cx);
     });
     let launch = |cx: &mut TestAppContext, demo| {
         let (commands, rx) = async_channel::unbounded();

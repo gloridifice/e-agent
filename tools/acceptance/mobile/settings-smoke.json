@@ -1,0 +1,12 @@
+[
+  {"action":"portrait"},
+  {"action":"launch","language":"en"},
+  {"action":"tap","text":"General"},
+  {"action":"expect","text":"Software Update"},
+  {"action":"tap","text":"About"},
+  {"action":"expect","text":"Model Name"},
+  {"action":"home"},
+  {"action":"activate"},
+  {"action":"expect","text":"Model Name"},
+  {"action":"capture","text":"settings-after-foreground"}
+]

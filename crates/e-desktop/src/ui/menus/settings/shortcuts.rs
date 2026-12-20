@@ -5,7 +5,7 @@ use crate::{
     i18n::{action_name, scope_name},
     shortcuts::{Capture, Field},
 };
-use e_desktop::components::{
+use e_native_ui::components::{
     action::disabled_button, form::section, popup::OptionsPopup, shortcut::keycap,
 };
 
@@ -177,7 +177,7 @@ impl Desktop {
             let (cap, amount) = interactive(("replace", i), w, cx);
             keys = keys.child(
                 keycap(cap, key.to_string(), amount, cx)
-                    .tooltip(e_desktop::components::tooltip(tr(
+                    .tooltip(e_native_ui::components::tooltip(tr(
                         "点击替换快捷键",
                         "Click to replace shortcut",
                     )))

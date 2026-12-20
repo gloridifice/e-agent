@@ -1,6 +1,6 @@
 mod branch;
 use super::content::Streams;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 use super::{RemoteHold, Scope, Service};
 use crate::{host_catalog::HostCatalog, storage::ConversationId};

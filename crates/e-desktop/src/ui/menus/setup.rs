@@ -1,6 +1,6 @@
 use super::*;
 use crate::{desktop::Setup, i18n::Language, theme};
-use e_desktop::components::{
+use e_native_ui::components::{
     action::{Variant, button_with, disabled_button},
     form::{Toggle, description, dialog, dialog_backdrop, dialog_stroke, section},
 };

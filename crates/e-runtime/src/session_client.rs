@@ -3,25 +3,28 @@ use std::{io, path::PathBuf, time::Duration};
 
 use crate::{
     agent::ModelSelection,
-    local_ipc::{Connection, Reader, Writer},
     session_diagnostics::Phase,
+    session_frame::{Reader, Writer},
     shared_session::{
-        AttachMode, AttachTarget, ChildDecision, ChildTaskStatus, ClientMessage, Control, Cursor,
-        HistoryEntry, ServerMessage, Submission, MAX_SNAPSHOT_FRAMES,
+        AttachMode, ChildDecision, ChildTaskStatus, ClientMessage, Control, Cursor, HistoryEntry,
+        ServerMessage, Submission, MAX_SNAPSHOT_FRAMES,
     },
     AgentEvent, BackendId, Binding,
 };
 
+#[cfg(feature = "local")]
+use crate::{local_ipc::Connection, shared_session::AttachTarget};
 pub mod remote;
 mod requests;
 #[cfg(feature = "lan")]
 pub use requests::StagedFiles;
-pub use requests::{Intent, RequestKey, SendError};
+pub use requests::{Intent, PendingWrite, RequestKey, SendError};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Read the policy of the service owning this state root, not the client's config.
+#[cfg(feature = "local")]
 pub async fn permission_level(
     endpoint: &crate::local_ipc::Endpoint,
 ) -> io::Result<crate::PermissionLevel> {
@@ -37,6 +40,7 @@ pub async fn permission_level(
     .await?
 }
 
+#[cfg(feature = "local")]
 pub async fn prompt_settings(
     endpoint: &crate::local_ipc::Endpoint,
     frontend: crate::prompt::Frontend,
@@ -55,6 +59,7 @@ pub async fn prompt_settings(
     .await?
 }
 
+#[cfg(feature = "local")]
 pub enum Advertisement {
     Standard,
     Prompts(crate::prompt::Frontend, crate::prompt::Publish),
@@ -146,6 +151,7 @@ fn validate_page(
     Ok(())
 }
 
+#[cfg(feature = "local")]
 pub async fn attach(
     connection: Connection,
     target: AttachTarget,
@@ -381,6 +387,7 @@ impl ResumePoint {
         self.cursor = None;
     }
 
+    #[cfg(feature = "local")]
     pub async fn reconnect(
         &self,
         connection: Connection,
@@ -502,5 +509,5 @@ impl SessionClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod tests;

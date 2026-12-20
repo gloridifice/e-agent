@@ -3,7 +3,7 @@ use e_client::{
     devices::{DeviceCommand as Device, Devices, Pairing, ProjectView},
     directory::{ServerId, WorkspaceKey},
 };
-use e_desktop::components::{
+use e_native_ui::components::{
     action::{Variant, button_with, sized_button},
     form::{self, Toggle},
     surface::ControlSize,
@@ -423,7 +423,7 @@ impl Desktop {
         let pending = self.devices.data.host.pending.len();
         let (width, height, rail, compact) = self.sidebar_dialog_size(w);
         let hint_height = self.key_hint_height(w);
-        let t = e_desktop::components::motion::entrance(Some(p.opened), 150., w, cx);
+        let t = e_native_ui::components::motion::entrance(Some(p.opened), 150., w, cx);
         let nav = column()
             .flex_none()
             .w(rail)
@@ -440,7 +440,7 @@ impl Desktop {
                         .child(tr("局域网", "Local network")),
                 )
             })
-            .child(e_desktop::components::navigation::navigation(
+            .child(e_native_ui::components::navigation::navigation(
                 "device-nav",
                 Page::ALL.map(Page::item),
                 p.page as usize,

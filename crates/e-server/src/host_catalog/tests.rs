@@ -7,7 +7,7 @@ use e_runtime::{
 };
 use std::{collections::HashSet, fs};
 
-#[cfg(all(windows, feature = "lan"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "lan"))]
 pub(crate) async fn while_catalog_busy(
     catalog: &HostCatalog,
     workspace: &WorkspaceId,

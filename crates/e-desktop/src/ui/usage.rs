@@ -1,6 +1,6 @@
 use super::*;
 use e_runtime::BackendId;
-use e_server::usage::{SUPPORTED, Window as Quota};
+use e_runtime::local_catalog::{USAGE_AGENTS as SUPPORTED, Window as Quota};
 use std::{collections::HashMap, f32::consts::TAU};
 
 const METER_SCALE: f32 = 0.8;
@@ -262,18 +262,23 @@ fn details(id: BackendId, windows: &[Quota], stale: bool, cx: &Cx) -> Stateful<D
                             .w(relative(f32::from(pct) / 100.)),
                     ),
                 )
-                .when_some(window.resets_at, |el, time| {
-                    el.child(
-                        div()
-                            .text_size(type_size(12.))
-                            .text_color(rgb(c.text_secondary))
-                            .child(format!(
-                                "{} {}",
-                                tr("重置", "Resets"),
-                                time.with_timezone(&chrono::Local).format("%m-%d %H:%M")
-                            )),
-                    )
-                }),
+                .when_some(
+                    window
+                        .reset_unix_ms
+                        .and_then(chrono::DateTime::from_timestamp_millis),
+                    |el, time| {
+                        el.child(
+                            div()
+                                .text_size(type_size(12.))
+                                .text_color(rgb(c.text_secondary))
+                                .child(format!(
+                                    "{} {}",
+                                    tr("重置", "Resets"),
+                                    time.with_timezone(&chrono::Local).format("%m-%d %H:%M")
+                                )),
+                        )
+                    },
+                ),
         );
     }
     card

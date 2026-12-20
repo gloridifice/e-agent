@@ -587,12 +587,9 @@ impl Desktop {
         };
         let (draft, history) = if config.correction.use_context {
             let draft = draft_excerpt(&session.original, session.selection.start);
-            let history = e_server::storage::ConversationId::parse(&session.conversation)
-                .ok()
+            let history = (!self.demo)
+                .then_some(session.conversation.clone())
                 .and_then(|conversation| {
-                    if self.demo {
-                        return None;
-                    }
                     let (reply, history) = tokio::sync::oneshot::channel();
                     self.commands
                         .try_send(Command::ReadDictationContext(conversation, reply))
@@ -731,7 +728,7 @@ impl Desktop {
                 .max_w(px(174.))
                 .overflow_hidden()
                 .child(div().truncate().child(label))
-                .tooltip(e_desktop::components::tooltip(hint))
+                .tooltip(e_native_ui::components::tooltip(hint))
                 .on_click(click(cx, move |s, w, cx| {
                     s.popup(Menu::Settings, w, cx);
                     s.menu_index = 4;

@@ -77,7 +77,7 @@ pub struct SessionStream {
 
 impl SessionStream {
     pub fn new(io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static) -> Self {
-        let (reader, writer) = crate::local_ipc::session_frames(io);
+        let (reader, writer) = crate::session_frame::session_frames(io);
         Self {
             #[cfg(feature = "lan")]
             index: None,
@@ -100,7 +100,7 @@ impl SessionStream {
         self
     }
 
-    #[cfg(feature = "lan")]
+    #[cfg(all(feature = "lan", feature = "local"))]
     pub(crate) fn proxied(
         ipc: crate::local_ipc::Connection,
         visit: crate::lan::visit::Visit,
@@ -115,7 +115,7 @@ impl SessionStream {
         }
     }
 
-    #[cfg(feature = "lan")]
+    #[cfg(all(feature = "lan", feature = "local"))]
     pub async fn relay(self, ipc: crate::local_ipc::Connection, open: Open) -> io::Result<()> {
         open.validate()?;
         let (local_read, local_write) = ipc.split();

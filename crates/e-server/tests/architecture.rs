@@ -1182,9 +1182,12 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
         packages.keys().copied().collect::<Vec<_>>(),
         [
             "e-agent",
+            "e-agent-store",
             "e-client",
             "e-desktop",
             "e-frontend",
+            "e-mobile",
+            "e-native-ui",
             "e-runtime",
             "e-server",
             "e-tui"
@@ -1208,6 +1211,26 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             .unwrap()
             .iter()
             .filter(|dep| dep["kind"].is_null())
+            .filter(|dep| {
+                if name != "e-desktop" || dep["name"] != "e-server" {
+                    return true;
+                }
+                assert_eq!(dep["target"], "cfg(windows)");
+                assert_eq!(dep["optional"], true);
+                for (feature, edges) in package["features"].as_object().unwrap() {
+                    if feature != "acceptance" {
+                        for edge in edges.as_array().unwrap() {
+                            let edge = edge.as_str().unwrap();
+                            assert!(
+                                !matches!(edge, "acceptance" | "dep:e-server" | "e-server")
+                                    && !edge.starts_with("e-server/"),
+                                "{feature} links the acceptance server"
+                            );
+                        }
+                    }
+                }
+                false
+            })
             .map(|dep| dep["name"].as_str().unwrap())
             .collect();
         let workspace: BTreeSet<_> = normal
@@ -1217,8 +1240,17 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             .collect();
         let expected = match name {
             "e-agent" => BTreeSet::from(["e-runtime", "e-server", "e-tui"]),
+            "e-server" => BTreeSet::from(["e-agent-store", "e-runtime"]),
             "e-client" => BTreeSet::from(["e-runtime"]),
-            "e-desktop" => BTreeSet::from(["e-client", "e-frontend", "e-runtime", "e-server"]),
+            "e-desktop" => BTreeSet::from([
+                "e-agent-store",
+                "e-client",
+                "e-frontend",
+                "e-native-ui",
+                "e-runtime",
+            ]),
+            "e-mobile" => BTreeSet::from(["e-client", "e-native-ui", "e-runtime"]),
+            "e-native-ui" => BTreeSet::from(["e-frontend"]),
             "e-tui" => BTreeSet::from(["e-frontend", "e-runtime"]),
             "e-runtime" | "e-frontend" => BTreeSet::new(),
             _ => BTreeSet::from(["e-runtime"]),
@@ -1238,7 +1270,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
                 }
                 &["crossterm", "ratatui"][..]
             }
-            "e-client" | "e-frontend" => &[
+            "e-agent-store" | "e-client" | "e-frontend" => &[
                 "arboard",
                 "crossterm",
                 "ratatui",
@@ -1262,7 +1294,8 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
         [
             ("e-agent", "e"),
             ("e-agent", "e-server"),
-            ("e-desktop", "e-desktop")
+            ("e-desktop", "e-desktop"),
+            ("e-mobile", "e-mobile")
         ]
     );
     assert_eq!(packages["e-agent"]["default_run"], "e");

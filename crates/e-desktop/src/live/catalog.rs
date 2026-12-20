@@ -10,12 +10,13 @@ use crate::{
     port::{Event, Session},
 };
 use anyhow::{Result, ensure};
+use e_agent_store::offline::{Inspection, UsedModel};
+use e_client::LocalHost;
 use e_runtime::{
     BackendId,
     agent::{ModelProvider, ModelSelection},
     shared_session::{AttachTarget, Route},
 };
-use e_server::storage::{CatalogRefresh, Inspection, UsedModel};
 
 pub(super) struct Catalog {
     pub(super) prefs: Preferences,
@@ -24,8 +25,8 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
-    pub(super) async fn new(refresh: &CatalogRefresh, prefs: Preferences) -> Result<Self> {
-        let (last_used, directories) = refresh.load().await?;
+    pub(super) async fn new(inspection: &Inspection, prefs: Preferences) -> Result<Self> {
+        let (last_used, directories) = inspection.startup_catalog().await?;
         Ok(Self {
             prefs,
             last_used,
@@ -47,7 +48,7 @@ impl Catalog {
 
     pub(super) async fn replace(
         &mut self,
-        refresh: &CatalogRefresh,
+        host: &LocalHost,
         backend: BackendId,
         providers: Vec<ModelProvider>,
         live: bool,
@@ -61,7 +62,7 @@ impl Catalog {
             }
             return Ok(());
         }
-        let saved = refresh.save(backend, &providers).await;
+        let saved = host.save_model_catalog(backend, providers.clone()).await;
         self.directories.insert(backend, providers);
         saved?;
         Ok(())

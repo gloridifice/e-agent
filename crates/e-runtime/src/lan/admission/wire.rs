@@ -220,6 +220,7 @@ pub async fn join(
 }
 
 // A cancelled accept must not leave a pending decision or a phantom live link.
+#[cfg(feature = "local")]
 struct Reservation<'a> {
     gate: &'a Gate,
     request: Option<u64>,
@@ -228,6 +229,7 @@ struct Reservation<'a> {
     recover_until: Option<Instant>,
 }
 
+#[cfg(feature = "local")]
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         let mut state = self.gate.state();
@@ -249,6 +251,7 @@ impl Drop for Reservation<'_> {
     }
 }
 
+#[cfg(feature = "local")]
 impl Gate {
     pub async fn accept(&self, connection: &Connection) -> Result<Admission> {
         let _slot = self.0.admissions.try_acquire()?;
@@ -563,6 +566,7 @@ impl Gate {
     }
 }
 
+#[cfg(feature = "local")]
 async fn wait_for_consent(
     connection: &Connection,
     tx: &mut quinn::SendStream,
