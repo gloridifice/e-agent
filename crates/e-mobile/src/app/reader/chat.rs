@@ -1,19 +1,21 @@
 use super::*;
 use e_native_ui::components::surface::Surface;
 
+mod activity;
+
 impl Mobile {
     fn message(&self, at: usize, msg: &Item, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let r = &self.reader;
         let c = theme::colors(cx);
         let i = r.index.token(at);
-        let source = r.index.source(at);
         let (symbol, body) = match msg {
             Item::User(text) | Item::Skill { original: text, .. } => (None, text.clone()),
             Item::Answer(answer) => (None, answer.text.clone()),
-            Item::Thinking(text) => (Some(Glyph::Hourglass), text.clone()),
-            Item::Tool { label, .. } => (Some(Glyph::SquareTerminal), label.clone()),
+            Item::Thinking(_) | Item::Tool { .. } | Item::Progress(_) => {
+                unreachable!("activity block")
+            }
             Item::Notice(text) => (Some(Glyph::CircleAlert), text.clone()),
-            Item::Progress(text) | Item::TurnOutcome(text) => (Some(Glyph::Info), text.clone()),
+            Item::TurnOutcome(text) => (Some(Glyph::Info), text.clone()),
             Item::Status(s) => (
                 Some(Glyph::Info),
                 s.text(std::time::Instant::now(), |_, en| en).1,
@@ -22,29 +24,7 @@ impl Mobile {
             Item::Btw(exchange) => (Some(Glyph::MessageSquare), exchange.question.clone()),
         };
         let text = SharedString::from(body);
-        let mut tools = row().flex_shrink_0().flex_wrap();
-        if let Some(occ) = msg.remote_image().cloned() {
-            tools = tools.child(action(("image", i), "View image", cx).on_click(cx.listener(
-                move |this, _, w, cx| {
-                    dismiss(w, cx);
-                    this.op(
-                        Op::Resource(source, occ.clone(), ResourceKind::ImagePng),
-                        cx,
-                    );
-                },
-            )));
-        }
-        if let Item::Tool { detail, .. } = msg
-            && let Some(occ) = detail.remote.clone()
-        {
-            tools = tools.child(action(("inspect", i), "Preview", cx).on_click(cx.listener(
-                move |this, _, w, cx| {
-                    dismiss(w, cx);
-                    this.op(Op::Resource(source, occ.clone(), ResourceKind::Preview), cx);
-                },
-            )));
-        }
-        tools = tools.child(copy(("copy", i), text.clone(), cx));
+        let tools = copy(("copy", i), text.clone(), cx);
         let block = column().flex_shrink_0();
         if let Some(symbol) = symbol {
             return block.child(
@@ -91,7 +71,6 @@ impl Mobile {
             .overflow_y_scroll()
             .track_scroll(&r.scroll)
             .p(px(16.))
-            .gap(px(10.))
             .when(chat.older, |v| {
                 v.child(action("older", "Older messages", cx).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -116,12 +95,7 @@ impl Mobile {
                     .my_auto(),
                 )
             })
-            .children(
-                r.items
-                    .iter()
-                    .enumerate()
-                    .map(|(at, msg)| self.message(at, msg, w, cx)),
-            );
+            .children(self.transcript(chat.older, w, cx));
         let mut page = column().flex_1().child(list);
         if r.uncertain {
             page =

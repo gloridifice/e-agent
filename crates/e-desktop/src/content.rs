@@ -132,22 +132,11 @@ fn target(index: usize, preview: &Preview) -> Stateful<Div> {
         .on_click(move |ev, window, cx| preview(index, ev.click_count() >= 2, window, cx))
 }
 
-pub(crate) const ACTIVITY_PADDING: f32 = 5.;
-pub(crate) const ACTIVITY_HEIGHT: f32 = 20.;
-const MARKER_WIDTH: f32 = 14.;
-const MARKER_GAP: f32 = 4.;
-
-fn marker_inset(cx: &App) -> Pixels {
-    let ty = crate::typography::current(cx);
-    mono(cx, MARKER_WIDTH).to_pixels(ty.rem(ty.conversation)) + px(MARKER_GAP)
-}
+use e_native_ui::content::activity::{self, marker_inset, skill_identity};
+pub(crate) use e_native_ui::content::activity::{ACTIVITY_HEIGHT, ACTIVITY_PADDING, activity_icon};
 
 pub(crate) fn activity_text_inset(cx: &App) -> Pixels {
     marker_inset(cx) + px(ACTIVITY_PADDING)
-}
-
-pub(crate) fn activity_icon(icon: Div, cx: &App) -> Div {
-    icon.w(mono(cx, MARKER_WIDTH)).mr(px(MARKER_GAP))
 }
 
 fn activity_marker(indicator: impl MessageIndicator, clock: &AnimationClock, cx: &App) -> Div {
@@ -171,31 +160,6 @@ pub(crate) fn responding(rows: &[Row], clock: &AnimationClock, cx: &App) -> (Pix
         px(gap),
         progress(tr("响应中...", "Responding..."), clock, cx),
     )
-}
-
-fn skill_identity(
-    name: &str,
-    path: Option<&str>,
-    colors: crate::theme::Colors,
-    at: Rgba,
-) -> StyledText {
-    const TAG: &str = "[skill] ";
-    let foreground = |color: Rgba| HighlightStyle {
-        color: Some(color.into()),
-        ..Default::default()
-    };
-    let mut text = format!("{TAG}{name}");
-    let mut spans = vec![
-        (0..TAG.len(), foreground(rgb(colors.rose))),
-        (TAG.len()..text.len(), foreground(rgb(colors.mist))),
-    ];
-    if let Some(path) = path {
-        let start = text.len();
-        text.push_str(" at ");
-        spans.push((start..text.len(), foreground(at)));
-        text.push_str(path);
-    }
-    StyledText::new(text).with_highlights(spans)
 }
 
 fn activity_row(
@@ -222,13 +186,7 @@ fn activity_row(
     } else {
         px(0.)
     };
-    let mut row = h_flex()
-        .min_w_0()
-        .pl(indent)
-        .flex_wrap()
-        .font(mono_font(cx))
-        .text_size(mono(cx, 13.))
-        .line_height(mono(cx, ACTIVITY_HEIGHT));
+    let mut row = activity::line(indent, cx);
     let active = items
         .iter()
         .any(|item| matches!(item, Item::Tool { timing, .. } if timing.active()));
@@ -395,13 +353,10 @@ fn activity_row(
         );
     }
     if let Some(duration) = duration {
-        row = row.flex_nowrap().w_full().child(
-            div()
-                .flex_none()
-                .ml(px(8.))
-                .text_color(rgb(colors.activity_detail))
-                .child(e_runtime::format_duration_ms(duration.as_millis() as u64)),
-        );
+        row = row.flex_nowrap().w_full().child(activity::elapsed(
+            e_runtime::format_duration_ms(duration.as_millis() as u64),
+            cx,
+        ));
     }
     row
 }
