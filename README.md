@@ -70,6 +70,15 @@ Run `e` in your project directory. Use `e --help` for launch options or `/help` 
 
 Install your agent’s official CLI and sign in.
 
+| Agent | Desktop | TUI | Automatic model discovery | Side questions (`/btw`) | Compact context (`/compact`) |
+|---|:---:|:---:|---|:---:|:---:|
+| Pi | ✓ | ✓ | Both | ✓ | ✓ |
+| Codex | ✓ | ✓ | Both | ✓ | ✓ |
+| Claude Code | ✓ | ✓ | Desktop only | ✓ | — |
+| Cursor | ✓ | ✓ | Desktop only | — | — |
+| Antigravity | ✓ | ✓ | Both | — | — |
+| DeepSeek Harness (DSH) | ✓ | ✓ | Native default only | — | — |
+
 ### Update
 
 Close both clients and stop `e-server`. Rerun the installer, replace the portable package or both CLI binaries from the same release, or repeat the Cargo install command. If Cargo lists `e-server` as a separate package, uninstall that package first.

@@ -70,6 +70,15 @@ Lancez `e` dans le dossier du projet. Consultez `e --help` pour les options de l
 
 Installez l’outil en ligne de commande officiel de l’agent de votre choix, puis connectez-vous.
 
+| Agent | Bureau | TUI | Détection automatique des modèles | Question à part (`/btw`) | Compression du contexte (`/compact`) |
+|---|:---:|:---:|---|:---:|:---:|
+| Pi | ✓ | ✓ | Les deux | ✓ | ✓ |
+| Codex | ✓ | ✓ | Les deux | ✓ | ✓ |
+| Claude Code | ✓ | ✓ | Bureau uniquement | ✓ | — |
+| Cursor | ✓ | ✓ | Bureau uniquement | — | — |
+| Antigravity | ✓ | ✓ | Les deux | — | — |
+| DeepSeek Harness (DSH) | ✓ | ✓ | Modèle par défaut de DSH uniquement | — | — |
+
 ### Mise à jour
 
 Fermez les deux clients et arrêtez `e-server`. Relancez le programme d’installation, remplacez le paquet portable ou les deux exécutables CLI d’une même version, ou répétez la commande Cargo. Si Cargo répertorie `e-server` comme paquet distinct, désinstallez d’abord ce paquet.
