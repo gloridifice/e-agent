@@ -2482,11 +2482,12 @@ name = "e-mobile"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "cc",
  "e-client",
  "e-native-ui",
  "e-runtime",
  "gpui-pre-ios",
- "serde_json",
+ "image",
  "tokio",
  "yummy-gpui",
 ]

@@ -7,8 +7,8 @@ use e_client::{
 };
 use e_runtime::{
     host_catalog::{ConversationCursor, ConversationPage, Models},
-    remote_resources::{Occurrence, ResourceKind},
-    session_client::Intent,
+    remote_resources::{MAX_IMAGE_PIXELS, Occurrence, ResourceKind, UploadSource},
+    session_client::{Intent, RequestKey, StagedFiles},
     shared_session::{Route, ServerMessage},
 };
 use std::time::Duration;
@@ -38,6 +38,9 @@ pub enum Signal {
     Session(mpsc::Sender<Op>),
     Chat(Box<Chat>, Batch),
     Preview(Source, String),
+    Image(Source, Vec<u8>),
+    Suggestions(String, Vec<String>),
+    Confirm(RequestKey),
     Receipt(bool),
     Error(&'static str),
     Lost,
@@ -46,7 +49,8 @@ pub enum Signal {
 
 pub enum Op {
     More(ConversationCursor),
-    Write(Box<Intent>),
+    Write(Box<Intent>, Vec<crate::picker::File>),
+    Complete(String),
     Resource(Source, Occurrence, ResourceKind),
     Resync,
     Older,
@@ -157,6 +161,7 @@ impl Open {
         let mut reset = true;
         self.emit(Signal::Session(tx)).await?;
         let mut pending = None;
+        let mut uploads = tokio::task::JoinSet::<std::io::Result<StagedFiles>>::new();
         let mut resources = tokio::task::JoinSet::<Result<Signal>>::new();
         loop {
             ensure!(ws.live());
@@ -169,27 +174,50 @@ impl Open {
                         pending = None;
                         self.emit(Signal::Receipt(error.is_none())).await?;
                     }
+                    if matches!(delivery.message, ServerMessage::RecoveryRequired{..}) && pending.is_some() && pending==delivery.request {
+                        self.emit(Signal::Confirm(pending.take().unwrap())).await?;
+                    }
                     chat.apply(delivery.message);
                     session.commit(delivery.token)?;
+                }
+                Some(staged) = uploads.join_next() => {
+                    ensure!(ws.live());
+                    if let Ok(files) = staged? && let Ok(write) = PendingWrite::track(session.commit_files(files).await) {
+                        pending=Some(write.key); ensure!(write.failure.is_none());
+                    } else {self.emit(Signal::Receipt(false)).await?;}
                 }
                 Some(result) = resources.join_next() => {
                     ensure!(ws.live());
                     self.emit(result?.unwrap_or(Signal::Error("Resource unavailable or protected."))).await?;
                 }
                 op = ops.recv() => match op {
-                    Some(Op::Refresh) => { if pending.is_none() {anyhow::bail!("refresh");} }
+                    Some(Op::Refresh) => { if pending.is_none() && uploads.is_empty() {anyhow::bail!("refresh");} }
+                    Some(Op::Complete(query)) if resources.is_empty() => {
+                        let workspace=ws.clone();
+                        resources.spawn(async move {let matches=workspace.complete(query.clone()).await?;Ok(Signal::Suggestions(query,matches))});
+                    }
                     Some(Op::Older) if session.can_page() => session.older().await?,
                     Some(Op::Resync) => reset=true,
                     Some(Op::Resource(source,occurrence,kind)) if resources.is_empty() => {
                         let download = ws.resource(&session,occurrence,kind);
                         resources.spawn(async move { let (_,bytes) = download.await?;
+                            if kind==ResourceKind::ImagePng {
+                                let (width,height)=image::ImageReader::with_format(std::io::Cursor::new(&bytes),image::ImageFormat::Png).into_dimensions()?;
+                                ensure!(u64::from(width)*u64::from(height)<=MAX_IMAGE_PIXELS);
+                                return Ok(Signal::Image(source,bytes));
+                            }
                             Ok(match remote_preview(&bytes,|_,en|en) {
                                 Ok(detail)=>Signal::Preview(source,detail.raw),
                                 Err(error)=>Signal::Error(error),
                             })
                         });
                     }
-                    Some(Op::Write(intent)) if pending.is_none() => {
+                    Some(Op::Write(intent,files)) if pending.is_none() && uploads.is_empty() => {
+                        if !files.is_empty() {
+                            let files=files.into_iter().enumerate().map(|(i,file)|(i as u64+1,file.kind,UploadSource::Bytes(file.bytes))).collect();
+                            uploads.spawn(ws.stage_files(&session,*intent,files));
+                            continue;
+                        }
                         match PendingWrite::track(session.request(*intent).await) {
                             Ok(write) => {pending=Some(write.key);ensure!(write.failure.is_none());}
                             Err(_) => self.emit(Signal::Receipt(false)).await?,

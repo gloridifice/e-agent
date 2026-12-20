@@ -74,8 +74,11 @@ impl Mobile {
             if w.is_window_active() {
                 let _ = this.tx.try_send(Command::Refresh);
                 this.reader.resume();
-                cx.notify();
+            } else {
+                w.blur(cx);
+                w.dismiss_virtual_keyboard();
             }
+            cx.notify();
         })
         .detach();
         Self {
@@ -117,6 +120,7 @@ impl Mobile {
             cx.notify();
             return;
         }
+        w.blur(cx);
         self.password = cx.new(|cx| InputState::new(w, cx).masked(true));
         w.dismiss_virtual_keyboard();
         self.request += 1;
@@ -143,9 +147,10 @@ impl Mobile {
                 row()
                     .justify_between()
                     .child(div().text_size(px(26.)).child("Devices"))
-                    .child(
-                        button("done", "Done", cx).on_click(|_, w, _| w.dismiss_virtual_keyboard()),
-                    ),
+                    .child(button("done", "Done", cx).on_click(|_, w, cx| {
+                        w.blur(cx);
+                        w.dismiss_virtual_keyboard();
+                    })),
             );
         for (i, host) in self.devices.outgoing.iter().enumerate() {
             let server = host.server.clone();
