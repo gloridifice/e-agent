@@ -337,9 +337,7 @@ fn agent(event: &AgentEvent, receipts: Receipts<'_>, sequence: Option<u64>) -> A
                 current: selection(current),
             })
         }
-        AgentEvent::Catalog(
-            CatalogEvent::Presets(_) | CatalogEvent::Skills(_) | CatalogEvent::Commands(_),
-        )
+        AgentEvent::Catalog(CatalogEvent::Skills(_) | CatalogEvent::Commands(_))
         | AgentEvent::GeneratedText { .. }
         | AgentEvent::Compacted { .. }
         | AgentEvent::Mcp(_) => heartbeat(),

@@ -27,7 +27,7 @@ pub fn confirm_group_stop(_pgid: i32, stop: std::io::Result<()>) -> std::io::Res
     stop
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub fn process_group_exists(pgid: i32) -> std::io::Result<bool> {
     use rustix::process::{test_kill_process_group, Pid};
     if pgid <= 1 {

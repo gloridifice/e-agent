@@ -19,7 +19,7 @@ pub(crate) use files::paste_preview_text;
 pub use files::{PasteChipId, PasteRef, PasteSubmission, SavedComposer};
 pub(crate) mod layout;
 mod macro_completion;
-pub use completion::{match_efforts, match_models, match_new_modes, match_skills};
+pub use completion::{match_efforts, match_models, match_skills};
 
 #[cfg(test)]
 use crossterm::event::KeyCode;
@@ -30,7 +30,6 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::catalog::CatalogModel;
-pub use crate::command_catalog::NewMode;
 use crate::command_catalog::{
     candidate_description, completion_context, match_command_catalog, match_fixed_subcommands,
     CommandSource, CompletionKind,
@@ -81,7 +80,6 @@ pub struct InputState {
     // Characterization fixtures retain local catalogs only in test builds;
     // production obtains them from the sole `CatalogModel` owner.
     #[cfg(test)]
-    pub new_modes: Vec<NewMode>,
     #[cfg(test)]
     pub integrated_commands: Vec<CommandDescriptor>,
     #[cfg(test)]
@@ -227,7 +225,6 @@ pub struct Suggestion {
 pub enum SuggestionKind {
     Commands,
     Subcommands,
-    Modes,
     Models,
     Efforts,
     Skills,
@@ -277,7 +274,6 @@ impl InputState {
             image_blocks: Vec::new(),
             history_limit: config.history_limit,
             #[cfg(test)]
-            new_modes: Vec::new(),
             #[cfg(test)]
             integrated_commands: Vec::new(),
             #[cfg(test)]
@@ -1107,7 +1103,6 @@ impl InputState {
     #[cfg(test)]
     fn test_catalogs(&self) -> CatalogModel {
         CatalogModel {
-            new_modes: self.new_modes.clone(),
             integrated_commands: self.integrated_commands.clone(),
             skills: self.skills.clone(),
             ..CatalogModel::default()
@@ -1250,30 +1245,6 @@ impl InputState {
                             matches,
                             descriptions,
                             kind: SuggestionKind::Subcommands,
-                        });
-                        return;
-                    }
-                    CompletionKind::NewMode => {
-                        let ranked = match_new_modes(query, &catalogs.new_modes);
-                        if ranked.is_empty() {
-                            self.suggest = None;
-                            return;
-                        }
-                        let matches: Vec<String> = ranked
-                            .iter()
-                            .map(|mode| format!("/{} {}", command.name, mode.id))
-                            .collect();
-                        let descriptions: Vec<String> = ranked
-                            .iter()
-                            .map(|mode| mode.name.clone().unwrap_or_else(|| mode.id.clone()))
-                            .collect();
-                        self.suggest = Some(Suggestion {
-                            query: self.command_prefix().to_owned(),
-                            sel: 0,
-                            sources: vec![CommandSource::Builtin; matches.len()],
-                            matches,
-                            descriptions,
-                            kind: SuggestionKind::Modes,
                         });
                         return;
                     }
@@ -2954,140 +2925,6 @@ mod tests {
                 vec![expected.to_owned()]
             );
         }
-    }
-
-    fn sample_modes() -> Vec<NewMode> {
-        vec![
-            NewMode {
-                id: "standard".into(),
-                name: Some("标准模式".into()),
-                description: Some("功能完整".into()),
-            },
-            NewMode {
-                id: "code".into(),
-                name: Some("PTC 模式".into()),
-                description: None,
-            },
-            NewMode {
-                id: "minimal".into(),
-                name: Some("极简模式".into()),
-                description: Some("双工具".into()),
-            },
-            NewMode {
-                id: "cordis".into(),
-                name: Some("创造模式".into()),
-                description: None,
-            },
-        ]
-    }
-
-    #[test]
-    fn new_space_opens_mode_popup() {
-        let mut s = state();
-        s.new_modes = sample_modes();
-        for c in "/new ".chars() {
-            s.handle_key(&key(KeyCode::Char(c)), true);
-        }
-        let suggest = s
-            .suggest
-            .as_ref()
-            .expect("mode popup opens after /new<space>");
-        assert_eq!(suggest.kind, SuggestionKind::Modes);
-        assert_eq!(suggest.matches.len(), 4, "empty query lists every mode");
-        assert_eq!(suggest.matches[0], "/new standard", "roster order is kept");
-        assert_eq!(suggest.descriptions[0], "标准模式");
-        assert_eq!(suggest.query, "/new ");
-        assert_eq!(suggest.sel, 0);
-    }
-
-    #[test]
-    fn new_mode_query_filters_by_id_and_name() {
-        let mut s = state();
-        s.new_modes = sample_modes();
-        for c in "/new m".chars() {
-            s.handle_key(&key(KeyCode::Char(c)), true);
-        }
-        let suggest = s.suggest.as_ref().expect("popup stays for a partial mode");
-        assert_eq!(suggest.matches, vec!["/new minimal"], "id prefix match");
-        assert_eq!(suggest.descriptions, vec!["极简模式"]);
-        // 创造模式 matches by its display name (substring), not its id.
-        let mut s2 = state();
-        s2.new_modes = sample_modes();
-        for c in "/new 创造".chars() {
-            s2.handle_key(&key(KeyCode::Char(c)), true);
-        }
-        let suggest2 = s2.suggest.as_ref().expect("name match opens the popup");
-        assert_eq!(suggest2.matches, vec!["/new cordis"]);
-    }
-
-    #[test]
-    fn new_mode_popup_closes_without_roster_or_on_second_space() {
-        let mut s = state();
-        for c in "/new ".chars() {
-            s.handle_key(&key(KeyCode::Char(c)), true);
-        }
-        assert!(
-            s.suggest.is_none(),
-            "no popup until the bridge sends the presets roster"
-        );
-        s.new_modes = sample_modes();
-        s.handle_key(&key(KeyCode::Char('m')), true);
-        assert!(s.suggest.is_some());
-        s.handle_key(&key(KeyCode::Char(' ')), true);
-        assert!(
-            s.suggest.is_none(),
-            "a second space leaves the command line"
-        );
-    }
-
-    #[test]
-    fn new_mode_navigation_and_enter_send_the_mode() {
-        let mut s = state();
-        s.new_modes = sample_modes();
-        for c in "/new ".chars() {
-            s.handle_key(&key(KeyCode::Char(c)), true);
-        }
-        s.handle_key(&key(KeyCode::Down), true);
-        assert_eq!(s.buf, "/new code", "Down fills the next mode");
-        let action = s.handle_key(&key(KeyCode::Enter), true);
-        assert!(
-            matches!(action, InputAction::Command { line, images, .. } if line == "/new code" && images.is_empty())
-        );
-        assert!(s.buf.is_empty());
-        assert!(s.suggest.is_none());
-    }
-
-    #[test]
-    fn new_mode_tab_cycles_and_esc_restores_query() {
-        let mut s = state();
-        s.new_modes = sample_modes();
-        for c in "/new m".chars() {
-            s.handle_key(&key(KeyCode::Char(c)), true);
-        }
-        assert!(s.suggest.is_some());
-        // Tab on a partial buffer completes the highlighted row (with a
-        // single match that fills "/new minimal"); a second Tab would
-        // cycle the one-row list in place.
-        s.handle_key(&key(KeyCode::Tab), true);
-        assert_eq!(s.buf, "/new minimal");
-        s.handle_key(&key(KeyCode::Esc), true);
-        assert_eq!(s.buf, "/new m", "Esc restores the typed query");
-        assert!(s.suggest.is_none());
-    }
-
-    #[test]
-    fn new_tab_fills_first_mode_when_popup_is_closed() {
-        let mut s = state();
-        s.new_modes = sample_modes();
-        for c in "/new ".chars() {
-            s.handle_key(&key(KeyCode::Char(c)), true);
-        }
-        assert!(s.suggest.is_some(), "popup opens on the space");
-        // The popup is open, so Tab cycles instead of filling the first
-        // match; Esc first, then Tab opens a fresh popup on row 0.
-        s.handle_key(&key(KeyCode::Esc), true);
-        s.handle_key(&key(KeyCode::Tab), true);
-        assert_eq!(s.buf, "/new standard", "Tab fills the first mode");
     }
 
     #[test]

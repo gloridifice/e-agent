@@ -42,6 +42,8 @@ jobs:
           npm install --global @earendil-works/pi-coding-agent@1.10.0 @openai/codex@0.173.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($IsWindows) { npm prefix --global >> $env:GITHUB_PATH }
+      - name: Check desktop acceptance planning and authorization
+        run: node --test tools/acceptance/desktop-plan.test.mjs
       - name: Run isolated acceptance
         env:
           MODULES: ${{ inputs.modules }}

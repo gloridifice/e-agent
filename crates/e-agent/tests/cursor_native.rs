@@ -474,7 +474,7 @@ async fn complete_conversation() -> anyhow::Result<()> {
     let root = temp.path();
     let state = Some(root.join("state"));
     let (id, cwd) = WorkspaceMaintenance::new(state.clone())
-        .create_temporary(None, route(None), None)
+        .create_temporary(None, route(None))
         .await?;
     let mut service = Service::start(root, &std::env::current_exe()?)?;
     let mut peer = service.connect(existing(id.as_str())).await?;
@@ -1026,7 +1026,7 @@ async fn failure(executable: PathBuf, scenario: Failure, synthetic: bool) -> any
 async fn uncertain(executable: PathBuf) -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let (id, cwd) = WorkspaceMaintenance::new(Some(temp.path().join("state")))
-        .create_temporary(None, route(None), None)
+        .create_temporary(None, route(None))
         .await?;
     let mut service = Service::start(temp.path(), &executable)?;
     let mut peer = service.connect(existing(id.as_str())).await?;

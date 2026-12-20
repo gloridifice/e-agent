@@ -39,20 +39,11 @@ pub(crate) fn load() -> Config {
     config
 }
 
-pub fn save(config: &Config, frontend: e_tui::FrontendKind) -> Result<(), String> {
-    let path = config_path();
-    if frontend == e_tui::FrontendKind::Dsh {
-        save_shared(&path, config, false)
-    } else {
-        save_to(&path, config)
-    }
+pub fn save(config: &Config) -> Result<(), String> {
+    save_to(&config_path(), config)
 }
 
-fn save_to(path: &std::path::Path, config: &Config) -> Result<(), String> {
-    save_shared(path, config, true)
-}
-
-fn save_shared(path: &Path, config: &Config, preserve_mode: bool) -> Result<(), String> {
+fn save_to(path: &Path, config: &Config) -> Result<(), String> {
     let edit = e_agent::storage::ConfigEdit::begin(path).map_err(|e| e.to_string())?;
     let source = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -61,10 +52,6 @@ fn save_shared(path: &Path, config: &Config, preserve_mode: bool) -> Result<(), 
     };
     let persisted = Config::from_user_toml(&source)?;
     let mut config = config.unscoped();
-    if preserve_mode {
-        // Only the DSH frontend may update the DSH default mode.
-        config.default_mode = persisted.default_mode;
-    }
     config.file_opener = persisted.file_opener;
     config.agents = persisted.agents;
     let mut document = toml::from_str::<toml::Table>(&source).map_err(|e| e.to_string())?;
@@ -94,11 +81,10 @@ mod tests {
     }
 
     #[test]
-    fn saving_shared_settings_preserves_dsh_mode() {
+    fn saving_shared_settings_preserves_registrations_and_permissions() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("e/config.toml");
         let mut config = Config {
-            default_mode: "pi".into(),
             theme: "dracula".into(),
             ..Config::default()
         };
@@ -107,12 +93,11 @@ mod tests {
         save_to(&path, &config).unwrap();
         let saved = Config::user_toml_or_default(&std::fs::read_to_string(&path).unwrap());
         assert_eq!(saved.model_default_efforts.get("p", "m"), Some("high"));
-        assert_eq!(saved.default_mode, Config::default().default_mode);
         assert_eq!(saved.theme, config.theme);
 
         std::fs::write(
             &path,
-            "default_mode = 'minimal'\n[agents]\ndisabled = ['pi']\n[permissions]\nauto_approve = false\n",
+            "[agents]\ndisabled = ['pi']\n[permissions]\nauto_approve = false\n",
         )
         .unwrap();
         let concurrent_edit = e_agent::storage::ConfigEdit::begin(&path).unwrap();
@@ -126,7 +111,6 @@ mod tests {
             document["permissions"]["auto_approve"].as_bool(),
             Some(false)
         );
-        assert_eq!(saved.default_mode, "minimal");
         assert!(!saved.agents.contains(e_runtime::BackendId::Pi));
         assert_eq!(saved.theme, config.theme);
         assert_eq!(saved.model_default_efforts.get("p", "m"), Some("high"));

@@ -6,7 +6,6 @@ impl Store {
         &self,
         parent: Option<PathBuf>,
         route: Route,
-        dsh_mode: Option<String>,
     ) -> Result<(ConversationId, PathBuf)> {
         self.request(move |db| {
             let id = ConversationId::random()?;
@@ -29,8 +28,8 @@ impl Store {
                 tx.execute("INSERT INTO conversations(id, workspace, title, shared_route, saved) VALUES(?,?,?,?,1)",
                     params![id, workspace, DEFAULT_CONVERSATION_TITLE, serde_json::to_string(&route)?])?;
                 tx.execute(
-                    "INSERT INTO temporary_sessions(conversation, workspace, identity, dsh_mode) VALUES(?,?,?,?)",
-                    params![id, workspace, identity, dsh_mode],
+                    "INSERT INTO temporary_sessions(conversation, workspace, identity) VALUES(?,?,?)",
+                    params![id, workspace, identity],
                 )?;
                 tx.commit()?;
                 Ok(())
@@ -78,17 +77,6 @@ impl Conversation {
                 return Err(Error::UnsafePath(path));
             }
             Ok(true)
-        })
-        .await
-    }
-
-    pub(crate) async fn temporary_dsh_mode(&self) -> Result<Option<String>> {
-        self.request(|db, id| {
-            Ok(db.sql.query_row(
-                "SELECT dsh_mode FROM temporary_sessions WHERE conversation=?",
-                [id],
-                |r| r.get(0),
-            )?)
         })
         .await
     }

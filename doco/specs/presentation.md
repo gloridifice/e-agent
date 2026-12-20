@@ -241,5 +241,5 @@ The desktop draws native charts in the resolved theme. Block copy returns the or
 - The model picker identifies the marked startup model with a distinct localized default suffix, separate from focus and letter marks.
 - Available model letter marks render as Bark-equivalent ` [a]` suffixes and MUST remain visible when model names are truncated.
 - Model menus show an e-configured default effort after the model name and before any letter mark. The annotation uses the subdued activity-label tone (Umber in Ferra), reserves display width before name clipping, and reads only in-memory config.
-- Pi automatic compaction MUST display `auto compacting with default model` while running and `auto compacting complete with default model` after success. It MUST NOT infer an extension-selected compaction model. Manual compaction and DSH retain their model-aware labels.
+- Pi automatic compaction MUST display `auto compacting with default model` while running and `auto compacting complete with default model` after success. It MUST NOT infer an extension-selected compaction model. Manual compaction retains its model-aware labels.
 - The terminal hardware cursor MUST remain hidden; the TUI uses a software cursor and a separate IME anchor.

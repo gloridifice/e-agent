@@ -163,7 +163,7 @@ impl Database {
                 tx.execute_batch(
                     "CREATE TABLE temporary_sessions (
                     conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
-                    workspace TEXT NOT NULL UNIQUE, identity TEXT NOT NULL, dsh_mode TEXT
+                    workspace TEXT NOT NULL UNIQUE, identity TEXT NOT NULL
                 ) STRICT;",
                 )?;
             }

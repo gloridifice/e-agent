@@ -26,7 +26,6 @@ pub struct LiveTranscript {
     native_input: Option<Input>,
     pending_steer: Option<SteeringInput>,
     consumed_steers: Vec<storage::OperationId>,
-    dsh_observation: Option<DshObservation>,
     context: Option<ContextReference>,
     pi_inputs: VecDeque<String>,
     pi_wire_hash: Option<[u8; 32]>,
@@ -34,18 +33,6 @@ pub struct LiveTranscript {
     pi_run: Option<RunId>,
     outcome: Option<RunOutcome>,
     failed: bool,
-}
-
-struct DshObservation {
-    run: RunId,
-    phase: DshCapture,
-    observe_user: bool,
-}
-
-enum DshCapture {
-    BeforeEcho(String),
-    AfterEcho,
-    Finished,
 }
 
 struct SteeringInput {
@@ -184,7 +171,6 @@ impl LiveTranscript {
             native_input: None,
             pending_steer: None,
             consumed_steers: Vec::new(),
-            dsh_observation: None,
             context,
             pi_inputs: VecDeque::new(),
             pi_wire_hash: None,
@@ -373,7 +359,7 @@ impl LiveTranscript {
         {
             self.prepare_native_input(op, request, artifacts, false)
                 .await?;
-        } else if matches!(self.backend, BackendId::Pi | BackendId::Dsh) {
+        } else if self.backend == BackendId::Pi {
             // This is attribution for observed finalized messages, not admission.
             let prompt = match request.unwrapped() {
                 AgentRequest::Input { prompt } | AgentRequest::Steer { prompt } => prompt,
@@ -582,92 +568,6 @@ impl LiveTranscript {
             .await
     }
 
-    pub(crate) async fn prepare_shared_dsh(
-        &mut self,
-        op: OperationId,
-        request: &mut AgentRequest,
-        observe_user: bool,
-    ) -> storage::Result<()> {
-        self.prepare_native_input(op, request, Vec::new(), false)
-            .await?;
-        let input = self
-            .native_input
-            .as_ref()
-            .expect("shared DSH input registered");
-        self.dsh_observation = Some(DshObservation {
-            run: input.run.clone(),
-            phase: DshCapture::BeforeEcho(input.text.clone()),
-            observe_user,
-        });
-        Ok(())
-    }
-
-    pub(crate) fn owns_dsh_user_echo(&self, event: &AgentEvent) -> bool {
-        let Some(DshCapture::BeforeEcho(expected)) = self
-            .dsh_observation
-            .as_ref()
-            .map(|observation| &observation.phase)
-        else {
-            return false;
-        };
-        matches!(event, AgentEvent::Timeline(TimelineEvent::Append(record))
-            if matches!(&record.fact, TimelineFact::UserMessage { text, source_kind, .. }
-                if expected == text && source_kind.as_deref() == Some("user")))
-    }
-
-    async fn observe_shared_dsh(&mut self, event: &AgentEvent) -> storage::Result<()> {
-        let AgentEvent::Timeline(TimelineEvent::Append(record)) = event else {
-            return Ok(());
-        };
-        let observation = self.dsh_observation.as_mut().expect("shared DSH input");
-        let content = match (&observation.phase, &record.fact) {
-            (
-                DshCapture::BeforeEcho(expected),
-                TimelineFact::UserMessage {
-                    text, source_kind, ..
-                },
-            ) if source_kind.as_deref() == Some("user") && expected == text => {
-                observation.phase = DshCapture::AfterEcho;
-                if !observation.observe_user {
-                    return Ok(());
-                }
-                RecordContent::User { text: text.clone() }
-            }
-            (
-                DshCapture::BeforeEcho(_),
-                TimelineFact::UserMessage { .. } | TimelineFact::TurnEnd { .. },
-            )
-            | (
-                DshCapture::AfterEcho,
-                TimelineFact::UserMessage { .. } | TimelineFact::TurnEnd { .. },
-            ) => {
-                observation.phase = DshCapture::Finished;
-                return Ok(());
-            }
-            (
-                DshCapture::AfterEcho,
-                fact @ (TimelineFact::ToolCall(_)
-                | TimelineFact::ToolResult { .. }
-                | TimelineFact::SubagentStarted { .. }
-                | TimelineFact::SubagentFinished { .. }
-                | TimelineFact::ToolSnapshot { .. }),
-            ) => match self.activities.observe(Some(&observation.run), fact) {
-                Some(content) => content,
-                None => return Ok(()),
-            },
-            (DshCapture::AfterEcho, TimelineFact::AssistantMessage { text, .. })
-                if !text.is_empty() =>
-            {
-                RecordContent::Assistant {
-                    text: bounded(text, storage::MAX_TEXT_BYTES),
-                }
-            }
-            _ => return Ok(()),
-        };
-        let run = observation.run.clone();
-        self.append(Some(run), content).await
-    }
-
     pub(crate) async fn settle_unobserved_dsh_cancellation(
         &mut self,
         op: Option<OperationId>,
@@ -782,9 +682,6 @@ impl LiveTranscript {
         event: &AgentEvent,
         model: Option<storage::UsedModel>,
     ) -> storage::Result<()> {
-        if self.dsh_observation.is_some() && matches!(event, AgentEvent::Timeline(_)) {
-            return self.observe_shared_dsh(event).await;
-        }
         if self.tracks_native_admission() && !self.owns(op) {
             return Ok(());
         }
@@ -989,9 +886,6 @@ impl LiveTranscript {
                 )
                 .await?;
             self.native_input = None;
-            if let Some(observation) = &mut self.dsh_observation {
-                observation.phase = DshCapture::Finished;
-            }
         }
         Ok(())
     }
@@ -999,8 +893,12 @@ impl LiveTranscript {
     fn tracks_native_admission(&self) -> bool {
         matches!(
             self.backend,
-            BackendId::Codex | BackendId::Antigravity | BackendId::Claude | BackendId::Cursor
-        ) || self.dsh_observation.is_some()
+            BackendId::Codex
+                | BackendId::Antigravity
+                | BackendId::Claude
+                | BackendId::Cursor
+                | BackendId::Dsh
+        )
     }
 
     fn matches(&self, op: Option<OperationId>, request_id: &str, session_id: &str) -> bool {
@@ -1052,10 +950,9 @@ impl LiveTranscript {
     }
 
     fn tool_run(&self) -> Option<&RunId> {
-        self.dsh_observation
+        self.native_input
             .as_ref()
-            .map(|o| &o.run)
-            .or_else(|| self.native_input.as_ref().map(|i| &i.run))
+            .map(|i| &i.run)
             .or(self.pi_run.as_ref())
     }
 
@@ -1082,18 +979,9 @@ impl LiveTranscript {
                 }
                 return Ok(());
             }
-            TimelineFact::TurnStart if self.backend == BackendId::Dsh => {
-                if self.pi_run.is_none() {
-                    self.pi_run = Some(RunId::random()?);
-                }
-                return Ok(());
-            }
             TimelineFact::UserMessage {
                 text, source_kind, ..
-            } if (self.backend == BackendId::Pi && source_kind.as_deref() == Some("user"))
-                || (self.backend == BackendId::Dsh
-                    && matches!(source_kind.as_deref(), None | Some("user"))) =>
-            {
+            } if self.backend == BackendId::Pi && source_kind.as_deref() == Some("user") => {
                 let Some(index) = self
                     .pi_inputs
                     .iter()
@@ -1125,12 +1013,6 @@ impl LiveTranscript {
                         _ => None,
                     },
                 };
-                if self.backend == BackendId::Dsh {
-                    if let (Some(run), Some(outcome)) = (self.pi_run.take(), self.outcome.take()) {
-                        self.append(Some(run), RecordContent::RunOutcome { outcome })
-                            .await?;
-                    }
-                }
                 return Ok(());
             }
             TimelineFact::RunFinished => {

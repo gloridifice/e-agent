@@ -129,10 +129,7 @@ impl<'a> Pane<'a> {
             && client.subscription.is_some()
         {
             Some(&["new", "fork", "clone"])
-        } else if client.control.controller
-            && client.subscription.is_some()
-            && (client.backend != BackendId::Dsh || client.binding.is_some())
-        {
+        } else if client.control.controller && client.subscription.is_some() {
             Some(&["fork", "clone"])
         } else {
             None
@@ -959,11 +956,7 @@ impl<'a> Workspace<'a> {
         );
         let choose = matches!(operation, OpenSide::ChooseFork);
         anyhow::ensure!(
-            if matches!(operation, OpenSide::New) {
-                client.backend == BackendId::Pi
-            } else {
-                client.backend != BackendId::Dsh || client.binding.is_some()
-            },
+            !matches!(operation, OpenSide::New) || client.backend == BackendId::Pi,
             "This side operation is not available for the current backend"
         );
         let route = match client

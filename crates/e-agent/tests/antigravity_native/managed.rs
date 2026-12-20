@@ -65,7 +65,7 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
         )
         .unwrap();
         cmd.env("EAGENT_CONFIG_DIR", temp.path());
-        cmd.env("EAGENT_EXPERIMENTAL_DSH_ACP", "1").env(
+        cmd.env(
             "EAGENT_DSH_ACP_EXECUTABLE",
             std::env::current_exe().unwrap(),
         );

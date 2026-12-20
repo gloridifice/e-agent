@@ -702,15 +702,7 @@ impl Desktop {
                 if same_model(chat.route(), &r) {
                     return;
                 }
-                if !cfg!(windows)
-                    && chat.remote.is_none()
-                    && (r.backend == BackendId::Dsh
-                        || self.chats[&k].session.info.route.backend == BackendId::Dsh)
-                {
-                    self.create_with_route(self.chats[&k].session.info.cwd.clone(), None, r, w, cx);
-                } else {
-                    self.chats.get_mut(&k).unwrap().composer.selection = Some(r);
-                }
+                self.chats.get_mut(&k).unwrap().composer.selection = Some(r);
             }
             Op::Permission(k, level) => {
                 if self.chats.get(&k).is_some_and(|chat| {

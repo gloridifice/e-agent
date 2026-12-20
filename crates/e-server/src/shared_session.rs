@@ -84,7 +84,6 @@ struct Sessions {
 struct BranchLaunch {
     pi_approval: Option<(std::path::PathBuf, bool)>,
     executable: Option<(e_runtime::BackendId, std::path::PathBuf)>,
-    dsh: Option<dsh::Options>,
 }
 
 struct Session {
@@ -319,7 +318,6 @@ impl Service {
                     cwd,
                     executable,
                     route,
-                    dsh: None,
                 }),
             ),
             AttachTarget::NewPi {
@@ -335,7 +333,6 @@ impl Service {
                     cwd,
                     executable,
                     route,
-                    dsh: None,
                 }),
             ),
             AttachTarget::NewAntigravity {
@@ -350,7 +347,6 @@ impl Service {
                     cwd,
                     executable,
                     route,
-                    dsh: None,
                 }),
             ),
             AttachTarget::NewCursor {
@@ -365,7 +361,6 @@ impl Service {
                     cwd,
                     executable,
                     route,
-                    dsh: None,
                 }),
             ),
             AttachTarget::NewClaude {
@@ -380,18 +375,16 @@ impl Service {
                     cwd,
                     executable,
                     route,
-                    dsh: None,
                 }),
             ),
-            AttachTarget::NewDsh { cwd, url, mode } => (
+            AttachTarget::NewDsh { cwd, executable } => (
                 ConversationId::random()?,
                 Some(activation::New {
                     project_approval: None,
                     backend: e_runtime::BackendId::Dsh,
                     cwd,
-                    executable: None,
+                    executable,
                     route: None,
-                    dsh: Some(dsh::Options::new(url, mode)?),
                 }),
             ),
         };

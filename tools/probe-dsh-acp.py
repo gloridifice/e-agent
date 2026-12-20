@@ -59,13 +59,14 @@ class Messages(http.server.BaseHTTPRequestHandler):
         model_paths.append(self.path)
         assert self.path == '/v1/messages', self.path
         prompt = next((m['content'] for m in reversed(req['messages']) if m['role'] == 'user'), '')
-        markers = re.findall(r'probe-(?:managed-parent|managed-retire|managed-child|first|second|cancel|recovery|parent|child|approval)', json.dumps(prompt))
+        prompt_blocks = [block.get('text', '') for block in prompt if isinstance(block, dict)] if isinstance(prompt, list) else [prompt]
+        request_text = '\n'.join(prompt_blocks).split('\n<user_request>\n', 1)[-1].split('\n<historical-reference>', 1)[0]
+        markers = re.findall(r'probe-(?:managed-parent|managed-retire|managed-child|first|second|cancel|recovery|parent|child|approval)', request_text)
         tool_results = {block.get('tool_use_id') for block in prompt if isinstance(block, dict) and block.get('type') == 'tool_result'} if isinstance(prompt, list) else set()
         if 'toolu_probe_managed_retire' in tool_results:
             marker = 'probe-managed-retire'
         else:
             marker = markers[-1] if markers else 'probe-parent'
-        prompt_blocks = [block.get('text', '') for block in prompt if isinstance(block, dict)] if isinstance(prompt, list) else [prompt]
         managed_result = any('<e_task_result>' in text.splitlines() for text in prompt_blocks)
         if managed_result:
             assert 'reply probe-managed-child' in json.dumps(prompt), prompt

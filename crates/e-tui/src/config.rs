@@ -392,9 +392,6 @@ pub struct Config {
     pub file_opener: crate::file_opener::FileOpenerConfig,
     #[serde(skip)]
     pub model_scope: Option<RuntimeModelPreferences>,
-    /// Agent-preset mode for bare `/new` and the session a fresh TUI process
-    /// opens (the bridge falls back to `standard` when this id is stale).
-    pub default_mode: String,
     pub enter_sends: bool,
     pub paste_placeholder_chars: usize,
     pub paste_file_bytes: usize,
@@ -745,7 +742,7 @@ impl Config {
 
     pub fn user_toml_or_default(source: &str) -> Self {
         Self::from_user_toml(source).unwrap_or_else(|error| {
-            eprintln!("[dshe] config parse failed ({error}); using embedded defaults");
+            eprintln!("[e] config parse failed ({error}); using embedded defaults");
             let mut config = Self::default();
             if let Ok(settings) = toml::from_str::<e_runtime::AgentSettings>(source) {
                 config.agents = settings.agents;

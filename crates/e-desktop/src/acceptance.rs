@@ -244,6 +244,13 @@ pub fn usage(key: crate::port::Key, sample: e_runtime::agent::TokenUsage) {
     *LAST_USAGE.lock().expect("usage sample") = Some((key, sample));
 }
 
+static DENY_BUTTON: std::sync::Mutex<Option<(crate::port::Key, u64, [f32; 2])>> =
+    std::sync::Mutex::new(None);
+
+pub fn deny_button(key: crate::port::Key, nonce: u64, center: [f32; 2]) {
+    *DENY_BUTTON.lock().expect("acceptance button") = Some((key, nonce, center));
+}
+
 pub fn observe(d: &Desktop, cx: &App) -> Value {
     let tab = d.layout.dock(d.layout.focused()).and_then(|dock| {
         let i = dock.tabs.iter().position(|k| *k == d.current)?;
@@ -253,6 +260,7 @@ pub fn observe(d: &Desktop, cx: &App) -> Value {
     let mut state = json!({
         "ok":true,"key":d.current,"tab":tab,"menu":d.menu.is_some(),
         "models":matches!(d.menu, Some((Menu::Models(_),_))),
+        "modelFocus": d.picker.focused,
         "marks":d.marks,"error":d.error.is_some(),"chats":d.chats.len()
     });
     if let Some(c) = d.chats.get(&d.current) {
@@ -278,9 +286,16 @@ pub fn observe(d: &Desktop, cx: &App) -> Value {
                 _=>{}
             }
         }
+        let deny = s.decision.as_ref().and_then(|(nonce, _)| {
+            DENY_BUTTON
+                .lock()
+                .expect("acceptance button")
+                .filter(|(key, id, _)| *key == d.current && id == nonce)
+                .map(|(_, _, point)| point)
+        });
         state["chat"] = json!({
             "id":s.info.id,"route":s.info.route,"selection":c.route(),"busy":c.busy(),
-            "connected":s.connected,"controller":s.controller,"decision":s.decision.is_some(),
+            "connected":s.connected,"controller":s.controller,"decision":s.decision.is_some(),"deny":deny,
             "failure":s.error.is_some(),"status":s.status,"children":s.children.len(),
             "queued":s.waiting.len(),"paused":s.callbacks_paused,"responding":s.responding,
             "phase":s.waiting.first().map(|q| q.entry.phase),"atEnd":c.viewport.at_end(),

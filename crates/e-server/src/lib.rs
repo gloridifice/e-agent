@@ -42,12 +42,6 @@ pub mod composition {
         pub use crate::backends::codex::CodexFactory;
     }
 
-    pub mod dsh {
-        pub use crate::backends::dsh::{
-            bridge, discover_models, launcher, protocol, runtime, setup,
-        };
-    }
-
     pub mod pi {
         pub use crate::backends::pi::{
             adapter, discover_models, process, protocol, session_index, session_worker, side,

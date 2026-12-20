@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { loopback } from './desktop-loopback.mjs';
 
 // Reuse the native integration peers, including their protocol assertions and synchronization gates.
 export async function antigravity(ctx) {
@@ -34,7 +36,6 @@ export async function antigravity(ctx) {
 export async function dsh(ctx) {
   appendFileSync(path.join(ctx.env.EAGENT_CONFIG_DIR, 'config.toml'), 'permissions.level = "manual"\n');
   ctx.env.EAGENT_DSH_ACP_EXECUTABLE = ctx.fixture.executable;
-  ctx.env.EAGENT_EXPERIMENTAL_DSH_ACP = '1';
   await ctx.start('dsh');
   await ctx.submit('first');
   await ctx.expect('answer-first');
@@ -49,4 +50,19 @@ export async function dsh(ctx) {
   await ctx.expect('answer-replacement');
   assert.deepEqual(readFileSync(path.join(ctx.cwd, 'acp-fixture.log'), 'utf8').trim().split(/\r?\n/),
     ['launch', 'first', 'approval', 'replacement']);
+}
+
+export async function dshNative(ctx) {
+  const peer = { cwd: ctx.cwd, kind: 'chat', policy: { children: [], sessions: [] } };
+  ctx.cleanup(await loopback(peer, ctx.env));
+  await ctx.start('dsh');
+  const token = 'QA_' + randomBytes(6).toString('hex').toUpperCase();
+  await ctx.submit(`Remember ${token} and reply with the code.`);
+  await ctx.until(screen => screen.split(token).length === 3, 'DSH rendered its own first answer', 30000);
+  assert.equal(peer.dshRequests, 1);
+  await ctx.submit('QA_RECALL: Reply with the code from my first message. No tools.');
+  await ctx.until(screen => screen.split(token).length === 4, 'DSH recalled the code on a second turn', 30000);
+  assert.equal(peer.dshRequests, 2);
+  assert.ok(!peer.peerError);
+  ctx.step('Installed DSH ACP rendered both loopback turns');
 }

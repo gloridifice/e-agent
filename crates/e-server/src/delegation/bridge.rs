@@ -168,7 +168,7 @@ enum Scope {
 
 impl PiAppBridge {
     pub fn new(url: String, token: String, ordinary_runs_only: bool) -> Self {
-        Self::with_targets(url, token, ordinary_runs_only, Targets::default().names())
+        Self::with_targets(url, token, ordinary_runs_only, Targets.names())
     }
 }
 
@@ -205,10 +205,7 @@ impl Bridge {
             (u64::from_le_bytes(secret[..8].try_into().unwrap()) & ((1 << 62) - 1)) | (1 << 62);
         let (send, requests) = mpsc::channel(CONNECTIONS);
         let auth = format!("Bearer {token}");
-        let targets = match scope {
-            Scope::DefaultRunner => Targets::default(),
-            _ => Targets::shared(),
-        };
+        let targets = Targets;
         let server = tokio::spawn(async move {
             let mut sockets = JoinSet::new();
             loop {

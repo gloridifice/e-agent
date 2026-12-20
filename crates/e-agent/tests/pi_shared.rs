@@ -1054,7 +1054,6 @@ async fn sharing(early_receipt: bool, limit: Option<&str>) {
         .arg("--state-dir")
         .arg(endpoint.state_dir())
         .env("EAGENT_CODEX_EXECUTABLE", std::env::current_exe().unwrap())
-        .env("EAGENT_EXPERIMENTAL_DSH_ACP", "1")
         .env("EAGENT_DSH_ACP_EXECUTABLE", cwd.join("missing-dsh.exe"))
         .kill_on_drop(true)
         .spawn()
@@ -1199,9 +1198,9 @@ async fn sharing(early_receipt: bool, limit: Option<&str>) {
         binding,
         Action::Delegate {
             agent: "dsh".into(),
-            brief: "Manual delegation must not use the ACP experiment".into(),
+            brief: "Missing DSH CLI must not launch a task".into(),
         },
-        "DSH does not expose correlated task settlement over WebSocket",
+        "DSH executable not found",
     )
     .await;
     fs::write(cwd.join("ask"), b"").unwrap();
@@ -1685,21 +1684,13 @@ impl TaskBridge {
         let (code, error) = self.post(json!({"action":"delegate", "call_id":"dsh-probe",
             "agent":"dsh", "prompt":"An unavailable target must not launch"}));
         assert_eq!(code, 409, "{error}");
-        let dsh = targets.iter().find(|t| t["agent"] == "dsh");
-        if cfg!(windows) {
-            let dsh = dsh.expect("opted-in DSH must be eligible");
-            assert_eq!(dsh["available"], false);
-            assert!(dsh["reason"]
-                .as_str()
-                .unwrap()
-                .contains("EAGENT_DSH_ACP_EXECUTABLE"));
-            assert_eq!(error["error"], dsh["reason"]);
-            assert_eq!(caps["unavailable_agents"], json!([]));
-        } else {
-            assert!(dsh.is_none());
-            assert_eq!(caps["unavailable_agents"][0]["agent"], "dsh");
-            assert_eq!(error["error"], caps["unavailable_agents"][0]["reason"]);
-        }
+        let dsh = targets.iter().find(|t| t["agent"] == "dsh").unwrap();
+        assert_eq!(dsh["available"], false);
+        assert!(dsh["reason"]
+            .as_str()
+            .unwrap()
+            .contains("EAGENT_DSH_ACP_EXECUTABLE"));
+        assert_eq!(error["error"], dsh["reason"]);
         assert_eq!(caps["default_execution"], "native");
         assert!(caps["execution_guidance"]
             .as_str()

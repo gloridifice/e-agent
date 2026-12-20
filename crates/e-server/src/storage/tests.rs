@@ -639,9 +639,9 @@ async fn temporary_workspace_survives_restart_and_rejects_replacement_until_retr
         backend: BackendId::Pi,
         model: None,
     };
-    let (id, path) = store.create_temporary(None, route.clone(), None).await?;
+    let (id, path) = store.create_temporary(None, route.clone()).await?;
     let (second, other) = store
-        .create_temporary(Some(root.join("custom")), route, None)
+        .create_temporary(Some(root.join("custom")), route)
         .await?;
     assert!(
         other.starts_with(root.join("custom"))

@@ -7,12 +7,7 @@ Windows and PowerShell are the primary development environment. Run commands fro
 
 ## Prerequisites
 
-The DSH frontend requires Git, Rust/Cargo, Node.js/npm, pnpm, and DSH:
-
-```powershell
-npm install --global pnpm
-npm install --global @deepseek-ai/dsh
-```
+Install Git and Rust/Cargo. To run DSH, follow the [DSH ACP installation guide](dsh-integration.md).
 
 The Pi frontend requires the official Pi runtime on `PATH`:
 
@@ -33,8 +28,6 @@ git submodule update --init --recursive
 `cargo install e-agent --locked` installs both `e` and `e-server` from crates.io. To install or upgrade both from a checkout, run `cargo dev` from the repository root. It is an alias for `cargo install --path crates/e-agent --locked`.
 
 Before upgrading, close `e` and stop any running `e-server`. If `cargo install --list` shows `e-server` as a separately installed package, run `cargo uninstall e-server` first to avoid a binary name conflict.
-
-See [DSH integration](dsh-integration.md) before changing or deploying the bridge.
 
 ## Build and run
 
@@ -253,7 +246,7 @@ Never use `--allow-dirty` or `--no-verify` for an executed release. Uncommitted 
 
 ### GitHub binary releases
 
-Pushing a stable `vX.Y.Z` tag triggers [the release workflow](../../.github/workflows/release.yml). The tag must match every Rust workspace package version; prerelease tags are not accepted. The workflow checks generated bridge assets and protocol artifacts, runs bridge tests, then builds `e` and `e-server` for Windows x64 (MSVC) and Linux x64 (GNU, built on Ubuntu 22.04).
+Pushing a stable `vX.Y.Z` tag triggers [the release workflow](../../.github/workflows/release.yml). The tag must match every Rust workspace package version; prerelease tags are not accepted. The workflow checks release versions and builds `e` and `e-server` for Windows x64 (MSVC) and Linux x64 (GNU, built on Ubuntu 22.04).
 
 Stable and Preview release notes start with direct links to the three `e-desktop-` downloads: Windows x64 Setup (recommended), Windows x64 portable ZIP and the Apple Silicon DMG. Use `TUIONLY_` archives for terminal-only installations. `UPDATER_` archives are not manual installers.
 
@@ -301,16 +294,6 @@ To preview a release's notes, check out that release tag and run:
 git cliff --config cliff.toml --offline --no-exec --use-branch-tags --current --strip header
 ```
 
-## Bridge development
-
-Bridge source changes are not visible to a running DSH service until the deployed package is replaced and DSH is restarted. Before a packaged build, run `node tools/sync-release-assets.mjs` so the DSH module in `e-server` embeds the current generated mirror. Follow [DSH integration](dsh-integration.md) for packaged and development deployment flows, and [testing](testing.md) for bridge and compatibility checks.
-
 ## Integration diagnostics
 
-```powershell
-node tools/probe-online.mjs       # check whether the bridge is online
-node tools/hello-test.mjs         # send hello and print startup frames
-cargo run --example smoke_snapshot -- tools/cache/snapshot-sample.json
-```
-
-Startup probes, snapshot capture, frame workloads, syntax workloads, Tracy, and timing environment variables are maintained in the [performance measurement methodology](performance.md). Keep this guide focused on procedures; preserve only decision-relevant current measurement evidence in the owning Doco document, not in a separate history tree.
+Use the [isolated DSH compatibility checks](testing.md#dsh-compatibility-gate) for DSH startup and ACP diagnostics. Use the [performance methodology](performance.md) for session diagnostics, timed frame and syntax workloads, and Tracy.

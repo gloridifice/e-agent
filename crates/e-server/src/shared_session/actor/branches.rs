@@ -3,7 +3,7 @@ use e_runtime::shared_session::{BranchContinuation, BranchPoint};
 
 use crate::storage::ConversationId;
 
-use super::{Actor, BackendId, BranchLaunch, Route, ServerMessage};
+use super::{Actor, BranchLaunch, Route, ServerMessage};
 
 impl Actor {
     pub(super) async fn branch_choices(&self, id: u64) -> anyhow::Result<ServerMessage> {
@@ -31,12 +31,7 @@ impl Actor {
             .upgrade()
             .context("Session service is stopping")?;
         let conversation = ConversationId::random()?;
-        let continuation = match self.backend {
-            BackendId::Dsh if self.routed_backend() => BranchContinuation::HistoryHandoff,
-            BackendId::Dsh if self.dsh.is_some() => BranchContinuation::FreshWithoutHistory,
-            BackendId::Dsh => BranchContinuation::HistoryOnly,
-            _ => BranchContinuation::HistoryHandoff,
-        };
+        let continuation = BranchContinuation::HistoryHandoff;
         let route = serde_json::to_string(&Route {
             backend: self.backend,
             model: self.send_model.clone(),
@@ -44,13 +39,12 @@ impl Actor {
         let editor = lease
             .branch_history(conversation.clone(), point, route)
             .await?;
-        if self.executable.is_some() || self.dsh.is_some() || self.pi_approval.is_some() {
+        if self.executable.is_some() || self.pi_approval.is_some() {
             registry.start_branch(
                 conversation.clone(),
                 BranchLaunch {
                     pi_approval: self.pi_approval.clone(),
                     executable: self.executable.clone(),
-                    dsh: self.dsh.clone(),
                 },
             )?;
         }

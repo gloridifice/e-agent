@@ -1,7 +1,4 @@
-use super::{
-    dsh::{bridge::adapter::normalize_server_message, protocol::ServerMessage},
-    pi::{adapter::PiAdapter, protocol::RpcRecord},
-};
+use super::pi::{adapter::PiAdapter, protocol::RpcRecord};
 use crate::native_acp::tool;
 use e_runtime::agent::{ActivityState, AgentEvent, TimelineEvent, TimelineFact, ToolActivity};
 use serde_json::{json, Value};
@@ -26,13 +23,6 @@ pub(super) fn pi(name: &str, args: &Value) -> ToolActivity {
             .record(start)
             .events
             .remove(0),
-    )
-}
-
-fn bridge(name: &str, args: &Value) -> ToolActivity {
-    let wire = json!({"type":"event","event":{"seq":1,"type":"tool/call","data":{"callId":"c1","name":name,"arguments":args.to_string()}}});
-    activity(
-        normalize_server_message(ServerMessage::from_wire(&wire.to_string()).unwrap()).unwrap(),
     )
 }
 
@@ -65,7 +55,6 @@ fn tool_contract_matches_file_search_and_list_evidence() {
     ] {
         let expected = pi(name, &args);
         assert_eq!(expected.label, label);
-        assert_eq!(bridge(name, &args), expected);
         if let Some((kind, raw)) = acp {
             let call = tool::call(&json!({"kind":kind}), &raw, None);
             assert_eq!(
@@ -90,7 +79,6 @@ fn tool_contract_preserves_explicit_shells_across_sparse_acp_updates() {
             expected.metadata.as_ref().unwrap().shell.as_deref(),
             Some(key)
         );
-        assert_eq!(bridge("run_command", &args), expected);
         let start = tool::call(&json!({"kind":"execute"}), &json!({"Shell":shell}), None);
         let update = tool::call(
             &json!({"status":"in_progress"}),

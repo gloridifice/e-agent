@@ -177,7 +177,6 @@ async fn run(
     let refresh = CatalogRefresh::new(Some(root.clone()));
     let maintenance = WorkspaceMaintenance::new(Some(root));
     let mut paste_limit = prefs.paste_limit();
-    let default_mode = prefs.default_mode.clone();
     let mut catalog = Catalog::new(&refresh, prefs).await?;
     let mut usage = UsageProbes {
         cwd: probe_cwd,
@@ -438,15 +437,7 @@ async fn run(
                     .await?;
                     continue;
                 }
-                let mode = if route.backend == BackendId::Dsh {
-                    default_mode.clone()
-                } else {
-                    None
-                };
-                match maintenance
-                    .create_temporary(root, route.clone(), mode)
-                    .await
-                {
+                match maintenance.create_temporary(root, route.clone()).await {
                     Ok((id, cwd)) => {
                         out.send(Event::TemporaryCreated(
                             Session {

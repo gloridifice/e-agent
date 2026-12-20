@@ -2,7 +2,7 @@
 
 use super::{
     normalized_session_status, AgentEvent, ApprovalCard, Arc, DrawPriority, InputPageSession,
-    Instant, Mutex, NewMode, QuestionBatch, RuntimeState, RuntimeUiState, ScrollState, UiAction,
+    Instant, Mutex, QuestionBatch, RuntimeState, RuntimeUiState, ScrollState, UiAction,
 };
 use crate::i18n::tr_args;
 
@@ -292,12 +292,7 @@ pub(super) fn apply_session(
                 app.session.working = app.session.status == crate::SessionStatus::Running;
                 app.session.provider = attached.provider;
                 app.session.model = attached.model;
-                app.session.current_mode = attached.mode.or_else(|| {
-                    app.frontend
-                        .has_legacy_controls()
-                        .then(|| app.config.default_mode.clone())
-                });
-                app.session.current_mode_seq = None;
+                app.session.current_mode = attached.mode;
                 switched
             };
             if switched {
@@ -439,26 +434,6 @@ pub(super) fn apply_catalog(
     use crate::agent::CatalogEvent;
 
     match event {
-        CatalogEvent::Presets(presets) => {
-            let modes = presets
-                .into_iter()
-                .filter(|preset| preset.unavailable_reason.is_none())
-                .map(|preset| NewMode {
-                    id: preset.id,
-                    name: preset.name,
-                    description: preset.description,
-                })
-                .collect::<Vec<_>>();
-            let catalogs = {
-                let mut app = state.lock().unwrap();
-                app.catalogs.new_modes = modes.clone();
-                app.catalogs.clone()
-            };
-            refresh_input_catalogs(state, ui, &catalogs);
-            if let Some(page) = ui.input_page.as_mut() {
-                page.apply_modes(modes.iter().map(|mode| mode.id.clone()).collect());
-            }
-        }
         CatalogEvent::Skills(skills) => {
             let catalogs = {
                 let mut app = state.lock().unwrap();

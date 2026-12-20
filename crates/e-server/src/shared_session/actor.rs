@@ -35,7 +35,7 @@ use crate::{
 };
 
 use super::{
-    activation, codex, cursor, dsh, lifecycle, measure, pi, presence, remote::Scope, BranchLaunch,
+    activation, codex, cursor, lifecycle, measure, pi, presence, remote::Scope, BranchLaunch,
     Command, Registry, Remote, Wire, HISTORY_REVIEW_PREFIX,
 };
 
@@ -91,7 +91,6 @@ struct Actor {
     executable: Option<(BackendId, PathBuf)>,
     send_model: Option<ModelSelection>,
     using_backend_default: bool,
-    dsh: Option<dsh::Options>,
     evidence: Evidence,
     scheduler: Scheduler,
     prompts: Arc<crate::prompts::Authority>,
@@ -561,7 +560,6 @@ impl Actor {
             previous_workspace,
             executable,
             route,
-            dsh,
             title,
             seed_draft,
         ) = if let Some(new) = new {
@@ -595,7 +593,6 @@ impl Actor {
                 None,
                 new.executable.map(|path| (new.backend, path)),
                 new.route,
-                new.dsh,
                 DEFAULT_CONVERSATION_TITLE.to_owned(),
                 None,
             )
@@ -637,25 +634,6 @@ impl Actor {
                     })
                 }),
             };
-            let dsh = if cfg!(windows)
-                && backend == BackendId::Dsh
-                && bindings.iter().any(|b| {
-                    Some(&b.id) == info.active_binding.as_ref()
-                        && b.compatibility == dsh::DESKTOP_ACP
-                }) {
-                Some(dsh::Options::DesktopAcp)
-            } else if temporary && backend == BackendId::Dsh && bindings.is_empty() {
-                let mode = lease
-                    .temporary_dsh_mode()
-                    .await?
-                    .unwrap_or_else(|| "standard".into());
-                Some(dsh::Options::new(
-                    "ws://127.0.0.1:3080/dsh-tui".into(),
-                    mode,
-                )?)
-            } else {
-                branch.dsh
-            };
             lease.recover_tasks().await?;
             if !temporary
                 && info.checkout.is_none()
@@ -676,14 +654,11 @@ impl Actor {
                 info.previous_workspace,
                 branch.executable,
                 route,
-                dsh,
                 info.title,
                 draft,
             )
         };
-        let recoverable =
-            backend != BackendId::Dsh || dsh.as_ref().is_some_and(dsh::Options::routed);
-        let bindings = bindings::Bindings::open(recoverable, lease.as_ref()).await?;
+        let bindings = bindings::Bindings::open(lease.as_ref()).await?;
         if let Some(lease) = &lease {
             lease.interrupt_orphaned_btw().await?;
         }
@@ -720,7 +695,6 @@ impl Actor {
             executable,
             using_backend_default: route.is_none(),
             send_model: route,
-            dsh,
             evidence: Evidence::default(),
             scheduler: Scheduler::default(),
             operations: Operations::default(),
@@ -1022,9 +996,6 @@ impl Actor {
                                     )
                                     .await?;
                             }
-                            if !self.routed_backend() {
-                                self.scheduler.defer_reply(client, id);
-                            }
                             Ok(())
                         }
                         Action::ConfirmRecovery { request, proceed } => {
@@ -1112,7 +1083,7 @@ impl Actor {
                 .await;
                 if let Some(reply) = private_reply {
                     self.direct(client, Arc::new(reply));
-                } else if result.is_err() || !self.scheduler.awaiting_reply(client, id) {
+                } else {
                     self.reply(client, id, result.err().map(|error| error.to_string()));
                 }
             }
@@ -1242,27 +1213,19 @@ impl Actor {
         }))
     }
 
-    fn uses_dsh_acp(&self) -> bool {
-        self.backend == BackendId::Dsh && self.dsh.as_ref().is_some_and(dsh::Options::is_acp)
-    }
-
-    fn routed_backend(&self) -> bool {
-        self.backend != BackendId::Dsh || self.dsh.as_ref().is_some_and(dsh::Options::routed)
-    }
-
     fn antigravity_work_unconfirmed(&self) -> bool {
         self.backend == BackendId::Antigravity && self.live.settlement_unconfirmed()
     }
 
     fn can_interrupt_before_echo(&self) -> bool {
-        (self.backend == BackendId::Claude || self.uses_dsh_acp())
+        matches!(self.backend, BackendId::Claude | BackendId::Dsh)
             && self.status != AgentStatus::Idle
             && self.scheduler.only_dispatched_prompt()
     }
 
     async fn stop_all(&mut self) -> anyhow::Result<()> {
         ensure!(
-            eligibility::implements(self.backend, self.uses_dsh_acp(), &Action::StopAll),
+            eligibility::implements(self.backend, &Action::StopAll),
             "This backend does not support interruption"
         );
         self.withdraw_history_access("cancelled");
@@ -1298,7 +1261,7 @@ impl Actor {
 
     async fn act(&mut self, action: Action) -> anyhow::Result<Option<OperationId>> {
         ensure!(
-            eligibility::implements(self.backend, self.uses_dsh_acp(), &action),
+            eligibility::implements(self.backend, &action),
             "This action is unsupported in shared {} sessions",
             self.backend.name()
         );
@@ -1378,7 +1341,7 @@ impl Actor {
                         && self.scheduler.interrupt_operation().is_none(),
                     "Wait for outstanding native input or interruption"
                 );
-                if self.uses_dsh_acp() {
+                if self.backend == BackendId::Dsh {
                     ensure!(
                         self.operations.cancellation().is_none(),
                         "DSH ACP cancellation is already pending"
@@ -1648,7 +1611,6 @@ impl Actor {
             self.pi_approval.as_ref().and_then(|(owner, approve)| {
                 (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
             }),
-            self.dsh.clone(),
             if fresh || self.bindings.fresh() {
                 activation::Launch::Fresh
             } else {
@@ -1705,10 +1667,7 @@ impl Actor {
                 .try_reserve()
                 .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?,
         );
-        if self.backend == BackendId::Dsh && is_input {
-            log.prepare_shared_dsh(operation, &mut request, !self.evidence.dsh_admission)
-                .await?;
-        } else if task_result {
+        if task_result {
             log.prepare_task_result(operation, &mut request).await?;
         } else if let AgentRequest::Steer { prompt } = &request {
             log.prepare_steer(operation, prompt).await?;
@@ -1924,31 +1883,6 @@ impl Actor {
                 ) {
                     return Ok(());
                 }
-                if self.backend == BackendId::Dsh && !self.uses_dsh_acp() {
-                    if let AgentEvent::Timeline(TimelineEvent::Append(record)) = &event {
-                        self.text.observe_compaction(&record.fact);
-                    }
-                    match &event {
-                        AgentEvent::Interaction(
-                            InteractionEvent::Approval { review: None, .. }
-                            | InteractionEvent::Question { .. },
-                        ) => {
-                            return self.broadcast(Update::Failure(
-                                "The native DSH session requested input that this shared route cannot answer".into(),
-                            ));
-                        }
-                        AgentEvent::Catalog(
-                            CatalogEvent::Commands(_)
-                            | CatalogEvent::Presets(_)
-                            | CatalogEvent::Skills(_),
-                        )
-                        | AgentEvent::Interaction(
-                            InteractionEvent::AsapQueue { .. }
-                            | InteractionEvent::QuestionResolved { .. },
-                        ) => return Ok(()),
-                        _ => {}
-                    }
-                }
                 match &event {
                     AgentEvent::Interaction(InteractionEvent::Error { code, message })
                         if is_pi
@@ -2048,7 +1982,7 @@ impl Actor {
                     _ => (),
                 }
                 let mut cancelled_without_admission = false;
-                if self.uses_dsh_acp() {
+                if self.backend == BackendId::Dsh {
                     match &event {
                         AgentEvent::Timeline(TimelineEvent::Append(record)) if matches!(&record.fact, e_runtime::agent::TimelineFact::TurnEnd { reason: Some(reason), .. } if reason == "cancelled") =>
                         {
@@ -2100,7 +2034,6 @@ impl Actor {
                 let mut admitted = false;
                 let mut handled_locally = false;
                 let mut record_echo = false;
-                let mut dsh_echo = false;
                 if let Some(log) = &mut self.log {
                     if is_pi
                         && log.pi_rejection(&event).await?.is_some()
@@ -2116,7 +2049,6 @@ impl Actor {
                             .await?;
                     } else {
                         log.original_echo(&mut event);
-                        dsh_echo = self.backend == BackendId::Dsh && log.owns_dsh_user_echo(&event);
                     }
                     let model = self
                         .live_model
@@ -2182,33 +2114,17 @@ impl Actor {
                     );
                 self.broadcast_submission_event(
                     operation,
-                    if is_pi {
-                        admitted || record_echo
-                    } else {
-                        dsh_echo
-                    },
+                    is_pi && (admitted || record_echo),
                     event,
                 )?;
-                if self.backend == BackendId::Dsh {
-                    if admitted && !self.routed_backend() {
-                        self.dsh_delivery_status(Some(if self.evidence.dsh_settlement {
-                            dsh::SETTLING
-                        } else {
-                            dsh::ADMITTED
-                        }))?;
-                    } else if dsh_settled
-                        && self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
-                    {
-                        if !self.routed_backend() {
-                            self.dsh_delivery_status(None)?;
-                        }
-                        if self.operations.cancellation() == Some(DshCancellation::Matched) {
-                            if cancelled_without_admission && self.owns_prompt(operation) {
-                                self.cancel_unadmitted_dsh()?;
-                            }
-                            self.retire_cancelled_acp().await?;
-                        }
+                if dsh_settled
+                    && self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
+                    && self.operations.cancellation() == Some(DshCancellation::Matched)
+                {
+                    if cancelled_without_admission && self.owns_prompt(operation) {
+                        self.cancel_unadmitted_dsh()?;
                     }
+                    self.retire_cancelled_acp().await?;
                 }
                 if handled_locally {
                     self.scheduler.finish_flight();
@@ -2268,15 +2184,6 @@ impl Actor {
                     }
                     return Err(error.into());
                 }
-                if !self.routed_backend()
-                    && error.kind == RuntimeErrorKind::Uncertain
-                    && self.owns_prompt(operation)
-                {
-                    self.dsh_delivery_status(Some(dsh::UNCONFIRMED))?;
-                    self.scheduler.finish_flight();
-                    self.fail_submission(dsh::UNCONFIRMED, true);
-                    return Ok(());
-                }
                 if let Some(log) = &mut self.log {
                     if log.rejection(operation, error.kind).await?.is_some()
                         && self.owns_prompt(operation)
@@ -2303,15 +2210,6 @@ impl Actor {
             _ => (),
         }
         Ok(())
-    }
-
-    fn dsh_delivery_status(&mut self, text: Option<&str>) -> anyhow::Result<()> {
-        self.broadcast(Update::Agent(AgentEvent::Session(
-            SessionEvent::ExtensionStatus {
-                key: dsh::STATUS_KEY.into(),
-                text: text.map(str::to_owned),
-            },
-        )))
     }
 
     async fn stop_worker(&mut self) {
@@ -2364,16 +2262,14 @@ impl Actor {
         self.native_compaction = None;
         self.finish_start(Some(error));
         self.scheduler.take_recovery();
-        if self.routed_backend() {
-            if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
-                if let Err(error) = lease
-                    .retire_failed_binding(log.task_parent().0, false)
-                    .await
-                {
-                    let _ = self.broadcast(Update::Failure(format!(
-                        "Could not retire failed native binding: {error}"
-                    )));
-                }
+        if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
+            if let Err(error) = lease
+                .retire_failed_binding(log.task_parent().0, false)
+                .await
+            {
+                let _ = self.broadcast(Update::Failure(format!(
+                    "Could not retire failed native binding: {error}"
+                )));
             }
         }
         let _ = self.clear_mcp(Some(error));
@@ -2425,19 +2321,14 @@ impl Actor {
         let _ = self.withdraw_approval();
         let _ = self.withdraw_question("retired");
         self.pi_decision_ids.clear();
-        if self.backend == BackendId::Dsh && (self.log.is_some() || self.uses_dsh_acp()) {
-            if !self.routed_backend() {
-                self.dsh = None;
-            }
+        if self.backend == BackendId::Dsh {
             self.operations.retire_cancellation();
         }
         self.log = None;
         self.live_model = None;
         self.status = AgentStatus::Idle;
         self.stop_worker().await;
-        if self.routed_backend() {
-            self.bindings.require_send();
-        }
+        self.bindings.require_send();
         if let Err(error) = self.stop_tasks().await {
             let _ = self.broadcast(Update::Failure(format!(
                 "Could not reconcile shared tasks: {error}"

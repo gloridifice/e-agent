@@ -61,13 +61,7 @@ pub(super) fn render_composer_header(
         .new_conversation
         .as_ref()
         .map(|draft| draft.mode.as_str())
-        .or(state.session.current_mode.as_deref())
-        .or_else(|| {
-            state
-                .frontend
-                .has_legacy_controls()
-                .then_some(state.config.default_mode.as_str())
-        });
+        .or(state.session.current_mode.as_deref());
     let mut left_spans = indicator;
     let pending = state.pending_model_target();
     if let Some(selection) = state
@@ -587,7 +581,8 @@ mod tests {
 
     #[test]
     fn input_header_uses_an_italic_frontend_indicator_and_status_keeps_flush_right_help() {
-        let state = TuiApp::default();
+        let mut state = TuiApp::default();
+        state.frontend = crate::FrontendKind::Dsh;
         let buffer = render_header_and_status(&state, 80);
         let header = row_text(&buffer, 0);
         let start = UnicodeWidthStr::width(
@@ -606,7 +601,6 @@ mod tests {
         let mut state = TuiApp::default();
         state.frontend = crate::FrontendKind::Pi;
         state.session.session_id = Some("session".into());
-        state.config.default_mode = "pi".into();
         state.session.current_mode = Some("pi".into());
         state.session.model = Some("model".into());
         let buffer = render_header_and_status(&state, 40);

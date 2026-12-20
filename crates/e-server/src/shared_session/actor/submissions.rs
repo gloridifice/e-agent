@@ -72,22 +72,6 @@ impl Actor {
         self.broadcast(Update::Notice("Continuing with a fresh native session. Previous work was not retried; its outcome remains unknown.".into()))
     }
 
-    fn desktop_dsh(&self, target: BackendId) -> bool {
-        if !cfg!(windows)
-            || self.subscriptions.frontend() != Some(e_runtime::prompt::Frontend::Desktop)
-        {
-            return false;
-        }
-        if self.backend != BackendId::Dsh {
-            return target == BackendId::Dsh;
-        }
-        // A detached new chat can select ACP, but never reinterpret a live bridge or legacy history.
-        self.dsh.is_some()
-            && self.binding().is_none()
-            && !self.bindings.starting()
-            && self.scheduler.is_empty()
-    }
-
     pub(super) fn prepare_submission(
         &self,
         text: String,
@@ -118,39 +102,11 @@ impl Actor {
             route.backend != BackendId::Dsh || route.model.is_none(),
             "DSH requires the native default model"
         );
-        let needs_dsh = self.backend == BackendId::Dsh || route.backend == BackendId::Dsh;
-        let routed = self.backend == BackendId::Dsh && self.routed_backend();
-        if needs_dsh && !routed && !self.desktop_dsh(route.backend) {
-            ensure!(
-                self.backend == BackendId::Dsh && route.backend == BackendId::Dsh,
-                "Shared DSH does not participate in routed handoffs"
-            );
-            ensure!(
-                self.operations.cancellation().is_none(),
-                "Waiting for DSH ACP cancellation and process-tree teardown"
-            );
-            ensure!(
-                self.dsh.is_some(),
-                "Saved or retired DSH history is read-only without an eligible shared binding"
-            );
-            ensure!(
-                self.log.as_ref().is_none_or(LiveTranscript::switch_ready),
-                "{}",
-                if self.log.as_ref().is_some_and(LiveTranscript::admitted) {
-                    if self.evidence.dsh_settlement {
-                        dsh::SETTLING
-                    } else {
-                        dsh::ADMITTED
-                    }
-                } else {
-                    dsh::UNCONFIRMED
-                }
-            );
-            ensure!(
-                delivery == PromptDelivery::Asap && self.scheduler.is_empty(),
-                "Shared DSH only supports ordinary input without a queue"
-            );
-        } else if self.live.compacting()
+        ensure!(
+            self.operations.cancellation().is_none(),
+            "Waiting for DSH ACP cancellation and process-tree teardown"
+        );
+        if self.live.compacting()
             || self.operations.control().is_some()
             || self.operations.mcp().is_some()
         {
@@ -217,12 +173,8 @@ impl Actor {
     ) -> anyhow::Result<()> {
         let id = entry.id;
         let frontend = owner.and_then(|_| self.subscriptions.frontend());
-        let desktop_dsh = self.desktop_dsh(entry.route.backend);
         let owner = owner.filter(|_| entry.route.backend == BackendId::Cursor);
         self.enqueue_submission(entry)?;
-        if desktop_dsh {
-            self.dsh = Some(dsh::Options::DesktopAcp);
-        }
         self.scheduler.remember_frontend(id, frontend);
         self.scheduler.remember_trust_owner(id, owner);
         Ok(())
@@ -302,7 +254,7 @@ impl Actor {
             return Ok(());
         }
         let owned = match self.backend {
-            BackendId::Pi | BackendId::Dsh => owned_echo,
+            BackendId::Pi => owned_echo,
             _ => operation.is_some() && self.scheduler.echo_operation() == operation,
         };
         if owned {
@@ -329,29 +281,18 @@ impl Actor {
             .head()
             .context("Missing cancelled DSH submission")?
             .id;
-        self.fail_submission("DSH ACP confirmed cancellation without confirming input admission; it was not replayed", false);
-        if self.routed_backend() {
-            self.scheduler.remove(id);
-            self.publish_queue()?;
-        }
-        Ok(())
+        self.scheduler.remove(id);
+        self.publish_queue()
     }
 
     pub(super) fn fail_submission(&mut self, error: &str, uncertain: bool) {
         self.finish_start(Some(error));
-        let dsh_reply = self.scheduler.take_reply();
         if !self.scheduler.fail(error, uncertain) {
             let _ = self.broadcast(Update::Failure(error.to_owned()));
             return;
         }
         if let Err(error) = self.publish_queue() {
             eprintln!("Cannot publish submission state: {error}");
-        }
-        if let Some((client, id)) = dsh_reply {
-            self.reply(client, id, Some(error.to_owned()));
-            let head = self.scheduler.head().expect("failed DSH prompt").id;
-            self.scheduler.remove(head);
-            let _ = self.publish_queue();
         }
     }
 
@@ -429,7 +370,7 @@ impl Actor {
             }
             Cancellation::Head => {
                 ensure!(
-                    !self.uses_dsh_acp() || !self.bindings.starting(),
+                    self.backend != BackendId::Dsh || !self.bindings.starting(),
                     "Wait for DSH ACP startup before cancelling its prompt"
                 );
                 ensure!(
@@ -445,13 +386,6 @@ impl Actor {
             Cancellation::Waiting => Ok(()),
         };
         self.scheduler.remove(id);
-        if let Some((client, id)) = self.scheduler.take_reply() {
-            self.reply(
-                client,
-                id,
-                Some("Prompt cancelled before dispatch".to_owned()),
-            );
-        }
         self.publish_queue()?;
         cleanup?;
         Ok(())
@@ -466,9 +400,6 @@ impl Actor {
     pub(super) fn consumed_submission(&mut self) -> anyhow::Result<()> {
         self.scheduler.consume()?;
         self.finish_start(None);
-        if let Some((client, id)) = self.scheduler.take_reply() {
-            self.reply(client, id, None);
-        }
         self.publish_queue()
     }
 
@@ -511,7 +442,7 @@ impl Actor {
                     .scheduler
                     .head()
                     .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched);
-            if self.bindings.worker().is_none() && self.routed_backend() {
+            if self.bindings.worker().is_none() {
                 self.bindings.require_send();
             }
             self.fail_submission(&format!("Submission was not retried: {error}"), uncertain);
@@ -525,7 +456,6 @@ impl Actor {
 
     pub(super) fn needs_refresh(&self) -> bool {
         self.binding().is_some()
-            && (self.backend != BackendId::Dsh || self.uses_dsh_acp())
             && self.scheduler.head().is_some_and(|s| {
                 s.record.is_none()
                     && !matches!(
@@ -563,7 +493,7 @@ impl Actor {
             running: self.status == AgentStatus::Running,
             dispatch: self.facts().check(Operation::Dispatch).is_ok(),
             route_matches: self.route_matches(&head.route),
-            can_interrupt: !self.uses_dsh_acp()
+            can_interrupt: self.backend != BackendId::Dsh
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::admitted),
             can_steer: self.evidence.steering().is_ok()
@@ -663,11 +593,6 @@ impl Actor {
         self.scheduler.sent(operation, head.id, head.text.clone());
         self.first_title(&head.text);
         self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
-        if self.backend == BackendId::Dsh && !self.evidence.dsh_admission {
-            self.dsh_delivery_status(Some(dsh::UNCONFIRMED))?;
-            self.scheduler.finish_flight();
-            self.fail_submission(dsh::UNCONFIRMED, true);
-        }
         Ok(())
     }
 

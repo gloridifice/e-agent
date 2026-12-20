@@ -180,7 +180,6 @@ impl Actor {
             executable: self.executable_for(plan.route.backend),
             route: plan.route.model,
             project_approval: None,
-            dsh: None,
         };
         let registry = self.registry.upgrade().context("Session service stopped")?;
         let monitor = registry.start_independent(&self.id, new, plan.prompt, plan.title)?;
@@ -213,7 +212,7 @@ impl Actor {
             !self.tasks.coordinator.awaiting_receipt(),
             "Wait for the Pi result follow-up to settle before delegating"
         );
-        let targets = Targets::default();
+        let targets = Targets;
         ensure!(
             !brief.trim_start().starts_with("--"),
             "Use /delegate <{}> <brief>; manual launch options are unavailable",
@@ -411,8 +410,7 @@ impl Actor {
         }
         let caller_matches = self.operations.cancellation().is_none()
             && match (&request.caller, self.backend) {
-                (Caller::Mcp, BackendId::Codex | BackendId::Antigravity) => true,
-                (Caller::Mcp, BackendId::Dsh) => self.uses_dsh_acp(),
+                (Caller::Mcp, BackendId::Codex | BackendId::Antigravity | BackendId::Dsh) => true,
                 (Caller::Pi { session_id }, BackendId::Pi) => self.matches_session(session_id),
                 _ => false,
             };

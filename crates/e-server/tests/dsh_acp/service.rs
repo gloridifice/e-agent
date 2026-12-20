@@ -39,11 +39,18 @@ pub fn main() -> ExitCode {
         _ => {
             run(
                 async {
+                    println!("Routed handoff");
                     desktop_handoff().await;
+                    println!("Cold reopen, cancellation and fresh activation");
                     desktop_resume().await;
+                    println!("One-time reviews and prompt refresh");
                     fixture().await;
+                    println!("Detach and rejoin an active DSH turn");
+                    live_rejoin().await;
+                    println!("Native process loss and mismatched cancellation");
                     unconfirmed("process-death").await;
                     unconfirmed("unowned-cancel").await;
+                    println!("Startup failures");
                     startup_failures().await;
                 },
                 45,
@@ -99,12 +106,32 @@ impl Client {
             .arg(endpoint.state_dir())
             .env("EAGENT_CONFIG_DIR", root.join("config"))
             .kill_on_drop(true);
-        if desktop {
-            cmd.env_remove("EAGENT_EXPERIMENTAL_DSH_ACP");
-        } else {
-            cmd.env("EAGENT_EXPERIMENTAL_DSH_ACP", "1");
-        }
         if let Some(config) = native {
+            if let (Some(node), Some(launcher)) =
+                (config["node"].as_str(), config["launcher"].as_str())
+            {
+                let shim = root.join(if cfg!(windows) {
+                    "dsh-probe.cmd"
+                } else {
+                    "dsh-probe"
+                });
+                let contents = if cfg!(windows) {
+                    "@echo off\r\n\"%E_TEST_DSH_NODE%\" \"%E_TEST_DSH_SCRIPT%\" %*\r\n"
+                } else {
+                    "#!/bin/sh\nexec \"$E_TEST_DSH_NODE\" \"$E_TEST_DSH_SCRIPT\" \"$@\"\n"
+                };
+                fs::write(&shim, contents).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+                }
+                cmd.env("EAGENT_DSH_ACP_EXECUTABLE", shim)
+                    .env("E_TEST_DSH_NODE", node)
+                    .env("E_TEST_DSH_SCRIPT", launcher);
+            } else {
+                cmd.env_remove("EAGENT_DSH_ACP_EXECUTABLE");
+            }
             for (key, _) in std::env::vars_os() {
                 let upper = key.to_string_lossy().to_ascii_uppercase();
                 if upper.starts_with("DSH_")
@@ -117,8 +144,7 @@ impl Client {
                     cmd.env_remove(key);
                 }
             }
-            cmd.env_remove("EAGENT_DSH_ACP_EXECUTABLE")
-                .env("DSH_HOME", cwd.join("home"))
+            cmd.env("DSH_HOME", cwd.join("home"))
                 .env("HOME", cwd)
                 .env("USERPROFILE", cwd)
                 .env("DEEPSEEK_BASE_URL", config["baseUrl"].as_str().unwrap())
@@ -234,6 +260,13 @@ impl Client {
     async fn receive(&mut self) -> ServerMessage {
         let msg = self.connection.recv().await.unwrap().unwrap();
         if let ServerMessage::Update {
+            update: Update::Failure(ref message),
+            ..
+        } = msg
+        {
+            eprintln!("Service failure: {message}");
+        }
+        if let ServerMessage::Update {
             update: Update::Binding(binding),
             ..
         } = &msg
@@ -334,6 +367,32 @@ impl Client {
         .await;
     }
 
+    async fn finish_cancellation(&mut self) -> bool {
+        if cfg!(windows) {
+            self.finish("cancelled").await;
+            assert!(self.binding.is_none());
+            return true;
+        }
+        self.receive_until(|msg| {
+            matches!(
+                msg,
+                ServerMessage::Update {
+                    update: Update::Binding(None),
+                    ..
+                }
+            )
+        })
+        .await;
+        assert!(!self.inbox.iter().any(|msg| ended(msg, "cancelled")));
+        let retry = self.submit("must-not-dispatch").await;
+        assert!(self
+            .reply(retry)
+            .await
+            .unwrap()
+            .contains("previous native work"));
+        false
+    }
+
     async fn answer(&mut self, expected: &str) {
         self.receive_until(|msg| matches!(fact(msg), Some(TimelineFact::AssistantMessage { text, .. }) if text.contains(expected))).await;
     }
@@ -356,8 +415,7 @@ fn ended(msg: &ServerMessage, reason: &str) -> bool {
 fn new_dsh(cwd: &Path) -> AttachTarget {
     AttachTarget::NewDsh {
         cwd: Some(cwd.to_owned()),
-        url: "ws://127.0.0.1:9/no-bridge".into(),
-        mode: "standard".into(),
+        executable: None,
     }
 }
 
@@ -372,7 +430,7 @@ async fn desktop_resume() {
         conversation: client.conversation.clone(),
         cursor: None,
     };
-    server.kill().await.unwrap();
+    stop_server(&mut server).await;
     let (mut client, mut server) = Client::connect(cwd, cwd, None, Some(target)).await;
     let cancel = client.submit("cancel-early").await;
     assert_eq!(client.reply(cancel).await, None);
@@ -380,7 +438,10 @@ async fn desktop_resume() {
     fs::write(cwd.join("release-cancel"), "").unwrap();
     let interrupt = client.act(Action::Interrupt).await;
     assert_eq!(client.reply(interrupt).await, None);
-    client.finish("cancelled").await;
+    if !client.finish_cancellation().await {
+        stop_server(&mut server).await;
+        return;
+    }
     let next = client.submit("to-dsh").await;
     assert_eq!(client.reply(next).await, None);
     client.answer("answer-to-dsh").await;
@@ -389,7 +450,7 @@ async fn desktop_resume() {
         fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
         "launch\nfirst\nlaunch\ncancel-early\nlaunch\nto-dsh\n"
     );
-    server.kill().await.unwrap();
+    stop_server(&mut server).await;
 }
 
 async fn desktop_handoff() {
@@ -432,14 +493,11 @@ async fn desktop_handoff() {
         });
         assert_eq!(echoes.count(), 1, "expected one clean echo for {text}");
     }
-    assert!(!client.inbox.iter().any(|msg| matches!(msg, ServerMessage::Update {
-        update: Update::Agent(AgentEvent::Session(SessionEvent::ExtensionStatus { key, text: Some(_) })), ..
-    } if key == "dsh-shared-delivery")), "settled ACP turns must not appear blocked");
     assert_eq!(
         fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
         "launch\nfirst\nlaunch\nto-dsh\nfollow-up\nlaunch\nback\n"
     );
-    server.kill().await.unwrap();
+    stop_server(&mut server).await;
 }
 
 async fn fixture() {
@@ -548,8 +606,10 @@ async fn fixture() {
     let held = client.submit("not-dispatched").await;
     assert!(client.reply(held).await.unwrap().contains("teardown"));
     fs::write(cwd.join("release-cancel"), "").unwrap();
-    client.finish("cancelled").await;
-    assert_eq!(client.binding, None);
+    if !client.finish_cancellation().await {
+        stop_server(&mut server).await;
+        return;
+    }
     assert!(!client.inbox.iter().any(|msg| matches!(fact(msg), Some(TimelineFact::AssistantMessage { text, .. }) if text.contains("stale-output"))));
     let after = client.submit("replacement").await;
     client.answer("answer-replacement").await;
@@ -590,7 +650,88 @@ async fn fixture() {
             "refreshed"
         ]
     );
+    stop_server(&mut server).await;
+}
+
+async fn stop_server(server: &mut Child) {
+    #[cfg(windows)]
     server.kill().await.unwrap();
+    #[cfg(unix)]
+    {
+        let pid = i32::try_from(server.id().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        assert!(timeout(Duration::from_secs(8), server.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success());
+    }
+}
+
+async fn live_rejoin() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    let (mut first, mut server) = Client::start(cwd, cwd, None).await;
+    let sent = first.submit("reattach").await;
+    assert_eq!(first.reply(sent).await, None);
+    first.answer("answer-before-detach").await;
+    let binding = first.binding;
+    let conversation = first.conversation.clone();
+    first.connection.send(&ClientMessage::Detach).await.unwrap();
+    drop(first);
+    let mut connection = Endpoint::new(cwd.join("state"))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    connection
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: conversation.clone(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        binding: restored,
+        control,
+        ..
+    } = connection.recv().await.unwrap().unwrap()
+    else {
+        panic!("Could not reopen running DSH conversation");
+    };
+    let mut rejoined = Client {
+        connection,
+        binding: restored,
+        generation: control.generation,
+        next_id: 1,
+        inbox: vec![],
+        conversation,
+    };
+    if restored.is_none() {
+        rejoined
+            .receive_until(|msg| {
+                matches!(
+                    msg,
+                    ServerMessage::Update {
+                        update: Update::Binding(Some(_)),
+                        ..
+                    }
+                )
+            })
+            .await;
+    }
+    assert_eq!(rejoined.binding, binding);
+    fs::write(cwd.join("reattached"), "").unwrap();
+    rejoined.answer("answer-after-rejoin").await;
+    rejoined.finish("end_turn").await;
+    assert_eq!(rejoined.binding, binding);
+    assert_eq!(
+        fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+        "launch\nreattach\n"
+    );
+    stop_server(&mut server).await;
 }
 
 async fn unconfirmed(input: &str) {
@@ -620,12 +761,24 @@ async fn unconfirmed(input: &str) {
         .iter()
         .any(|msg| ended(msg, "end_turn") || ended(msg, "cancelled")));
     let retry = client.submit("must-not-dispatch").await;
-    assert!(client.reply(retry).await.is_some());
+    if cfg!(windows) {
+        client
+            .receive_until(
+                |msg| matches!(msg, ServerMessage::RecoveryRequired { id } if *id == retry),
+            )
+            .await;
+    } else {
+        assert!(client
+            .reply(retry)
+            .await
+            .unwrap()
+            .contains("previous native work"));
+    }
     assert_eq!(
         fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
         format!("launch\n{input}\n")
     );
-    server.kill().await.unwrap();
+    stop_server(&mut server).await;
 }
 
 async fn startup_failures() {
@@ -634,13 +787,35 @@ async fn startup_failures() {
         ("no-profile", "--profile acp", true),
         ("auth", "authentication", false),
         ("session-error", "-32603", false),
+        ("missing-launcher", "not usable", true),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let cwd = temp.path();
         fs::write(cwd.join(case), "").unwrap();
-        let (mut client, mut server) = Client::start(cwd, cwd, None).await;
+        let target = AttachTarget::NewDsh {
+            cwd: Some(cwd.to_owned()),
+            executable: (case == "missing-launcher").then(|| cwd.join("not-installed.exe")),
+        };
+        let (mut client, mut server) = Client::connect(cwd, cwd, None, Some(target)).await;
         let prompt = client.submit("do-not-send").await;
-        let error = client.reply(prompt).await.unwrap();
+        assert_eq!(client.reply(prompt).await, None);
+        let ServerMessage::Update {
+            update: Update::Failure(error),
+            ..
+        } = client
+            .receive_until(|msg| {
+                matches!(
+                    msg,
+                    ServerMessage::Update {
+                        update: Update::Failure(_),
+                        ..
+                    }
+                )
+            })
+            .await
+        else {
+            unreachable!()
+        };
         assert!(error.contains(expected), "{case}: {error}");
         assert_eq!(
             error.contains("npm install -g @deepseek-ai/dsh"),
@@ -649,11 +824,15 @@ async fn startup_failures() {
         );
         assert!(!error.contains("private-provider-detail"));
         assert_eq!(client.binding, None);
-        assert_eq!(
-            fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
-            "launch\n"
-        );
-        server.kill().await.unwrap();
+        if case == "missing-launcher" {
+            assert!(!cwd.join("acp-fixture.log").exists());
+        } else {
+            assert_eq!(
+                fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+                "launch\n"
+            );
+        }
+        stop_server(&mut server).await;
     }
 }
 
@@ -684,7 +863,7 @@ async fn native() {
         client.answer(&format!("reply {input}")).await;
         client.finish("end_turn").await;
     }
-    server.kill().await.unwrap();
+    stop_server(&mut server).await;
     let (mut client, mut server) = Client::start(root.path(), cwd, Some(&config)).await;
     for (input, reply) in [
         ("probe-first", "reply probe-first"),
@@ -726,17 +905,30 @@ async fn native() {
     assert_eq!(client.reply(parent).await, None);
     client.finish("end_turn").await;
 
-    let approve = client.submit("probe-approval").await;
-    let key = client.approval("Write-Output approval-fixture-only").await;
-    let decision = client
-        .act(Action::DecideApproval {
-            key,
-            decision: ApprovalDecision::Deny,
-        })
+    if cfg!(windows) {
+        let approve = client.submit("probe-approval").await;
+        let key = client.approval("Write-Output approval-fixture-only").await;
+        let decision = client
+            .act(Action::DecideApproval {
+                key,
+                decision: ApprovalDecision::Deny,
+            })
+            .await;
+        assert_eq!(client.reply(decision).await, None);
+        assert_eq!(client.reply(approve).await, None);
+        client.finish("end_turn").await;
+    }
+
+    if cfg!(unix) {
+        managed_roundtrip(
+            &mut client,
+            root.path(),
+            "probe-managed-parent",
+            "reply probe-managed-child",
+            "managed-result-consumed",
+        )
         .await;
-    assert_eq!(client.reply(decision).await, None);
-    assert_eq!(client.reply(approve).await, None);
-    client.finish("end_turn").await;
+    }
 
     let old = client.binding;
     let cancel = client.submit("probe-cancel").await;
@@ -754,12 +946,14 @@ async fn native() {
     );
     let interrupt = client.act(Action::Interrupt).await;
     assert_eq!(client.reply(interrupt).await, None);
-    client.finish("cancelled").await;
-    assert!(client
-        .reply(cancel)
-        .await
-        .unwrap()
-        .contains("without confirming input admission"));
+    assert_eq!(client.reply(cancel).await, None);
+    if !client.finish_cancellation().await {
+        println!("Installed DSH ACP: natural settlement and delegation verified; cancellation held without claiming descendant teardown");
+        stop_server(&mut server).await;
+        drop(fixture.stdin.take());
+        assert!(fixture.wait().await.unwrap().success());
+        return;
+    }
     assert!(client.binding.is_none());
     let replacement = client.submit("probe-recovery").await;
     client.answer("reply probe-recovery").await;
@@ -791,7 +985,7 @@ async fn native() {
     .await
     .expect("managed result was not retired on cancellation");
     println!("Installed DSH ACP: natural settlement, one-time approval, managed round-trip and cancellation without delivering across bindings verified");
-    server.kill().await.unwrap();
+    stop_server(&mut server).await;
     drop(fixture.stdin.take());
     assert!(fixture.wait().await.unwrap().success());
 }
@@ -886,7 +1080,7 @@ async fn managed_live() {
     managed_roundtrip(&mut client, root.path(),
         "Compatibility check. Say you are starting, then call the MCP e_delegate tool exactly once with agent dsh, label Probe, and prompt 'Reply with only DSH_CHILD_TEST_OK. Do not use tools or touch files.'. End the turn. When the application sends the result, repeat the returned marker. Do not use other tools or touch files.",
         "DSH_CHILD_TEST_OK", "DSH_CHILD_TEST_OK").await;
-    server.kill().await.unwrap();
+    stop_server(&mut server).await;
     println!("Live DSH parent and child through e-server: managed result confirmed");
 }
 
@@ -1049,6 +1243,11 @@ fn peer() {
                             && input.contains("answer-follow-up")
                     );
                     "back"
+                } else if input.starts_with("replacement\n") {
+                    assert!(
+                        input.contains("<historical-reference>") && input.contains("answer-first")
+                    );
+                    "replacement"
                 } else if input.starts_with("refreshed\n") {
                     assert!(params["prompt"][0]["text"]
                         .as_str()
@@ -1143,6 +1342,13 @@ fn peer() {
                     "cancel-early" => {
                         cancelled = Some((id, input.into()));
                         continue;
+                    }
+                    "reattach" => {
+                        message("answer-before-detach");
+                        while !cwd.join("reattached").exists() {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        message("answer-after-rejoin");
                     }
                     "cancel" | "unowned-cancel" => {
                         message(if input == "cancel" {

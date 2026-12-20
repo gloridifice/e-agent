@@ -10,7 +10,7 @@ pub(crate) struct ModelPicker {
     keyboard_at: Option<Point<Pixels>>,
     provider: usize,
     model: usize,
-    focused: Option<Route>,
+    pub(crate) focused: Option<Route>,
     in_models: bool,
     actions: Option<(Point<Pixels>, usize, Instant)>,
     agents_menu: Option<AgentMenu>,
@@ -640,10 +640,6 @@ impl Desktop {
         for (j, &idx) in p.groups.get(p.provider).into_iter().flatten().enumerate() {
             let r = &self.models[idx];
             let checked = current.is_some_and(|c| same_model(c, r));
-            let new_chat = !cfg!(windows)
-                && !checked
-                && (r.backend == BackendId::Dsh
-                    || current.is_some_and(|c| c.backend == BackendId::Dsh));
             let label = r.model.as_ref().map_or_else(
                 || tr("原生默认模型", "Native default").to_owned(),
                 |model| model.model.clone(),
@@ -662,9 +658,6 @@ impl Desktop {
                     b.child(glyph(Glyph::Check, 14.).text_color(rgb(colors.accent)))
                 }))
                 .child(div().flex_1().min_w_0().truncate().child(label))
-                .when(new_chat, |b| {
-                    b.child(note(tr("新会话", "New chat"), colors.text_secondary))
-                })
                 .on_click(click(cx, move |s, w, cx| {
                     if !s.picker.capture
                         && let Some(r) = s.models.iter().find(|r| same_model(r, &route))

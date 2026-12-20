@@ -226,9 +226,8 @@ fn settings_value_line(
             }
             line
         }
-        crate::settings::ItemKind::ModeChoice | crate::settings::ItemKind::ThemeChoice => {
-            let options =
-                crate::settings::dynamic_options(item, config, &settings.modes, &settings.themes);
+        crate::settings::ItemKind::ThemeChoice => {
+            let options = crate::settings::dynamic_options(item, config, &settings.themes);
             let current = (item.get)(config);
             let mut spans = Vec::new();
             for (index, option) in options.iter().enumerate() {

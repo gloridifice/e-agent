@@ -18,7 +18,6 @@ struct Preferences {
     agents: AgentRegistry,
     startup_model: Option<Startup>,
     runtime_models: Vec<Scope>,
-    default_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,7 +80,7 @@ impl Preferences {
 }
 
 impl HostCatalog {
-    async fn load_models(&self) -> Result<(Models, Option<String>)> {
+    async fn load_models(&self) -> Result<Models> {
         let _permit = self.workers.acquire().await?;
         let file = self.config_file.clone();
         let prefs = tokio::task::spawn_blocking(move || -> Result<Preferences> {
@@ -158,16 +157,16 @@ impl HostCatalog {
                 choices.insert(0, first);
                 route
             });
-        Ok((Models { startup, choices }, prefs.default_mode))
+        Ok(Models { startup, choices })
     }
 
     pub async fn models(&self, id: &WorkspaceId) -> Result<Models> {
         self.resolve(id, None).await?;
-        Ok(self.load_models().await?.0)
+        self.load_models().await
     }
 
-    async fn selection(&self, requested: Option<&Route>) -> Result<(Route, Option<String>)> {
-        let (models, mode) = self.load_models().await?;
+    async fn selection(&self, requested: Option<&Route>) -> Result<Route> {
+        let models = self.load_models().await?;
         let mut choice = match requested {
             None => models.choices.into_iter().next(),
             Some(route) => models.choices.into_iter().find(|choice| {
@@ -194,11 +193,11 @@ impl HostCatalog {
         ) {
             model.reasoning_effort = Some(effort.clone());
         }
-        Ok((choice.route, mode))
+        Ok(choice.route)
     }
 
     pub(crate) async fn route(&self, requested: &Route) -> Result<Route> {
-        Ok(self.selection(Some(requested)).await?.0)
+        self.selection(Some(requested)).await
     }
 
     /// Only match an advertised host choice. Never forward launch parameters from a client.
@@ -208,20 +207,10 @@ impl HostCatalog {
         requested: Option<&Route>,
     ) -> Result<AttachTarget> {
         let cwd = Some(self.resolve(id, None).await?);
-        let (
-            Route {
-                backend,
-                model: route,
-            },
-            mode,
-        ) = self.selection(requested).await?;
-        if backend == BackendId::Dsh {
-            return Ok(AttachTarget::NewDsh {
-                cwd,
-                url: "ws://127.0.0.1:3080/dsh-tui".into(),
-                mode: mode.unwrap_or_else(|| "standard".into()),
-            });
-        }
+        let Route {
+            backend,
+            model: route,
+        } = self.selection(requested).await?;
         let var = format!("EAGENT_{}_EXECUTABLE", backend.name().to_ascii_uppercase());
         let executable = env::var_os(var).map(PathBuf::from);
         ensure!(
@@ -255,7 +244,10 @@ impl HostCatalog {
                 executable,
                 route,
             },
-            BackendId::Dsh => unreachable!(),
+            BackendId::Dsh => AttachTarget::NewDsh {
+                cwd,
+                executable: None,
+            },
         })
     }
 }

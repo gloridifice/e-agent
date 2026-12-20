@@ -13,7 +13,6 @@ pub enum LifecycleProjection {
     },
     Goal(Option<String>),
     Plan(Option<String>),
-    Preset(String),
     SessionState(String),
     Ignore,
 }
@@ -71,9 +70,6 @@ pub fn project(event: &TimelineRecord, language: Language) -> Option<LifecyclePr
         TimelineFact::ModeChanged { mode } => Some(LifecycleProjection::Plan(
             (!mode.is_empty()).then(|| mode.clone()),
         )),
-        TimelineFact::PresetSelected { preset } => {
-            Some(LifecycleProjection::Preset(preset.clone()))
-        }
         TimelineFact::SessionState { state } => {
             Some(LifecycleProjection::SessionState(state.clone()))
         }

@@ -6,17 +6,9 @@
 
 pub use e_runtime::agent::CommandDescriptor;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewMode {
-    pub id: String,
-    pub name: Option<String>,
-    pub description: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompletionKind {
     None,
-    NewMode,
     Model,
     Compact,
     Effort,
@@ -150,13 +142,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         None,
         Permissions
     ),
-    command!(
-        "new",
-        "command.new.description",
-        Some("command.new.hint"),
-        NewMode,
-        New
-    ),
+    command!("new", "command.new.description", None, None, New),
     command!("rename", "command.rename.description", None, None, Rename),
     command!(
         "resume",
@@ -406,8 +392,7 @@ fn rank(query: &str, name: &str) -> Option<u8> {
     rank_text(query, name)
 }
 
-/// Merge optimized commands with the current DSH registry and fuzzy-rank the
-/// result. A built-in shadows a same-name DSH descriptor.
+/// Fuzzy-rank built-in and native commands. Built-ins shadow matching names.
 pub fn match_command_catalog(
     query: &str,
     integrated: &[CommandDescriptor],
@@ -503,7 +488,7 @@ mod tests {
     #[test]
     fn one_entry_owns_completion_and_action() {
         let new = builtin_command("new").unwrap();
-        assert_eq!(new.completion, CompletionKind::NewMode);
+        assert_eq!(new.completion, CompletionKind::None);
         assert_eq!(new.action, CommandAction::New);
         assert_eq!(completion_context("/new m").unwrap().1, "m");
         assert_eq!(completion_context("/model ").unwrap().1, "");

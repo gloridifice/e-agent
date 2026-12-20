@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { commands, commandResult, childCases } from './desktop-plan.mjs';
 
@@ -15,10 +15,10 @@ function check(value, reason) {
 const marker = () => 'QA_' + randomBytes(6).toString('hex').toUpperCase();
 const matches = (r, t) =>
   r?.backend === t.backend &&
-  (!t.model ||
-    (r.model?.provider === t.model.provider &&
+  (t.model == null ? r.model == null :
+    r.model?.provider === t.model.provider &&
       r.model.model === t.model.model &&
-      (!t.model.reasoning_effort || r.model.reasoning_effort === t.model.reasoning_effort)));
+      (!t.model.reasoning_effort || r.model.reasoning_effort === t.model.reasoning_effort));
 const request = (r) =>
   `agent ${r.backend}${r.model ? `, model ${r.model.provider}/${r.model.model}${r.model.reasoning_effort ? ', reasoning_effort ' + r.model.reasoning_effort : ''}` : ', omit model'}`;
 
@@ -33,7 +33,7 @@ export async function exercise(ctx) {
     for (;;) {
       check(performance.now() < end, 'desktop transition timed out');
       const s = await observe();
-      if (s.chat?.decision && kind !== 'withdraw')
+      if (s.chat?.decision && !(!ctx.hosted && ['withdraw', 'approval'].includes(kind)))
         throw new Verdict('approval or workspace trust required', 'blocked');
       if (
         !expectFailure &&
@@ -60,12 +60,17 @@ export async function exercise(ctx) {
       if (!row.confirmed.length) await capture('Model picker - ' + route.backend);
       await key(mark[0]);
     } else if (!matches(s.chat.selection, route)) {
-      // DSH is the last provider and has one native-default row.
       await key('ctrl-l');
       await until((s) => s.models);
       await key('left');
-      const count = s.marks.length;
-      for (let i = 0; i < count; i++) await key('down');
+      const start = (await observe()).modelFocus;
+      let focus = start;
+      for (let i = 0; i < 128 && !matches(focus, route); i++) {
+        await key('down');
+        focus = (await observe()).modelFocus;
+        if (JSON.stringify(focus) === JSON.stringify(start)) break;
+      }
+      check(matches(focus, route), 'native default missing from picker');
       await key('right');
       await key('enter');
     }
@@ -120,10 +125,18 @@ export async function exercise(ctx) {
     check(chat.id === id && matches(chat.route, a) && chat.answers.length === 1, 'failed handoff replaced source');
     await capture('Rejected handoff - source preserved');
   } else if (['chat', 'switch', 'handoff', 'history'].includes(kind)) {
-    await send(initial);
+    const readSeed = !ctx.hosted && kind === 'handoff' && ['pi', 'dsh'].includes(a.backend) &&
+      [a.backend, b.backend].includes('dsh');
+    const seed = join(cwd, 'marker.txt');
+    if (readSeed) writeFileSync(seed, token);
+    await send(readSeed ? 'QA_READ_SEED: Read marker.txt and reply with only its code.' : initial);
     if ((await observe()).chat?.busy) await capture('Submitted - ' + a.backend);
     const first = await answer(a, token);
     check(first.id === id, 'unexpected conversation replacement');
+    if (readSeed) {
+      check(first.tools.some(t => t.success && (t.op === 'read' || t.label === 'read')), 'missing native read');
+      unlinkSync(seed);
+    }
     ctx.verifyRecords = (records) => {
       const expected = kind === 'handoff' ? (back ?? b) : a;
       check(
@@ -191,14 +204,16 @@ export async function exercise(ctx) {
   } else if (kind === 'tools') {
     writeFileSync(join(cwd, 'marker.txt'), token);
     const shell = a.backend !== 'claude';
+    const dshRead = !ctx.hosted && a.backend === 'dsh';
     await send(
-      'Read marker.txt with a file tool. Write its content to result.txt then edit that file to append -EDIT.' +
-        (shell ? ' Search for QA_ in result.txt with a shell command.' : '') +
+      'Read marker.txt with a file tool.' +
+        (dshRead ? '' : ' Write its content to result.txt then edit that file to append -EDIT.' +
+          (shell ? ' Search for QA_ in result.txt with a shell command.' : '')) +
         ' Reply only with the original code.',
     );
     const c = await answer(a, token);
-    check(readFileSync(join(cwd, 'result.txt'), 'utf8').trim() === token + '-EDIT', 'file result mismatch');
-    const expected = ['read', 'write', 'edit', ...(shell ? ['command'] : [])];
+    if (!dshRead) check(readFileSync(join(cwd, 'result.txt'), 'utf8').trim() === token + '-EDIT', 'file result mismatch');
+    const expected = dshRead ? ['read'] : ['read', 'write', 'edit', ...(shell ? ['command'] : [])];
     const names = new Map([
       ['read', 'read'],
       ['write', 'write'],
@@ -220,6 +235,21 @@ export async function exercise(ctx) {
     await key('ctrl-.');
     await until((s) => s.chat?.collapsed);
     await capture('Tool Preview collapsed');
+  } else if (kind === 'approval') {
+    await send('Request approval for the synthetic shell write.');
+    step('wait for native one-time review');
+    await until((s) => s.chat?.decision, 18000);
+    await capture('Native DSH one-time permission');
+    const { chat: review } = await until((s) => s.chat?.deny, 3000);
+    const [x, y] = review.deny.map(n => Math.round(n * desk.ready.scale));
+    step('click Deny in the review');
+    await desk.send({ op: 'click', x, y });
+    await until((s) => !s.chat?.decision);
+    await answer(a, 'QA_DENIED');
+    check(/denied|reject|cancel|refused/i.test(ctx.permissionResult ?? '') &&
+      !existsSync(join(cwd, 'not-approved.txt')), 'native denial did not prevent the write');
+    await send('Reply only QA_NEXT. No tools.');
+    check((await answer(a, 'QA_NEXT', 2)).id === id, 'recovery changed the conversation');
   } else if (kind === 'withdraw') {
     await send('Request a synthetic write and wait for review.');
     step('wait for manual write review');
@@ -292,7 +322,7 @@ export async function exercise(ctx) {
         ? `QA_SLOW: ${initial}`
         : 'Reply only QA_SLOW after considering for a moment. Do not use tools.',
     );
-    step('wait for admitted turn');
+    step(ctx.hosted ? 'wait for visible response' : 'wait for loopback model request');
     await until(
       (s) =>
         s.chat?.busy &&
@@ -401,11 +431,15 @@ export async function exercise(ctx) {
             );
           if (kind === 'timeout') check(row.tasks[0].timeout, 'command did not time out');
           const result = child ? (kind === 'cancel' ? 'QA_CANCELLED' : 'QA_RECEIVED') : commandResult[kind];
+          // The independent ledger can commit before Desktop projects the callback.
+          await answer(a, result, 1 + row.tasks.length);
+          const { chat: delivered } = await observe();
           check(
-            chat.answers.filter((x) => x.trim() === result).length === row.tasks.length,
+            delivered.answers.length === 1 + row.tasks.length &&
+              delivered.answers.filter(x => x.trim() === result).length === row.tasks.length &&
+              (ctx.hosted || ctx.callbacks === row.tasks.length),
             'missing or duplicate wakeup',
           );
-          await answer(a, result);
           break;
         }
         check(!row.tasks.some((t) => t.delivery === 'Unreconciled'), 'unconfirmed delivery');

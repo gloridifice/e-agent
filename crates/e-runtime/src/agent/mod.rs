@@ -102,15 +102,6 @@ pub enum TimelineEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Preset {
-    pub id: String,
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub order: Option<u64>,
-    pub unavailable_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Skill {
     pub name: String,
     pub description: String,
@@ -182,7 +173,6 @@ pub struct ModelSelection {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CatalogEvent {
-    Presets(Vec<Preset>),
     Skills(Vec<Skill>),
     Commands(Vec<CommandDescriptor>),
     Models {

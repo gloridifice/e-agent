@@ -9,8 +9,6 @@ All detailed project documentation is maintained here. The root and crate README
 - [Presentation](specs/presentation.md) — event surfaces, layout, rendering, Preview, reveal, and copy contracts.
 - [Interaction and sessions](specs/interaction-and-sessions.md) — input, pages, queues, commands, and session contracts.
 - [Configuration and storage](specs/configuration-and-storage.md) — config, key mapping, themes, and execution-history contracts.
-- [DSH bridge](specs/dsh-bridge.md) — host composition, lifecycle, framing, trimming, and deployment contracts.
-- [Wire protocol](specs/wire-protocol.md) — generated derivative of `bridge/protocol-contract.json`.
 - [Decisions](decisions/) — durable rationale that is not an application contract.
 
 Exact registries, defaults, payload fields, and CLI options come from source, tests, generated artifacts, schema, or `--help`.
@@ -19,7 +17,7 @@ Exact registries, defaults, payload fields, and CLI options come from source, te
 
 - [Development](guides/development.md) — checkout install, build, dependencies, release, Pi workflows, and diagnostic entry points.
 - [Testing and validation](guides/testing.md) — scoped checks, protocol verification, DSH upgrades, and terminal compatibility.
-- [DSH integration](guides/dsh-integration.md) — profile setup, bridge deployment, restart, and upgrades.
+- [DSH integration](guides/dsh-integration.md) — native CLI installation, ACP startup, and troubleshooting.
 - [Troubleshooting](guides/troubleshooting.md) — operational symptoms and diagnostic routes.
 - [Key mappings](guides/key-mapping.md) — customization, reload, model marks, link copy, and terminal limitations.
 - [Performance measurement](guides/performance.md) — repeatable profiling and frame measurement.

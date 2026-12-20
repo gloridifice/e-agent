@@ -359,13 +359,8 @@ impl WorkspaceMaintenance {
         &self,
         parent: Option<PathBuf>,
         route: Route,
-        dsh_mode: Option<String>,
     ) -> Result<(ConversationId, PathBuf)> {
-        self.0
-            .open()
-            .await?
-            .create_temporary(parent, route, dsh_mode)
-            .await
+        self.0.open().await?.create_temporary(parent, route).await
     }
 
     pub async fn delete_temporary(&self, id: ConversationId) -> Result<()> {

@@ -2,7 +2,7 @@
 #
 # `cargo run` (and cargo build/test/check) from the repo root operates on
 # the default member below, so `cargo run` here launches the TUI client.
-# bridge/ and tools/ are Node.js and live outside the workspace.
+# Development tools live outside the workspace.
 [workspace]
 members = [
     "crates/e-agent",

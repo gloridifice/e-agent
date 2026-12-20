@@ -73,7 +73,7 @@ function buildId() {
   }
   return hash.digest('hex');
 }
-function inspectAgents(probe) {
+function inspectAgents(probe, env) {
   const names = {
     pi: 'pi',
     codex: 'codex',
@@ -83,7 +83,7 @@ function inspectAgents(probe) {
     dsh: 'dsh',
   };
   const agents = JSON.parse(
-    exec(exe, [probe ? '--inventory' : '--installed'], { timeout: probe ? 145000 : 15000 }),
+    exec(exe, [probe ? '--inventory' : '--installed'], { timeout: probe ? 145000 : 15000, env }),
   );
   for (const [id, agent] of Object.entries(agents)) {
     if (!agent.installed)
@@ -160,7 +160,6 @@ async function runCase(c, summary, dir, signal) {
     } else {
       env.EAGENT_ACCEPTANCE = JSON.stringify(c.policy);
       env.EAGENT_ACCEPTANCE_MODE = summary.mode;
-      if (summary.experimentalDsh) env.EAGENT_EXPERIMENTAL_DSH_ACP = '1';
       if (!hosted) stop = await loopback(ctx, env);
       desk = await launchAcceptance({ exe, cwd, env, signal });
     }
@@ -190,6 +189,10 @@ async function runCase(c, summary, dir, signal) {
         throw new Verdict('admission count or policy violation');
       for (const name of ctx.required)
         if (!row.actions.includes(name)) throw new Verdict(`missing ${name} evidence`);
+      if (!hosted && [...c.policy.sends, ...c.policy.children].some(r => r.backend === 'dsh')) {
+        if (!ctx.dshRequests) throw new Verdict('DSH did not use the loopback Messages endpoint');
+        row.dshRequests = ctx.dshRequests;
+      }
     }
     const status = await desk.send({ op: 'status' });
     if (!status.hidden || status.pid !== desk.ready.pid) throw new Verdict('window isolation failed');
@@ -251,10 +254,12 @@ async function run(saved) {
       if (reason) throw Error(`Replan ${id}: ${reason}`);
     }
   }
-  const installed = saved.mode === 'offline' ? inspectAgents(false) : null;
   const parent = resolve(opts.out ?? tmpdir());
   mkdirSync(parent, { recursive: true });
   const dir = mkdtempSync(join(parent, 'desktop-qa-'));
+  const installed = saved.mode === 'offline' ? inspectAgents(false, {
+    ...isolated(dir), EAGENT_CONFIG_DIR: join(dir, 'inventory-config'),
+  }) : null;
   const git = (...args) => exec('git', args);
   const summary = {
     revision: git('rev-parse', 'HEAD'),
@@ -264,7 +269,6 @@ async function run(saved) {
     peer: { offline: 'native-cli-loopback', fixture: 'demo', live: 'native-cli' }[saved.mode],
     plan: saved.digest,
     limits: saved.limits,
-    experimentalDsh: !!saved.selection?.experimentalDsh,
     excluded: saved.excluded,
     status: 'running',
     results: [],
@@ -277,7 +281,7 @@ async function run(saved) {
   let unsafeCleanup = false;
   for (const c of saved.cases) {
     const missing =
-      installed && [...c.policy.sends, ...c.policy.children].find((r) => !installed[r.backend]?.installed);
+      installed && [...c.policy.sends, ...c.policy.children, ...c.policy.sessions].find((r) => !installed[r.backend]?.installed);
     if (missing) {
       summary.results.push({
         id: c.id,

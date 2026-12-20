@@ -65,7 +65,6 @@ async fn first_image_request_replays_only_shared_successful_reads() -> Result<()
             cwd: Some(workspace.clone()),
             executable: None,
             route: None,
-            dsh: None,
         }),
         BranchLaunch::default(),
         Arc::downgrade(&service.0),

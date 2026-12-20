@@ -115,8 +115,8 @@ pub fn settle_color(from: Color, to: Color, elapsed: std::time::Duration) -> Col
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FrontendKind {
-    #[default]
     Dsh,
+    #[default]
     Pi,
     Codex,
     Antigravity,
@@ -139,7 +139,7 @@ impl From<e_runtime::BackendId> for FrontendKind {
 
 impl FrontendKind {
     pub(crate) fn has_legacy_controls(self) -> bool {
-        matches!(self, Self::Pi | Self::Dsh)
+        self == Self::Pi
     }
 
     pub fn label(self) -> &'static str {
@@ -233,7 +233,6 @@ pub struct SessionModel {
     pub macro_admissions: Vec<(crate::display::DisplayId, crate::PromptInput)>,
     pub macro_draft_input: Option<crate::PromptInput>,
     pub current_mode: Option<String>,
-    pub current_mode_seq: Option<u64>,
     pub token_usage: TokenUsage,
     pub cost_usd: Option<f64>,
     pub extension_fast: bool,
@@ -270,7 +269,6 @@ impl Default for SessionModel {
             macro_admissions: Vec::new(),
             macro_draft_input: None,
             current_mode: None,
-            current_mode_seq: None,
             token_usage: TokenUsage::default(),
             cost_usd: None,
             extension_fast: false,
@@ -619,7 +617,6 @@ impl TuiApp {
             (P::ModelMark, ('a'..='z').any(|letter| self.config.key_mapping.model_letter_available(letter) && self.catalogs.marked_model(&self.config, letter).is_some())),
             (P::QuickLinks, !self.link_copy.links.is_empty()),
             (P::Compaction, self.session.active_compaction.is_some()),
-            (P::NewModes, !self.catalogs.new_modes.is_empty()),
             (P::UserMessages, self.transcript.nodes().iter().any(|node| matches!(&node.item, DisplayItem::Card(card) if matches!(card.role, CardRole::User | CardRole::Attachment | CardRole::Skill)))),
             (P::NativeMcp, self.mcp_available),
             (P::ErrorRecovery, error_recovery_available && self.config.error_auto_retry),

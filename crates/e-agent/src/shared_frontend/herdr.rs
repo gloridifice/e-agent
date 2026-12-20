@@ -58,13 +58,10 @@ impl Client {
             .first()
             .is_some_and(|entry| entry.phase == SubmissionPhase::Uncertain)
             || self.binding.is_some()
-                && match self.backend {
-                    BackendId::Dsh => state.extension_statuses.contains_key("dsh-shared-delivery"),
-                    BackendId::Antigravity => state
-                        .extension_statuses
-                        .contains_key("antigravity-settlement"),
-                    _ => false,
-                }
+                && self.backend == BackendId::Antigravity
+                && state
+                    .extension_statuses
+                    .contains_key("antigravity-settlement")
         {
             Status::Unknown
         } else {

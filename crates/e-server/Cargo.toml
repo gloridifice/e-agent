@@ -7,7 +7,7 @@ repository.workspace = true
 homepage.workspace = true
 description = "Native agent backend host for e"
 readme = "README.md"
-include = ["src/**", "assets/**", "testdata/**", "tests/**", "build.rs", "README.md", "LICENSE.md"]
+include = ["src/**", "tests/**", "README.md", "LICENSE.md"]
 
 [features]
 acceptance = []
@@ -29,7 +29,6 @@ sha2 = "0.11"
 shlex = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
-tokio-tungstenite = "0.30"
 toml = "1.1"
 toml_edit = "0.25"
 url = "2"
@@ -40,10 +39,6 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["handleapi", "jobapi2", "processthreadsapi", "tlhelp32", "winnt"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
-
-[build-dependencies]
-serde_json = "1"
-sha2 = "0.11"
 
 [[test]]
 name = "dsh_acp"

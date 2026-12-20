@@ -435,7 +435,6 @@ impl Transcript {
 
     pub fn blocked(&self) -> bool {
         self.extensions.contains_key("antigravity-settlement")
-            || self.extensions.contains_key("dsh-shared-delivery")
             || self
                 .queue
                 .iter()
@@ -1446,9 +1445,7 @@ impl Transcript {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
-            ModeChanged { mode }
-            | PresetSelected { preset: mode }
-            | SessionState { state: mode } => self.notice(mode),
+            ModeChanged { mode } | SessionState { state: mode } => self.notice(mode),
             _ => {}
         }
     }

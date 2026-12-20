@@ -41,7 +41,7 @@ node $runner plan --mode offline --suite full --out target/local
 node $runner run --plan target/local/plan.json
 ```
 
-`fixture` replays Preview privacy and sidebar tasks without a service. `offline` uses the actual local Desktop, service and installed Pi and Codex CLIs with disposable profiles and loopback completion endpoints. Use trusted executables; directory isolation is not a sandbox. Offline cases exercise both directions of handoff, separate chats, interruption and queueing. Pi supplies the deterministic file and shell tools, history, delegation, independent launch and command cases. Full also checks queued handoffs, alias resolution, failed reads, refusal of unplanned launches, a deliberately unavailable handoff target, paused wake-ups and late child results. A disposable Pi fixture exits during a pending write review to check withdrawal without approval or replay. These cases do not establish hosted behavior.
+`fixture` replays Preview privacy and sidebar tasks without a service. `offline` uses the actual local Desktop, service and installed Pi, Codex and DSH CLIs with disposable profiles and loopback model endpoints. Use trusted executables; directory isolation is not a sandbox. Offline cases exercise both directions of handoff, separate chats, interruption and queueing. Pi supplies the deterministic file and shell tools, history, delegation, independent launch and command cases. Full also checks queued handoffs, alias resolution, failed reads, refusal of unplanned launches, a deliberately unavailable handoff target, paused wake-ups and late child results. A disposable Pi fixture exits during a pending write review to check withdrawal without approval or replay. DSH covers native-default chat and reopen, directed handoffs, interruption, queueing, a native read and a denied shell review, and managed delegation. DSH does not expose model-facing history search/read or independent launches; application history is still tested through recall and reopen. These cases do not establish hosted behavior.
 
 ### Selecting live routes
 
@@ -66,7 +66,7 @@ node $runner plan --mode live --inventory target/live/inventory.json --selection
 node $runner run --plan target/live/plan.json --live APPROVED_DIGEST
 ```
 
-`--only` accepts comma-separated exact case IDs or families. The default smoke plan selects a handoff ring; `--suite full` expands ordered pairs and return trips. Cross-chat switches are distinct from handoffs. The planner prints omitted cases and blockers. Use `allow` entries `child`, `session` and `command` only where expressly authorized. For Antigravity managed tools include `personalOAuth: true` on the route only for a qualified personal profile. DSH requires top-level `experimentalDsh: true` and a route with `nativeDefault: true`, `cost: "user-approved"` and a reason instead of an exact model. Do not use the WebSocket bridge for these checks. Inventories expire after 24 hours; changing the runner, staged executables or plan also requires a new approval.
+`--only` accepts comma-separated exact case IDs or families. The default smoke plan selects a handoff ring; `--suite full` expands ordered pairs and return trips. Cross-chat switches are distinct from handoffs. The planner prints omitted cases and blockers. Use `allow` entries `child`, `session` and `command` only where expressly authorized. For Antigravity managed tools include `personalOAuth: true` on the route only for a qualified personal profile. DSH requires a route with `nativeDefault: true`, `cost: "user-approved"` and a reason instead of an exact model. Inventories expire after 24 hours; changing the runner, staged executables or plan also requires a new approval.
 
 Live mode uses existing native authorization, not copied credentials. It can incur charges and create native history. Use a dedicated test environment with no sensitive project data. The plan limits application sends, managed launches and elapsed time, not native retries, tool loops or bills. A digest identifies a plan, not the identity of the approver. No automatic fallback to another model is allowed. Native trust, login and permission decisions require separate human attention; the runner never grants them. Resolve blockers outside the run and make a fresh plan.
 
@@ -84,58 +84,26 @@ cargo test --locked -p e-desktop --bin e-desktop correction::tests::deepseek_liv
 
 This opt-in case sends only synthetic dialogue and dictation to the official API. It exercises the implemented adapter, not a separate HTTP client, and neither starts an agent nor reads the OS credential store. It checks contextual spelling, timing language and negation without printing the result. It does not test microphone permissions or capture.
 
-## Bridge
-
-Bridge tests use `node:test` and live under `bridge/test/`:
-
-```powershell
-cd bridge
-npm test
-```
-
-The package script uses `--experimental-test-isolation=none` to avoid `EPERM` when tests spawn sandboxed processes while remaining compatible with Node.js 22. File-layer tests must use a temporary home directory and must never touch the real `%DSH_HOME%`.
-
 ## Release assets and package archives
 
-The bridge embedded in the published `e-server` crate is a generated mirror of the authoritative `bridge/` package. After any production bridge change, regenerate it from the repository root:
-
-```powershell
-node tools/sync-release-assets.mjs
-```
-
-Bridge tests run the corresponding `--check` mode. Before a release, also verify the actual package archives rather than relying only on workspace builds:
+Before a release, verify the actual package archives rather than relying only on workspace builds:
 
 ```powershell
 node tools/verify-crate-packages.mjs
 ```
 
-The verifier checks generated files, packages every publishable workspace member, prunes private-only dependencies from the temporary lockfile, and checks the extracted bridge mirror. It builds the packaged libraries and installs the packaged `e-agent` into a temporary location, using only packaged sources for internal dependencies. Both installed executables must run with `--help`.
-
-## Protocol changes
-
-The machine-readable authority is `bridge/protocol-contract.json`. After changing the protocol, run `node tools/sync-protocol-contract.mjs` to regenerate the [wire reference](../specs/wire-protocol.md), fixtures, and package metadata, then verify from the repository root:
-
-```powershell
-node tools/sync-protocol-contract.mjs --check
-```
-
-Protocol changes require contract-driven coverage on both the Rust and Node.js sides.
+The verifier packages every publishable workspace member and prunes private-only dependencies from the temporary lockfile. It builds the packaged libraries and installs the packaged `e-agent` into a temporary location, using only packaged sources for internal dependencies. Both installed executables must run with `--help`.
 
 ## DSH compatibility gate
 
-After a DSH upgrade or a compatibility-sensitive bridge change, first deploy the bridge to the profile under test by following [DSH integration](dsh-integration.md), run `dsh plugin --profile <p> install`, and restart DSH. Then run the gate against that deployed copy:
+The deterministic service test needs no installed DSH. To qualify a CLI upgrade on Windows, point `E_TEST_DSH_LAUNCHER` to the installed package's `lib/bin.js`. The native test uses an isolated DSH home and loopback Messages inference. It checks approvals, consecutive sends, descendant settlement, interruption and managed result ownership without using provider credentials.
 
 ```powershell
-$env:EAGENT_DSH_SMOKE_PROFILE = 'e'
-cd bridge
-npm run verify-dsh-upgrade
+cargo test --locked -p e-server --test dsh_acp
+cargo test --locked -p e-server --test dsh_acp -- --native
 ```
 
-Set `EAGENT_DSH_SMOKE_PROFILE` to another deployed profile, such as `web`, when appropriate. The gate verifies public exports, helper compatibility, `/new`, cold resume, and `/model` routing; it must not be replaced by testing only the source checkout.
-
-### Experimental DSH ACP probe
-
-The ACP probe is independent of the production WebSocket bridge and its deployed-copy gate. Install the candidate CLI into a temporary prefix and pass its launcher to the probe. For example, in PowerShell:
+The standalone ACP probe isolates native CLI behavior from the service. Install a candidate into a temporary prefix, then pass its launcher to the probe:
 
 ```powershell
 $prefix = Join-Path ([System.IO.Path]::GetTempPath()) ('e-dsh-acp-' + [guid]::NewGuid())
@@ -143,7 +111,7 @@ npm install --prefix $prefix --ignore-scripts @deepseek-ai/dsh@0.2.2-rc.5
 python tools/probe-dsh-acp.py (Join-Path $prefix 'node_modules/@deepseek-ai/dsh/lib/bin.js')
 ```
 
-The probe creates a temporary DSH home and uses a loopback model fixture. It exercises consecutive prompts, output before the correlated response, overlap rejection, ordinary cancellation, completion and cancellation with native child work, and process loss without a terminal response. It does not validate access to a live model or app-managed MCP calls and does not enable an ACP route in `e`.
+The probe creates a temporary DSH home and uses a loopback model fixture. It exercises consecutive prompts, output before the correlated response, overlap rejection, ordinary cancellation, completion and cancellation with native child work, and process loss without a terminal response. It does not validate access to a live model or app-managed MCP calls.
 
 ## Repeatable terminal acceptance
 
@@ -155,6 +123,7 @@ node tools/accept.mjs --help
 node tools/accept.mjs                           # full gate
 node tools/accept.mjs --only tui                # real terminals only
 node tools/accept.mjs --only pi-route,pi-ipc    # one risk across two boundaries
+node tools/accept.mjs --only dsh-native-tui    # requires an installed DSH CLI on PATH
 ```
 
 The runner builds both debug executables with the locked workspace dependencies. `--no-build` reuses existing matching debug binaries; fixture executables are still resolved by Cargo. The real `e` runs in a 120×36 PTY connected to its sibling `e-server`. Each case owns a temporary home, workspace, config, state and child processes. Inference uses only loopback responses, not provider credentials. Cargo and npm may need network access for installation. Use trusted local CLIs: the temporary directories are not an OS sandbox.
@@ -164,11 +133,12 @@ The runner builds both debug executables with the locked workspace dependencies.
 | `settings` | Help opens, Behavior navigation works, and unsupported application retry is absent. |
 | `pi-handled`, `pi-command`, `pi-route` | Installed Pi handles local input, distinguishes registered and unknown commands, and routes a typed macro to a temporary model before returning to baseline. `pi-route` also checks tool-free checkpoint inference and a two-page Full access snapshot read without a prompt, using the actual HTTP requests and rendered answers. |
 | `codex` | Installed Codex app-server completes two Responses API turns and the TUI displays both unique replies. |
-| `antigravity-tui`, `dsh-tui` | Real TUI and service with compiled ACP peers, not installed agents. Check streamed progress and tool display, or reject an approval and send again. DSH ACP requires Windows. |
+| `antigravity-tui`, `dsh-tui` | Real TUI and service with compiled ACP peers, not installed agents. Check streamed progress and tool display, or reject an approval and send again. This is not installed CLI coverage. |
+| `dsh-native-tui` (explicit) | Installed DSH ACP renders two turns with a disposable loopback Messages model and retains context between sends. |
 | `pi-ipc`, `codex-ipc`, `antigravity`, `dsh-acp` | Protocol fixtures exercise the session layer, including replacement snapshots, control transfer, native task handoff and recovery. |
-| `bridge`, `architecture`, `keys`, `rendering` | Bridge tests and generated checks, module boundaries, input routing and transcript presentation. |
+| `architecture`, `keys`, `rendering` | Module boundaries, input routing and transcript presentation. |
 
-Each invocation prints an `Evidence:` directory under the system temporary directory or `--out <parent>`. `events.jsonl` records steps, changes to the rendered viewport sampled every 350 ms, and failure frames. `summary.json` records revision, dirty state, kinds, outcomes and timings. Per-module logs contain command output. Missing required tools, timeouts, failed checks and blocked cases return nonzero. On non-Windows systems the default and `tui` runs mark DSH ACP as skipped; explicitly requesting a Windows-only module fails there. Repeat the same command after integration; do not combine successes from different revisions.
+Each invocation prints an `Evidence:` directory under the system temporary directory or `--out <parent>`. `events.jsonl` records steps, changes to the rendered viewport sampled every 350 ms, and failure frames. `summary.json` records revision, dirty state, kinds, outcomes and timings. Per-module logs contain command output. Missing required tools, timeouts, failed checks and blocked cases return nonzero. Repeat the same command after integration; do not combine successes from different revisions.
 
 ### Read-only supervision
 
@@ -178,7 +148,7 @@ Give an observer the printed run directory. In another process a human or AI can
 node tools/acceptance/observe.mjs <run-directory> --module pi-route --follow --frames
 ```
 
-The observer writes JSON lines with the rendered text in `screen`. Without `--frames` it omits intermediate repaints; without `--follow` it reads the existing evidence once. `--module` filters the view, not the overall exit status. Inspect the specific failed step and compare it with the module log before repeating. The evidence contains local paths and synthetic transcripts; review it before sharing and delete the run directory when finished. Do not treat this as hosted-model, installed Antigravity, deployed DSH or physical keyboard qualification.
+The observer writes JSON lines with the rendered text in `screen`. Without `--frames` it omits intermediate repaints; without `--follow` it reads the existing evidence once. `--module` filters the view, not the overall exit status. Inspect the specific failed step and compare it with the module log before repeating. The evidence contains local paths and synthetic transcripts; review it before sharing and delete the run directory when finished. Do not treat this as hosted-model, installed Antigravity or DSH or physical keyboard qualification.
 
 ## Pi detached model discovery
 

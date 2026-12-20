@@ -1,7 +1,0 @@
-# Keep both sides of tools/sync-release-assets.mjs byte-identical on checkout.
-/bridge/package.json text eol=lf
-/bridge/protocol-contract.json text eol=lf
-/bridge/src/*.js text eol=lf
-/crates/e-server/assets/bridge/package.json text eol=lf
-/crates/e-server/assets/bridge/protocol-contract.json text eol=lf
-/crates/e-server/assets/bridge/src/*.js text eol=lf

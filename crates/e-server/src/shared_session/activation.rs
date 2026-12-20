@@ -18,7 +18,6 @@ pub(super) struct New {
     pub cwd: Option<PathBuf>,
     pub executable: Option<PathBuf>,
     pub route: Option<ModelSelection>,
-    pub dsh: Option<dsh::Options>,
 }
 
 pub(super) enum Plan {
@@ -27,7 +26,7 @@ pub(super) enum Plan {
     Antigravity(antigravity::Plan, Bridge),
     Claude(claude::Plan),
     Cursor(cursor::Plan),
-    Dsh(dsh::Plan, Option<Bridge>),
+    Dsh(dsh::Plan, Bridge),
 }
 
 pub(super) enum Launch {
@@ -47,7 +46,6 @@ impl Plan {
         binding: Binding,
         prompts: crate::prompts::Inputs,
         pi_approval: Option<bool>,
-        dsh: Option<dsh::Options>,
         launch: Launch,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         match backend {
@@ -126,25 +124,11 @@ impl Plan {
                 Ok((Self::Claude(plan), worker))
             }
             BackendId::Dsh => {
-                let options = dsh.ok_or_else(|| {
-                    anyhow::anyhow!("Saved DSH history is read-only without a live shared binding")
-                })?;
                 anyhow::ensure!(route.is_none(), "DSH requires the native default model");
-                let bridge = if options.managed() {
-                    Some(Bridge::shared_mcp().await?)
-                } else {
-                    None
-                };
-                let (plan, worker) = dsh::Plan::open(
-                    lease,
-                    cwd,
-                    options,
-                    binding,
-                    bridge.as_ref().map(Bridge::host_mcp),
-                    prompts,
-                    matches!(launch, Launch::Refresh),
-                )
-                .await?;
+                let bridge = Bridge::shared_mcp().await?;
+                let (plan, worker) =
+                    dsh::Plan::open(lease, cwd, executable, binding, bridge.host_mcp(), prompts)
+                        .await?;
                 Ok((Self::Dsh(plan, bridge), worker))
             }
         }
@@ -159,8 +143,7 @@ impl Plan {
 
     pub fn requires_snapshot(&self) -> bool {
         match self {
-            Self::Antigravity(..) | Self::Claude(_) | Self::Cursor(_) => false,
-            Self::Dsh(plan, _) => plan.requires_snapshot(),
+            Self::Antigravity(..) | Self::Claude(_) | Self::Cursor(_) | Self::Dsh(..) => false,
             _ => true,
         }
     }
@@ -173,8 +156,7 @@ impl Plan {
         match self {
             Self::Codex(plan, _) => plan.validate_snapshot(records, truncated),
             Self::Pi(plan, _, _) => plan.validate_snapshot(records, truncated),
-            Self::Dsh(plan, _) => plan.validate_snapshot(records, truncated),
-            Self::Antigravity(..) | Self::Claude(_) | Self::Cursor(_) => {
+            Self::Antigravity(..) | Self::Claude(_) | Self::Cursor(_) | Self::Dsh(..) => {
                 anyhow::bail!("Fresh binding unexpectedly replayed native history")
             }
         }
@@ -237,7 +219,7 @@ impl Plan {
             Self::Dsh(plan, bridge) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected DSH continuation event");
                 let (log, notice) = plan.commit(lease, attached, shared_route, input).await?;
-                Ok((log, notice, bridge, None))
+                Ok((log, notice, Some(bridge), None))
             }
         }
     }

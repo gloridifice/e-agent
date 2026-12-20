@@ -1,5 +1,4 @@
-# Embedded defaults for dshe. User overrides are loaded from
-# %APPDATA%\dshe\config.toml; omitted fields inherit these values.
+# Embedded terminal defaults. Omitted application settings inherit these values.
 
 # Appearance
 spinner_style = "A"
@@ -19,7 +18,6 @@ startup_model = { agent = "", provider = "", model = "" }
 agents = { disabled = [] }
 prompt_macros = []
 runtime_models = []
-default_mode = "standard"
 # Kept for compatibility with older config files; Enter always sends.
 enter_sends = true
 paste_placeholder_chars = 64

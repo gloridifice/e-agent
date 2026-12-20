@@ -1,6 +1,6 @@
 //! Semantic Reading copy selection.
 //!
-//! Clipboard I/O remains in `e-dsh`; this leaf selects complete source from
+//! Clipboard I/O remains in the application; this leaf selects complete source from
 //! the width-independent Reading Document and never reads rendered cells.
 
 use crate::reading::{BlockId, ReadingCopyPayload, ReadingDocument};

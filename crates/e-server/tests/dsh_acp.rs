@@ -1,10 +1,6 @@
-#[cfg(windows)]
-#[path = "dsh_acp/windows.rs"]
-mod windows;
+#[path = "dsh_acp/service.rs"]
+mod service;
 
 fn main() -> std::process::ExitCode {
-    #[cfg(windows)]
-    return windows::main();
-    #[cfg(not(windows))]
-    std::process::ExitCode::SUCCESS
+    service::main()
 }

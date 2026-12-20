@@ -102,10 +102,10 @@ mod tests {
         assert_eq!(
             tr_args(
                 Language::English,
-                "settings.item.default_mode.desc",
+                "common.on",
                 &[("unused", "value".into())],
             ),
-            "Mode used by bare /new and a fresh TUI; stale values fall back to standard"
+            "On"
         );
     }
 

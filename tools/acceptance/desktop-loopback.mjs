@@ -59,12 +59,43 @@ function piReply(res, model, reply) {
   }
   res.end('data: [DONE]\n\n');
 }
-const textOf = (m) => (typeof m.content === 'string' ? m.content : (m.content?.map((p) => p.text).join('') ?? ''));
+const textOf = (m) => (typeof m?.content === 'string' ? m.content : (m?.content?.map((p) => p.text).join('') ?? ''));
+
+function dshMessages(messages) {
+  return messages.flatMap(message => {
+    if (message.role !== 'user' || !Array.isArray(message.content)) return [message];
+    const result = message.content.filter(block => block.type === 'tool_result');
+    const text = message.content.filter(block => block.type === 'text');
+    return [...(text.length ? [{role:'user', content:text}] : []), ...result.map(block => ({
+      role: 'tool', content: textOf(block),
+    }))];
+  });
+}
+
+function dshReply(res, model, reply, tools, turn) {
+  const tool = typeof reply !== 'string';
+  const name = tool && tools.find(t => t.name === reply.name || t.name.endsWith(`_${reply.name}`))?.name;
+  if (tool && !name) throw Error(`DSH did not advertise ${reply.name}`);
+  const events = [
+    {type:'message_start', message:{id:`msg_${turn}`, type:'message', role:'assistant', model, content:[],
+      stop_reason:null, stop_sequence:null, usage:{input_tokens:20, output_tokens:0}}},
+    {type:'content_block_start', index:0, content_block:tool
+      ? {type:'tool_use', id:`toolu_desktop_${turn}`, name, input:{}} : {type:'text', text:''}},
+    {type:'content_block_delta', index:0, delta:tool
+      ? {type:'input_json_delta', partial_json:JSON.stringify(reply.args)} : {type:'text_delta', text:reply}},
+    {type:'content_block_stop', index:0},
+    {type:'message_delta', delta:{stop_reason:tool ? 'tool_use' : 'end_turn', stop_sequence:null}, usage:{output_tokens:8}},
+    {type:'message_stop'},
+  ];
+  res.writeHead(200, {'Content-Type':'text/event-stream'});
+  res.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
+}
 const call = (name, args = {}) => ({ name, args });
 
-async function replyFor(ctx, messages) {
+async function replyFor(ctx, messages, dsh = false) {
   const index = messages.findLastIndex((m) => m.role === 'user');
-  const question = textOf(messages[index]);
+  const delivered = textOf(messages[index]);
+  const question = delivered.match(/^<e_agent_instructions>\n[\s\S]*?\n<\/e_agent_instructions>\n\n<user_request>\n([\s\S]*)\n<\/user_request>$/)?.[1] ?? delivered;
   const transcript = messages.slice(0, index).map(textOf).join('\n');
   const results = messages
     .slice(index + 1)
@@ -72,12 +103,12 @@ async function replyFor(ctx, messages) {
     .map(textOf);
   const n = results.length;
   const prior = () => (transcript + question).match(/QA_[A-F0-9]{12}/)?.[0] ?? 'NO_CONTEXT';
-  if (question.includes('<e_command_result>')) {
+  if (question.includes('\n<e_command_result>\n')) {
     ctx.callbacks = (ctx.callbacks ?? 0) + 1;
     if (['nonzero', 'command'].includes(ctx.kind) && !question.includes(commandResult[ctx.kind])) return 'NO_LOG';
     return commandResult[ctx.kind];
   }
-  if (question.includes('<e_task_result>')) {
+  if (question.includes('\n<e_task_result>\n')) {
     ctx.callbacks = (ctx.callbacks ?? 0) + 1;
     return ctx.kind === 'cancel' ? 'QA_CANCELLED' : question.includes('QA_CHILD_OK') ? 'QA_RECEIVED' : 'NO_CHILD';
   }
@@ -88,11 +119,15 @@ async function replyFor(ctx, messages) {
   if (question.includes('QA_INDEPENDENT') && !question.includes('e_spawn_session')) return 'QA_INDEPENDENT';
   if (question.includes('QA_SLOW')) {
     ctx.slowRequest = true;
-    await delay(ctx.kind === 'interrupt' ? 12000 : ctx.kind === 'queued' ? 3200 : 1800);
+    await delay(ctx.kind === 'interrupt' ? 12000 : ctx.kind === 'queued' ? 8500 : dsh ? 5500 : 1800);
     return ctx.kind === 'queued' ? prior() : 'QA_SLOW';
   }
   if (question.includes('QA_NEXT')) return 'QA_NEXT';
   if (question.includes('QA_RECALL')) return prior();
+  if (ctx.kind === 'handoff' && question.includes('QA_READ_SEED:')) {
+    if (!n) return call('read', dsh ? { file_path: 'marker.txt' } : { path: 'marker.txt' });
+    return results[0].match(/QA_[A-F0-9]{12}/)?.[0] ?? 'NO_FILE';
+  }
   if (question.includes('QA_HISTORY')) {
     if (!n) return call('e_history_search', { kind: 'user', keyword: prior(), limit: 1 });
     if (n === 1) return call('e_history_read', { id: JSON.parse(results[0]).records[0].id });
@@ -101,6 +136,15 @@ async function replyFor(ctx, messages) {
   if (ctx.kind === 'alias') {
     if (!n) return call('resolve_model_alias', { letter: 'p' });
     return JSON.parse(results[0]).model;
+  }
+  if (dsh && ctx.kind === 'approval') {
+    if (!n) return call('pwsh', {
+      command: 'Set-Content -LiteralPath not-approved.txt -Value synthetic',
+      description: 'Exercise a one-time approval on a disposable file', workdir: ctx.cwd,
+      sandbox_permissions: 'danger-full-access', justification: 'Synthetic approval test; this command must be denied.',
+    });
+    ctx.permissionResult = results[0];
+    return 'QA_DENIED';
   }
   if (ctx.kind === 'withdraw') {
     ctx.writeRequests = (ctx.writeRequests ?? 0) + 1;
@@ -111,9 +155,10 @@ async function replyFor(ctx, messages) {
     return /ENOENT|no such file|not found/i.test(results[0]) ? 'QA_MISSING' : 'UNEXPECTED_READ';
   }
   if (ctx.kind === 'tools') {
-    if (!n) return call('read', { path: 'marker.txt' });
+    if (!n) return call('read', dsh ? { file_path: 'marker.txt' } : { path: 'marker.txt' });
     const marker = results[0].match(/QA_[A-F0-9]{12}/)?.[0];
     if (!marker) return 'NO_FILE';
+    if (dsh) return marker;
     if (n === 1) return call('write', { path: 'result.txt', content: marker });
     if (n === 2) return call('edit', { path: 'result.txt', oldText: marker, newText: marker + '-EDIT' });
     if (n === 3) return call('bash', { command: 'grep QA_ result.txt' });
@@ -140,7 +185,7 @@ async function replyFor(ctx, messages) {
   }
   if (ctx.policy.children.length || ctx.kind === 'spawn') {
     const route = ctx.policy.children[0] ?? ctx.policy.sessions[0];
-    const args = { agent: route.backend, model: `${route.model.provider}/${route.model.model}` };
+    const args = { agent: route.backend, ...(route.model && { model: `${route.model.provider}/${route.model.model}` }) };
     if (!n) return call('e_capabilities');
     if (ctx.kind === 'spawn')
       return n === 1
@@ -158,7 +203,7 @@ async function replyFor(ctx, messages) {
 
 export async function loopback(ctx, env) {
   const server = createServer(async (req, res) => {
-    if (req.method !== 'POST' || !['/v1/chat/completions', '/v1/responses'].includes(req.url))
+    if (req.method !== 'POST' || !['/v1/chat/completions', '/v1/responses', '/v1/messages'].includes(req.url))
       return res.writeHead(404).end();
     try {
       let body = '';
@@ -166,7 +211,15 @@ export async function loopback(ctx, env) {
         body += chunk;
         if (body.length > 2 ** 20) throw Error('oversized request');
       }
-      const { model, input, messages } = JSON.parse(body);
+      const { model, input, messages, tools } = JSON.parse(body);
+      if (req.url === '/v1/messages') {
+        if ((req.headers['x-api-key'] ?? req.headers.authorization) !== 'sk-desktop-acceptance-only' &&
+            req.headers.authorization !== 'Bearer sk-desktop-acceptance-only') throw Error('DSH synthetic token mismatch');
+        const turn = ctx.dshRequests = (ctx.dshRequests ?? 0) + 1;
+        const reply = await replyFor(ctx, dshMessages(messages), true);
+        if (!res.destroyed) dshReply(res, model, reply, tools ?? [], turn);
+        return;
+      }
       const pi = req.url.endsWith('completions');
       if (
         model !== offline[pi ? 'pi' : 'codex'].model ||
@@ -184,6 +237,7 @@ export async function loopback(ctx, env) {
       res.writeHead(400).end();
     }
   });
+  server.on('connect', (_req, socket) => socket.destroy());
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -193,8 +247,13 @@ export async function loopback(ctx, env) {
   };
   try {
     if (ctx.kind === 'reject') env.EAGENT_CODEX_EXECUTABLE = join(env.CODEX_HOME, 'intentionally-missing.exe');
-    Object.assign(env, { HTTP_PROXY: base, HTTPS_PROXY: base, NO_PROXY: '127.0.0.1,localhost,::1' });
+    Object.assign(env, {
+      HTTP_PROXY: base, HTTPS_PROXY: base, NO_PROXY: '127.0.0.1,localhost,::1',
+      NODE_USE_ENV_PROXY: '1', DSH_TELEMETRY_DISABLED: '1', DSH_PERMISSION_MODE: 'workspace-write',
+      DEEPSEEK_BASE_URL: base, DEEPSEEK_API_KEY: 'sk-desktop-acceptance-only',
+    });
     mkdirSync(env.PI_CODING_AGENT_DIR);
+    if (ctx.kind === 'approval') env.EAGENT_ACCEPTANCE_MODE = 'offline-review';
     if (ctx.kind === 'withdraw') {
       env.EAGENT_ACCEPTANCE_MODE = 'offline-review';
       // Only this disposable Pi worker exits, while its synthetic write awaits review.
