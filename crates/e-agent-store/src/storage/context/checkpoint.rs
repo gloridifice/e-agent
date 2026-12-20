@@ -3,15 +3,15 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior::Immediate};
 use super::{current_history, BindingId, Conversation, Error, Result, Watermark};
 use crate::storage::{ConversationId, DeliveryState, OperationId};
 
-pub(crate) const MAX_SUMMARY_BYTES: usize = 16 * 1024;
+pub const MAX_SUMMARY_BYTES: usize = 16 * 1024;
 
 #[derive(Clone)]
-pub(crate) struct Checkpoint {
+pub struct Checkpoint {
     pub covered: Watermark,
     pub summary: String,
 }
 
-pub(crate) struct CompactionSource {
+pub struct CompactionSource {
     pub observed: Watermark,
     pub covered: Watermark,
     pub previous: Option<Checkpoint>,
@@ -89,11 +89,11 @@ fn source(
 }
 
 impl Conversation {
-    pub(crate) async fn context_checkpoint(&self) -> Result<Option<Checkpoint>> {
+    pub async fn context_checkpoint(&self) -> Result<Option<Checkpoint>> {
         self.request(|db, id| latest(&db.sql, id)).await
     }
 
-    pub(crate) async fn compaction_source(
+    pub async fn compaction_source(
         &self,
         binding: BindingId,
         retained: Option<String>,
@@ -102,7 +102,7 @@ impl Conversation {
             .await
     }
 
-    pub(crate) async fn omission(&self) -> Result<Watermark> {
+    pub async fn omission(&self) -> Result<Watermark> {
         self.request(|db, id| {
             Ok(db
                 .sql
@@ -117,7 +117,7 @@ impl Conversation {
         .await
     }
 
-    pub(crate) async fn tail_boundaries(
+    pub async fn tail_boundaries(
         &self,
         after: Watermark,
         through: Watermark,
@@ -133,7 +133,7 @@ impl Conversation {
         }).await
     }
 
-    pub(crate) async fn commit_omission(
+    pub async fn commit_omission(
         &self,
         binding: BindingId,
         identity: [u8; 32],
@@ -164,7 +164,7 @@ impl Conversation {
         }).await
     }
 
-    pub(crate) async fn matches_native_checkpoint(
+    pub async fn matches_native_checkpoint(
         &self,
         binding: BindingId,
         identity: [u8; 32],
@@ -177,7 +177,7 @@ impl Conversation {
         )?)).await
     }
 
-    pub(crate) async fn commit_checkpoint(
+    pub async fn commit_checkpoint(
         &self,
         binding: BindingId,
         expected: CompactionSource,
@@ -213,7 +213,7 @@ impl Conversation {
         }).await
     }
 
-    pub(crate) async fn settle_context_turn(
+    pub async fn settle_context_turn(
         &self,
         binding: BindingId,
         operation: OperationId,

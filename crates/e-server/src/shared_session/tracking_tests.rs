@@ -1,5 +1,10 @@
-use super::*;
+use crate::{
+    storage::{tracking::Commands, ConversationId, GitCheckout, GitProject, Store, TaskId},
+    worktrees,
+};
+use e_runtime::agent::ActivityState;
 use e_runtime::tool_observation::{Shell, ToolCall, ToolResult};
+use std::{collections::HashMap, path::Path};
 use std::{process::Command, time::Duration};
 
 fn git(cwd: &Path, args: &[&str]) {
@@ -99,18 +104,15 @@ async fn worktree_ownership_follows_verified_operations_not_task_lifetime() -> a
     counts.borrow_and_update();
     let reopened = Store::open(Some(state)).await?;
     assert_eq!(
-        *reopened.tracking.counts.borrow(),
+        *reopened.tracking.subscribe().borrow(),
         HashMap::from([(a.as_str().to_owned(), 1)])
     );
-    let (path, creator): (String, String) = reopened
-        .request(|db| {
-            Ok(db
-                .sql
-                .query_row("SELECT path,creator_task FROM session_worktrees", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?)
-        })
-        .await?;
+    let (path, creator): (String, String) = rusqlite::Connection::open(
+        reopened.root.join("history.sqlite3"),
+    )?
+    .query_row("SELECT path,creator_task FROM session_worktrees", [], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
     assert!(path.ends_with("/renamed"));
     assert_eq!(creator, task.as_str());
     std::fs::remove_dir_all(tmp.path().join("renamed"))?;
@@ -145,7 +147,7 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
     store.completed_command(&b, "git worktree move ../two ../three", &root);
     store.tracking.drain().await;
     assert_eq!(
-        *store.tracking.counts.borrow(),
+        *store.tracking.subscribe().borrow(),
         HashMap::from([(a.as_str().to_owned(), 1)])
     );
     // The list already contains the second checkout at the first one's original path.
@@ -157,7 +159,7 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
     store.completed_command(&b, "git worktree add --detach ../reused", &root);
     store.tracking.drain().await;
     assert_eq!(
-        *store.tracking.counts.borrow(),
+        *store.tracking.subscribe().borrow(),
         HashMap::from([(a.as_str().to_owned(), 2), (b.as_str().to_owned(), 1)])
     );
     git(&root, &["worktree", "remove", "../moved"]);
@@ -168,7 +170,7 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
     store.completed_command(&b, "git worktree add --detach ../one", &root);
     store.tracking.drain().await;
     assert_eq!(
-        *store.tracking.counts.borrow(),
+        *store.tracking.subscribe().borrow(),
         HashMap::from([(b.as_str().to_owned(), 1)])
     );
     // No removal event: Git has reused the old registration before the add is observed.
@@ -179,7 +181,7 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
     store.completed_command(&b, "git worktree move ../one ../new-location", &root);
     store.tracking.drain().await;
     assert_eq!(
-        *store.tracking.counts.borrow(),
+        *store.tracking.subscribe().borrow(),
         HashMap::from([(a.as_str().to_owned(), 1)])
     );
     Ok(())
@@ -190,7 +192,7 @@ async fn worktree_directory_without_git_is_usable_but_not_a_redirect() -> anyhow
     let tmp = tempfile::tempdir()?;
     let local = tmp.path().join("local");
     std::fs::create_dir(&local)?;
-    let saved = super::super::GitCheckout {
+    let saved = GitCheckout {
         project: GitProject {
             common_dir: tmp.path().join("missing"),
             main: tmp.path().to_owned(),

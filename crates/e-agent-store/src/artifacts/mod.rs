@@ -105,12 +105,7 @@ pub fn quoted_path(path: &Path) -> Result<String> {
     Ok(serde_json::to_string(&text)?)
 }
 
-pub(crate) fn describe(
-    dir: &Path,
-    id: ArtifactId,
-    kind: ArtifactKind,
-    text: &str,
-) -> Result<Artifact> {
+pub fn describe(dir: &Path, id: ArtifactId, kind: ArtifactKind, text: &str) -> Result<Artifact> {
     Artifact::new(
         dir,
         id,

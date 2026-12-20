@@ -54,9 +54,10 @@ async fn interrupted_mounts_reconcile_without_losing_another_workspace() -> Resu
     timeout(Duration::from_secs(15), async {
         let root = tempfile::tempdir()?;
         let guest = root.path().join("guest");
-        let host = Identity::load_or_create(root.path())?;
+        let host_root = local_ipc::Endpoint::new(root.path().join("host"))?;
+        let host = Identity::load_or_create(host_root.state_dir())?;
         let listener = host.listen("127.0.0.1:0".parse()?)?;
-        let gate = Gate::open(root.path().into()).await?;
+        let gate = Gate::open(host_root.state_dir().into()).await?;
         gate.present(Peer {
             name: "Host".into(),
             fingerprint: host.fingerprint().into(),

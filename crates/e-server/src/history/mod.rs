@@ -13,8 +13,8 @@ use serde::Serialize;
 use crate::{
     artifacts::{self, Artifact, ArtifactId, ArtifactKind},
     storage::{
-        self, model::label, Binding, BindingId, Conversation, ConversationId, Error, Record,
-        Result, Watermark,
+        self, model::label, Binding, BindingId, Conversation, ConversationId, Error, Result,
+        Watermark,
     },
 };
 
@@ -271,9 +271,7 @@ pub async fn publish_application(
         .await
 }
 
-pub fn record_json(record: Record) -> serde_json::Value {
-    serde_json::json!({"binding": record.binding, "run": record.run, "record": record.id, "content": record.content, "artifacts": record.attachments})
-}
+pub use crate::storage::record_json;
 
 fn validate(sources: &[Source]) -> Result<Vec<(BindingId, ArtifactId)>> {
     if sources.len() > storage::MAX_BINDINGS {

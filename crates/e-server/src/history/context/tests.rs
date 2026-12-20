@@ -15,6 +15,91 @@ use e_runtime::{
 use serde_json::Value;
 
 #[tokio::test]
+async fn handoff_excludes_private_tool_facts_and_preview_after_reopen() -> anyhow::Result<()> {
+    use crate::storage::{Binding, BindingId};
+    use e_runtime::{
+        shared_session::{ToolFacts, ToolKind, ToolStatus},
+        tool_snapshot::ToolSnapshot,
+    };
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    let id = ConversationId::random()?;
+    let binding = BindingId::random()?;
+    let store = Store::open(Some(state.clone())).await?;
+    let chat = store
+        .create(id.clone(), tmp.path().into(), "History".into())
+        .await?;
+    chat.add_binding(Binding {
+        id: binding.clone(),
+        agent_instance: "pi".into(),
+        compatibility: "test".into(),
+        native: None,
+    })
+    .await?;
+    chat.activate(None, binding.clone(), RecordId::random()?)
+        .await?;
+    let mark = chat.watermark().await?;
+    for _ in 0..2 {
+        chat.append(Record {
+            id: RecordId::random()?,
+            binding: binding.clone(),
+            run: Some(RunId::random()?),
+            native_item: None,
+            content: RecordContent::ToolSummary {
+                tool: "Command".into(),
+                summary: "Completed".into(),
+                facts: ToolFacts {
+                    kind: ToolKind::Command,
+                    operand: Some("local · operand".into()),
+                    status: ToolStatus::Failed,
+                    ..Default::default()
+                },
+                preview: Some((
+                    "private-label".into(),
+                    Box::new(ToolSnapshot {
+                        conversation: id.as_str().into(),
+                        call: None,
+                        result: Some("a".repeat(32)),
+                        raw_call: None,
+                    }),
+                )),
+            },
+            attachments: vec![],
+        })
+        .await?;
+    }
+    let last = chat.watermark().await?;
+    drop(chat);
+    drop(store);
+    rusqlite::Connection::open(state.join("history.sqlite3"))?.execute(
+        "UPDATE records SET tool_facts='not-json' WHERE seq=?",
+        [i64::try_from(last.sequence())?],
+    )?;
+    let chat = Store::open(Some(state)).await?.acquire(id).await?;
+    let handoff = prepare(
+        &chat,
+        BackendId::Pi,
+        mark,
+        last,
+        Input::new("continue", None),
+    )
+    .await?
+    .unwrap();
+    assert_eq!(handoff.selected.len(), 2);
+    let prompt = handoff.prompt(BackendId::Pi, "continue")?;
+    assert!(prompt.contains("Completed"));
+    for private in [
+        "local · operand",
+        "private-label",
+        "tool_facts",
+        "tool_preview",
+    ] {
+        assert!(!prompt.contains(private));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let state = tmp.path().join("state");

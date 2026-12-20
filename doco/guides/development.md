@@ -247,7 +247,7 @@ cargo release patch --workspace
 cargo release patch --workspace --execute
 ```
 
-Cargo-release publishes the independent libraries `e-runtime` and `e-frontend` before their dependents `e-tui` and `e-server`, then `e-agent`, using one shared `v<version>` tag. The pre-release hook clears cached local-registry sources for each selected package's current version and cleans that package's build artifacts when such sources exist. This prevents repeated dry runs from reusing an older same-version archive; downloaded crates.io sources are left intact, and normal publish verification stays enabled.
+Cargo-release publishes in dependency order under one shared `v<version>` tag. `e-agent-store` follows `e-runtime` and precedes `e-server`; `e-agent` follows both `e-server` and `e-tui`. The pre-release hook clears cached local-registry sources for each selected package's current version and cleans that package's build artifacts when such sources exist. This prevents repeated dry runs from reusing an older same-version archive; downloaded crates.io sources are left intact, and normal publish verification stays enabled.
 
 Never use `--allow-dirty` or `--no-verify` for an executed release. Uncommitted changes also make the dry run fail, even if all package builds pass. A crates.io version cannot be overwritten; yank a bad version and publish a new synchronized patch instead.
 

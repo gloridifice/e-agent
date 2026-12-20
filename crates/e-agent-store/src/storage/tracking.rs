@@ -12,9 +12,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::{ConversationId, Database, GitProject, Store, TaskId};
 use crate::worktrees;
 
-#[cfg(test)]
-mod tests;
-
 pub type Counts = HashMap<String, u32>;
 
 pub(super) fn counts(db: &Database) -> super::Result<Counts> {
@@ -33,7 +30,7 @@ pub(super) fn counts(db: &Database) -> super::Result<Counts> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Tracker {
+pub struct Tracker {
     jobs: mpsc::Sender<Job>,
     counts: watch::Sender<Counts>,
 }
@@ -145,7 +142,7 @@ impl Tracker {
         Self { jobs, counts }
     }
 
-    pub(crate) async fn drain(&self) {
+    pub async fn drain(&self) {
         let (tx, rx) = oneshot::channel();
         let drain = async {
             self.jobs.send(Job::Drain(tx)).await.ok()?;
@@ -159,7 +156,7 @@ impl Tracker {
         }
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<Counts> {
+    pub fn subscribe(&self) -> watch::Receiver<Counts> {
         self.counts.subscribe()
     }
 }
@@ -177,17 +174,17 @@ impl Store {
         }
     }
 
-    pub(crate) fn completed_command(&self, owner: &ConversationId, command: &str, cwd: &Path) {
+    pub fn completed_command(&self, owner: &ConversationId, command: &str, cwd: &Path) {
         if let Some(change) = operation(command, cwd, true) {
             self.track(owner, None, change);
         }
     }
 
-    pub(crate) fn adopt_worktree(&self, owner: &ConversationId, path: PathBuf) {
+    pub fn adopt_worktree(&self, owner: &ConversationId, path: PathBuf) {
         self.track(owner, None, Change::Adopt(path));
     }
 
-    pub(crate) fn refresh_worktrees(&self, owner: &ConversationId) {
+    pub fn refresh_worktrees(&self, owner: &ConversationId) {
         if self.tracking.counts.borrow().contains_key(owner.as_str()) {
             self.track(owner, None, Change::Refresh);
         }
@@ -382,10 +379,10 @@ fn path_key(path: &Path) -> String {
 }
 
 #[derive(Default)]
-pub(crate) struct Commands(HashMap<String, Change>);
+pub struct Commands(HashMap<String, Change>);
 
 impl Commands {
-    pub(crate) fn observe(
+    pub fn observe(
         &mut self,
         fact: &TimelineFact,
         cwd: &Path,

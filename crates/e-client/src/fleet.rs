@@ -27,7 +27,7 @@ use tokio::{
     time::timeout,
 };
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 
 /// The sender survives only authenticated continuation. Forgetting or removing

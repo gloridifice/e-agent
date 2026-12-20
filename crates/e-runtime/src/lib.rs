@@ -25,6 +25,7 @@ pub mod resume;
 #[cfg(any(unix, windows))]
 pub mod session_client;
 pub mod session_diagnostics;
+mod session_frame;
 pub mod shared_session;
 pub mod side;
 pub mod temp_paste;

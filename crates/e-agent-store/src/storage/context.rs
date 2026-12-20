@@ -2,7 +2,7 @@ mod checkpoint;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use checkpoint::{Checkpoint, CompactionSource, MAX_SUMMARY_BYTES};
+pub use checkpoint::{Checkpoint, CompactionSource, MAX_SUMMARY_BYTES};
 
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,7 @@ pub struct ContextMessage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Field {
+pub enum Field {
     Message,
     Arguments,
     Result,
@@ -96,15 +96,15 @@ pub struct Search {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
-    pub(crate) id: RecordId,
-    pub(crate) field: Option<Field>,
-    pub(crate) offset: Option<usize>,
-    pub(crate) bytes: Option<usize>,
-    pub(crate) grant: Option<String>,
+    pub id: RecordId,
+    pub field: Option<Field>,
+    pub offset: Option<usize>,
+    pub bytes: Option<usize>,
+    pub grant: Option<String>,
 }
 
 impl Field {
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Message => "message",
             Self::Arguments => "arguments",
@@ -114,7 +114,7 @@ impl Field {
     }
 }
 
-pub(crate) fn history_page(
+pub fn history_page(
     text: &str,
     offset: usize,
     bytes: Option<usize>,
@@ -133,17 +133,17 @@ pub(crate) fn history_page(
     ))
 }
 
-pub(crate) struct SnapshotField {
+pub struct SnapshotField {
     pub record: Entry,
     pub snapshot: e_runtime::tool_snapshot::ToolSnapshot,
 }
 
 #[derive(Serialize)]
-pub(crate) struct Entry {
+pub struct Entry {
     pub id: RecordId,
     pub sequence: u64,
     agent: String,
-    pub(crate) kind: String,
+    pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,11 +155,11 @@ pub(crate) struct Entry {
 }
 
 #[derive(Serialize)]
-pub(crate) struct ContextRecord {
+pub struct ContextRecord {
     #[serde(flatten)]
     pub entry: Entry,
     #[serde(rename = "text")]
-    pub(crate) body: String,
+    pub body: String,
 }
 
 const SOURCE: &str = "WITH history AS NOT MATERIALIZED (
@@ -351,7 +351,7 @@ impl Store {
 }
 
 impl Conversation {
-    pub(crate) async fn context_records(
+    pub async fn context_records(
         &self,
         after: Watermark,
         through: Watermark,
@@ -381,11 +381,7 @@ impl Conversation {
         .await
     }
 
-    pub(crate) async fn agent_history_search(
-        &self,
-        binding: BindingId,
-        search: Search,
-    ) -> Result<Value> {
+    pub async fn agent_history_search(&self, binding: BindingId, search: Search) -> Result<Value> {
         self.request(move |db, id| {
             let current = current_history(&db.sql, id, &binding)?;
             let through = sequence(search.through)?.unwrap_or(current.0);
@@ -422,7 +418,7 @@ impl Conversation {
         }).await
     }
 
-    pub(crate) async fn history_snapshot(
+    pub async fn history_snapshot(
         &self,
         binding: BindingId,
         record: RecordId,
@@ -446,7 +442,7 @@ impl Conversation {
         }).await
     }
 
-    pub(crate) async fn agent_history_read(&self, binding: BindingId, read: Read) -> Result<Value> {
+    pub async fn agent_history_read(&self, binding: BindingId, read: Read) -> Result<Value> {
         self.request(move |db, id| {
             current_history(&db.sql, id, &binding)?;
             let mut query = db.sql.prepare(&format!(

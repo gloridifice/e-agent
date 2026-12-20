@@ -51,13 +51,13 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn check_ordinary_workspace(&self, cwd: PathBuf) -> Result<()> {
+    pub async fn check_ordinary_workspace(&self, cwd: PathBuf) -> Result<()> {
         self.request(move |db| reject_nested(&db.sql, &cwd)).await
     }
 }
 
 impl Conversation {
-    pub(crate) async fn temporary(&self) -> Result<bool> {
+    pub async fn temporary(&self) -> Result<bool> {
         self.request(|db, id| {
             let owned = db
                 .sql
@@ -82,7 +82,7 @@ impl Conversation {
         .await
     }
 
-    pub(crate) async fn temporary_dsh_mode(&self) -> Result<Option<String>> {
+    pub async fn temporary_dsh_mode(&self) -> Result<Option<String>> {
         self.request(|db, id| {
             Ok(db.sql.query_row(
                 "SELECT dsh_mode FROM temporary_sessions WHERE conversation=?",
@@ -200,7 +200,7 @@ pub(super) fn remove_workspace(
 }
 
 #[cfg(windows)]
-pub(crate) fn directory_handle(path: &Path) -> Result<fs::File> {
+pub fn directory_handle(path: &Path) -> Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::*;
     Ok(fs::OpenOptions::new()
@@ -211,7 +211,7 @@ pub(crate) fn directory_handle(path: &Path) -> Result<fs::File> {
 }
 
 #[cfg(windows)]
-pub(crate) fn identity(path: &Path) -> Result<String> {
+pub fn identity(path: &Path) -> Result<String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::*;
     let file = directory_handle(path)?;
@@ -234,7 +234,7 @@ pub(crate) fn identity(path: &Path) -> Result<String> {
 }
 
 #[cfg(unix)]
-pub(crate) fn identity(path: &Path) -> Result<String> {
+pub fn identity(path: &Path) -> Result<String> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::symlink_metadata(path)?;
     Ok(format!("{}:{}:{:?}", m.dev(), m.ino(), m.created()?))

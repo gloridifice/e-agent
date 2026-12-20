@@ -13,6 +13,7 @@ include = ["src/**", "assets/**", "testdata/**", "tests/**", "build.rs", "README
 lan = ["e-runtime/lan"]
 
 [dependencies]
+e-agent-store = { workspace = true, features = ["host"] }
 e-runtime.workspace = true
 anyhow = "1"
 base64 = "0.22"

@@ -236,7 +236,7 @@ impl Conversation {
         Ok(self.pending_task_results(binding, epoch, 1).await?.pop())
     }
 
-    pub(crate) async fn pending_task_results(
+    pub async fn pending_task_results(
         &self,
         binding: BindingId,
         epoch: i64,
@@ -288,12 +288,12 @@ impl Conversation {
             .await
     }
 
-    pub(crate) async fn active_commands(&self) -> Result<i64> {
+    pub async fn active_commands(&self) -> Result<i64> {
         self.request(|db, _| Ok(db.sql.query_row(COUNT_COMMANDS, [], |row| row.get(0))?))
             .await
     }
 
-    pub(crate) async fn queue_command(&self, entry: TaskAdmission) -> Result<()> {
+    pub async fn queue_command(&self, entry: TaskAdmission) -> Result<()> {
         self.reserve_task(entry, None).await
     }
 
@@ -414,7 +414,7 @@ impl Conversation {
             .await
     }
 
-    pub(crate) async fn transition_task_deliveries(
+    pub async fn transition_task_deliveries(
         &self,
         tasks: Vec<TaskId>,
         expected: TaskDeliveryState,
