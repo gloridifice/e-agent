@@ -25,7 +25,7 @@ mod tests;
 
 pub use frame::{Connection, Reader, Writer, MAX_FRAME_BYTES};
 
-pub const PROTOCOL_VERSION: u32 = 50;
+pub const PROTOCOL_VERSION: u32 = 51;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_RETRY: Duration = Duration::from_millis(40);
@@ -166,6 +166,11 @@ impl Endpoint {
             }
             time::sleep(START_RETRY).await;
         }
+    }
+
+    #[cfg(all(feature = "lan", target_os = "macos"))]
+    pub fn offline_service_lock(&self) -> io::Result<fs::File> {
+        self.try_lock(SERVICE_LOCK)
     }
 
     fn try_lock(&self, name: &str) -> io::Result<fs::File> {

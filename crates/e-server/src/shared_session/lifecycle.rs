@@ -102,6 +102,10 @@ impl Lifecycle {
         }
     }
 
+    pub(super) fn stop_signal(&self) -> watch::Receiver<bool> {
+        self.stop.subscribe()
+    }
+
     pub(super) fn stopping(&self) -> bool {
         *self.stop.borrow()
     }
@@ -159,7 +163,7 @@ pub(super) struct Activity {
 
 impl Activity {
     pub(super) fn stop_signal(&self) -> watch::Receiver<bool> {
-        self.lifecycle.stop.subscribe()
+        self.lifecycle.stop_signal()
     }
 
     pub(super) fn begin(&self) -> bool {

@@ -3,6 +3,8 @@ use e_client::devices::{DeviceCommand as Device, Devices};
 use e_runtime::remote::HostCommand as Host;
 
 mod native;
+#[path = "../../../../e-agent/tests/support/visitor_service.rs"]
+mod visitor_service;
 
 struct Driver {
     tx: Commands,
@@ -251,6 +253,7 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
         }
     });
     let host = Driver::start(host_root);
+    let visitor = visitor_service::start(&visitor_root).await?;
     let guest = Driver::start(visitor_root.clone());
     let mut hidden: Vec<_> = (0..e_runtime::remote::VISIBILITY_BATCH)
         .map(|i| format!("{i:032x}"))
@@ -295,6 +298,7 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     assert_eq!(page.conversations.len(), 1);
     assert!(page.conversations[0].hidden);
     let second_root = tmp.path().join("second-visitor");
+    let second_service = visitor_service::start(&second_root).await?;
     let second = Driver::start(second_root.clone());
     pair(&host, &second).await?;
     second.send(Device::Attach(key.clone())).await?;
@@ -321,6 +325,7 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     assert_eq!(page, other_page);
     assert!(!visitor_choice.hidden(&key, id.as_str(), page.conversations[0].hidden));
     second.close().await?;
+    second_service.close().await;
     check_private(second_root, &[id.as_str(), "A-only title"])?;
     host.send(Device::Visibility(vec![])).await?;
     let attach = |chat| Command::RemoteAttach {
@@ -544,6 +549,7 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
         })
         .await?;
     guest.close().await?;
+    visitor.close().await;
     assert!(
         media
             .read(occurrence, ResourceKind::Preview)

@@ -77,6 +77,7 @@ async fn gallery_run(upload: bool) -> Result<()> {
         .await?;
         host.devices(|d| !d.host.projects.is_empty()).await?;
         drop(guard);
+        let visitor = visitor_service::start(&visitor_root).await?;
         let guest = Driver::start(visitor_root.clone());
         if restored {
             let offline = guest.devices(|d| !d.projects.is_empty()).await?;
@@ -281,6 +282,7 @@ async fn gallery_run(upload: bool) -> Result<()> {
             .devices(|d| d.projects.iter().any(|p| p.path.is_none()))
             .await?;
         guest.close().await?;
+        visitor.close().await;
         host.send(Device::Host(Host::Stop)).await?;
         host.devices(|d| d.host.listening.is_none()).await?;
         host.close().await?;

@@ -1,20 +1,25 @@
-//! Single owner of device links, approved mounts and private bookmark writes.
+//! Projects service-owned links, reconciles mount intent and saves private bookmarks.
 use crate::{
     devices::{DeviceCommand, Devices, Pairing, ProjectView, VisitorView},
-    directory::{Device, Directory, Link, RetryWindow, ServerId, WorkspaceKey},
+    directory::{Device, Directory, Link, ServerId, WorkspaceKey},
     visitor::{RemoteWorkspace, Visitor},
     LocalHost,
 };
 use anyhow::{anyhow, ensure, Context, Result};
 use e_runtime::{
-    lan::{admission, discovery, quinn, streams::Listing, Identity, IncompatibleAdmission},
+    lan::{
+        discovery,
+        streams::Listing,
+        visit::{Control, Dial, Password, Status, Visit},
+    },
+    local_ipc::{Reader, Writer},
     remote::{HostCommand, HostEvent, Peer},
+    shared_session::ClientMessage,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::SocketAddrV4,
-    path::PathBuf,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -24,8 +29,6 @@ use tokio::{
 
 #[cfg(all(test, windows))]
 mod tests;
-
-use zeroize::Zeroizing;
 
 /// The sender survives only authenticated continuation. Forgetting or removing
 /// the mount closes it even if the same workspace is immediately added back.
@@ -45,14 +48,15 @@ pub enum Event {
 struct Node {
     device: Device,
     link: Link,
-    retry: Option<RetryWindow>,
-    token: Option<String>,
+    recovering: bool,
+    owner: Option<Writer>,
     visitor: Option<Visitor>,
     available: Vec<Listing>,
     confirmed: HashMap<WorkspaceKey, u64>,
     mount_queue: std::sync::Arc<tokio::sync::Semaphore>,
     joining: Option<tokio::task::AbortHandle>,
     pending: HashMap<WorkspaceKey, MountIntent>,
+    uncertain: HashSet<WorkspaceKey>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,23 +66,21 @@ enum MountIntent {
     Replace,
 }
 
-struct Joined {
-    visitor: Visitor,
-    available: Result<Vec<Listing>>,
-    welcome: admission::Welcome,
+enum Target {
+    Pair(u64, SocketAddrV4),
+    Return(Link),
 }
 
-struct Paired {
-    connection: quinn::Connection,
-    welcome: admission::Welcome,
-    available: Vec<Listing>,
+struct Opened {
+    reader: Reader,
+    writer: Writer,
+    status: Status,
 }
 
 enum Done {
-    Paired(u64, SocketAddrV4, Result<Paired>),
-    Joined(Link, Result<Joined>),
-    Lost(Link, bool),
-    Mount(Link, WorkspaceKey, Option<u64>, Result<u64>),
+    Opened(Target, Result<Box<Opened>>),
+    Update(Link, Box<Reader>, Status),
+    Mount(Link, WorkspaceKey, Option<u64>, Result<Option<u64>>),
     Directory(Link, Vec<Listing>),
     Discovery(Result<Vec<(Peer, std::net::SocketAddrV4)>>),
     Host(Box<HostEvent>),
@@ -201,7 +203,7 @@ impl Fleet {
                 .as_ref()
                 .filter(|_| !node.pending.contains_key(key))
                 .and_then(|v| v.workspace(&self.directory, key, *node.confirmed.get(key)?));
-            if current.is_none() && node.retry.is_none() {
+            if current.is_none() && !node.recovering {
                 continue;
             }
             let updates = previous
@@ -238,45 +240,33 @@ impl Fleet {
             Node {
                 device,
                 link: link.clone(),
-                retry: None,
-                token: None,
+                recovering: false,
+                owner: None,
                 visitor: None,
                 available: vec![],
                 confirmed: HashMap::new(),
                 mount_queue: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
                 joining: None,
                 pending: HashMap::new(),
+                uncertain: HashSet::new(),
             },
         );
         Ok(link)
     }
 
     fn begin(&mut self, device: Device) -> Result<()> {
+        let dial = Dial::Return {
+            address: device.address,
+            pin: device.server.fingerprint().into(),
+        };
         let link = self.reserve(device)?;
-        self.connect(link.server(), Duration::ZERO);
+        let task = self.tasks.spawn(connect(
+            self.local.clone(),
+            Target::Return(link.clone()),
+            dial,
+        ));
+        self.nodes.get_mut(link.server()).unwrap().joining = Some(task);
         Ok(())
-    }
-
-    fn connect(&mut self, server: &ServerId, delay: Duration) {
-        let node = self.nodes.get_mut(server).unwrap();
-        let link = node.link.clone();
-        let token = node.token.clone();
-        let deadline = node.retry.as_ref().map(RetryWindow::deadline);
-        let device = node.device.clone();
-        let root = self.local.state_dir().to_owned();
-        node.joining = Some(self.tasks.spawn(async move {
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
-            }
-            let attempt = connect(root, device, token, link.clone());
-            let joined = match deadline {
-                Some(end) => tokio::time::timeout_at(end.into(), attempt)
-                    .await
-                    .unwrap_or_else(|_| Err(anyhow!("link recovery expired"))),
-                None => attempt.await,
-            };
-            Done::Joined(link, joined)
-        }));
     }
 
     fn cancel_pair(&mut self, request: u64) {
@@ -296,35 +286,13 @@ impl Fleet {
             if let Some(task) = node.joining {
                 task.abort();
             }
-            if let Some(visitor) = node.visitor {
+            if let Some(mut owner) = node.owner {
                 self.closing += 1;
                 self.tasks.spawn(async move {
-                    visitor.disconnect().await;
+                    let _ = timeout(Duration::from_secs(2), owner.send(&Control::Disconnect)).await;
                     Done::Disconnected
                 });
             }
-        }
-    }
-
-    fn retry(&mut self, link: Link) -> Event {
-        let server = link.server();
-        self.directory.disconnected(&link);
-        let node = self.nodes.get_mut(server).unwrap();
-        node.visitor = None;
-        node.available.clear();
-        // Keep pending membership changes, not the old streams or their replies.
-        let now = Instant::now();
-        let next = node
-            .retry
-            .as_mut()
-            .and_then(|retry| retry.next_attempt(now));
-        if let Some(next) = next {
-            node.link = self.directory.begin(server.clone());
-            self.connect(server, next.saturating_duration_since(now));
-            Event::Changed
-        } else {
-            self.nodes.remove(server);
-            Event::Failed
         }
     }
 
@@ -364,35 +332,28 @@ impl Fleet {
                 secret,
                 remember,
             } => {
-                let secret = Zeroizing::new(secret);
+                let secret = Password(secret);
                 if let Some((old, _)) = self.pairing.as_ref() {
                     self.cancel_pair(*old);
                 }
                 self.devices.pairing = Some((request, Pairing::Waiting));
-                let root = self.local.state_dir().to_owned();
                 let name = self
                     .devices
                     .host
                     .identity
                     .as_ref()
                     .map_or_else(discovery::local_name, |peer| peer.name.clone());
-                let task = self.tasks.spawn(async move {
-                    let result = async {
-                        let key =
-                            tokio::task::spawn_blocking(move || Identity::load_or_create(&root))
-                                .await??;
-                        let (connection, welcome) =
-                            admission::pair(&key, address.into(), name, secret, remember).await?;
-                        let available = Visitor::read_directory(&connection).await?;
-                        Ok(Paired {
-                            connection,
-                            welcome,
-                            available,
-                        })
-                    }
-                    .await;
-                    Done::Paired(request, address, result)
-                });
+                let dial = Dial::Pair {
+                    address,
+                    name,
+                    secret,
+                    remember,
+                };
+                let task = self.tasks.spawn(connect(
+                    self.local.clone(),
+                    Target::Pair(request, address),
+                    dial,
+                ));
                 self.pairing = Some((request, task));
             }
             DeviceCommand::CancelPair { request } => self.cancel_pair(request),
@@ -530,6 +491,11 @@ impl Fleet {
         }
     }
 
+    fn opened(&mut self, link: Link, opened: Opened) -> Result<Option<Event>> {
+        self.nodes.get_mut(link.server()).unwrap().owner = Some(opened.writer);
+        self.apply(Done::Update(link, Box::new(opened.reader), opened.status))
+    }
+
     fn apply(&mut self, event: Done) -> Result<Option<Event>> {
         match event {
             Done::Disconnected => {
@@ -570,7 +536,7 @@ impl Fleet {
                 self.devices.discovering = false;
                 self.devices.discovered = hints?;
             }
-            Done::Paired(request, address, result) => {
+            Done::Opened(Target::Pair(request, address), result) => {
                 if self
                     .pairing
                     .as_ref()
@@ -580,78 +546,86 @@ impl Fleet {
                 }
                 self.pairing = None;
                 self.devices.pairing = Some((request, Pairing::Failed));
-                match result {
-                    Ok(Paired {
-                        connection,
-                        welcome,
-                        available,
-                    }) => {
-                        let server = welcome
-                            .peer
-                            .fingerprint
-                            .parse()
-                            .map_err(anyhow::Error::msg)?;
-                        let link = self.reserve(Device {
-                            server,
-                            address,
-                            name: welcome.peer.name.clone(),
-                            trusted: welcome.remembered,
-                        })?;
-                        let visitor = Visitor::admitted(link.clone(), connection)?;
-                        let updated = self.apply(Done::Joined(
-                            link.clone(),
-                            Ok(Joined {
-                                visitor,
-                                available: Ok(available),
-                                welcome,
-                            }),
-                        ))?;
-                        if self
-                            .nodes
-                            .get(link.server())
-                            .is_some_and(|node| node.visitor.is_some())
-                        {
-                            self.devices.pairing = Some((request, Pairing::Complete));
-                        }
-                        return Ok(updated);
-                    }
-                    Err(error) if error.is::<IncompatibleAdmission>() => {
+                let Ok(opened) = result else {
+                    return Ok(Some(Event::Changed));
+                };
+                let Status::Connected {
+                    peer, remembered, ..
+                } = &opened.status
+                else {
+                    if matches!(opened.status, Status::Incompatible) {
                         self.devices.pairing = Some((request, Pairing::Incompatible));
                     }
-                    Err(_) => (),
+                    return Ok(Some(Event::Changed));
+                };
+                let link = self.reserve(Device {
+                    server: peer.fingerprint.parse().map_err(anyhow::Error::msg)?,
+                    address,
+                    name: peer.name.clone(),
+                    trusted: *remembered,
+                })?;
+                let event = self.opened(link.clone(), *opened)?;
+                if self
+                    .nodes
+                    .get(link.server())
+                    .is_some_and(|node| node.visitor.is_some())
+                {
+                    self.devices.pairing = Some((request, Pairing::Complete));
                 }
+                return Ok(event);
             }
-            Done::Joined(link, _)
-            | Done::Lost(link, _)
+            Done::Opened(Target::Return(link), _)
+            | Done::Update(link, ..)
             | Done::Mount(link, ..)
             | Done::Directory(link, _)
                 if !self.directory.is_current(&link) =>
             {
                 return Ok(None)
             }
-            Done::Joined(link, result) => {
-                let joined = match result {
-                    Ok(joined) => joined,
-                    Err(error) if error.is::<IncompatibleAdmission>() => {
-                        self.disconnect(link.server());
-                        return Ok(Some(Event::Incompatible));
-                    }
-                    Err(_) => return Ok(Some(self.retry(link))),
-                };
+            Done::Opened(Target::Return(link), result) => match result {
+                Ok(opened) => return self.opened(link, *opened),
+                Err(_) => {
+                    self.disconnect(link.server());
+                    return Ok(Some(Event::Failed));
+                }
+            },
+            Done::Update(link, mut reader, status) => {
                 let node = self.nodes.get_mut(link.server()).unwrap();
-                node.joining = None;
-                node.device.name = joined.welcome.peer.name;
-                node.device.trusted = joined.welcome.remembered;
-                node.token = Some(joined.welcome.resume);
-                let Ok(available) = joined.available else {
-                    if joined.visitor.terminated() {
-                        return self.apply(Done::Lost(link, true));
+                if matches!(status, Status::Recovering) {
+                    node.visitor = None;
+                    node.available.clear();
+                    node.recovering = true;
+                    node.link = self.directory.begin(link.server().clone());
+                }
+                let next = node.link.clone();
+                node.joining = Some(self.tasks.spawn(async move {
+                    let status = reader.recv().await.ok().flatten().unwrap_or(Status::Failed);
+                    Done::Update(next, reader, status)
+                }));
+                let (handle, peer, remembered, available) = match status {
+                    Status::Connected {
+                        handle,
+                        peer,
+                        remembered,
+                        available,
+                    } => (handle, peer, remembered, available),
+                    Status::Directory(rows) => return self.apply(Done::Directory(link, rows)),
+                    Status::Recovering => return Ok(Some(Event::Changed)),
+                    terminal => {
+                        self.disconnect(link.server());
+                        return Ok(Some(match terminal {
+                            Status::Closed => Event::Changed,
+                            Status::Incompatible => Event::Incompatible,
+                            _ => Event::Failed,
+                        }));
                     }
-                    joined.visitor.abandon();
-                    node.retry
-                        .get_or_insert_with(|| RetryWindow::new(Instant::now()));
-                    return Ok(Some(self.retry(link)));
                 };
+                if peer.fingerprint != link.server().fingerprint() {
+                    self.disconnect(link.server());
+                    return Ok(Some(Event::Failed));
+                }
+                node.device.name = peer.name;
+                node.device.trusted = remembered;
                 node.available = available;
                 if self
                     .directory
@@ -661,8 +635,12 @@ impl Fleet {
                     self.disconnect(link.server());
                     return Ok(Some(Event::Failed));
                 }
-                node.retry = None;
-                node.visitor = Some(joined.visitor.clone());
+                node.recovering = false;
+                node.visitor = Some(Visitor {
+                    link: link.clone(),
+                    connection: Visit::new(self.local.endpoint(), handle),
+                });
+                node.uncertain.clear();
                 for (key, intent) in std::mem::take(&mut node.pending) {
                     if intent != MountIntent::Attach
                         || share(&self.nodes[link.server()].available, &key).is_some()
@@ -671,40 +649,7 @@ impl Fleet {
                     }
                 }
                 self.reconcile_mounts(&link)?;
-                let updates = self.updates.clone();
-                self.tasks.spawn(async move {
-                    let visitor = joined.visitor;
-                    let refresh = async {
-                        loop {
-                            tokio::time::sleep(Duration::from_secs(10)).await;
-                            let Ok(rows) = visitor.directory().await else {
-                                break;
-                            };
-                            if updates
-                                .send(Done::Directory(link.clone(), rows))
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    };
-                    tokio::select! {
-                        _ = visitor.lost() => (),
-                        _ = refresh => visitor.abandon(),
-                    }
-                    Done::Lost(link, visitor.terminated())
-                });
                 self.save();
-            }
-            Done::Lost(link, true) => {
-                self.nodes.remove(link.server());
-                self.directory.disconnected(&link);
-            }
-            Done::Lost(link, false) => {
-                self.nodes.get_mut(link.server()).unwrap().retry =
-                    Some(RetryWindow::new(Instant::now()));
-                return Ok(Some(self.retry(link)));
             }
             Done::Directory(link, mut rows) => {
                 let node = self.nodes.get_mut(link.server()).unwrap();
@@ -719,7 +664,7 @@ impl Fleet {
                         row.revision = row.revision.max(revision);
                     }
                 }
-                if node.available == rows {
+                if node.available == rows && node.uncertain.is_empty() {
                     return Ok(None);
                 }
                 if self.directory.refresh(&link, labels(&rows)).is_err() {
@@ -727,14 +672,29 @@ impl Fleet {
                     return Ok(Some(Event::Failed));
                 }
                 node.available = rows;
+                // A local pipe can fail independently of QUIC. Reconcile only
+                // membership on the next authenticated directory update.
+                let retry: Vec<_> = std::mem::take(&mut node.uncertain)
+                    .into_iter()
+                    .filter_map(|key| Some((node.pending.remove(&key)?, key)))
+                    .collect();
+                for (intent, key) in retry {
+                    if share(&self.nodes[link.server()].available, &key).is_some() {
+                        self.set_mounted(key, intent)?;
+                    }
+                }
                 self.reconcile_mounts(&link)?;
             }
             Done::Mount(link, key, revision, result) => {
                 let node = self.nodes.get_mut(link.server()).unwrap();
-                if node.visitor.as_ref().is_some_and(Visitor::closed) {
-                    // Done::Lost owns recovery, regardless of which task finishes first.
-                    return Ok(None);
-                }
+                let result = match result {
+                    Ok(None) => {
+                        node.uncertain.insert(key);
+                        return Ok(None);
+                    }
+                    Ok(Some(revision)) => Ok(revision),
+                    Err(error) => Err(error),
+                };
                 let Some(intent) = node.pending.remove(&key) else {
                     return Ok(None);
                 };
@@ -784,29 +744,27 @@ fn labels(rows: &[Listing]) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn connect(
-    root: PathBuf,
-    device: Device,
-    token: Option<String>,
-    link: Link,
-) -> Result<Joined> {
-    let key = tokio::task::spawn_blocking(move || Identity::load_or_create(&root)).await??;
-    ensure!(
-        key.fingerprint() != device.server.fingerprint(),
-        "cannot connect to self"
-    );
-    let connection = key
-        .connect(device.address.into(), device.server.fingerprint())
-        .await?;
-    let welcome = admission::join(&connection, discovery::local_name(), token).await?;
-    let visitor = Visitor::admitted(link, connection)?;
-    // Admission already rotated the single-use token, even if the directory is lost.
-    let available = visitor.directory().await;
-    Ok(Joined {
-        visitor,
-        available,
-        welcome,
-    })
+async fn connect(local: LocalHost, target: Target, dial: Dial) -> Done {
+    let result = async {
+        let mut ipc = local.endpoint().connect_or_launch().await?;
+        timeout(Duration::from_secs(5), ipc.send(&ClientMessage::VisitHost)).await??;
+        timeout(Duration::from_secs(5), ipc.send(&dial)).await??;
+        drop(dial);
+        let status = loop {
+            let status = ipc.recv().await?.context("visitor service closed")?;
+            if !matches!(status, Status::Recovering) || matches!(target, Target::Return(_)) {
+                break status;
+            }
+        };
+        let (reader, writer) = ipc.split();
+        Ok(Box::new(Opened {
+            reader,
+            writer,
+            status,
+        }))
+    }
+    .await;
+    Done::Opened(target, result)
 }
 
 async fn manage(

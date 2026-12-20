@@ -2390,11 +2390,11 @@ version = "0.2.1"
 dependencies = [
  "anyhow",
  "e-runtime",
+ "e-server",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "zeroize",
 ]
 
 [[package]]

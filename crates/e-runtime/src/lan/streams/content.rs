@@ -1,11 +1,16 @@
 use super::*;
 use crate::{
+    lan::visit::{Operation, Transport, Visit},
+    local_ipc,
+};
+use crate::{
     remote_resources::{
         Occurrence, Resource, ResourceKind, Upload, UploadKind, UploadSource, MAX_RESOURCE_BYTES,
         MAX_UPLOADS,
     },
     Binding,
 };
+use anyhow::Context;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::{io::Read, sync::Arc};
@@ -103,7 +108,7 @@ async fn start(
 }
 
 pub(crate) async fn upload(
-    connection: &Connection,
+    connection: &Transport,
     session: u64,
     id: u64,
     generation: u64,
@@ -116,17 +121,26 @@ pub(crate) async fn upload(
     );
     let _slot = BULK.try_acquire()?;
     timeout(BULK_TIMEOUT, async {
-        let (mut send, mut recv) = start(
-            connection,
-            TransferRequest::Upload {
-                session,
-                id,
-                generation,
-                binding,
-                count: files.len() as u8,
-            },
-        )
-        .await?;
+        let request = TransferRequest::Upload {
+            session,
+            id,
+            generation,
+            binding,
+            count: files.len() as u8,
+        };
+        enum Target {
+            Direct(SendStream, RecvStream),
+            Local(local_ipc::Connection),
+        }
+        let mut target = match connection {
+            Transport::Direct(link) => {
+                let (send, recv) = start(link, request).await?;
+                Target::Direct(send, recv)
+            }
+            Transport::Local(visit) => {
+                Target::Local(visit.open(Operation::Content(request)).await?)
+            }
+        };
         for (index, kind, source) in files {
             let (meta, data) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let data: Arc<[u8]> = match source {
@@ -158,12 +172,109 @@ pub(crate) async fn upload(
                 ))
             })
             .await??;
-            put(&mut send, &meta).await?;
-            send.write_all(&data).await?;
+            match &mut target {
+                Target::Direct(send, _) => {
+                    put(send, &meta).await?;
+                    send.write_all(&data).await?;
+                }
+                Target::Local(ipc) => {
+                    ipc.send(&meta).await?;
+                    ipc.write_resource(&data).await?;
+                }
+            }
         }
-        send.finish()?;
-        ensure!(recv.read_to_end(1).await? == [1], "upload rejected");
-        Ok(send.id().index())
+        match target {
+            Target::Direct(send, recv) => finish_upload(send, recv).await,
+            Target::Local(mut ipc) => ipc.recv().await?.context("upload rejected"),
+        }
+    })
+    .await?
+}
+
+async fn finish_upload(mut send: SendStream, mut recv: RecvStream) -> Result<u64> {
+    send.finish()?;
+    ensure!(recv.read_to_end(1).await? == [1], "upload rejected");
+    Ok(send.id().index())
+}
+
+fn validate_download(resource: &Resource, kind: ResourceKind) -> Result<()> {
+    let limit = if kind == ResourceKind::Preview {
+        crate::remote_resources::MAX_PREVIEW_BYTES as u64
+    } else {
+        MAX_RESOURCE_BYTES
+    };
+    ensure!(
+        resource.kind == kind && resource.length <= limit,
+        "invalid resource"
+    );
+    Ok(())
+}
+
+impl Visit {
+    pub async fn download(
+        &self,
+        session: u64,
+        occurrence: Occurrence,
+        kind: ResourceKind,
+    ) -> Result<(Resource, Vec<u8>)> {
+        let _slot = BULK.try_acquire()?;
+        timeout(BULK_TIMEOUT, async {
+            let mut ipc = self
+                .open(Operation::Content(TransferRequest::Download {
+                    session,
+                    occurrence,
+                    kind,
+                }))
+                .await?;
+            let meta: Resource = ipc.recv().await?.context("download unavailable")?;
+            validate_download(&meta, kind)?;
+            let bytes = ipc.read_resource(meta.length).await?;
+            Ok((meta, bytes))
+        })
+        .await?
+    }
+}
+
+/// The caller owns the admitted link and fences this transfer to its live session.
+pub async fn relay_content(
+    connection: &Connection,
+    mut ipc: local_ipc::Connection,
+    request: TransferRequest,
+) -> Result<()> {
+    timeout(BULK_TIMEOUT, async {
+        match request {
+            TransferRequest::Upload { count, .. } => {
+                ensure!(
+                    (1..=MAX_UPLOADS).contains(&(count as usize)),
+                    "invalid upload count"
+                );
+                let (mut send, recv) = start(connection, request).await?;
+                for _ in 0..count {
+                    let meta: Upload = ipc.recv().await?.context("missing upload")?;
+                    let bytes = ipc.read_resource(meta.length).await?;
+                    put(&mut send, &meta).await?;
+                    send.write_all(&bytes).await?;
+                }
+                let batch = tokio::select! {
+                    _ = ipc.recv::<()>() => anyhow::bail!("upload cancelled"),
+                    result = finish_upload(send, recv) => result?,
+                };
+                ipc.send(&batch).await?;
+            }
+            TransferRequest::Download {
+                session,
+                occurrence,
+                kind,
+            } => {
+                let (meta, bytes) = tokio::select! {
+                    _ = ipc.recv::<()>() => anyhow::bail!("download cancelled"),
+                    result = download(connection, session, occurrence, kind) => result?,
+                };
+                ipc.send(&meta).await?;
+                ipc.write_resource(&bytes).await?;
+            }
+        }
+        Ok(())
     })
     .await?
 }
@@ -187,15 +298,7 @@ pub async fn download(
         .await?;
         send.finish()?;
         let resource: Resource = header(&mut recv).await?;
-        let limit = if kind == ResourceKind::Preview {
-            crate::remote_resources::MAX_PREVIEW_BYTES as u64
-        } else {
-            MAX_RESOURCE_BYTES
-        };
-        ensure!(
-            resource.kind == kind && resource.length <= limit,
-            "invalid resource"
-        );
+        validate_download(&resource, kind)?;
         let bytes = recv.read_to_end(resource.length as usize).await?;
         ensure!(bytes.len() as u64 == resource.length, "truncated resource");
         tokio::task::spawn_blocking(move || {

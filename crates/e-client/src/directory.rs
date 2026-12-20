@@ -9,7 +9,6 @@ use std::{
     path::Path,
     str::FromStr,
     sync::{Arc, Weak},
-    time::{Duration, Instant},
 };
 
 /// SHA-256 of a verified device public key, never a discovery name or IP address.
@@ -416,32 +415,6 @@ impl Directory {
         self.links.remove(server);
         self.saved.devices.retain(|d| &d.server != server);
         self.saved.projects.retain(|p| &p.key.server != server);
-    }
-}
-
-/// B's retry budget never extends A's independently enforced control lease.
-pub struct RetryWindow {
-    deadline: Instant,
-    delay: Duration,
-}
-
-impl RetryWindow {
-    pub fn new(lost: Instant) -> Self {
-        Self {
-            deadline: lost + Duration::from_secs(30),
-            delay: Duration::from_secs(1),
-        }
-    }
-
-    #[cfg(feature = "lan")]
-    pub(crate) fn deadline(&self) -> Instant {
-        self.deadline
-    }
-
-    pub fn next_attempt(&mut self, now: Instant) -> Option<Instant> {
-        let next = now.checked_add(self.delay)?;
-        self.delay = (self.delay * 2).min(Duration::from_secs(8));
-        (next < self.deadline).then_some(next)
     }
 }
 

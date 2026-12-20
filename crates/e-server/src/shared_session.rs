@@ -30,7 +30,11 @@ mod cursor;
 mod dsh;
 #[cfg(feature = "lan")]
 mod gateway;
+#[cfg(feature = "lan")]
+mod identity;
 mod lifecycle;
+#[cfg(feature = "lan")]
+mod outgoing;
 mod pi;
 mod presence;
 mod remote;
@@ -56,6 +60,10 @@ pub struct Service(Arc<Registry>);
 struct Registry {
     #[cfg(feature = "lan")]
     gateway: tokio::sync::OnceCell<Arc<gateway::Gateway>>,
+    #[cfg(feature = "lan")]
+    identity: identity::Provider,
+    #[cfg(feature = "lan")]
+    outgoing: outgoing::Outgoing,
     prompts: tokio::sync::OnceCell<Arc<crate::prompts::Authority>>,
     store: Store,
     sessions: Mutex<Sessions>,
@@ -282,6 +290,10 @@ impl Service {
         Self(Arc::new(Registry {
             #[cfg(feature = "lan")]
             gateway: Default::default(),
+            #[cfg(feature = "lan")]
+            identity: identity::Provider::new(store.root.clone()),
+            #[cfg(feature = "lan")]
+            outgoing: Default::default(),
             prompts: Default::default(),
             store,
             sessions: Mutex::default(),
@@ -455,6 +467,19 @@ impl Service {
             }
             #[cfg(feature = "lan")]
             Some(ClientMessage::ManageHost) => return self.manage_host(connection).await,
+            #[cfg(feature = "lan")]
+            Some(ClientMessage::VisitHost) => {
+                return self.visit_host(connection).await.map_err(io::Error::other)
+            }
+            #[cfg(feature = "lan")]
+            Some(ClientMessage::VisitStream) => {
+                return self
+                    .0
+                    .outgoing
+                    .stream(connection)
+                    .await
+                    .map_err(io::Error::other)
+            }
             Some(ClientMessage::ReadPermissionLevel) => {
                 let value = tokio::task::spawn_blocking(crate::permissions::preference)
                     .await

@@ -5,10 +5,14 @@ use e_runtime::{
         admission::Gate,
         quinn::{Connection, Endpoint},
         streams::{incoming, Incoming, Reply, Request, Responder},
+        Identity,
     },
     local_ipc,
     prompt::Frontend,
 };
+
+#[path = "../../../e-agent/tests/support/visitor_service.rs"]
+mod visitor_service;
 
 async fn rpc(connection: &Connection) -> Result<(Request, Responder)> {
     loop {
@@ -58,6 +62,7 @@ async fn interrupted_mounts_reconcile_without_losing_another_workspace() -> Resu
             fingerprint: host.fingerprint().into(),
         })
         .await;
+        let service = visitor_service::start(&guest).await?;
         let mut fleet = Fleet::open(LocalHost::new(
             local_ipc::Endpoint::new(&guest)?,
             Frontend::Desktop,
@@ -170,6 +175,7 @@ async fn interrupted_mounts_reconcile_without_losing_another_workspace() -> Resu
             response.reply(&Reply::Ok).await
         });
         closed?;
+        service.close().await;
         let saved = Directory::load(&guest)?;
         assert_eq!(
             saved
