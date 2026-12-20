@@ -2,6 +2,8 @@
 mod app;
 #[cfg(target_os = "ios")]
 mod client;
+#[cfg(target_os = "ios")]
+mod picker;
 
 #[cfg(not(target_os = "ios"))]
 fn main() {

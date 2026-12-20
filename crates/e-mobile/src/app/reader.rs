@@ -18,11 +18,17 @@ use yummy_gpui::kit::component::input::TextareaState;
 
 #[derive(Default)]
 struct Draft {
+    files: Vec<crate::picker::File>,
     text: String,
     uncertain: bool,
 }
 
+mod actions;
+
 pub(super) struct Reader {
+    actions: actions::Panel,
+    image: Option<std::sync::Arc<Image>>,
+    confirm: Option<e_runtime::session_client::RequestKey>,
     pub project: Option<ProjectView>,
     listener: Option<Task<()>>,
     ops: Option<mpsc::Sender<Op>>,
@@ -38,6 +44,8 @@ pub(super) struct Reader {
     chat_id: Option<String>,
     composer: Entity<TextareaState>,
     drafts: HashMap<(WorkspaceKey, String), Draft>,
+    visibility: HashMap<(WorkspaceKey, String), bool>,
+    resource: Option<e_client::conversation::Source>,
     pending: Option<Option<String>>,
     uncertain: bool,
     preview: Option<String>,
@@ -56,6 +64,9 @@ impl Reader {
         });
         Self {
             project: None,
+            actions: actions::Panel::new(w, cx),
+            image: None,
+            confirm: None,
             listener: None,
             ops: None,
             catalog: None,
@@ -70,6 +81,8 @@ impl Reader {
             chat_id: None,
             composer,
             drafts: HashMap::new(),
+            visibility: HashMap::new(),
+            resource: None,
             pending: None,
             uncertain: false,
             preview: None,
@@ -87,16 +100,22 @@ impl Reader {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Mobile>) {
         if let (Some(project), Some(id)) = (&self.project, self.chat_id.take()) {
             let draft = Draft {
+                files: std::mem::take(&mut self.actions.files),
                 text: self.composer.read(cx).text().to_string(),
                 uncertain: self.uncertain || self.pending.is_some(),
             };
-            if !draft.text.is_empty() || draft.uncertain {
+            if !draft.text.is_empty() || draft.uncertain || !draft.files.is_empty() {
                 self.drafts.insert((project.key.clone(), id), draft);
             }
         }
-        self.composer
-            .update(cx, |state, cx| state.set_value("", w, cx));
+        w.blur(cx);
         w.dismiss_virtual_keyboard();
+        self.resource = None;
+        self.composer = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .auto_grow(1, 4)
+                .submit_on_enter(false)
+        });
         self.listener = None;
         self.project = None;
         self.chat = None;
@@ -109,6 +128,9 @@ impl Reader {
         self.uncertain = false;
         self.choosing = false;
         self.preview = None;
+        self.actions = actions::Panel::new(w, cx);
+        self.image = None;
+        self.confirm = None;
         self.scroll = ScrollHandle::new();
         cx.notify();
     }
@@ -124,7 +146,13 @@ fn model_name(route: &Route) -> String {
             model
                 .reasoning_effort
                 .as_ref()
-                .map(|s| format!(" · {s}"))
+                .map(
+                    |s| if s == "persistent" && route.backend == BackendId::Codex {
+                        " · ∞ Long task".into()
+                    } else {
+                        format!(" · {s}")
+                    }
+                )
                 .unwrap_or_default()
         ),
         None => backend.to_string(),
@@ -193,6 +221,10 @@ impl Mobile {
             Signal::Branch(branch) => r.branch = Some(branch),
             Signal::Session(tx) => r.ops = Some(tx),
             Signal::Chat(chat, batch) => {
+                let (top, offset) = r.scroll.logical_scroll_top();
+                let anchor = r.index.anchor(
+                    top.saturating_sub(usize::from(r.chat.as_ref().is_some_and(|c| c.older))),
+                );
                 if matches!(r.index.apply(&mut r.items, batch), Applied::Resync(_)) {
                     self.op(Op::Resync, cx);
                     return;
@@ -203,22 +235,47 @@ impl Mobile {
                         && let Some(draft) = r.drafts.remove(&(p.key.clone(), chat.id.clone()))
                     {
                         r.uncertain = draft.uncertain;
+                        r.actions.files = draft.files;
                         r.composer
                             .update(cx, |state, cx| state.set_value(draft.text, w, cx));
                     }
                 }
+                if r.resource.is_some_and(|src| r.index.current(src).is_none()) {
+                    r.image = None;
+                    r.preview = None;
+                    r.resource = None;
+                }
                 if r.chat.is_none() || r.scroll.max_offset().y + r.scroll.offset().y < px(28.) {
                     r.scroll.scroll_to_bottom();
+                } else if let Some(row) = anchor.restore(&r.index) {
+                    let at = row + usize::from(chat.older);
+                    if at != top {
+                        let scroll = r.scroll.clone();
+                        w.on_next_frame(move |w, _| {
+                            if let Some(bounds) = scroll.bounds_for_item(at) {
+                                scroll.set_offset(point(
+                                    px(0.),
+                                    scroll.bounds().top() - bounds.top() + offset,
+                                ));
+                                w.refresh();
+                            }
+                        });
+                    }
+                }
+                r.actions.reconcile(r.chat.as_ref(), &chat);
+                if !chat.controller {
+                    r.actions.visible = false;
                 }
                 r.chat = Some(*chat);
             }
             Signal::Receipt(success) => {
                 if let Some(Some(text)) = r.pending.take()
                     && success
-                    && r.composer.read(cx).text().to_string() == text
+                    && *r.composer.read(cx).text() == text
                 {
                     r.composer
                         .update(cx, |state, cx| state.set_value("", w, cx));
+                    r.actions.files.clear();
                 }
                 if !success {
                     self.notice = Some("Not accepted. Check control, model and host state.");
@@ -234,6 +291,10 @@ impl Mobile {
                 r.catalog = None;
                 r.branch = None;
                 r.preview = None;
+                r.actions.retire();
+                r.resource = None;
+                r.image = None;
+                r.confirm = None;
                 r.ops = None;
                 r.choosing = false;
                 if matches!(signal, Signal::Retired) && self.notice.is_none() {
@@ -241,8 +302,24 @@ impl Mobile {
                 }
             }
             Signal::Error(error) => self.notice = Some(error),
+            Signal::Image(source, bytes) => {
+                if r.index.current(source).is_some() {
+                    r.resource = Some(source);
+                    r.image = Some(std::sync::Arc::new(Image::from_bytes(
+                        ImageFormat::Png,
+                        bytes,
+                    )));
+                }
+            }
+            Signal::Suggestions(query, rows) => {
+                if r.actions.query.read(cx).value().as_str() == query {
+                    r.actions.suggestions = rows;
+                }
+            }
+            Signal::Confirm(key) => r.confirm = Some(key),
             Signal::Preview(source, text) => {
                 if r.index.current(source).is_some() {
+                    r.resource = Some(source);
                     r.preview = Some(text)
                 }
             }
@@ -266,7 +343,12 @@ impl Mobile {
     }
 
     fn write(&mut self, intent: Intent, draft: Option<String>, cx: &mut Context<Self>) {
-        if self.reader.pending.is_none() && self.op(Op::Write(Box::new(intent)), cx) {
+        let files = if draft.is_some() {
+            self.reader.actions.files.clone()
+        } else {
+            vec![]
+        };
+        if self.reader.pending.is_none() && self.op(Op::Write(Box::new(intent), files), cx) {
             self.reader.pending = Some(draft);
         }
     }
@@ -293,11 +375,17 @@ impl Mobile {
     }
 
     fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        w.blur(cx);
+        w.dismiss_virtual_keyboard();
         let r = &mut self.reader;
+        r.resource = None;
         self.notice = None;
         if r.choosing {
             r.choosing = false;
-        } else if r.preview.take().is_none() {
+        } else if r.actions.visible {
+            r.actions.visible = false;
+            w.dismiss_virtual_keyboard();
+        } else if r.preview.take().is_none() && r.image.take().is_none() {
             if r.chat_id.is_some()
                 && let Some(project) = r.project.clone()
             {
@@ -313,7 +401,9 @@ impl Mobile {
         let r = &self.reader;
         let title = if r.choosing {
             "Choose a model".into()
-        } else if r.preview.is_some() {
+        } else if r.actions.visible {
+            "Session actions".into()
+        } else if r.preview.is_some() || r.image.is_some() {
             "Preview".into()
         } else if let Some(chat) = &r.chat {
             chat.title.clone()
@@ -328,10 +418,20 @@ impl Mobile {
                 button("back", "Back", cx).on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
             )
             .child(div().flex_1().min_w_0().truncate().child(title))
-            .child(button("hide", "Done", cx).on_click(|_, w, _| w.dismiss_virtual_keyboard()));
+            .child(button("hide", "Done", cx).on_click(|_, w, cx| {
+                w.blur(cx);
+                w.dismiss_virtual_keyboard();
+            }));
         let page = column().flex_1().child(header);
         if r.choosing {
             return page.child(self.models(cx));
+        }
+        if let Some(image) = &r.image {
+            return page.child(
+                img(image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            );
         }
         if let Some(source) = &r.preview {
             return page.child(
@@ -346,6 +446,9 @@ impl Mobile {
             );
         }
         if let Some(chat) = &r.chat {
+            if r.actions.visible {
+                return page.child(self.actions(chat, cx));
+            }
             return page.child(self.chat(chat, w, cx));
         }
         if let Some(catalog) = &r.catalog {
@@ -439,14 +542,34 @@ impl Mobile {
             ))
             .child(input::input(&r.search, cx).h(px(44.)));
         for (i, item) in catalog.conversations.iter().enumerate() {
-            if (query.is_empty() && item.hidden) || !item.title.to_lowercase().contains(&query) {
+            let key = (r.project.as_ref().unwrap().key.clone(), item.id.clone());
+            let visible = r.visibility.get(&key).copied().unwrap_or(!item.hidden);
+            if (query.is_empty() && !visible) || !item.title.to_lowercase().contains(&query) {
                 continue;
             }
             let id = item.id.clone();
+            let selected = key.clone();
             page = page.child(
-                button(("conversation", i), item.title.clone(), cx).on_click(
-                    cx.listener(move |this, _, w, cx| this.enter(Some(id.clone()), w, cx)),
-                ),
+                row()
+                    .gap(px(6.))
+                    .child(
+                        button(("conversation", i), item.title.clone(), cx)
+                            .min_w_0()
+                            .flex_1()
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if !visible {
+                                    this.reader.visibility.insert(selected.clone(), true);
+                                }
+                                this.enter(Some(id.clone()), w, cx);
+                            })),
+                    )
+                    .child(
+                        button(("hide-row", i), if visible { "Hide" } else { "Show" }, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.reader.visibility.insert(key.clone(), !visible);
+                                cx.notify();
+                            })),
+                    ),
             );
         }
         page.when_some(catalog.next.clone(), |p, cursor| {
@@ -497,6 +620,16 @@ impl Mobile {
                 text.clone(),
                 cx,
             )));
+            if let Some(occ) = msg.remote_image().cloned() {
+                card = card.child(button(("image", i), "View image", cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.op(
+                            Op::Resource(source, occ.clone(), ResourceKind::ImagePng),
+                            cx,
+                        );
+                    },
+                )));
+            }
             if let Item::Tool { detail, .. } = msg
                 && let Some(occ) = detail.remote.clone()
             {
@@ -530,6 +663,36 @@ impl Mobile {
                 ),
             );
         }
+        if let Some(key) = &r.confirm {
+            let mut confirmation = section(cx).child(
+                "Host requires session recovery. Continue without the original native session?",
+            );
+            for proceed in [false, true] {
+                let original = key.clone();
+                confirmation = confirmation.child(
+                    button(
+                        if proceed { "proceed" } else { "cancel" },
+                        if proceed { "Continue" } else { "Cancel" },
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.op(
+                            Op::Write(
+                                Box::new(Intent::Confirm {
+                                    original: original.clone(),
+                                    proceed,
+                                }),
+                                vec![],
+                            ),
+                            cx,
+                        ) {
+                            this.reader.confirm = None;
+                        }
+                    })),
+                );
+            }
+            return page.child(confirmation);
+        }
         if r.pending.is_some() {
             return page.child(div().p(px(14.)).child("Waiting for host…"));
         }
@@ -551,12 +714,17 @@ impl Mobile {
                     if !text.trim().is_empty()
                         && let Some(route) = this.reader.route.clone()
                     {
+                        w.blur(cx);
                         w.dismiss_virtual_keyboard();
                         this.write(
                             Intent::Act(Action::Submit {
                                 text: text.clone(),
                                 route,
-                                delivery: PromptDelivery::AfterTurn,
+                                delivery: if this.reader.actions.asap {
+                                    PromptDelivery::Asap
+                                } else {
+                                    PromptDelivery::AfterTurn
+                                },
                             }),
                             Some(text),
                             cx,
@@ -565,6 +733,23 @@ impl Mobile {
                 })),
             );
         }
+        let label = if chat.review.is_some() || !chat.children.is_empty() {
+            "Review".into()
+        } else if !r.actions.files.is_empty() {
+            format!("Files · {}", r.actions.files.len())
+        } else if !chat.queue.is_empty() {
+            format!("Queue · {}", chat.queue.len())
+        } else {
+            "Actions".into()
+        };
+        bar = bar.child(
+            button("actions", label, cx).on_click(cx.listener(|this, _, w, cx| {
+                w.blur(cx);
+                w.dismiss_virtual_keyboard();
+                this.reader.actions.visible = true;
+                cx.notify();
+            })),
+        );
         page.child(
             column()
                 .flex_shrink_0()
