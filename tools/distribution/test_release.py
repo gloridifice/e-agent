@@ -1,6 +1,8 @@
 import base64
 import json
 import os
+import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,6 +42,34 @@ class ReleaseContract(unittest.TestCase):
             previous['components']['server']['files']['e-server.exe']['sha256'] = '0' * 64
             with self.assertRaisesRegex(ValueError, 'Corrupt reused component'):
                 release.components(root, root, '1.0.5', {'client': '4', 'server': '3'}, previous)
+
+    def test_stable_reuses_signed_full_bundle_across_rename(self):
+        for name in ('e-desktop-0.3.0-windows-x64-update.zip', 'UPDATER_0.3.0-windows-x64-full.zip'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                cache = root / 'cache'
+                cache.mkdir()
+                with ZipFile(root / name, 'w') as archive:
+                    for member in release.FILES:
+                        archive.writestr(member, b'previous')
+                parts = {kind: {'inputs': 'same', 'files': {n: release.info(b'previous') for n in members}}
+                         for kind, members in [('client', release.CLIENT), ('server', release.SERVER)]}
+                manifest = root / 'latest.json'
+                manifest.write_text(json.dumps({
+                    'version': '0.3.0', 'target': 'windows-x64', 'channel': 'stable', 'schemaVersion': 1,
+                    'components': parts, 'assets': {name: release.info((root / name).read_bytes())},
+                }))
+                signing.sign([manifest], test=True)
+
+                def download(args, source=root, **kwargs):
+                    shutil.copy(source / args[args.index('--pattern') + 1], args[args.index('--dir') + 1])
+
+                with (patch.dict(os.environ, UPDATE_PUBLIC_KEY=(root / 'test-public-key.txt').read_text()),
+                      patch.object(release, 'run', return_value='v0.3.0'),
+                      patch.object(release.subprocess, 'run', side_effect=download)):
+                    previous = release.baseline(cache, '0.3.1')
+                release.components(root, cache, '0.3.1', {'client': 'same', 'server': 'same'}, previous)
+                self.assertEqual((root / 'e-server.exe').read_bytes(), b'previous')
 
     def test_prepare_checks_reused_client_with_its_original_version(self):
         # The service advances without changing the client build inputs.
@@ -91,7 +121,8 @@ class ReleaseContract(unittest.TestCase):
                 manifest = json.loads((out / 'latest.json').read_text('utf-8'))
                 self.assertEqual(manifest['version'], tag)
                 self.assertEqual(manifest['components']['client']['builtVersion'], prior)
-                with ZipFile(out / release.names(tag)['update']) as archive:
+                self.assertTrue((out / 'UPDATER_1.2.4-windows-x64-client.zip').is_file())
+                with ZipFile(out / 'UPDATER_1.2.4-windows-x64-full.zip') as archive:
                     self.assertEqual(archive.read('e-desktop.exe'), reused.encode())
 
     def test_detached_signature_authenticates_exact_bytes(self):
@@ -126,6 +157,25 @@ class ReleaseContract(unittest.TestCase):
                 Build.select('stable', 'preview')
         self.assertLess(preview_number('preview-20261218.9999'), preview_number(tag))
 
+    def test_notes_lead_with_desktop_links_for_each_release_tag(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.dict(os.environ, GITHUB_REPOSITORY='test/repository', GITHUB_SHA='abc', MACOS_SIGNING_MODE='adhoc')):
+            notes = Path(temp) / 'RELEASE_NOTES.md'
+            for build, label in [(Build('1.2.3', 'release', 'stable', 'v1.2.3'), '1.2.3'),
+                                 (Build('1.2.3', 'preview', 'preview', 'preview-20261219.2'), 'preview-20261219.2')]:
+                with self.subTest(tag=build.tag):
+                    notes.unlink(missing_ok=True)
+                    if not build.preview_tag:
+                        notes.write_text('## Changelog\n- Change')
+                    publish.write_notes(notes, build)
+                    body = notes.read_text('utf-8')
+                    header = body.partition('## Changelog')[0]
+                    prefix = f'https://github.com/test/repository/releases/download/{build.tag}/e-desktop-{label}-'
+                    suffixes = ('windows-x64-setup.exe', 'windows-x64-portable.zip', 'macos-arm64.dmg')
+                    self.assertCountEqual(re.findall(r'\]\(([^)]+)\)', header), [prefix + s for s in suffixes])
+                    if not build.preview_tag:
+                        self.assertIn('## Changelog\n- Change', body)
+
     def test_preview_verifies_both_platforms_and_rejects_channel_mixups(self):
         key = Ed25519PrivateKey.generate()
         secret = key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
@@ -158,7 +208,7 @@ class ReleaseContract(unittest.TestCase):
             release.validate(out, build, finalize=True)
             dmg = out / 'e-desktop-preview-20261219.2-macos-arm64.dmg'
             dmg.write_bytes(b'disk image')
-            (out / 'e-preview-20261219.2-aarch64-apple-darwin.tar.gz').write_bytes(b'cli')
+            (out / 'TUIONLY_e-tui-preview-20261219.2-macos-arm64.tar.gz').write_bytes(b'cli')
             with self.assertRaisesRegex(ValueError, 'distinct'):
                 publish.distribution('sign', out, build)
             os.environ['UPDATE_PUBLIC_KEY'] = 'stable'

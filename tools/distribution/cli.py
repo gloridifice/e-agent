@@ -6,9 +6,16 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from .build import require, run
 
+TARGETS = {'x86_64-pc-windows-msvc': 'windows-x64', 'x86_64-unknown-linux-gnu': 'linux-x64'}
+
+
+def archive_name(build, platform):
+    extension = 'zip' if platform == 'windows-x64' else 'tar.gz'
+    return f'TUIONLY_e-tui-{build.label}-{platform}.{extension}'
+
 
 def package(build, target):
-    require(build.mode in ('stable', 'manual') and target in ('x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu'),
+    require(build.mode in ('stable', 'manual') and target in TARGETS,
             'Expected a release CLI target')
     windows = 'windows' in target
     run('cargo', 'build', '--release', '--locked', '--target', target, '-p', 'e-agent', '--bins')
@@ -17,19 +24,19 @@ def package(build, target):
     files.extend(map(Path, ['crates/e-agent/README.md', 'LICENSE-MIT', 'LICENSE-APACHE',
                             'crates/e-tui/assets/licenses/KaTeX-OFL.txt', 'crates/e-tui/assets/licenses/gpu-lexer-MIT.txt']))
     Path('dist').mkdir(exist_ok=True)
-    stem = f'dist/e-v{build.version}-{target}'
+    package_path = Path('dist') / archive_name(build, TARGETS[target])
     with tempfile.TemporaryDirectory() as temp:
         if windows:
-            with ZipFile(stem + '.zip', 'w', compression=ZIP_DEFLATED) as archive:
+            with ZipFile(package_path, 'w', compression=ZIP_DEFLATED) as archive:
                 for path in files:
                     archive.write(path, path.name)
-            with ZipFile(stem + '.zip') as archive:
+            with ZipFile(package_path) as archive:
                 archive.extractall(temp)
         else:
-            with tarfile.open(stem + '.tar.gz', 'w:gz') as archive:
+            with tarfile.open(package_path, 'w:gz') as archive:
                 for path in files:
                     archive.add(path, path.name)
-            with tarfile.open(stem + '.tar.gz', 'r:gz') as archive:
+            with tarfile.open(package_path, 'r:gz') as archive:
                 archive.extractall(temp, filter='data')
         for path in files[:2]:
             run(Path(temp) / path.name, '--help', timeout=15)

@@ -26,8 +26,11 @@ def info(data):
 
 
 def names(label):
-    stem = f'e-desktop-{label}-{TARGET}-'
-    return {k: stem + k + ('.exe' if k == 'setup' else '.zip') for k in ('client', 'update', 'portable', 'setup')}
+    stem = f'{label}-{TARGET}'
+    return {'setup': f'e-desktop-{stem}-setup.exe',
+            'portable': f'e-desktop-{stem}-portable.zip',
+            'client': f'UPDATER_{stem}-client.zip',
+            'update': f'UPDATER_{stem}-full.zip'}
 
 
 def inputs(stage, build):
@@ -86,9 +89,14 @@ def baseline(directory, version):
     require(previous['version'] == tag[1:] and previous['target'] == TARGET and previous['schemaVersion'] == 1
             and previous['channel'] == 'stable',
             'Unexpected baseline manifest')
-    archive = names(previous['version'])['update']
+    current = names(previous['version'])['update']
+    legacy = f"e-desktop-{previous['version']}-{TARGET}-update.zip"
+    archive = current if current in previous['assets'] else legacy
+    require(archive in previous['assets'], 'Missing full bundle in signed baseline')
     download(archive)
     require(info((directory / archive).read_bytes()) == previous['assets'][archive], 'Corrupt previous bundle')
+    if archive != current:
+        (directory / archive).rename(directory / current)
     return previous
 
 

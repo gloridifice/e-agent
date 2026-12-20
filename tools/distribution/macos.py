@@ -25,6 +25,7 @@ from .build import (
     run,
     target_directory,
 )
+from .cli import archive_name
 
 CLI = ('e', 'e-server')
 HELPERS = tuple(f'e-voice-{engine}' for engine in ENGINES)
@@ -174,10 +175,12 @@ def smoke(stage, tarball, dmg, pins, identity, build):
     print('Verified extracted CLI and mounted Desktop, signed siblings, helper pins, notices and microphone metadata.')
 
 
+def dmg_name(build):
+    return f'e-desktop-{build.label}-macos-arm64.dmg'
+
+
 def packages(directory, build):
-    cli = build.preview_tag or 'v' + build.version
-    return (directory / f'e-{cli}-aarch64-apple-darwin.tar.gz',
-            directory / f'e-desktop-{build.label}-macos-arm64.dmg')
+    return directory / archive_name(build, 'macos-arm64'), directory / dmg_name(build)
 
 
 def package(args, build, stage, out, binaries, pins):
