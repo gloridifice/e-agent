@@ -1,5 +1,5 @@
+//! Shared bounded stream I/O. Only the local endpoint negotiates same-user authority.
 use std::{
-    fs::File,
     io::{self, Write},
     sync::Arc,
 };
@@ -9,7 +9,22 @@ use tokio::io::{self as aio, AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::session_diagnostics::{Owner, Phase, Span};
 
-use super::{invalid_data, ReadStream, Stream, WriteStream};
+pub(crate) trait AsyncStream: AsyncRead + aio::AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + aio::AsyncWrite + Send + Unpin> AsyncStream for T {}
+pub(crate) type Stream = Box<dyn AsyncStream>;
+
+pub(crate) fn session_frames(io: impl AsyncStream + 'static) -> (Reader, Writer) {
+    Connection::with_owner(
+        Box::new(io),
+        Owner::new(crate::session_diagnostics::Scope::Connection),
+    )
+    .negotiated()
+    .split()
+}
+
+fn invalid_data(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
 
 /// Maximum JSON body length in bytes, not including the four-byte prefix.
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -39,14 +54,14 @@ impl Connection {
                 limit: MAX_HANDSHAKE_BYTES,
                 eof: false,
                 failed: false,
-                lock: None,
+                guard: None,
                 diagnostic: owner,
             },
             writer: Writer {
                 stream: write,
                 limit: MAX_HANDSHAKE_BYTES,
                 failed: false,
-                lock: None,
+                guard: None,
             },
         }
     }
@@ -57,9 +72,9 @@ impl Connection {
         self
     }
 
-    pub(super) fn hold_lock(mut self, lock: Arc<File>) -> Self {
-        self.reader.lock = Some(lock.clone());
-        self.writer.lock = Some(lock);
+    pub(super) fn keep_alive(mut self, guard: Arc<dyn Send + Sync>) -> Self {
+        self.reader.guard = Some(guard.clone());
+        self.writer.guard = Some(guard);
         self
     }
 
@@ -99,12 +114,12 @@ impl Connection {
 }
 
 pub struct Reader {
-    stream: ReadStream,
+    stream: aio::ReadHalf<Stream>,
     frame: FrameDecoder,
     limit: usize,
     eof: bool,
     failed: bool,
-    lock: Option<Arc<File>>,
+    guard: Option<Arc<dyn Send + Sync>>,
     diagnostic: Owner,
 }
 
@@ -194,10 +209,10 @@ impl FrameDecoder {
 }
 
 pub struct Writer {
-    stream: WriteStream,
+    stream: aio::WriteHalf<Stream>,
     limit: usize,
     failed: bool,
-    lock: Option<Arc<File>>,
+    guard: Option<Arc<dyn Send + Sync>>,
 }
 
 impl Writer {
