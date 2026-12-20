@@ -6,6 +6,7 @@ use crate::LocalHost;
 use e_runtime::prompt::Frontend;
 use e_runtime::remote::Peer;
 mod host;
+mod recovery;
 use e_runtime::{
     host_catalog::{Workspace, WorkspaceId},
     lan::{
