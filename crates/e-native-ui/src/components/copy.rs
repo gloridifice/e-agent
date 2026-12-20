@@ -3,6 +3,16 @@ use crate::Glyph;
 use std::time::Duration;
 use yummy_gpui::kit::{prelude::FluentBuilder, *};
 
+/// Install the host's text-copy effect before showing copy controls.
+pub struct CopyText(pub fn(&SharedString, &mut App));
+impl Global for CopyText {}
+
+impl CopyText {
+    pub fn clipboard() -> Self {
+        Self(|text, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
+    }
+}
+
 // Keep frame notifications on the control, not on the transcript's owning view.
 fn local_view<T: Render>(
     key: u64,
@@ -170,7 +180,7 @@ impl Render for CopyButton {
             }))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                cx.write_to_clipboard(ClipboardItem::new_string(this.body.to_string()));
+                (cx.global::<CopyText>().0)(&this.body, cx);
                 this.reset = Some(cx.spawn(async |view, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(950))

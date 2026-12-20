@@ -10,8 +10,21 @@ use yummy_gpui::kit::{
     *,
 };
 
-use super::{fence, file_tool, mono, mono_font, tool_parts};
-use crate::port::{Section, ToolDetail};
+use super::{Labels, fence, mono, mono_font};
+
+/// Styling hints for ranges in the authorized, unmodified copy source.
+/// Paths select a grammar only and are never opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section<'a> {
+    Plain,
+    Name,
+    Path,
+    Json,
+    Command,
+    Terminal,
+    Source { path: &'a str, start: usize },
+    Diff { path: &'a str, start: usize },
+}
 
 mod terminal;
 mod tokens;
@@ -19,7 +32,7 @@ mod tokens;
 const FONT: f32 = 13.;
 const LEADING: f32 = FONT * 1.25;
 
-pub(super) const MAX_BYTES: usize = 64 * 1024;
+pub const MAX_BYTES: usize = 64 * 1024;
 const MAX_ROWS: usize = 512;
 
 pub(super) type Spans = Vec<(Range<usize>, HighlightStyle)>;
@@ -208,10 +221,47 @@ impl Line {
 }
 
 #[derive(Default)]
-pub(super) struct Listing {
+pub struct Listing {
     lines: Vec<Line>,
     clipped: bool,
     failed: bool,
+}
+
+pub fn tool_parts(label: &str) -> (&str, &str) {
+    let label = label[..label.floor_char_boundary(512)]
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    label
+        .split_once(char::is_whitespace)
+        .map_or((label, ""), |(verb, arg)| (verb, arg.trim_start()))
+}
+
+pub fn foldable_file(label: &str) -> bool {
+    matches!(
+        tool_parts(label).0.to_ascii_lowercase().as_str(),
+        "读取"
+            | "编辑"
+            | "read"
+            | "view"
+            | "edit"
+            | "replace"
+            | "insert"
+            | "read_file"
+            | "read_image"
+            | "view_image"
+            | "edit_file"
+            | "apply_patch"
+    )
+}
+
+fn file_tool(label: &str) -> bool {
+    foldable_file(label)
+        || matches!(
+            tool_parts(label).0,
+            "写入" | "write" | "Write" | "write_file" | "create" | "Create"
+        )
 }
 
 fn hunk_start(header: &str) -> Option<(usize, usize)> {
@@ -228,7 +278,7 @@ fn hunk_start(header: &str) -> Option<(usize, usize)> {
     Some((start('-')?, start('+')?))
 }
 
-pub(super) fn heading(label: &str, light: bool) -> StyledText {
+pub fn heading(label: &str, light: bool) -> StyledText {
     let (text, _) = terminal::display(label, false);
     let text = text[..text.floor_char_boundary(512)]
         .lines()
@@ -266,7 +316,7 @@ fn is_patch(body: &str) -> bool {
         || (body.starts_with("--- ") && body.lines().nth(1).is_some_and(|s| s.starts_with("+++ ")))
 }
 
-fn legacy(label: &str, body: &str) -> Section {
+fn legacy<'a>(label: &'a str, body: &str) -> Section<'a> {
     let (verb, arg) = tool_parts(label);
     let path = if arg.is_empty() { verb } else { arg };
     if is_patch(body)
@@ -276,10 +326,7 @@ fn legacy(label: &str, body: &str) -> Section {
                 .all(|s| s.is_empty() || s.starts_with(['+', '-', ' ']))
             && body.lines().any(|s| s.starts_with(['+', '-'])))
     {
-        return Section::Diff {
-            path: path.into(),
-            start: 1,
-        };
+        return Section::Diff { path, start: 1 };
     }
     if body.contains('\x1b') {
         return Section::Terminal;
@@ -293,10 +340,7 @@ fn legacy(label: &str, body: &str) -> Section {
         return if body == path {
             Section::Path
         } else {
-            Section::Source {
-                path: path.into(),
-                start: 1,
-            }
+            Section::Source { path, start: 1 }
         };
     }
     if body.trim_start().starts_with(['{', '[']) {
@@ -350,29 +394,38 @@ fn distribute<'a>(lines: impl Iterator<Item = &'a mut Line>, spans: Spans) {
 }
 
 impl Listing {
-    pub(super) fn new(label: &str, detail: &ToolDetail) -> Self {
+    pub fn new<'a>(
+        label: &str,
+        raw: &str,
+        sections: impl IntoIterator<Item = (Range<usize>, Section<'a>)>,
+        failed: bool,
+    ) -> Self {
         let mut listing = Self {
-            clipped: detail.raw.len() > MAX_BYTES,
-            failed: detail.facts.status == e_runtime::shared_session::ToolStatus::Failed,
+            clipped: raw.len() > MAX_BYTES,
+            failed,
             ..Self::default()
         };
-        let body = &detail.raw[..detail.raw.floor_char_boundary(MAX_BYTES)];
-        if detail.sections.is_empty() {
+        let body = &raw[..raw.floor_char_boundary(MAX_BYTES)];
+        let mut sections = sections.into_iter().peekable();
+        if sections.peek().is_none() {
             listing.append(&legacy(label, body), body);
         } else {
             let mut last_path = None;
-            for (range, kind) in &detail.sections {
+            for (range, kind) in sections {
                 if range.start >= body.len() || listing.lines.len() >= MAX_ROWS {
                     listing.clipped = true;
                     break;
                 }
-                let text = &body[range.start..range.end.min(body.len())];
+                let Some(text) = body.get(range.start..range.end.min(body.len())) else {
+                    listing.clipped = true;
+                    break;
+                };
                 // A Read can name the same path as primary, item label and reference.
                 if matches!(kind, Section::Name | Section::Path) && last_path == Some(text) {
                     continue;
                 }
                 last_path = matches!(kind, Section::Path).then_some(text);
-                listing.append(kind, text);
+                listing.append(&kind, text);
             }
         }
         listing
@@ -384,9 +437,7 @@ impl Listing {
         let diff = matches!(kind, Section::Diff { .. });
         let numbered = diff || matches!(kind, Section::Source { .. });
         let (path, start) = match kind {
-            Section::Diff { path, start } | Section::Source { path, start } => {
-                (path.as_str(), *start)
-            }
+            Section::Diff { path, start } | Section::Source { path, start } => (*path, *start),
             _ => ("", 1),
         };
         let patch = diff && is_patch(&body);
@@ -490,7 +541,7 @@ impl Listing {
     }
 }
 
-pub(super) fn masked(listing: Option<&Listing>, cx: &App) -> Div {
+pub fn masked(listing: Option<&Listing>, cx: &App) -> Div {
     let ink = rgb(crate::theme::colors(cx).text_muted).opacity(0.48);
     let block = |indent: usize, columns: usize| {
         h_flex()
@@ -516,7 +567,7 @@ pub(super) fn masked(listing: Option<&Listing>, cx: &App) -> Div {
     }))
 }
 
-pub(super) fn tool(listing: &Listing, cx: &App) -> AnyElement {
+pub fn tool(listing: &Listing, cx: &App) -> AnyElement {
     let colors = crate::theme::colors(cx);
     let light = crate::theme::is_light(cx);
     v_flex()
@@ -540,10 +591,7 @@ pub(super) fn tool(listing: &Listing, cx: &App) -> AnyElement {
                 div()
                     .p(px(16.))
                     .text_color(rgb(colors.message_secondary))
-                    .child(crate::i18n::tr(
-                        "预览已截断，复制可获取完整原文",
-                        "Preview truncated. Copy to get the full text.",
-                    )),
+                    .child((cx.global::<Labels>().truncated)()),
             )
         })
         .into_any_element()
@@ -551,44 +599,22 @@ pub(super) fn tool(listing: &Listing, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Listing, Section, ToolDetail};
-
-    use e_runtime::{
-        agent::{ActivityState, TimelineFact, ToolActivity, ToolCapability, ToolReference},
-        tool_data::{LineSelection, ToolPreview, ToolPreviewPrimary},
-    };
+    use super::{Listing, Section};
 
     #[test]
-    fn snapshot_keeps_command_output_separate_and_strips_terminal_actions_only_for_display() {
+    fn terminal_controls_are_inert_and_do_not_leak_into_command_styling() {
         let command = "cargo test --lib '中文 | ok' | head";
         let output = "\x1b]52;c;secret\x07\x1b[31m--- red\r\n+++ red\x1b[0m plain\x1b[2J\x1b[";
-        let detail = crate::live::snapshot_detail(vec![
-            TimelineFact::ToolCall(ToolActivity {
-                metadata: None,
-                id: "1".into(),
-                capability: ToolCapability::Command,
-                label: "bash".into(),
-                summary: String::new(),
-                state: ActivityState::Running,
-                reference: Some(ToolReference::Command {
-                    command: command.into(),
-                }),
-                items: vec![],
-                preview: None,
-            }),
-            TimelineFact::ToolResult {
-                activity_id: "1".into(),
-                state: ActivityState::Success,
-                output: output.into(),
-                output_truncated: false,
-                execution_metrics: None,
-                starts_thinking: false,
-                mutation_diff: None,
-                mutation_hunks: vec![],
-            },
-        ]);
-        let listing = Listing::new("bash", &detail);
-        assert_eq!(detail.raw, format!("{command}\n{output}"));
+        let raw = format!("{command}\n{output}");
+        let listing = Listing::new(
+            "bash",
+            &raw,
+            [
+                (0..command.len(), Section::Command),
+                (command.len() + 1..raw.len(), Section::Terminal),
+            ],
+            false,
+        );
         let rows = &listing.lines;
         assert_eq!(
             rows.iter()
@@ -606,49 +632,20 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_read_numbers_only_source_from_the_selected_line() {
-        let detail = crate::live::snapshot_detail(vec![
-            TimelineFact::ToolCall(ToolActivity {
-                metadata: None,
-                id: "1".into(),
-                capability: ToolCapability::Read,
-                label: "read".into(),
-                summary: String::new(),
-                state: ActivityState::Running,
-                reference: Some(ToolReference::Path {
-                    path: "src/脚本.py".into(),
-                }),
-                items: vec![e_runtime::agent::ToolItem {
-                    id: "file".into(),
-                    label: "src/脚本.py".into(),
-                    reference: ToolReference::Path {
-                        path: "src/脚本.py".into(),
-                    },
-                }],
-                preview: Some(ToolPreview {
-                    name: "read".into(),
-                    secondary: None,
-                    primary: ToolPreviewPrimary::Location {
-                        path: "src/脚本.py".into(),
-                        lines: Some(LineSelection {
-                            start: 17,
-                            end: None,
-                        }),
-                    },
-                }),
-            }),
-            TimelineFact::ToolResult {
-                activity_id: "1".into(),
-                state: ActivityState::Success,
-                output: "# 中文\npass".into(),
-                output_truncated: false,
-                execution_metrics: None,
-                starts_thinking: false,
-                mutation_diff: None,
-                mutation_hunks: vec![],
-            },
-        ]);
-        let listing = Listing::new("read", &detail);
+    fn read_numbers_only_source_and_collapses_repeated_path_labels() {
+        let path = "src/脚本.py";
+        let raw = format!("{path}\n{path}\n# 中文\npass");
+        let start = path.len() + 1;
+        let listing = Listing::new(
+            "read",
+            &raw,
+            [
+                (0..path.len(), Section::Path),
+                (start..start + path.len(), Section::Name),
+                (2 * start..raw.len(), Section::Source { path, start: 17 }),
+            ],
+            false,
+        );
         let rows = &listing.lines;
         assert_eq!(
             rows.iter()
@@ -666,9 +663,7 @@ mod tests {
     #[test]
     fn incomplete_json_preserves_escaped_strings_and_distinguishes_nested_tokens() {
         let raw = r#"{"key":["a\"b",-1.2e+3,true,null],"尾"#;
-        let mut detail = ToolDetail::default();
-        detail.push(Section::Json, raw);
-        let listing = Listing::new("tool", &detail);
+        let listing = Listing::new("tool", raw, [(0..raw.len(), Section::Json)], false);
         let row = &listing.lines[0];
         assert_eq!(row.body.as_str(), raw);
         let tone = |token: &str| {
@@ -689,7 +684,9 @@ mod tests {
     fn patch_keeps_markers_and_new_side_coordinates_across_hunks() {
         let listing = Listing::new(
             "编辑 foo.rs",
-            &ToolDetail::from("--- a/foo.rs\n+++ b/foo.rs\n@@ -3,2 +3 @@\n-旧\n 保留\n@@ -10 +9,2 @@\n 原文\n+新增".to_owned()),
+            "--- a/foo.rs\n+++ b/foo.rs\n@@ -3,2 +3 @@\n-旧\n 保留\n@@ -10 +9,2 @@\n 原文\n+新增",
+            [],
+            false,
         );
         let rows: Vec<_> = listing
             .lines

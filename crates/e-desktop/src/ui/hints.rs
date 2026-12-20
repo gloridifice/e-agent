@@ -1,7 +1,7 @@
 use super::*;
 use crate::i18n::action_name;
-use e_desktop::components::shortcut::{Hint, hint_strip};
 use e_frontend::key_mapping::{Action as KeyAction, Scope};
+use e_native_ui::components::shortcut::{Hint, hint_strip};
 
 #[derive(Default)]
 pub(super) struct Hints {

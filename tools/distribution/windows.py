@@ -10,6 +10,7 @@ from . import release, signing, voice
 from .build import (
     ROOT,
     build_clients,
+    copy_native_licenses,
     digest,
     exclusive,
     helper_pins,
@@ -77,10 +78,7 @@ def stage_runtime(stage, vs, crt_dir):
     licenses.mkdir()
     for file in (ROOT / 'LICENSE-MIT', ROOT / 'LICENSE-APACHE', *(ROOT / 'crates/e-tui/assets/licenses').glob('*.txt')):
         shutil.copy(file, licenses)
-    assets = ROOT / 'crates/e-desktop/assets'
-    shutil.copy(assets / 'fonts/Inter-OFL.txt', licenses)
-    shutil.copy(assets / 'fonts/OFL.txt', licenses / 'JetBrainsMono-OFL.txt')
-    shutil.copy(assets / 'agents/LICENSE-LobeHub', licenses / 'LobeHub-MIT.txt')
+    copy_native_licenses(licenses)
 
 
 def archive_symbols(pack, profile, stage):

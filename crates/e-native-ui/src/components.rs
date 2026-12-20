@@ -1,4 +1,4 @@
-//! Desktop controls shared by the product window and the native component gallery.
+//! Native application controls. Commands, input state, and focus policy belong to the host.
 use crate::Glyph;
 use yummy_gpui::kit::{
     component::{Icon, Sizable},

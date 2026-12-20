@@ -1,7 +1,7 @@
 //! Run with `cargo run -p e-desktop --example components`.
-use e_desktop::Glyph as Icon;
-use e_desktop::{
-    DesktopAssets,
+use e_native_ui::Glyph as Icon;
+use e_native_ui::{
+    NativeAssets,
     components::{
         action::{Variant, button, button_with, disabled_button, ghost_button, sized_button, tool},
         column, copy,
@@ -26,12 +26,13 @@ use yummy_gpui::kit::{
 };
 
 fn main() {
-    application().with_assets(DesktopAssets).run(|cx| {
+    application().with_assets(NativeAssets).run(|cx| {
         kit::init(cx);
+        cx.set_global(copy::CopyText::clipboard());
         component::set_locale("zh-CN");
         typography::register_fonts(cx).expect("load desktop fonts");
         Typography::default().apply(cx);
-        theme::install(Preset::Ferra, None, cx);
+        theme::Themes::default().install(Preset::Ferra, cx);
         #[cfg(target_os = "windows")]
         yummy_gpui::sync_system_preference(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();

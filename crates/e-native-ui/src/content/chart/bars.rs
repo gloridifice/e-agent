@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 use yummy_gpui::kit::component::{
     chart::BarChart,
     plot::{Plot, PlotElement, PlotHover, TooltipState},

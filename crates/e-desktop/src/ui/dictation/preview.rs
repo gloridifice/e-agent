@@ -1,5 +1,5 @@
 use super::*;
-use e_desktop::components::action::{TOOL_HEIGHT, TOOL_INSET, composer_button};
+use e_native_ui::components::action::{TOOL_HEIGHT, TOOL_INSET, composer_button};
 use std::f32::consts::TAU;
 
 #[derive(Clone)]

@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use e_client::devices::VisitorView;
-use e_desktop::components::{action::tool_with_hover, surface::control_fill};
+use e_native_ui::components::{action::tool_with_hover, surface::control_fill};
 use e_runtime::remote::Peer;
 
 const GAP: f32 = 6.;

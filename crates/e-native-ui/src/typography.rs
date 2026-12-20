@@ -1,4 +1,3 @@
-use e_runtime::session_diagnostics::{Owner, Phase, Scope};
 use serde::{Deserialize, Serialize};
 use yummy_gpui::kit::{component::theme::Theme, *};
 
@@ -17,16 +16,18 @@ pub struct Typography {
     pub code_block: u16,
 }
 
-const DEFAULT_REGULAR: &str = "Inter";
+pub(crate) const DEFAULT_REGULAR: &str = "Inter";
+pub(crate) const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+pub(crate) const INTER_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
 const DEFAULT_MONO: &str = "JetBrains Mono";
 
 pub fn register_fonts(cx: &App) -> anyhow::Result<()> {
     use std::borrow::Cow;
     cx.text_system().add_fonts(vec![
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(INTER_REGULAR),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf")),
+        Cow::Borrowed(INTER_BOLD),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
     ])
@@ -121,14 +122,6 @@ impl Typography {
     pub fn rem(&self, pane: u16) -> Pixels {
         px(16. * self.regular_px as f32 / 15. * self.global as f32 * pane as f32 / 10000.)
     }
-
-    pub fn pane(&self, percent: u16, child: impl IntoElement) -> Pane {
-        Pane {
-            diagnostics: Owner::new(Scope::View),
-            rem: self.rem(percent),
-            child: child.into_any_element(),
-        }
-    }
 }
 
 /// Design sizes are in pixels at the default 16 px root em.
@@ -151,57 +144,4 @@ pub fn regular_font(cx: &App) -> Font {
 
 pub fn mono_font(cx: &App) -> Font {
     cx.global::<Resolved>().mono.clone()
-}
-
-// Keep deferred Markdown, lists and input hit testing in the same type scale.
-pub struct Pane {
-    diagnostics: Owner,
-    rem: Pixels,
-    child: AnyElement,
-}
-
-impl Element for Pane {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        w: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let span = self.diagnostics.span(Phase::Layout);
-        let layout = w.with_rem_size(Some(self.rem), |w| self.child.request_layout(w, cx));
-        span.finish(true);
-        (layout, ())
-    }
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        w: &mut Window,
-        cx: &mut App,
-    ) {
-        w.with_rem_size(Some(self.rem), |w| self.child.prepaint(w, cx));
-    }
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        w: &mut Window,
-        cx: &mut App,
-    ) {
-        w.with_rem_size(Some(self.rem), |w| self.child.paint(w, cx));
-    }
 }

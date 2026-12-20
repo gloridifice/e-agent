@@ -16,7 +16,7 @@ macro_rules! define_icons {
             }
         }
 
-        assets::icon_assets!(pub(super) DesktopIcons, [$($name),+]);
+        assets::icon_assets!(pub(super) NativeIcons, [$($name),+]);
     };
 }
 

@@ -13,7 +13,7 @@ impl Desktop {
         let shown = self.voice.correction_worker.is_some();
         let label = tr("校正适配器", "Correction adapter");
         let picker =
-            e_desktop::components::input::select(&self.voice.correction_adapter, label, w, cx)
+            e_native_ui::components::input::select(&self.voice.correction_adapter, label, w, cx)
                 .disabled(!shown);
         let body = column()
             .flex_none()
@@ -74,7 +74,8 @@ impl Desktop {
                 continue;
             }
             if !shown || busy {
-                actions = actions.child(e_desktop::components::action::disabled_button(cx, label));
+                actions =
+                    actions.child(e_native_ui::components::action::disabled_button(cx, label));
             } else {
                 actions = actions.child(
                     button_with(
