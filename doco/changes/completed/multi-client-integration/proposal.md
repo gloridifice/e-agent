@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-20T12:47:19Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-20T12:47:19Z completed-at=2026-12-20T13:40:51Z archived-at=- -->
 # Integrate the multi-client refactor into master
 
 ## Purpose
@@ -11,4 +11,4 @@ Bring the remote-only mobile visitor and extracted client, store and UI boundari
 - No hosted model calls, release publication, pushes, adapter feature expansion or unrelated rewrites. Adapter parity is a subsequent change from the accepted master.
 
 ## Result
-Pending — not completed.
+Integrated the pinned visitor refactor into local master with both histories intact. The combined service uses IPC 53, keeps DSH on ACP and leaves LAN management out of Stable. Independent Windows acceptance of `7f939597` verified both incompatible parent services, storage compatibility, visitor recovery, Desktop behavior, native loopback DSH, production dependency boundaries, archive builds and website packaging. Both ancestors and clean status were confirmed after fast-forward. Apple runtime and hardware, physical LAN, signed installation and hosted inference were not qualified. The separate mobile architecture change remains open.
