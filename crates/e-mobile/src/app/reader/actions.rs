@@ -1,7 +1,8 @@
 use super::*;
 use crate::picker::{self, File};
 use e_runtime::{
-    ApprovalDecision, ApprovalScope, QuestionAnswer,
+    ApprovalAction, ApprovalDecision, ApprovalScope, QuestionAnswer,
+    prompt_queue::SubmissionPhase,
     remote_resources::{MAX_RESOURCE_BYTES, MAX_UPLOADS, UploadKind},
     shared_session::{ChildResponse, ChildReview},
 };
@@ -135,7 +136,19 @@ impl Mobile {
             if entry.record.is_some() {
                 continue;
             }
-            let mut card = group(cx).child(caption(format!("{:?}", entry.phase), cx));
+            let phase = match entry.phase {
+                SubmissionPhase::Queued => "Queued",
+                SubmissionPhase::Waiting => "Waiting",
+                SubmissionPhase::Interrupting => "Interrupting",
+                SubmissionPhase::Preparing => "Preparing",
+                SubmissionPhase::Configuring => "Configuring",
+                SubmissionPhase::Steering => "Steering",
+                SubmissionPhase::CancellingSteer => "Canceling steering",
+                SubmissionPhase::Dispatched => "Dispatched",
+                SubmissionPhase::Failed => "Failed",
+                SubmissionPhase::Uncertain => "Delivery unknown",
+            };
+            let mut card = group(cx).child(caption(phase, cx));
             let submission = entry.id;
             let expected = entry.text.clone();
             if entry.editable() {
@@ -152,15 +165,16 @@ impl Mobile {
                         )
                         .child(
                             row()
-                                .gap(px(12.))
-                                .child(action("cancel-edit", "Cancel", cx).on_click(cx.listener(
+                                .justify_end()
+                                .gap(px(10.))
+                                .child(button("cancel-edit", "Cancel", cx).on_click(cx.listener(
                                     |this, _, w, cx| {
                                         dismiss(w, cx);
                                         this.reader.actions.editing = None;
                                         cx.notify();
                                     },
                                 )))
-                                .child(primary("save", "Save", cx).flex_1().on_click(cx.listener(
+                                .child(primary("save", "Save", cx).on_click(cx.listener(
                                     move |this, _, w, cx| {
                                         dismiss(w, cx);
                                         let text =
@@ -183,7 +197,7 @@ impl Mobile {
                 card = card.child(entry.text.clone()).child(
                     row()
                         .gap(px(8.))
-                        .child(action(("edit", i), "Edit", cx).on_click(cx.listener(
+                        .child(button(("edit", i), "Edit", cx).on_click(cx.listener(
                             move |this, _, w, cx| {
                                 let p = &mut this.reader.actions;
                                 p.editing = Some((submission, body.clone()));
@@ -266,22 +280,26 @@ impl Mobile {
                 ),
             );
         for (i, file) in panel.files.iter().enumerate() {
+            let (symbol, kind) = match file.kind {
+                UploadKind::File => (Glyph::File, "File"),
+                UploadKind::Text => (Glyph::ClipboardPaste, "Text"),
+                UploadKind::Image => (Glyph::Image, "Image"),
+            };
+            let name = format!("{kind} #{}", i + 1);
             attachments = attachments.child(
-                action(
-                    ("drop-file", i),
-                    format!(
-                        "Remove #{} · {:?} · {} B",
-                        i + 1,
-                        file.kind,
-                        file.bytes.len()
+                row()
+                    .flex_none()
+                    .gap(px(10.))
+                    .child(glyph(symbol, 18.).text_color(rgb(c.text_secondary)))
+                    .child(caption(format!("{name} · {} B", file.bytes.len()), cx).flex_1())
+                    .child(
+                        danger(("drop-file", i), "Remove", cx)
+                            .aria_label(format!("Remove {name}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.reader.actions.files.remove(i);
+                                cx.notify();
+                            })),
                     ),
-                    cx,
-                )
-                .text_color(rgb(c.error))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.reader.actions.files.remove(i);
-                    cx.notify();
-                })),
             );
         }
         let mut paths = group(cx)
@@ -291,7 +309,7 @@ impl Mobile {
                 cx,
             ))
             .child(search(&panel.query, "Host file name", cx).mt(px(6.)))
-            .child(action("find-files", "Find files", cx).on_click(cx.listener(
+            .child(button("find-files", "Find files", cx).on_click(cx.listener(
                 |this, _, w, cx| {
                     w.blur(cx);
                     w.dismiss_virtual_keyboard();
@@ -317,14 +335,12 @@ impl Mobile {
             );
         }
         list.child(attachments).child(paths).when(chat.busy, |v| {
-            v.child(
-                danger("stop-session", "Stop", cx)
-                    .mt(px(8.))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        dismiss(w, cx);
-                        this.act(Action::StopAll, cx);
-                    })),
-            )
+            v.child(row().justify_end().mt(px(8.)).child(
+                danger("stop-session", "Stop", cx).on_click(cx.listener(|this, _, w, cx| {
+                    dismiss(w, cx);
+                    this.act(Action::StopAll, cx);
+                })),
+            ))
         })
     }
 
@@ -350,7 +366,14 @@ impl Mobile {
                 card = card
                     .child(heading(label.clone()))
                     .when(!reason.trim().is_empty(), |v| v.child(reason.clone()))
-                    .child(caption(format!("{:?} · Once", review.action), cx))
+                    .child(caption(
+                        match review.action {
+                            ApprovalAction::Command => "Command · Once",
+                            ApprovalAction::FileChange => "File change · Once",
+                            ApprovalAction::Permission => "Permission · Once",
+                        },
+                        cx,
+                    ))
                     .when_some(review.reason.clone(), |p, r| p.child(caption(r, cx)));
                 for field in &review.fields {
                     card = card.child(
