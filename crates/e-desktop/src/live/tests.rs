@@ -91,7 +91,7 @@ async fn session_trace_v1() -> Result<()> {
                     }
                 }
                 Event::Accepted(1) => accepted += 1,
-                Event::Rejected(1, text, _) => rejected.push(text),
+                Event::DeliveryUnknown(1, text, _) => rejected.push(text),
                 Event::Title(1, title) => {
                     titles.push(title);
                     commands.send(Command::TakeControl(1)).await?;
@@ -180,7 +180,8 @@ async fn next(events: &Events) -> Event {
         .unwrap()
         .unwrap()
     {
-        Event::Error(_, error) | Event::Disconnected(_, error) => panic!("{error}"),
+        Event::Notification(n) => panic!("{}", n.text),
+        Event::Disconnected(_, error) => panic!("{error}"),
         event => event,
     }
 }
@@ -714,7 +715,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     let draft = "/btw  not yet attached";
     commands.send(Command::Btw(2, draft.into())).await?;
     loop {
-        if let Event::Rejected(2, text, reason) = next(&events).await {
+        if let Event::Rejected(2, text, reason, NoticeSource::Service) = next(&events).await {
             assert_eq!(text, draft);
             assert!(reason.contains("attached agent"), "{reason}");
             break;
@@ -737,7 +738,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         ))
         .await?;
     loop {
-        if let Event::Rejected(2, text, reason) = next(&events).await {
+        if let Event::Rejected(2, text, reason, NoticeSource::Service) = next(&events).await {
             assert_eq!(text, "private draft");
             assert!(reason.contains("DSH"), "{reason}");
             break;
@@ -820,9 +821,11 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
     })
     .await?;
     let mut catalog = None;
+    let mut view = None;
     loop {
         match next(&events).await {
             Event::Directory(1, directory) => catalog = directory,
+            Event::Transcript(1, batch) => view = Some(batch.view),
             Event::State(1, Status::Idle) => break,
             _ => {}
         }
@@ -909,7 +912,9 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
                 PromptDelivery::Asap,
             ))
             .await?;
-        assert!(matches!(next(&events).await, Event::Rejected(1, text, _) if text == input));
+        assert!(
+            matches!(next(&events).await, Event::Rejected(1, text, _, NoticeSource::Local) if text == input)
+        );
     }
     for input in [
         "/skill:review check\nthis",
@@ -947,7 +952,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             })
             .await?;
             assert!(
-                matches!(next(&events).await, Event::Rejected(1, text, reason) if text == input && reason == "busy")
+                matches!(next(&events).await, Event::Rejected(1, text, reason, NoticeSource::Service) if text == input && reason == "busy")
             );
         } else {
             assert!(
@@ -957,6 +962,39 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             assert!(matches!(next(&events).await, Event::Accepted(1)));
         }
     }
+    commands
+        .send(Command::Rename(1, Some("new title".into())))
+        .await?;
+    let Some(ClientMessage::Act {
+        id,
+        action: Action::Rename { .. },
+        ..
+    }) = timeout(Duration::from_secs(5), ipc.recv()).await??
+    else {
+        panic!("expected the independent rename request");
+    };
+    ipc.send(&ServerMessage::Reply {
+        id,
+        error: Some("rename denied".into()),
+    })
+    .await?;
+    let Event::Notification(notice) = timeout(Duration::from_secs(5), events.recv()).await?? else {
+        panic!("a transient private reply changed transcript or submission state");
+    };
+    assert_eq!(
+        (
+            notice.source,
+            notice.kind,
+            notice.chat,
+            notice.text.as_str()
+        ),
+        (
+            NoticeSource::Service,
+            Kind::Transient,
+            Some(1),
+            "rename denied"
+        )
+    );
     ipc.send(&ServerMessage::Update {
         sequence: 2,
         update: Update::Binding(Some(Binding {
@@ -979,7 +1017,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         .await?;
     loop {
         tokio::select! {
-            event = next(&events) => if let Event::Rejected(1, text, _) = event {
+            event = next(&events) => if let Event::Rejected(1, text, _, NoticeSource::Local) = event {
                 assert_eq!(text, "/reload");
                 break;
             },
@@ -1043,8 +1081,8 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
     let mut rejected = Vec::new();
     loop {
         match next(&events).await {
-            Event::Rejected(1, text, _) => rejected.push(text),
-            Event::Accepted(1) => panic!("lost reply was acknowledged"),
+            Event::DeliveryUnknown(1, text, _) => rejected.push(text),
+            Event::Accepted(1) | Event::Rejected(..) => panic!("lost reply was settled"),
             Event::Control(1, true) => break,
             _ => {}
         }
@@ -1062,6 +1100,41 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         matches!(timeout(Duration::from_secs(5), again.recv()).await??,
         Some(ClientMessage::Act { generation: 9, action: Action::Submit { text, .. }, .. }) if text == "new input")
     );
+    for (sequence, diagnostic) in [(3, "Worker failed"), (4, "Cleanup failed")] {
+        again
+            .send(&ServerMessage::Update {
+                sequence,
+                update: Update::Failure(diagnostic.into()),
+            })
+            .await?;
+    }
+    again
+        .send(&ServerMessage::Update {
+            sequence: 5,
+            update: Update::Title("After failure".into()),
+        })
+        .await?;
+    while !matches!(next(&events).await, Event::Title(1, _)) {}
+    commands
+        .send(Command::Resync(1, view.context("initial transcript view")?))
+        .await?;
+    loop {
+        if let Event::Transcript(1, batch) = next(&events).await
+            && batch.reset()
+        {
+            let mut screen = Screen::default();
+            let diagnostics: Vec<_> = screen
+                .receive(batch)
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Notice(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(diagnostics, ["Worker failed", "Cleanup failed"]);
+            break;
+        }
+    }
     peer.abort();
     Ok(())
 }
@@ -1217,18 +1290,19 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
         error: Some("not delivered".into()),
     })
     .await?;
-    while !matches!(timeout(Duration::from_secs(5), events.recv()).await??, Event::Error(Some(1), reason) if reason == "not delivered")
-    {
-    }
-    let retry = loop {
-        if let Event::Decision(1, Some((nonce, crate::port::DecisionReview::Standard(text)))) =
-            next(&events).await
-        {
-            assert_eq!(text.tool.unwrap().fields[0].value, "echo 2");
-            assert_ne!(nonce, clicks[1]);
-            break nonce;
+    let mut retry = None;
+    loop {
+        match timeout(Duration::from_secs(5), events.recv()).await?? {
+            Event::Decision(1, Some((nonce, crate::port::DecisionReview::Standard(text)))) => {
+                assert_eq!(text.tool.unwrap().fields[0].value, "echo 2");
+                assert_ne!(nonce, clicks[1]);
+                retry = Some(nonce);
+            }
+            Event::DecisionFailed(1, reason) if reason == "not delivered" => break,
+            _ => {}
         }
-    };
+    }
+    let retry = retry.context("decision failure must follow the renewed review")?;
     commands.send(Command::Decide(1, retry, true)).await?;
     assert!(
         matches!(timeout(Duration::from_secs(5), ipc.recv()).await??,

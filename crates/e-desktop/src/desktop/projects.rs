@@ -21,13 +21,16 @@ impl Desktop {
 
     pub(super) fn project_busy(&mut self, path: &std::path::Path) -> bool {
         if self.deleting_project.as_deref() == Some(path) {
-            self.error = Some(
+            self.report(Notification::new(
+                Source::Local,
+                Kind::Transient,
+                Level::Info,
+                None,
                 tr(
                     "正在删除此项目的会话，请稍后再试",
                     "Deleting this project's sessions. Try again later.",
-                )
-                .into(),
-            );
+                ),
+            ));
             return true;
         }
         false
@@ -40,13 +43,10 @@ impl Desktop {
             return;
         };
         if self.deleting_project.is_some() {
-            self.error = Some(
-                tr(
-                    "请等待上一个项目删除完成",
-                    "Wait for the previous project deletion to finish.",
-                )
-                .into(),
-            );
+            self.local_error(tr(
+                "请等待上一个项目删除完成",
+                "Wait for the previous project deletion to finish.",
+            ));
             return;
         }
         let chats = self
@@ -62,23 +62,17 @@ impl Desktop {
                     .as_ref()
                     .is_some_and(|e| !e.read(cx).value().is_empty())
         }) {
-            self.error = Some(
-                tr(
-                    "项目中有未发送的草稿或待确认的消息，请先处理",
-                    "Resolve unsent drafts and pending messages in this project first.",
-                )
-                .into(),
-            );
+            self.local_error(tr(
+                "项目中有未发送的草稿或待确认的消息，请先处理",
+                "Resolve unsent drafts and pending messages in this project first.",
+            ));
         } else if self.chats.iter().any(|(&key, c)| {
             c.session.info.cwd == path && (self.is_open_chat(key) || c.busy() || c.session.stopping)
         }) {
-            self.error = Some(
-                tr(
-                    "请先等待项目任务结束并关闭该项目的所有标签页",
-                    "Wait for project tasks to finish and close all tabs for this project first.",
-                )
-                .into(),
-            );
+            self.local_error(tr(
+                "请先等待项目任务结束并关闭该项目的所有标签页",
+                "Wait for project tasks to finish and close all tabs for this project first.",
+            ));
         } else {
             let cached: Vec<_> = self
                 .chats
@@ -105,9 +99,20 @@ impl Desktop {
         }
         self.deleting_project = None;
         if let Err(message) = result {
-            self.error = Some(format!("{}{}{message}", path.display(), tr("：", ": ")));
+            self.local_error(format!("{}{}{message}", path.display(), tr("：", ": ")));
             return;
         }
+        self.report(Notification::new(
+            Source::Local,
+            Kind::Transient,
+            Level::Success,
+            None,
+            format!(
+                "{}: {}",
+                tr("项目历史已删除", "Project history deleted"),
+                path.display()
+            ),
+        ));
         // Project menus use indices. Invalidate them before compacting the vector.
         self.menu = None;
         self.projects.retain(|p| *p != path);

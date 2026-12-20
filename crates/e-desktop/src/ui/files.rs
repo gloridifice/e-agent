@@ -27,11 +27,14 @@ impl Desktop {
     ) -> Option<(u64, Rc<()>)> {
         let c = self.chats.get_mut(&k)?;
         if c.composer.attachments.files.len() >= attachments::LIMIT {
-            c.session.error = Some(format!(
-                "{} {}",
-                tr("附件数量上限：", "Attachment limit:"),
-                attachments::LIMIT
-            ));
+            self.input_error(
+                k,
+                format!(
+                    "{} {}",
+                    tr("附件数量上限：", "Attachment limit:"),
+                    attachments::LIMIT
+                ),
+            );
             cx.notify();
             return None;
         }
@@ -87,8 +90,7 @@ impl Desktop {
                                 if let Some(text) = result {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                                 } else {
-                                    s.error =
-                                        Some(tr("无法读取文本", "Could not read text").into());
+                                    s.local_error(tr("无法读取文本", "Could not read text"));
                                     cx.notify();
                                 }
                             });
@@ -161,12 +163,12 @@ impl Desktop {
             true
         });
         if !inserted {
-            self.error = Some(
+            self.input_error(
+                k,
                 tr(
                     "无法插入附件引用，请先完成输入",
                     "Finish composing before inserting an attachment.",
-                )
-                .into(),
+                ),
             );
         }
         cx.notify();
@@ -202,9 +204,8 @@ impl Desktop {
                     snapshot.attachments.imports.remove(&id);
                     snapshot.attachments.files.insert(id, Some(file.clone()));
                 }
-                Err(error) => {
+                Err(_) => {
                     snapshot.remove_file(id);
-                    c.session.error = Some(error.clone());
                 }
             }
         }
@@ -218,8 +219,8 @@ impl Desktop {
                 c.composer.attachments.files.insert(id, Some(file));
             }
             Err(error) => {
-                c.session.error = Some(error);
                 self.remove_attachment(k, id, w, cx);
+                self.input_error(k, error);
             }
         }
         cx.notify();
@@ -239,7 +240,7 @@ impl Desktop {
             snapshot.restore(c, w, cx);
             self.refresh_completion(k, &editor, w, cx);
         } else {
-            self.error = Some(tr("无法移除引用", "Cannot remove reference").into());
+            self.input_error(k, tr("无法移除引用", "Cannot remove reference"));
         }
         cx.notify();
     }

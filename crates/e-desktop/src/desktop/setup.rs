@@ -190,9 +190,7 @@ impl Desktop {
                 setup.error = None;
                 setup.pending = Some(file);
                 if !self.dispatch(Command::ApplySetup(changes)) {
-                    let setup = self.setup.as_mut().unwrap();
-                    setup.pending = None;
-                    setup.error = self.error.take();
+                    self.setup.as_mut().unwrap().pending = None;
                 }
             }
             Err(e) => setup.error = Some(e.to_string()),

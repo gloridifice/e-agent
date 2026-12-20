@@ -68,16 +68,14 @@ impl Desktop {
     }
 
     fn paste_error(&mut self, k: Key, cx: &mut Cx) {
-        if let Some(chat) = self.chats.get_mut(&k) {
-            chat.session.error = Some(
-                tr(
-                    "无法读取剪贴板，请重新粘贴",
-                    "Cannot read clipboard. Try pasting again.",
-                )
-                .into(),
-            );
-            cx.notify();
-        }
+        self.input_error(
+            k,
+            tr(
+                "无法读取剪贴板，请重新粘贴",
+                "Cannot read clipboard. Try pasting again.",
+            ),
+        );
+        cx.notify();
     }
 
     pub(crate) fn import_paths(

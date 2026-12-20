@@ -61,16 +61,14 @@ impl Desktop {
         let text = self.paste_limit.read(cx).value();
         match text.trim().parse::<usize>() {
             Ok(bytes) if i64::try_from(bytes).is_ok() => {
+                self.paste_limit_error = None;
                 self.dispatch(Command::PasteLimit(bytes));
             }
             _ => {
-                self.error = Some(
-                    tr(
-                        "请输入有效的非负整数字节数",
-                        "Enter a valid nonnegative byte count",
-                    )
-                    .into(),
-                )
+                self.paste_limit_error = Some(tr(
+                    "请输入有效的非负整数字节数",
+                    "Enter a valid nonnegative byte count",
+                ));
             }
         }
     }
@@ -455,7 +453,7 @@ impl Desktop {
                                                     s.temporary_root = Some(path);
                                                 }
                                             }
-                                            Err(e) => s.error = Some(e.to_string()),
+                                            Err(e) => s.local_error(e.to_string()),
                                             _ => {}
                                         }
                                         cx.notify();
@@ -480,7 +478,6 @@ impl Desktop {
             .child(section(tr("工具权限", "Tool permissions"), cx).mt(px(10.)))
             .child(setting_row(tr("默认权限", "Default access")).child(permissions))
             .child(description(tr("与终端共用，可在输入框旁单独设置当前会话。完全访问允许无人值守执行工具；自动审批优先使用 Agent 原生审查；手动审批由你回答授权请求。已授予的权限不会撤销。", "Shared with the terminal. Override per conversation in the composer. Full access allows unattended tool use. Automatic prefers native review. Manual leaves approval requests to you. Existing grants remain in effect."), cx))
-            .when_some(self.error.clone(), |r, error| r.child(description(error, cx)))
             .child(section(tr("服务", "Service"), cx).mt(px(10.)))
             .child(service)
     }
@@ -524,15 +521,15 @@ impl Desktop {
                             ),
                     ),
                 )
+                .when_some(self.paste_limit_error, |r, error| {
+                    r.child(div().text_color(rgb(c.error)).child(error))
+                })
                 .child(description(help, cx))
                 .child(description(
                     format!("{current}: {}", self.paste_file_bytes),
                     cx,
                 )),
             )
-            .when_some(self.error.clone(), |r, error| {
-                r.child(div().text_color(rgb(c.error)).child(error))
-            })
             .child(section(tr("图片", "Images"), cx).mt(px(10.)))
             .child(
                 Toggle::new(

@@ -48,7 +48,10 @@ mod tests;
 mod transcript;
 
 mod preferences;
-use crate::i18n::tr;
+use crate::{
+    i18n::tr,
+    notifications::{Kind, Source as NoticeSource},
+};
 use catalog::Catalog;
 use decisions::Decisions;
 pub(crate) use preferences::Preferences;
@@ -104,8 +107,10 @@ pub fn start(state_dir: Option<PathBuf>, first_run: bool) -> (Commands, Events) 
                     runtime.block_on(async {
                         let root = resolve_state_root(state_dir)?;
                         let prefs = Preferences::load(|error| {
-                            let _ =
-                                out.try_send(Event::Error(None, format!("config.toml: {error:#}")));
+                            let _ = out.try_send(Event::local_error(
+                                None,
+                                format!("config.toml: {error:#}"),
+                            ));
                         });
                         run(
                             root,
@@ -119,7 +124,9 @@ pub fn start(state_dir: Option<PathBuf>, first_run: bool) -> (Commands, Events) 
                     })
                 });
             if let Err(error) = result {
-                let _ = out.send_blocking(Event::Error(
+                let _ = out.send_blocking(Event::failure(
+                    NoticeSource::Local,
+                    Kind::Startup,
                     None,
                     format!(
                         "{}: {error:#}",
@@ -129,7 +136,9 @@ pub fn start(state_dir: Option<PathBuf>, first_run: bool) -> (Commands, Events) 
             }
         })
     {
-        let _ = startup_errors.try_send(Event::Error(
+        let _ = startup_errors.try_send(Event::failure(
+            NoticeSource::Local,
+            Kind::Startup,
             None,
             format!(
                 "{}: {error}",
@@ -223,7 +232,7 @@ async fn run(
                         }
                     }
                     Err(error) if error.is_cancelled() => {}
-                    Err(error) => { out.send(Event::Error(None, error.to_string())).await?; }
+                    Err(error) => { out.send(Event::local_error(None, error.to_string())).await?; }
                 }
                 continue;
             }
@@ -262,7 +271,7 @@ async fn run(
                     }
                 }
                 if let Err(error) = catalog.replace(&refresh, backend, providers, live).await {
-                    out.send(Event::Error(None, format!(
+                    out.send(Event::local_error(None, format!(
                         "{}: {error:#}",
                         tr("保存模型列表失败", "Failed to save model catalog")
                     ))).await?;
@@ -329,7 +338,7 @@ async fn run(
                         out.send(if setup {
                             Event::SetupSaved(Err(message))
                         } else {
-                            Event::Error(None, message)
+                            Event::local_error(None, message)
                         })
                         .await?;
                         continue;
@@ -386,7 +395,13 @@ async fn run(
             Command::ReadPermissions => {
                 let value = host.permission_level().await;
                 if let Err(error) = &value {
-                    out.send(Event::Error(None, error.to_string())).await?;
+                    out.send(Event::failure(
+                        NoticeSource::Service,
+                        Kind::Transient,
+                        None,
+                        error.to_string(),
+                    ))
+                    .await?;
                 }
                 out.send(Event::PermissionLevel(value.ok())).await?;
                 continue;
@@ -400,7 +415,7 @@ async fn run(
                         out.send(Event::PasteLimit(saved)).await?;
                     }
                     Err(error) => {
-                        out.send(Event::Error(
+                        out.send(Event::local_error(
                             None,
                             format!(
                                 "{}: {error:#}",
@@ -416,7 +431,7 @@ async fn run(
                 match catalog.preference(&inspection, route, edit).await {
                     Ok(()) => catalog.publish(&out).await?,
                     Err(error) => {
-                        out.send(Event::Error(
+                        out.send(Event::local_error(
                             None,
                             format!(
                                 "{}: {error:#}",
@@ -430,9 +445,9 @@ async fn run(
             }
             Command::CreateTemporary(root, route, dock) => {
                 if !catalog.prefs.agents.contains(route.backend) {
-                    out.send(Event::Error(
+                    out.send(Event::local_error(
                         None,
-                        tr("Agent 已停用", "Agent is disabled").into(),
+                        tr("Agent 已停用", "Agent is disabled"),
                     ))
                     .await?;
                     continue;
@@ -453,7 +468,7 @@ async fn run(
                         .await?
                     }
                     Err(e) => {
-                        out.send(Event::Error(
+                        out.send(Event::local_error(
                             None,
                             format!(
                                 "{}: {e}",
@@ -571,7 +586,7 @@ async fn run(
                         if first_run {
                             out.send(Event::Sessions(vec![])).await?;
                         }
-                        out.send(Event::Error(
+                        out.send(Event::local_error(
                             None,
                             format!(
                                 "{}: {error:#}",
@@ -797,11 +812,14 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
         Command::Send(_, text, ..)
         | Command::RemoteSend(_, text, ..)
         | Command::Btw(_, text)
-        | Command::Native(_, text, ..) => Event::Rejected(key, text, reason.into()),
+        | Command::Native(_, text, ..) => {
+            Event::Rejected(key, text, reason.into(), NoticeSource::Local)
+        }
         Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
         Command::TakeControl(_) => Event::TakeoverFailed(key, reason.into()),
-        _ => Event::Error(Some(key), reason.into()),
+        Command::StopAll(_) => Event::failure(NoticeSource::Local, Kind::Stop, Some(key), reason),
+        _ => Event::local_error(Some(key), reason),
     };
     let _ = out.send(event).await;
 }
@@ -838,6 +856,7 @@ async fn drive(
                 key,
                 text,
                 tr("上传中断，未发送", "Upload interrupted. Not sent.").into(),
+                NoticeSource::Local,
             ))
             .await?;
         }
@@ -869,12 +888,8 @@ async fn drive(
                 "连接中断，决定是否送达未知；不会重试，正在同步",
                 "Disconnected. Decision delivery unknown; syncing without retry.",
             );
-            out.send(if matches!(source, Source::Visitor(_)) {
-                Event::DeliveryUnknown(key, warning.into())
-            } else {
-                Event::Error(Some(key), warning.into())
-            })
-            .await?;
+            out.send(Event::DecisionUnknown(key, warning.into()))
+                .await?;
         }
         drop(subscription);
         if client.transcript.deadline.is_some() {
@@ -890,14 +905,10 @@ async fn drive(
                 "连接中断，送达情况未知；请先检查会话，勿重复发送",
                 "Disconnected. Delivery unknown. Check the session before resending.",
             );
-            if matches!(source, Source::Visitor(_)) {
-                out.send(Event::DeliveryUnknown(key, warning.into()))
-                    .await?;
-            }
             out.send(if request.edit {
                 Event::Edited(key, Err(warning.into()))
             } else {
-                Event::Rejected(key, text, warning.into())
+                Event::DeliveryUnknown(key, text, warning.into())
             })
             .await?;
         }
@@ -940,6 +951,7 @@ struct Request {
     takeover: bool,
     edit: bool,
     deciding: bool,
+    stopping: bool,
     permission_edit: bool,
     prompt_edit: Option<e_runtime::prompt::Settings>,
 }
@@ -1295,10 +1307,17 @@ impl Client {
                     self.key,
                     text,
                     tr("上传已取消，未发送", "Upload canceled. Not sent.").into(),
+                    NoticeSource::Local,
                 ))
                 .await?;
         }
         let deciding = matches!(command, Command::Decide(..));
+        let stopping = matches!(command, Command::StopAll(_));
+        let failure_kind = if stopping {
+            Kind::Stop
+        } else {
+            Kind::Transient
+        };
         let prompt_edit = match &command {
             Command::SavePrompts(_, edit) => Some(edit.after.clone()),
             _ => None,
@@ -1407,7 +1426,12 @@ impl Client {
                     Ok(action) => action,
                     Err(reason) => {
                         self.out
-                            .send(Event::Rejected(self.key, original, reason.into()))
+                            .send(Event::Rejected(
+                                self.key,
+                                original,
+                                reason.into(),
+                                NoticeSource::Local,
+                            ))
                             .await?;
                         return Ok(());
                     }
@@ -1507,16 +1531,17 @@ impl Client {
                 } else if prompt_edit.is_some() {
                     Event::Prompts(Err(reason.into()))
                 } else if permission_edit {
-                    Event::Error(None, reason.into())
+                    Event::local_error(None, reason)
                 } else if deciding {
                     self.decisions.changed = true;
-                    Event::Error(Some(self.key), reason.into())
+                    self.publish_state().await?;
+                    Event::DecisionFailed(self.key, reason.into())
                 } else if edit {
                     Event::Edited(self.key, Err(reason.into()))
                 } else if let Some(text) = text {
-                    Event::Rejected(self.key, text, reason.into())
+                    Event::Rejected(self.key, text, reason.into(), NoticeSource::Local)
                 } else {
-                    Event::Error(Some(self.key), reason.into())
+                    Event::failure(NoticeSource::Local, failure_kind, Some(self.key), reason)
                 };
                 self.out.send(event).await?;
                 return Ok(());
@@ -1532,6 +1557,7 @@ impl Client {
                         self.key,
                         original,
                         tr("已取消恢复，未发送", "Recovery canceled. Not sent.").into(),
+                        NoticeSource::Local,
                     ))
                     .await?;
             }
@@ -1540,6 +1566,7 @@ impl Client {
             cancel_trust,
             key,
             deciding,
+            stopping,
             permission_edit,
             prompt_edit,
             text,
@@ -1580,6 +1607,7 @@ impl Client {
                             "Attachment upload failed or session changed. Not sent.",
                         )
                         .into(),
+                        NoticeSource::Local,
                     ))
                     .await?;
                 return Ok(());
@@ -1589,6 +1617,7 @@ impl Client {
             key,
             text: Some(text),
             deciding: false,
+            stopping: false,
             recovering: false,
             takeover: false,
             edit: false,
@@ -1645,7 +1674,14 @@ impl Client {
                         .await?;
                 } else if request.permission_edit {
                     if let Some(error) = error {
-                        self.out.send(Event::Error(None, error)).await?;
+                        self.out
+                            .send(Event::failure(
+                                NoticeSource::Service,
+                                Kind::Transient,
+                                None,
+                                error,
+                            ))
+                            .await?;
                     }
                 } else if request.edit {
                     let result = match error {
@@ -1655,9 +1691,22 @@ impl Client {
                     self.out.send(Event::Edited(self.key, result)).await?;
                 } else if let Some(error) = error {
                     let event = match request.text {
-                        Some(text) => Event::Rejected(self.key, text, error),
+                        Some(text) => Event::Rejected(self.key, text, error, NoticeSource::Service),
                         None if request.takeover => Event::TakeoverFailed(self.key, error),
-                        None => Event::Error(Some(self.key), error),
+                        None if request.deciding => {
+                            self.publish_state().await?;
+                            Event::DecisionFailed(self.key, error)
+                        }
+                        None => Event::failure(
+                            NoticeSource::Service,
+                            if request.stopping {
+                                Kind::Stop
+                            } else {
+                                Kind::Transient
+                            },
+                            Some(self.key),
+                            error,
+                        ),
                     };
                     self.out.send(event).await?;
                 } else if let Some(id) = request.cancel_trust {
@@ -1694,6 +1743,7 @@ impl Client {
                                     "Control transferred. Recovered input was not sent.",
                                 )
                                 .into(),
+                                NoticeSource::Service,
                             ))
                             .await?;
                     }
@@ -1768,7 +1818,7 @@ impl Client {
                 }
             }
             Update::Notice(message) => self.transcript.notice(message),
-            Update::Failure(message) => self.failure(message).await?,
+            Update::Failure(message) => self.failure(message),
             Update::ChildDecisions(decisions) => self.decisions.children(decisions),
             Update::ChildTask(task) => {
                 if let Some(old) = self.tasks.iter_mut().find(|old| old.task == task.task) {
@@ -1802,15 +1852,12 @@ impl Client {
         Ok(())
     }
 
-    async fn failure(&mut self, message: String) -> Result<()> {
-        if self.transcript.reports_failure(&message) {
-            return Ok(());
+    fn failure(&mut self, message: String) {
+        if !self.transcript.reports_failure(&message) {
+            self.transcript.result = Status::Failed;
+            self.transcript
+                .notice(crate::i18n::session_failure(&message).into_owned());
         }
-        let message = crate::i18n::session_failure(&message).into_owned();
-        self.transcript.result = Status::Failed;
-        self.transcript.notice(message.clone());
-        self.out.send(Event::Error(Some(self.key), message)).await?;
-        Ok(())
     }
 
     async fn agent_event(&mut self, event: AgentEvent) -> Result<()> {
@@ -1882,26 +1929,20 @@ impl Client {
                 }
             }
             AgentEvent::Interaction(InteractionEvent::Error { message, .. }) => {
-                self.failure(message).await?
+                self.failure(message)
             }
             AgentEvent::Interaction(InteractionEvent::CommandResult { outcome, text, .. }) => {
                 match outcome.as_str() {
-                    "unconfirmed" => {
-                        self.failure(
-                            tr(
-                                "命令是否结束尚未确认，后续请求仍在等待",
-                                "Command completion unconfirmed. Later requests are waiting.",
-                            )
-                            .into(),
+                    "unconfirmed" => self.failure(
+                        tr(
+                            "命令是否结束尚未确认，后续请求仍在等待",
+                            "Command completion unconfirmed. Later requests are waiting.",
                         )
-                        .await?
-                    }
-                    "error" => {
-                        self.failure(
-                            text.unwrap_or_else(|| tr("命令执行失败", "Command failed").into()),
-                        )
-                        .await?
-                    }
+                        .into(),
+                    ),
+                    "error" => self.failure(
+                        text.unwrap_or_else(|| tr("命令执行失败", "Command failed").into()),
+                    ),
                     _ => {
                         if let Some(text) = text {
                             self.transcript.notice(text);

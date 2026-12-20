@@ -58,13 +58,10 @@ impl Desktop {
         let address = saved.address;
         let name = saved.name.clone();
         if !address.ip().is_private() || address.port() == 0 || !discovery::valid_name(&name) {
-            self.error = Some(
-                tr(
-                    "请在「共享本机」中检查设备名称、局域网地址和端口。",
-                    "Check the device name, LAN address and port in Share this PC.",
-                )
-                .into(),
-            );
+            self.local_error(tr(
+                "请在「共享本机」中检查设备名称、局域网地址和端口。",
+                "Check the device name, LAN address and port in Share this PC.",
+            ));
             return;
         }
         if self.register_local_projects() {

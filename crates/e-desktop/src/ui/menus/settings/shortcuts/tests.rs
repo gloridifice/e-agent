@@ -665,7 +665,7 @@ fn slash_quit_aliases_are_local_and_obey_the_close_shortcut(cx: &mut TestAppCont
     submit(cx, "/exit extra");
     cx.update(|cx| {
         let s = app.view.read(cx);
-        assert!(s.is_open_chat(k) && s.chats[&k].session.error.is_some());
+        assert!(s.is_open_chat(k) && s.chats[&k].composer.feedback.is_some());
     });
     app.tx.try_send(Event::State(k, Status::Blocked)).unwrap();
     cx.run_until_parked();
@@ -758,7 +758,11 @@ fn close_during_temporary_dictation_only_closes_the_tab(cx: &mut TestAppContext)
     cx.update(|cx| {
         let s = app.view.read(cx);
         assert!(!s.is_open_chat(app.k));
-        assert!(s.error.is_none(), "unexpected close error: {:?}", s.error);
+        assert!(
+            !s.toasts
+                .visible()
+                .any(|t| t.notice.level == crate::notifications::Level::Error)
+        );
     });
     assert!(app.rx.is_empty(), "must not delete the recording workspace");
 }
@@ -1976,6 +1980,10 @@ fn desktop_workspace_trust_defaults_to_cancel_and_retains_newer_edits(cx: &mut T
             matches!(rx.try_recv(), Ok(Command::Decide(chat, request, false)) if chat == k && request == nonce)
         );
         assert!(rx.is_empty());
+        if nonce == 7 {
+            tx.try_send(Event::DecisionUnknown(k, "Delivery unknown".into()))
+                .unwrap();
+        }
         tx.try_send(Event::Decision(k, None)).unwrap();
         tx.try_send(Event::State(k, Status::Idle)).unwrap();
         tx.try_send(Event::TrustCanceled(k, submitted.clone()))
@@ -1986,11 +1994,15 @@ fn desktop_workspace_trust_defaults_to_cancel_and_retains_newer_edits(cx: &mut T
             assert!(rx.is_empty());
         });
         if nonce == 7 {
-            cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), submitted));
+            cx.update(|cx| {
+                assert_eq!(editor.read(cx).value().as_str(), submitted);
+                assert!(view.read(cx).chats[&k].session.decision_warning.is_some());
+            });
             press(handle, cx, "enter", false);
             assert!(matches!(rx.try_recv(), Ok(Command::Send(..))));
             tx.try_send(Event::Accepted(k)).unwrap();
             cx.run_until_parked();
+            cx.update(|cx| assert!(view.read(cx).chats[&k].session.decision_warning.is_none()));
             cx.update_window(handle, |_, w, cx| {
                 editor.update(cx, |field, cx| field.set_value("newer", w, cx))
             })

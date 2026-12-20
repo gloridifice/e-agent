@@ -460,7 +460,6 @@ fn session_panels_cancel_busy_close_and_protect_temporary_workspaces(cx: &mut Te
         assert!(s.is_open_chat(b));
         s.move_panel(key, PanelPlace::Dock, w, cx);
         s.run_row_action(b, RowAction::Delete, w, cx);
-        assert!(s.error.is_some());
         assert!(s.panel_place(key) == Some(PanelPlace::Dock));
         assert!(!s.is_open_chat(b));
     });
@@ -468,6 +467,16 @@ fn session_panels_cancel_busy_close_and_protect_temporary_workspaces(cx: &mut Te
         app.commands.is_empty(),
         "a dock terminal blocks temporary deletion"
     );
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(
+            app.view
+                .read(cx)
+                .toasts
+                .visible()
+                .any(|t| t.notice.level == crate::notifications::Level::Error)
+        );
+    });
     app.update(cx, |s, w, cx| {
         s.move_panel(key, PanelPlace::Conversation(b), w, cx);
         assert_eq!(

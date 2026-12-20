@@ -261,7 +261,7 @@ pub fn observe(d: &Desktop, cx: &App) -> Value {
         "ok":true,"key":d.current,"tab":tab,"menu":d.menu.is_some(),
         "models":matches!(d.menu, Some((Menu::Models(_),_))),
         "modelFocus": d.picker.focused,
-        "marks":d.marks,"error":d.error.is_some(),"chats":d.chats.len()
+        "marks":d.marks,"error":d.toasts.visible().any(|toast| toast.notice.level == crate::notifications::Level::Error),"chats":d.chats.len()
     });
     if let Some(c) = d.chats.get(&d.current) {
         let s = &c.session;
@@ -296,7 +296,10 @@ pub fn observe(d: &Desktop, cx: &App) -> Value {
         state["chat"] = json!({
             "id":s.info.id,"route":s.info.route,"selection":c.route(),"busy":c.busy(),
             "connected":s.connected,"controller":s.controller,"decision":s.decision.is_some(),"deny":deny,
-            "failure":s.error.is_some(),"status":s.status,"children":s.children.len(),
+            "failure":s.status == crate::port::Status::Failed || s.connection_error.is_some() || s.decision_error.is_some() || s.decision_warning.is_some()
+                || c.composer.delivery_warning.is_some()
+                || c.composer.feedback.as_ref().is_some_and(|feedback| feedback.notice.level == crate::notifications::Level::Error && feedback.active(std::time::Instant::now())),
+            "status":s.status,"children":s.children.len(),
             "queued":s.waiting.len(),"paused":s.callbacks_paused,"responding":s.responding,
             "phase":s.waiting.first().map(|q| q.entry.phase),"atEnd":c.viewport.at_end(),
             "queuedRoute":s.waiting.first().map(|q| &q.entry.route),

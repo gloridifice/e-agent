@@ -135,7 +135,6 @@ impl Desktop {
             let held = matches!(&self.drag, Some(Drag::Thumb(d)) if d.key == k);
             let composer = ComposerFrame {
                 voice: self.voice.preview(k),
-                voice_notice: self.voice.notice(k),
                 active: self.composer_activity.is_active(k),
             };
             let transcript = chat(frame, c, chat_width, deck, composer, w, cx);
@@ -497,12 +496,7 @@ fn approval_overlay(
 
     let colors = crate::theme::colors(cx);
     let scale = (f32::from(w.rem_size()) / 16.).max(1.);
-    let error_space = if chat.session.error.is_some() {
-        60.
-    } else {
-        0.
-    };
-    let readable = rect.w >= 76. + 240. * scale && rect.h >= 150. + 160. * scale + error_space;
+    let readable = rect.w >= 76. + 240. * scale && rect.h >= 150. + 160. * scale;
     let mut actions = row().gap(px(10.)).justify_end().flex_wrap().flex_shrink_0();
     let side_actions = !readable && rect.w >= 400. * scale;
     if !readable {
@@ -676,15 +670,7 @@ fn approval_overlay(
             );
         }
     }
-    let mut error = chat.session.error.as_ref().map(|msg| {
-        div()
-            .flex_shrink_0()
-            .text_color(rgb(colors.error))
-            .child(msg.clone())
-    });
-    if !readable {
-        body = body.children(error.take());
-    }
+    let body = body.children(decision_feedback(chat, cx));
     div()
         .absolute()
         .inset_0()
@@ -710,11 +696,20 @@ fn approval_overlay(
                 .text_color(rgb(colors.text))
                 .children(pinned_header)
                 .child(body)
-                .when_some(error, |el, msg| {
-                    el.child(msg.max_h(px(42.)).overflow_hidden())
-                })
                 .child(actions),
         )
+}
+
+fn decision_feedback(c: &Chat, cx: &App) -> impl Iterator<Item = Div> {
+    let colors = crate::theme::colors(cx);
+    [
+        (c.session.decision_warning.clone(), colors.warning),
+        (c.session.decision_error.clone(), colors.error),
+    ]
+    .into_iter()
+    .filter_map(|(message, tone)| {
+        message.map(|text| div().flex_shrink_0().text_color(rgb(tone)).child(text))
+    })
 }
 
 fn compact_trust(c: &Chat, w: &Window) -> bool {
@@ -774,7 +769,8 @@ fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div>
                             .flex_shrink_0()
                             .text_color(rgb(colors.accent))
                             .child(workspace.clone()),
-                    ),
+                    )
+                    .children(decision_feedback(c, cx)),
             )
             .child(
                 row()
@@ -809,7 +805,6 @@ fn chat_inset(width: f32) -> f32 {
 
 struct ComposerFrame {
     voice: Option<VoicePreview>,
-    voice_notice: Option<SharedString>,
     active: bool,
 }
 
@@ -937,7 +932,7 @@ impl ChatFrame {
                                     "想在这个项目中做些什么？",
                                     "What would you like to do in this project?",
                                 )
-                            } else if c.session.error.is_some() {
+                            } else if c.session.connection_error.is_some() {
                                 tr("无法打开会话", "Could not open session")
                             } else {
                                 tr("正在连接 e-server…", "Connecting to e-server…")
@@ -1007,13 +1002,21 @@ impl ChatFrame {
         if !c.transcript.items.is_empty() && row_index.is_none() {
             stack = stack.child(div().flex_1());
         }
-        if let Some(msg) = &c.session.error {
-            stack = stack.child(
+        stack = stack
+            .children(c.session.connection_error.as_ref().map(|msg| {
                 div()
                     .flex_shrink_0()
                     .text_color(rgb(colors.error))
-                    .child(msg.clone()),
-            );
+                    .child(msg.clone())
+            }))
+            .children(c.composer.delivery_warning.as_ref().map(|msg| {
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgb(colors.warning))
+                    .child(msg.clone())
+            }));
+        if c.session.decision.is_none() {
+            stack = stack.children(decision_feedback(c, cx));
         }
         if let Takeover::Failed(reason) = &c.session.takeover {
             stack = stack.child(div().text_color(rgb(colors.error)).child(reason.clone()));
@@ -1529,13 +1532,24 @@ fn composer(
         .composer(cx)
         .px(size.input_px())
         .py(px(TOOL_INSET))
-        .when_some(frame.voice_notice.clone(), |el, notice| {
+        .when_some(c.composer.feedback.as_ref(), |el, feedback| {
+            let (icon, tone, _) = super::toasts::severity(feedback.notice.level, cx);
             el.child(
-                div()
+                row()
+                    .items_start()
                     .mx(size.input_px())
+                    .mb(px(4.))
+                    .gap(px(6.))
                     .text_size(type_size(12.))
-                    .text_color(rgb(colors.text_secondary))
-                    .child(notice),
+                    .text_color(rgb(tone))
+                    .child(div().flex_none().child(glyph(icon, 13.)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .line_clamp(2)
+                            .child(feedback.notice.text.clone()),
+                    ),
             )
         })
         .when_some(voice, |el, v| {

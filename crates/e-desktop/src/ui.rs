@@ -68,6 +68,7 @@ mod usage;
 use sidebar::Source;
 pub(crate) use usage::Usage;
 mod terminal;
+mod toasts;
 use crate::i18n::tr;
 pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
@@ -205,7 +206,7 @@ fn elapsed_label(seconds: u64) -> String {
 }
 fn drafted(c: &crate::desktop::Chat, cx: &App) -> bool {
     c.session.status == Status::Idle
-        && c.session.error.is_none()
+        && c.session.connection_error.is_none()
         && c.session.decision.is_none()
         && c.composer.pending.is_none()
         && c.session.waiting.is_empty()
@@ -1631,7 +1632,6 @@ impl Render for Desktop {
         self.card_images
             .begin_frame(self.attachment_style.thumbnails);
         let colors = crate::theme::colors(cx);
-        let radius = crate::theme::radius(cx);
         zone!("Desktop.Render");
         self.tick_paging(w, cx);
         let size = w.viewport_size();
@@ -1794,12 +1794,21 @@ impl Render for Desktop {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release));
         let geo = self.layout.geometry(area);
+        let mut feedback_deadline = None;
         for (id, rect) in &geo.docks {
             if let Some(d) = self.layout.dock(*id)
                 && d.folded.is_none()
                 && let Some(chat) = self.chats.get_mut(&d.active)
             {
                 chat.panels.resize(rect.w);
+                if let Some(feedback) = &chat.composer.feedback {
+                    if !feedback.active(Instant::now()) {
+                        chat.set_feedback(None);
+                    } else if let Some(due) = feedback.expires {
+                        feedback_deadline =
+                            Some(feedback_deadline.map_or(due, |old: Instant| old.min(due)));
+                    }
+                }
             }
         }
         self.repair_terminal_focus(w, cx);
@@ -1894,29 +1903,6 @@ impl Render for Desktop {
             root = root.child(self.key_hints(hint_height, w, cx));
         }
         root = self.paint_drag(root, w, !cx.reduce_motion(), cx);
-        if let Some((msg, t, active)) =
-            effects::presence("desktop-error", self.error.clone(), 150., w, cx)
-        {
-            root = root.child(
-                row()
-                    .absolute()
-                    .top(px(42. - 5. * (1. - t)))
-                    .opacity(if active { 0.6 + 0.4 * t } else { t })
-                    .left(px(28.))
-                    .right(px(28.))
-                    .p(px(12.))
-                    .gap(px(10.))
-                    .rounded(px(radius.md.into()))
-                    .bg(mix(colors.panel, colors.error, 0.18))
-                    .inset_stroke(cx)
-                    .child(div().flex_1().child(msg))
-                    .child(div().w(px(52.)).children(active.then(|| {
-                        ghost_button(w, cx, "dismiss")
-                            .child(tr("关闭", "Close"))
-                            .on_click(click(cx, |s, _, _| s.error = None))
-                    }))),
-            );
-        }
         let settings = matches!(self.menu, Some((Menu::Settings, _)));
         let page = self.menu_index;
         let mut progress = 0.;
@@ -1943,18 +1929,18 @@ impl Render for Desktop {
             root = root.child(crate::content::links::overlay(w, cx));
         }
         if self.devices.open() {
-            return root.child(self.device_panel(w, cx));
-        }
-        if !self.devices.data.host.pending.is_empty()
+            root = root.child(self.device_panel(w, cx));
+        } else if !self.devices.data.host.pending.is_empty()
             && self.menu.is_none()
             && self.viewer.is_none()
         {
             root = root.child(self.device_alert(w, cx));
         }
+        root = root.child(self.toast_stack(feedback_deadline, w, cx));
         if let Some(menu) = self.context_overlay(w, cx) {
             return root.child(menu);
         }
-        if self.viewer.is_some() {
+        if self.viewer.is_some() || self.devices.open() {
             return root;
         }
         root.child(grab::cursor(

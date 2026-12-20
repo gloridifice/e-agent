@@ -485,7 +485,7 @@ impl Demo {
             }
             Command::PasteLimit(bytes) => {
                 if let Err(error) = self.prefs.set_paste_limit(bytes) {
-                    return vec![Event::Error(None, error.to_string())];
+                    return vec![Event::local_error(None, error.to_string())];
                 }
                 batch.push(Event::PasteLimit(bytes));
             }
@@ -512,7 +512,7 @@ impl Demo {
                 if let Command::Preference(route, edit) = command
                     && let Err(error) = self.prefs.toggle(&route, &edit)
                 {
-                    return vec![Event::Error(None, error.to_string())];
+                    return vec![Event::local_error(None, error.to_string())];
                 }
                 let mut models = Vec::new();
                 let defaults = self.prefs.agents.iter().map(|backend| Route {
@@ -739,6 +739,7 @@ impl Demo {
                             "Three side questions are already running",
                         )
                         .into(),
+                        crate::notifications::Source::Service,
                     )];
                 }
                 self.asides
@@ -771,6 +772,7 @@ impl Demo {
                             "Wait for the current operation to finish",
                         )
                         .into(),
+                        crate::notifications::Source::Service,
                     )];
                 }
                 match catalog.action(&text, delivery) {
@@ -794,7 +796,12 @@ impl Demo {
                             ),
                         ]);
                     }
-                    Err(reason) => batch.push(Event::Rejected(key, text, reason.into())),
+                    Err(reason) => batch.push(Event::Rejected(
+                        key,
+                        text,
+                        reason.into(),
+                        crate::notifications::Source::Local,
+                    )),
                     _ => unreachable!(),
                 }
             }
@@ -812,6 +819,7 @@ impl Demo {
                             "Wait for the current operation to finish",
                         )
                         .into(),
+                        crate::notifications::Source::Service,
                     ));
                 } else if r.gallery {
                     r.info.route = route;

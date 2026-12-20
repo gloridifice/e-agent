@@ -2,6 +2,7 @@ use crate::port::transcript::{Anchor, Applied, Index};
 use crate::{
     layout::{Id, Layout, Rect},
     motion::Transition,
+    notifications::{Kind, Level, Notification, Source},
     port::{Command, Commands, Event, Events, Item, Key, Session, Status, TranscriptOrigin},
     settings::{Preview, Saved, Settlement},
     ui::{Drag, Menu},
@@ -18,6 +19,7 @@ use yummy_gpui::kit::{
     *,
 };
 
+mod notifications;
 mod projects;
 mod remote;
 mod setup;
@@ -118,7 +120,9 @@ pub struct Desktop {
     pub menu_index: usize,
     pub menu_project: Option<PathBuf>,
     pub drag: Option<Drag>,
-    pub error: Option<String>,
+    pub(crate) toasts: crate::notifications::Queue,
+    notice_wake: Option<(Instant, Task<()>)>,
+    pub(crate) paste_limit_error: Option<&'static str>,
     pub message_clock: crate::content::AnimationClock,
     pub elapsed_tick: Option<Task<()>>,
     pub bounds: HashMap<Id, Transition<Rect>>,
@@ -295,12 +299,15 @@ impl Desktop {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.spawn_in(window, async move |view, cx| {
+            let mut terminal_diagnostic = false;
             while let Ok(event) = events.recv().await {
                 if view
                     .update_in(cx, |this, w, cx| {
-                        this.receive(event, w, cx);
-                        for _ in 0..24 {
-                            let Ok(event) = events.try_recv() else { break };
+                        for event in std::iter::once(event)
+                            .chain((0..24).map_while(|_| events.try_recv().ok()))
+                        {
+                            terminal_diagnostic |=
+                                matches!(&event, Event::Notification(n) if n.kind == Kind::Startup);
                             this.receive(event, w, cx);
                         }
                         cx.notify();
@@ -310,15 +317,21 @@ impl Desktop {
                     return;
                 }
             }
+            if terminal_diagnostic {
+                return;
+            }
             let _ = view.update(cx, |this, cx| {
                 let message = tr(
                     "服务连接已关闭，请重新启动客户端",
                     "Service disconnected. Restart the client.",
                 );
-                if let Some(setup) = &mut this.setup {
-                    setup.error = Some(message.into());
-                }
-                this.error.get_or_insert_with(|| message.into());
+                this.report(Notification::new(
+                    Source::Local,
+                    Kind::Startup,
+                    Level::Error,
+                    None,
+                    message,
+                ));
                 cx.notify();
             });
         })
@@ -405,7 +418,9 @@ impl Desktop {
             menu_index: 0,
             menu_project: None,
             drag: None,
-            error: None,
+            toasts: Default::default(),
+            notice_wake: None,
+            paste_limit_error: None,
             message_clock: Default::default(),
             elapsed_tick: None,
             bounds: HashMap::new(),
@@ -432,7 +447,9 @@ impl Desktop {
             loaded: false,
             statuses,
         };
-        this.error = this.shortcuts.error.clone();
+        if let Some(error) = this.shortcuts.error.clone() {
+            this.local_error(error);
+        }
         this.dispatch(Command::List);
         this
     }
@@ -444,7 +461,7 @@ impl Desktop {
             let mut saved = self.snapshot(cx);
             saved.language = language;
             if let Err(e) = saved.save(&self.settings_path) {
-                self.error = Some(format!(
+                self.local_error(format!(
                     "{}: {e}",
                     tr("语言设置保存失败", "Cannot save language")
                 ));
@@ -488,7 +505,7 @@ impl Desktop {
             let mut saved = self.snapshot(cx);
             saved.theme = preset;
             if let Err(e) = saved.save(&self.settings_path) {
-                self.error = Some(format!(
+                self.local_error(format!(
                     "{}: {e}",
                     tr("主题设置保存失败", "Cannot save theme")
                 ));
@@ -504,7 +521,7 @@ impl Desktop {
         }
         self.devices.sharing = Some(sharing);
         if let Err(e) = self.snapshot(cx).save(&self.settings_path) {
-            self.error = Some(format!(
+            self.local_error(format!(
                 "{}: {e}",
                 tr(
                     "无法保存局域网共享设置",
@@ -656,10 +673,37 @@ impl Desktop {
         {
             return false;
         }
+        let decision = match &cmd {
+            Command::Decide(key, ..) => Some(*key),
+            _ => None,
+        };
         if let Err(e) = self.commands.try_send(cmd) {
-            self.error = Some(format!("{}: {e}", tr("命令未发送", "Command not sent")));
+            let msg = format!("{}: {e}", tr("命令未发送", "Command not sent"));
+            match e.into_inner() {
+                Command::Send(key, ..)
+                | Command::RemoteSend(key, ..)
+                | Command::Btw(key, ..)
+                | Command::Native(key, ..) => self.input_error(key, msg),
+                Command::ApplySetup(_) => {
+                    if let Some(setup) = &mut self.setup {
+                        setup.error = Some(msg);
+                    }
+                }
+                Command::Attach { .. } | Command::RemoteAttach { .. } => {} // The connection owner handles it.
+                Command::Decide(key, ..) => {
+                    if let Some(chat) = self.chats.get_mut(&key) {
+                        chat.session.decision_error = Some(msg);
+                    }
+                }
+                _ => self.local_error(msg),
+            }
             false
         } else {
+            if let Some(key) = decision
+                && let Some(chat) = self.chats.get_mut(&key)
+            {
+                chat.session.decision_error = None;
+            }
             true
         }
     }
@@ -830,13 +874,10 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let Some(route) = self.models.first().cloned() else {
-            self.error = Some(
-                tr(
-                    "没有可用的 Agent，请在设置中启用",
-                    "No agents available. Enable an agent in Settings.",
-                )
-                .into(),
-            );
+            self.local_error(tr(
+                "没有可用的 Agent，请在设置中启用",
+                "No agents available. Enable an agent in Settings.",
+            ));
             return;
         };
         self.create_with_route(cwd, preferred, route, w, cx);
@@ -868,12 +909,12 @@ impl Desktop {
             .then_some(target)
             .or_else(|| self.models.first())
         else {
-            self.error = Some(
+            self.input_error(
+                k,
                 tr(
                     "请先在设置中启用 Agent",
                     "Enable an agent in Settings first",
-                )
-                .into(),
+                ),
             );
             return false;
         };
@@ -932,13 +973,10 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.models.iter().any(|r| r.backend == route.backend) {
-            self.error = Some(
-                tr(
-                    "请先在设置中启用 Agent",
-                    "Enable the agent in Settings first",
-                )
-                .into(),
-            );
+            self.local_error(tr(
+                "请先在设置中启用 Agent",
+                "Enable the agent in Settings first",
+            ));
             return false;
         }
         if self.project_busy(&cwd) || !self.can_open(cx) {
@@ -990,13 +1028,10 @@ impl Desktop {
     }
     fn can_open(&mut self, cx: &App) -> bool {
         if !self.loaded {
-            self.error = Some(
-                tr(
-                    "会话列表尚未就绪，请稍后刷新",
-                    "Conversation list not ready. Refresh later.",
-                )
-                .into(),
-            );
+            self.local_error(tr(
+                "会话列表尚未就绪，请稍后刷新",
+                "Conversation list not ready. Refresh later.",
+            ));
             return false;
         }
         if self
@@ -1030,13 +1065,10 @@ impl Desktop {
                 self.retire(k);
                 return true;
             }
-            self.error = Some(
-                tr(
-                    "打开的会话过多，请先关闭其他会话",
-                    "Too many open conversations. Close one first.",
-                )
-                .into(),
-            );
+            self.local_error(tr(
+                "打开的会话过多，请先关闭其他会话",
+                "Too many open conversations. Close one first.",
+            ));
             return false;
         }
         true
@@ -1095,7 +1127,7 @@ impl Desktop {
             .shortcuts
             .composer_hint(c.session.status == Status::Working)
             .into();
-        c.session.error = None;
+        c.session.connection_error = None;
         let id = c.session.info.id.clone();
         if c.remote.is_none()
             && let Some(reply) = self.drafts.as_ref().and_then(|drafts| drafts.load(&id))
@@ -1129,24 +1161,30 @@ impl Desktop {
                             }
                             editor.update(cx, |e, cx| e.set_value(draft.content, w, cx));
                             if draft.missing {
-                                this.error = Some(
+                                this.report(Notification::new(
+                                    Source::Local,
+                                    Kind::Draft,
+                                    Level::Warning,
+                                    Some(key),
                                     tr(
                                         "草稿中的部分附件未恢复，请重新添加。",
                                         "Some draft attachments were not restored. Add them again.",
-                                    )
-                                    .into(),
-                                );
+                                    ),
+                                ));
                             }
                         }
                         Ok(Ok(None)) => return,
                         _ => {
-                            this.error = Some(
+                            this.report(Notification::new(
+                                Source::Local,
+                                Kind::Draft,
+                                Level::Error,
+                                Some(key),
                                 tr(
                                     "无法恢复私有草稿，原文件已保留。",
                                     "Cannot restore private draft. Original file kept.",
-                                )
-                                .into(),
-                            )
+                                ),
+                            ));
                         }
                     }
                     cx.notify();
@@ -1157,7 +1195,7 @@ impl Desktop {
         self.connect(key);
     }
     fn reconnect(&mut self, key: Key) {
-        self.chats.get_mut(&key).unwrap().session.error = None;
+        self.chats.get_mut(&key).unwrap().session.connection_error = None;
         self.connect(key);
     }
     fn connect(&mut self, key: Key) {
@@ -1185,7 +1223,7 @@ impl Desktop {
                 c.composer.editor = None;
                 c.session.settled = None;
             }
-            c.session.error = Some(
+            c.session.connection_error = Some(
                 tr(
                     "连接请求未发送，请重新打开会话",
                     "Connection request failed. Reopen this conversation.",
@@ -1234,7 +1272,7 @@ impl Desktop {
             let retry = !attach
                 && (c.remote.is_some() || !self.is_open_chat(key))
                 && !c.session.connected
-                && c.session.error.is_some();
+                && c.session.connection_error.is_some();
             let cwd = c.session.info.cwd.clone();
             let local = c.remote.is_none();
             if (local && self.project_busy(&cwd)) || (attach && !self.can_open(cx)) {
@@ -1306,12 +1344,12 @@ impl Desktop {
         self.publish_visibility();
     }
     fn editing_queue(&mut self, k: Key) -> bool {
-        if self
+        if let Some(edit) = self
             .chats
-            .get(&k)
-            .is_some_and(|c| c.composer.queue_edit.is_some())
+            .get_mut(&k)
+            .and_then(|chat| chat.composer.queue_edit.as_mut())
         {
-            self.error = Some(
+            edit.error = Some(
                 tr(
                     "请先保存或取消排队消息的修改",
                     "Save or cancel the queued message edit first.",
@@ -1385,7 +1423,7 @@ impl Desktop {
                     return;
                 }
                 self.attach(k, w, cx);
-            } else if !c.session.connected && c.session.error.is_some() {
+            } else if !c.session.connected && c.session.connection_error.is_some() {
                 self.reconnect(k);
             }
             if self.dispatch(Command::StopAll(k)) {
@@ -1417,12 +1455,10 @@ impl Desktop {
                     .values()
                     .any(|panel| panel.cwd().starts_with(&c.session.info.cwd))
             {
-                self.error = Some(
-                    tr(
-                        "请先停止任务、关闭相关终端并取得会话控制权，再删除临时会话",
-                        "Stop work, close related terminals and take control before deleting this temporary session",
-                    ).into(),
-                );
+                self.local_error(tr(
+                    "请先停止任务、关闭相关终端并取得会话控制权，再删除临时会话",
+                    "Stop work, close related terminals and take control before deleting this temporary session",
+                ));
                 return;
             }
             let id = c.session.info.id.clone();
@@ -1438,7 +1474,7 @@ impl Desktop {
             return;
         }
         let attached = c.composer.editor.is_some();
-        if attached && !c.session.connected && c.session.error.is_none() {
+        if attached && !c.session.connected && c.session.connection_error.is_none() {
             return;
         }
         if !attached || self.dispatch(Command::Detach(k)) {
@@ -1675,12 +1711,12 @@ impl Desktop {
         }
         let slash = body.trim_start().starts_with('/');
         if slash && !c.composer.attachments.files.is_empty() {
-            self.error = Some(
+            self.input_error(
+                k,
                 tr(
                     "请移除附件后再执行命令",
                     "Remove attachments before running a command.",
-                )
-                .into(),
+                ),
             );
             return;
         }
@@ -1697,28 +1733,28 @@ impl Desktop {
             draft.message(&body).map(|text| (text, None))
         };
         let Some((text, upload)) = message else {
-            self.error = Some(
+            self.input_error(
+                k,
                 tr(
                     "请等待附件处理完成",
                     "Wait for attachments to finish importing.",
-                )
-                .into(),
+                ),
             );
             return;
         };
         if slash && self.local_command(k, &text, w, cx) {
             return;
         }
-        let c = self.chats.get_mut(&k).unwrap();
+        let c = &self.chats[&k];
         let btw = text.split_whitespace().next() == Some("/btw");
         if !c.session.controller || !c.session.connected || c.session.decision.is_some() {
             if btw {
-                c.session.error = Some(
+                self.input_error(
+                    k,
                     tr(
                         "请先连接并接管会话，处理待确认请求",
                         "Connect, take control and resolve pending decisions first.",
-                    )
-                    .into(),
+                    ),
                 );
             }
             return;
@@ -1730,24 +1766,23 @@ impl Desktop {
                 .and_then(remote::RemoteProject::route)
                 .is_none()
         {
-            c.session.error =
-                Some(tr("主机没有可用的 Agent", "No agents available on host").into());
+            self.input_error(k, tr("主机没有可用的 Agent", "No agents available on host"));
             return;
         }
         let command = if btw {
             if text.split_whitespace().nth(1).is_none() {
-                c.session.error = Some(tr("用法：/btw <问题>", "Usage: /btw <question>").into());
+                self.input_error(k, tr("用法：/btw <问题>", "Usage: /btw <question>"));
                 return;
             }
             Command::Btw(k, text.clone())
         } else if slash {
             let Some(directory) = c.session.directory.clone() else {
-                c.session.error = Some(
+                self.input_error(
+                    k,
                     tr(
                         "命令不可用；原生命令和技能需要已激活的 Pi 会话",
                         "Native commands and skills require an active Pi conversation.",
-                    )
-                    .into(),
+                    ),
                 );
                 return;
             };
@@ -1759,7 +1794,7 @@ impl Desktop {
         };
         if self.dispatch(command) {
             let c = self.chats.get_mut(&k).unwrap();
-            c.session.error = None;
+            c.set_feedback(None);
             c.composer.delivery_warning = None;
             c.motion.flight = (!slash && !cx.reduce_motion() && c.viewport.at_end())
                 .then(|| crate::content::SendFlight::new(&text, &c.transcript.items));
@@ -1827,10 +1862,22 @@ impl Desktop {
                     c.session.takeover = Takeover::Failed(reason);
                 }
             }
-            DeliveryUnknown(k, warning) => {
-                if let Some(c) = self.attachment_owner(k).filter(|c| c.remote.is_some()) {
-                    c.composer.delivery_warning = Some(warning.clone());
-                    c.session.error = Some(warning);
+            DeliveryUnknown(k, text, warning) => {
+                if let Some(c) = self.attachment_owner(k)
+                    && c.composer.rejected(&text)
+                {
+                    c.composer.delivery_warning = Some(warning);
+                    c.motion.flight = None;
+                }
+            }
+            DecisionUnknown(k, warning) => {
+                if let Some(c) = self.attachment_owner(k) {
+                    c.session.decision_warning = Some(warning);
+                }
+            }
+            DecisionFailed(k, error) => {
+                if let Some(c) = self.chats.get_mut(&k) {
+                    c.session.decision_error = Some(error);
                 }
             }
             RemoteMedia(k, media) => {
@@ -1902,7 +1949,13 @@ impl Desktop {
                     return;
                 }
                 if let Err(message) = result {
-                    self.error = Some(message);
+                    self.report(crate::notifications::Notification::new(
+                        Source::Local,
+                        Kind::Transient,
+                        Level::Error,
+                        Some(key),
+                        message,
+                    ));
                     if self.chats[&key].composer.editor.is_some() {
                         self.connect(key);
                     }
@@ -1947,7 +2000,7 @@ impl Desktop {
                 self.marks = marks;
             }
             Efforts(data) => self.efforts = data,
-            Error(None, msg) => self.report_device_or_desktop_error(msg),
+            Notification(notice) => self.report(notice),
             Attached(k, mut info) => {
                 if let Some(c) = self.chats.get_mut(&k) {
                     if c.remote.is_some() {
@@ -1958,7 +2011,6 @@ impl Desktop {
                         {
                             return;
                         }
-                        c.session.error.clone_from(&c.composer.delivery_warning);
                         if let Some(page) = c.remote.as_ref().and_then(|ws| self.remote.get_mut(ws))
                         {
                             page.unverified.remove(&k);
@@ -1977,6 +2029,7 @@ impl Desktop {
                         c.transcript.markdown.take();
                     }
                     c.session.info = info;
+                    c.session.connection_error = None;
                     c.session.connected = true;
                     if c.remote.is_none()
                         && !c.session.info.temporary
@@ -2004,15 +2057,24 @@ impl Desktop {
                     | Edited(k, _)
                     | Accepted(k)
                     | TrustCanceled(k, _)
-                    | Rejected(k, ..)
-                    | Error(Some(k), _) => *k,
+                    | Rejected(k, ..) => *k,
                     _ => unreachable!(),
                 };
                 let Some(c) = self.chats.get_mut(&k) else {
                     if let Some(held) = self.attachment_owner(k) {
                         match other {
-                            Accepted(_) => held.composer.accepted(w, cx),
-                            Rejected(_, text, _) => held.composer.rejected(&text),
+                            Accepted(_) => held.submission_accepted(w, cx),
+                            Rejected(_, text, err, source) => {
+                                if held.composer.rejected(&text) {
+                                    self.report(crate::notifications::Notification::new(
+                                        source,
+                                        Kind::Input,
+                                        Level::Error,
+                                        Some(k),
+                                        err,
+                                    ));
+                                }
+                            }
                             Disconnected(_, error) => {
                                 held.composer.pending = None;
                                 held.composer.pending_upload = None;
@@ -2023,7 +2085,6 @@ impl Desktop {
                     }
                     return;
                 };
-                let failed = matches!(other, Error(..) | Disconnected(..) | Rejected(..));
                 let watching = c.session.settled == Some(Settlement::Watching);
                 let blocked = matches!(
                     other,
@@ -2031,6 +2092,7 @@ impl Desktop {
                 );
                 let finished = matches!(other, State(_, Status::Idle | Status::Unread))
                     && c.composer.pending.is_none();
+                let mut feedback = None;
                 match other {
                     Children(_, rows) => c.session.children = rows,
                     CallbacksPaused(_, paused) => c.session.callbacks_paused = paused,
@@ -2185,6 +2247,11 @@ impl Desktop {
                         {
                             return;
                         }
+                        if d.as_ref().map(|(id, _)| id)
+                            != c.session.decision.as_ref().map(|(id, _)| id)
+                        {
+                            c.session.decision_error = None;
+                        }
                         c.session.review_scroll = ScrollHandle::new();
                         c.session.decision = d;
                     }
@@ -2210,7 +2277,7 @@ impl Desktop {
                         }
                     }
                     Accepted(_) => {
-                        c.composer.accepted(w, cx);
+                        c.submission_accepted(w, cx);
                         if c.remote.is_none()
                             && let Some(drafts) = &self.drafts
                         {
@@ -2222,10 +2289,18 @@ impl Desktop {
                             c.restore_unsent(&text, w, cx);
                         }
                     }
-                    Rejected(_, text, err) => {
+                    Rejected(_, text, err, source) => {
+                        if !c.composer.rejected(&text) {
+                            return;
+                        }
                         c.motion.flight = None;
-                        c.session.error = Some(err);
-                        c.composer.rejected(&text);
+                        feedback = Some(crate::notifications::Notification::new(
+                            source,
+                            Kind::Input,
+                            Level::Error,
+                            Some(k),
+                            err,
+                        ));
                     }
                     Disconnected(_, err) => {
                         c.media = None;
@@ -2238,24 +2313,19 @@ impl Desktop {
                         c.composer.pending = None;
                         c.composer.pending_upload = None;
                     }
-                    Error(_, msg) => c.session.error = Some(msg),
                     _ => unreachable!(),
                 }
-                if c.session.stopping {
-                    if failed {
-                        self.error = c.session.error.clone();
-                        c.session.stopping = false;
-                    } else if !c.busy() {
-                        c.session.stopping = false;
-                    }
+                if c.session.stopping && (blocked || !c.busy()) {
+                    c.session.stopping = false;
+                }
+                if let Some(feedback) = feedback {
+                    self.report(feedback);
                 }
                 if watching && (blocked || finished) {
                     if blocked {
+                        let c = self.chats.get_mut(&k).unwrap();
                         if c.session.status != Status::Failed {
                             c.session.set_status(Status::Blocked);
-                        }
-                        if let Some(error) = &c.session.error {
-                            self.error = Some(error.clone());
                         }
                     }
                     if self.dispatch(Command::Detach(k)) {

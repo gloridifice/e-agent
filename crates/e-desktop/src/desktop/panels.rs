@@ -181,7 +181,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if !self.loaded {
-            self.error = Some(tr("工作区尚未就绪", "Workspace not ready").into());
+            self.local_error(tr("工作区尚未就绪", "Workspace not ready"));
             return;
         }
         if self
@@ -211,13 +211,10 @@ impl Desktop {
                 .get(key)
                 .is_some_and(|chat| cwd.starts_with(&chat.session.info.cwd))
         }) {
-            self.error = Some(
-                tr(
-                    "正在删除临时工作区",
-                    "Temporary workspace deletion in progress",
-                )
-                .into(),
-            );
+            self.local_error(tr(
+                "正在删除临时工作区",
+                "Temporary workspace deletion in progress",
+            ));
             return;
         }
         let key = self.alloc();

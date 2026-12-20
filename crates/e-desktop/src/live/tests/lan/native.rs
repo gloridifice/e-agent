@@ -177,7 +177,7 @@ async fn gallery_run(upload: bool) -> Result<()> {
                         screen.receive(batch);
                         None
                     }
-                    Event::Rejected(1, _, why) => panic!("send rejected: {why}"),
+                    Event::Rejected(1, _, why, _) => panic!("send rejected: {why}"),
                     _ => None,
                 })
                 .await
@@ -348,7 +348,7 @@ async fn queue_image_request(
                 Event::Queue(1, rows) => {
                     waiting = rows.into_iter().find(|row| row.entry.editable())
                 }
-                Event::Rejected(1, _, why) => panic!("queue rejected: {why}"),
+                Event::Rejected(1, _, why, _) => panic!("queue rejected: {why}"),
                 _ => (),
             }
             if accepted { waiting.take() } else { None }

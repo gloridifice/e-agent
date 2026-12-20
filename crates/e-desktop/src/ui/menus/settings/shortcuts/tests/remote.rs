@@ -979,7 +979,12 @@ fn remote_workspace_keeps_colliding_local_session_and_never_expands_upload_paths
     assert_eq!(files.len(), 1);
     assert!(std::sync::Arc::ptr_eq(&files[0].1, &file));
     app.tx
-        .try_send(Event::Rejected(key, body, "Upload interrupted".into()))
+        .try_send(Event::Rejected(
+            key,
+            body,
+            "Upload interrupted".into(),
+            crate::notifications::Source::Local,
+        ))
         .unwrap();
     cx.run_until_parked();
     cx.update_window(app.handle, |_, w, cx| {
@@ -1015,12 +1020,6 @@ fn remote_workspace_keeps_colliding_local_session_and_never_expands_upload_paths
     app.tx.try_send(list(&ws, old)).unwrap();
     app.tx
         .try_send(Event::DeliveryUnknown(
-            key,
-            "Delivery unknown. Do not resend.".into(),
-        ))
-        .unwrap();
-    app.tx
-        .try_send(Event::Rejected(
             key,
             body,
             "Delivery unknown. Do not resend.".into(),
@@ -1125,7 +1124,7 @@ fn remote_workspace_keeps_colliding_local_session_and_never_expands_upload_paths
     cx.update_window(app.handle, |_, w, cx| {
         app.view.update(cx, |s, cx| {
             assert_eq!(
-                s.chats[&key].session.error.as_deref(),
+                s.chats[&key].composer.delivery_warning.as_deref(),
                 Some("Delivery unknown. Do not resend.")
             );
             s.send(key, PromptDelivery::Asap, w, cx);

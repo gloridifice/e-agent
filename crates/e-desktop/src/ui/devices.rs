@@ -249,11 +249,10 @@ impl Desktop {
         self.schedule_pairing_countdown(cx);
     }
 
-    pub(crate) fn report_device_or_desktop_error(&mut self, msg: String) {
+    pub(crate) fn finish_failed_device_operation(&mut self) {
         if let Some(panel) = &mut self.devices.panel {
             panel.issuing = None;
         }
-        self.error = Some(msg);
     }
 
     fn cancel_device_pairing(&mut self) {
@@ -548,20 +547,6 @@ impl Desktop {
             .gap(px(14.))
             .text_size(type_size(14.))
             .child(header);
-        if let Some(msg) = &self.error {
-            panel = panel.child(
-                row()
-                    .w_full()
-                    .text_color(rgb(colors.error))
-                    .child(div().flex_1().child(msg.clone()))
-                    .child(
-                        ghost_button(w, cx, "device-dismiss")
-                            .tab_index(0)
-                            .child(tr("关闭", "Dismiss"))
-                            .on_click(click(cx, |s, _, _| s.error = None)),
-                    ),
-            );
-        }
         if let Some(msg) = p.error {
             panel = panel.child(div().w_full().text_color(rgb(colors.error)).child(msg));
         }

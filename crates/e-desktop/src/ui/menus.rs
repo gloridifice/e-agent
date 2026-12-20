@@ -344,7 +344,7 @@ impl Desktop {
                             }
                         }
                     }
-                    Err(e) => s.error = Some(e.to_string()),
+                    Err(e) => s.local_error(e.to_string()),
                     _ => {}
                 }
                 cx.notify();

@@ -109,18 +109,18 @@ impl Desktop {
         if !is_local(name) {
             return false;
         }
-        let chat = self.chats.get_mut(&k).unwrap();
         if text.trim() != name {
-            chat.session.error = Some(format!(
-                "{name} {}",
-                tr("不接受参数", "does not accept arguments")
-            ));
+            self.input_error(
+                k,
+                format!("{name} {}", tr("不接受参数", "does not accept arguments")),
+            );
             return true;
         }
+        let chat = self.chats.get_mut(&k).unwrap();
         if QUIT.contains(&name) && chat.blocks_shortcuts() {
             return true;
         }
-        chat.session.error = None;
+        chat.set_feedback(None);
         match name {
             _ if QUIT.contains(&name) => {
                 self.close_shortcut(k, w, cx);
@@ -134,13 +134,14 @@ impl Desktop {
                 if chat.session.controller && chat.session.connected {
                     self.open_picker(Menu::Permissions(k), w, cx);
                 } else {
-                    chat.session.error = Some(
+                    self.input_error(
+                        k,
                         tr(
                             "请先取得会话控制权",
                             "Take control of the conversation first",
-                        )
-                        .into(),
+                        ),
                     );
+                    return true;
                 }
             }
             "/model" => self.open_picker(Menu::Models(k), w, cx),
@@ -161,8 +162,10 @@ impl Desktop {
                     .and_then(|t| chat.transcript.index.resolve(t))
                     .and_then(|i| chat.transcript.items.get(i))
                 else {
-                    chat.session.error =
-                        Some(tr("没有已完成的回复可复制", "No completed reply to copy").into());
+                    self.input_error(
+                        k,
+                        tr("没有已完成的回复可复制", "No completed reply to copy"),
+                    );
                     return true;
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(answer.text.clone()));

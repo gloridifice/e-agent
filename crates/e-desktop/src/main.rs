@@ -21,6 +21,7 @@ mod live;
 #[cfg(target_os = "macos")]
 mod macos;
 mod motion;
+mod notifications;
 mod port;
 mod prompts;
 mod pty;
@@ -241,10 +242,16 @@ fn main() -> anyhow::Result<()> {
                 match drafts {
                     Some(Ok(drafts)) => desktop.drafts = Some(drafts),
                     Some(Err(error)) => {
-                        desktop.error = Some(format!(
-                            "{}: {error}",
-                            i18n::tr("草稿仅保留在内存中", "Drafts are in memory only")
-                        ))
+                        desktop.report(notifications::Notification::new(
+                            notifications::Source::Local,
+                            notifications::Kind::Transient,
+                            notifications::Level::Warning,
+                            None,
+                            format!(
+                                "{}: {error}",
+                                i18n::tr("草稿仅保留在内存中", "Drafts are in memory only")
+                            ),
+                        ));
                     }
                     None => {}
                 }

@@ -113,6 +113,14 @@ Project rows show the current Git branch in muted text. Append `*` directly to t
 
 See the [desktop style guide](../guides/desktop-style.md) for visual hierarchy, alignment, handle states and motion. The remaining sections describe terminal presentation, not the native desktop renderer.
 
+### Desktop notifications
+
+Route Desktop feedback by what happened, regardless of whether a service reply or a local action reported it. Input validation, rejected submissions, draft imports and dictation feedback appear in the owning composer without clearing the draft or activating its conversation. Keep field-specific validation with its controls. Show connection problems, delivery uncertainty, decisions, retained transcript notices, retry and turn outcomes in their own context. Do not repeat them as transient window notices or derive notifications from history, unknown protocol payloads or agent text.
+
+Other transient feedback appears in a bottom-right stack above the workspace or open Settings, not in a top banner. Include the conversation title for scoped feedback, including when that conversation is in the background. Show the newest visible card below the others without changing workspace layout or keyboard focus. Each card uses a themed severity shape and label and has its own Close action. Only cards take pointer input. Wrap and limit the displayed text to keep Close usable in small windows. Honor reduced motion.
+
+Show up to four cards as space permits, and reduce the stack over compact dialogs to leave their controls reachable. Queue overflow discards the oldest waiting notice. Waiting cards are promoted in order and start their display time when visible. Info displays for four seconds, success for three, warning for six and error for ten. Hover pauses only that card's time, and leaving resumes it. A short burst of identical notices from the same source and scope shares one card with a count and refreshed duration. Distinct diagnostics stay separate. Neither the visible cards nor the queue persist.
+
 ### Prompt injection feedback
 
 Desktop shows read-only built-in templates and separate multiline common and Desktop editors. The chart switch changes guidance only; it does not disable charts or local image previews. A successful configuration-driven worker replacement shows a localized session notice, separate from save feedback. It is not model input or a persistent transcript entry. Keep configured text out of notices, queue previews and history handoffs.

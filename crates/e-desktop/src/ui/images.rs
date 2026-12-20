@@ -215,8 +215,7 @@ impl Desktop {
                     Ok(Ok(None)) => return,
                     _ => {
                         let _ = view.update(cx, |s, cx| {
-                            s.error =
-                                Some(tr("无法打开保存对话框", "Cannot open save dialog").into());
+                            s.local_error(tr("无法打开保存对话框", "Cannot open save dialog"));
                             cx.notify();
                         });
                         return;
@@ -258,13 +257,10 @@ impl Desktop {
                 )),
                 Some(None) => (),
                 None => {
-                    s.error = Some(
-                        tr(
-                            "无法复制图片或保存为 PNG",
-                            "Could not copy image or save as PNG",
-                        )
-                        .into(),
-                    );
+                    s.local_error(tr(
+                        "无法复制图片或保存为 PNG",
+                        "Could not copy image or save as PNG",
+                    ));
                     cx.notify();
                 }
             });

@@ -360,7 +360,7 @@ impl Desktop {
             .and_then(RemoteProject::route)
             .cloned()
         else {
-            self.error = Some(tr("主机没有可用的 Agent", "No agents available on host").into());
+            self.local_error(tr("主机没有可用的 Agent", "No agents available on host"));
             return false;
         };
         if !self.can_open(cx) {
@@ -418,8 +418,9 @@ impl Desktop {
                     draft.session.info.title.clear();
                     draft.remote = chat.remote;
                     if !chat.session.connected {
-                        draft.session.error = chat.session.error;
+                        draft.session.connection_error = chat.session.connection_error;
                     }
+                    draft.session.decision_warning = chat.session.decision_warning;
                     draft.composer = chat.composer;
                     draft.composer.queue_edit = None;
                     page.held.push((key, draft));

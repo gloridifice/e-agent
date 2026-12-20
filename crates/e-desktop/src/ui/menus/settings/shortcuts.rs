@@ -52,9 +52,10 @@ impl Desktop {
                         s.refresh_key_hints();
                     }
                     Err(e) => {
-                        s.shortcuts.error = Some(e.to_string());
-                        if !matches!(s.menu, Some((Menu::Settings, _))) {
-                            s.error = s.shortcuts.error.clone();
+                        if matches!(s.menu, Some((Menu::Settings, _))) && s.menu_index == 3 {
+                            s.shortcuts.error = Some(e.to_string());
+                        } else {
+                            s.local_error(e.to_string());
                         }
                     }
                 }

@@ -143,7 +143,6 @@ pub(crate) struct Dictation {
     pub correction_status: Option<&'static str>,
     pub correction_busy: bool,
     fixture: bool,
-    notices: HashMap<Key, (u64, SharedString)>,
     pub dir: PathBuf,
     pub downloads: Manager,
     pub acknowledged: Option<Instant>,
@@ -251,7 +250,6 @@ impl Dictation {
             correction_status: None,
             correction_busy: false,
             fixture: false,
-            notices: HashMap::new(),
             config,
             fields,
             dir,
@@ -298,9 +296,6 @@ impl Dictation {
     pub(crate) fn set_fixture(&mut self, fixture: Fixture) {
         self.fixture = true;
         self.correction_worker = Some(Worker::start(Some(fixture)));
-    }
-    pub(super) fn notice(&self, key: Key) -> Option<SharedString> {
-        self.notices.get(&key).map(|(_, label)| label.clone())
     }
     pub fn space_pending(&self) -> bool {
         self.space.is_some()
@@ -481,7 +476,15 @@ impl Desktop {
         };
         let events = job.events.clone();
         self.voice.serial += 1;
-        self.voice.notices.remove(&k);
+        let chat = self.chats.get_mut(&k).unwrap();
+        if chat
+            .composer
+            .feedback
+            .as_ref()
+            .is_some_and(|f| f.notice.kind == crate::notifications::Kind::Dictation)
+        {
+            chat.set_feedback(None);
+        }
         let id = self.voice.serial;
         self.voice.sessions.insert(
             k,
@@ -556,7 +559,7 @@ impl Desktop {
                         _ => tr("未识别到语音", "No speech detected").into(),
                     };
                     self.cancel_voice(k);
-                    self.voice_notice(k, id, error.into(), w, cx);
+                    self.dictation_feedback(k, crate::notifications::Level::Error, error);
                 } else {
                     self.finish_voice(k, Ok(()), w, cx);
                     return false;
@@ -681,27 +684,25 @@ impl Desktop {
                     "Correction failed. Inserted the original dictation.",
                 )
             };
-            self.voice_notice(k, session.id, label.into(), w, cx);
+            self.dictation_feedback(k, crate::notifications::Level::Warning, label);
         }
         self.finish_hidden_chat(k, cx);
         cx.notify();
     }
-    fn voice_notice(&mut self, k: Key, id: u64, label: SharedString, w: &mut Window, cx: &mut Cx) {
-        self.voice.notices.insert(k, (id, label));
-        cx.spawn_in(w, async move |view, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
-            let _ = view.update_in(cx, |s, _, cx| {
-                if s.voice
-                    .notices
-                    .get(&k)
-                    .is_some_and(|&(owner, _)| owner == id)
-                {
-                    s.voice.notices.remove(&k);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+    fn dictation_feedback(
+        &mut self,
+        k: Key,
+        level: crate::notifications::Level,
+        label: impl Into<String>,
+    ) {
+        use crate::notifications::{Kind, Notification, Source};
+        self.report(Notification::new(
+            Source::Local,
+            Kind::Dictation,
+            level,
+            Some(k),
+            label,
+        ));
     }
     pub(super) fn voice_indicator(&self, w: &mut Window, cx: &Cx) -> Option<impl IntoElement> {
         let p = self.voice.downloads.snapshot()?;

@@ -55,6 +55,8 @@ Cursor Agent ACP <---- JSONL stdio <-> cursor-agent
 
 See [runtime and adapter contracts](specs/runtime-and-adapters.md), [interaction and session contracts](specs/interaction-and-sessions.md), and [presentation contracts](specs/presentation.md).
 
+Desktop adapts service replies and local operation feedback to one desktop-owned [notification policy](specs/presentation.md#desktop-notifications). The UI thread owns transient feedback and window deadlines. Subscription and operation identities fence the originating conversation; neither service replies nor local producers select a widget. Transcript, decision and delivery state do not depend on the transient notification queue.
+
 Desktop requests [temporary workspace allocation and deletion](specs/configuration-and-storage.md#desktop-state) through the storage worker. Storage owns the directory identity and exclusive cleanup; the service owns live work and releases settled temporary actors after detach. The desktop groups these saved conversations independently of project folders.
 
 ### Parent prompt ownership

@@ -29,24 +29,26 @@ pub(super) async fn publish(
         }
         fleet::Event::IssueFailed(request) => out.send(Event::PairingIssueFailed(request)).await?,
         fleet::Event::Incompatible => {
-            out.send(Event::Error(
+            out.send(Event::failure(
+                NoticeSource::Service,
+                Kind::Device,
                 None,
                 tr(
                     "局域网协议版本不兼容。请在两台设备上使用匹配的版本。",
                     "Incompatible LAN protocol. Use matching builds on both devices.",
-                )
-                .into(),
+                ),
             ))
             .await?
         }
         fleet::Event::HostFailed => {
-            out.send(Event::Error(
+            out.send(Event::failure(
+                NoticeSource::Service,
+                Kind::Device,
                 None,
                 tr(
                     "共享操作失败。请在「共享本机」中检查本机 IP 与端口，必要时重新选择。",
                     "Sharing failed. Check the local IP and port in Share this PC and change them if needed.",
-                )
-                .into(),
+                ),
             ))
             .await?
         }
@@ -62,7 +64,13 @@ pub(super) async fn publish(
                     "Device operation failed. Check address and host status.",
                 )
             };
-            out.send(Event::Error(None, message.into())).await?;
+            out.send(Event::failure(
+                NoticeSource::Local,
+                Kind::Device,
+                None,
+                message,
+            ))
+            .await?;
         }
         fleet::Event::Changed => (),
     }

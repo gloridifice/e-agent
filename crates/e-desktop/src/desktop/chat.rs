@@ -39,7 +39,9 @@ pub struct SessionState {
     pub connected: bool,
     pub controller: bool,
     pub(crate) takeover: Takeover,
-    pub error: Option<String>,
+    pub connection_error: Option<String>,
+    pub decision_error: Option<String>,
+    pub decision_warning: Option<String>,
     pub decision: Option<(u64, crate::port::DecisionReview)>,
     pub review_scroll: ScrollHandle,
     pub children: Vec<crate::port::ChildRow>,
@@ -50,7 +52,8 @@ pub struct SessionState {
 pub struct Composer {
     pub selection: Option<Route>,
     pub pending: Option<String>,
-    pub(super) delivery_warning: Option<String>,
+    pub(crate) delivery_warning: Option<String>,
+    pub(crate) feedback: Option<crate::notifications::Feedback>,
     pub(super) pending_upload: Option<Vec<(u64, std::sync::Arc<attachments::File>)>>,
     pub(super) cleared_send: bool,
     pub(super) draft_loading: bool,
@@ -124,7 +127,9 @@ impl Chat {
                 connected: false,
                 controller: false,
                 takeover: Takeover::Idle,
-                error: None,
+                connection_error: None,
+                decision_error: None,
+                decision_warning: None,
                 decision: None,
                 review_scroll: ScrollHandle::new(),
                 children: Vec::new(),
@@ -179,9 +184,28 @@ impl Chat {
         let mut next = Self::new(self.session.info, status, self.preview.prefs);
         next.remote = self.remote;
         next.session.settled = self.session.settled;
-        next.session.error = self.session.error;
+        next.session.connection_error = self.session.connection_error;
+        next.session.decision_warning = self.session.decision_warning;
+        next.composer.delivery_warning = self.composer.delivery_warning;
+        next.composer.feedback = self.composer.feedback;
         next.composer.selection = self.composer.selection;
         next
+    }
+
+    pub(super) fn submission_accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
+        self.session.decision_warning = None;
+        self.session.decision_error = None;
+        self.composer.accepted(w, cx);
+    }
+
+    pub(crate) fn set_feedback(&mut self, feedback: Option<crate::notifications::Feedback>) {
+        if feedback.is_some() || self.composer.feedback.is_some() {
+            self.composer.feedback = feedback;
+            if let Some(list) = &self.viewport.list {
+                let footer = self.transcript.rows.len();
+                list.remeasure_items(footer..footer + 1);
+            }
+        }
     }
 
     pub(crate) fn input_editor(&self) -> Option<&Entity<TextareaState>> {
@@ -248,7 +272,8 @@ impl SessionState {
         self.children.clear();
         self.callbacks_paused = false;
         self.waiting.clear();
-        self.error = Some(error);
+        self.connection_error = Some(error);
+        self.decision_error = None;
         self.decision = None;
         self.controller = false;
         self.takeover = Takeover::Idle;
@@ -293,11 +318,13 @@ impl Composer {
         drafts.save(id, draft);
     }
 
-    pub(super) fn rejected(&mut self, text: &str) {
-        if self.pending.as_deref() == Some(text) {
-            self.pending = None;
-            self.pending_upload = None;
+    pub(super) fn rejected(&mut self, text: &str) -> bool {
+        if self.pending.as_deref() != Some(text) {
+            return false;
         }
+        self.pending = None;
+        self.pending_upload = None;
+        true
     }
 
     pub(super) fn accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {

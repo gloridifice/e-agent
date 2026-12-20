@@ -1,4 +1,7 @@
-use crate::i18n::tr;
+use crate::{
+    i18n::tr,
+    notifications::{Kind, Level, Notification, Source},
+};
 use e_runtime::{
     agent::{CommandDescriptor, Skill},
     prompt_queue::PromptDelivery,
@@ -645,11 +648,23 @@ pub enum Event {
     Queue(Key, Vec<Arc<Queued>>),
     Edited(Key, Result<String, String>),
     Accepted(Key),
-    DeliveryUnknown(Key, String),
+    DeliveryUnknown(Key, String, String),
+    DecisionUnknown(Key, String),
+    DecisionFailed(Key, String),
     TrustCanceled(Key, String),
-    Rejected(Key, String, String),
-    Error(Option<Key>, String),
+    Rejected(Key, String, String, Source),
+    Notification(Notification),
     Disconnected(Key, String),
+}
+
+impl Event {
+    pub fn local_error(chat: Option<Key>, text: impl Into<String>) -> Self {
+        Self::failure(Source::Local, Kind::Transient, chat, text)
+    }
+
+    pub fn failure(source: Source, kind: Kind, chat: Option<Key>, text: impl Into<String>) -> Self {
+        Self::Notification(Notification::new(source, kind, Level::Error, chat, text))
+    }
 }
 
 pub type Commands = async_channel::Sender<Command>;

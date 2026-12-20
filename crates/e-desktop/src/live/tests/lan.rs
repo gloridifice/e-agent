@@ -36,7 +36,8 @@ impl Driver {
         timeout(Duration::from_secs(12), async {
             loop {
                 match self.events.recv().await? {
-                    Event::Error(_, error) | Event::Disconnected(_, error) => bail!(error),
+                    Event::Notification(n) => bail!(n.text),
+                    Event::Disconnected(_, error) => bail!(error),
                     event => {
                         if let Some(data) = select(event) {
                             return Ok(data);
@@ -372,7 +373,7 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
         while !remounted || !retired {
             match guest.events.recv().await? {
                 Event::Disconnected(2, _) => retired = true,
-                Event::Error(_, error) => bail!(error),
+                Event::Notification(n) => bail!(n.text),
                 Event::Devices(d) => {
                     let project = d
                         .projects
@@ -534,7 +535,7 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
         .await?;
     let rejected = guest
         .until(|event| match event {
-            Event::Rejected(1, text, _) => Some(text),
+            Event::Rejected(1, text, _, _) => Some(text),
             Event::Accepted(1) => panic!("admitted a prompt without its missing attachment"),
             _ => None,
         })
