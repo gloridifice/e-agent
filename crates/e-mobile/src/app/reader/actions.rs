@@ -50,6 +50,34 @@ impl Panel {
     }
 }
 
+fn group(cx: &App) -> Div {
+    column()
+        .flex_shrink_0()
+        .py(px(16.))
+        .gap(px(6.))
+        .border_b_1()
+        .border_color(rgb(theme::colors(cx).surface))
+}
+
+fn option(
+    id: impl Into<ElementId>,
+    symbol: Glyph,
+    name: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let name = name.into();
+    target(id, name.clone(), cx)
+        .gap(px(12.))
+        .child(glyph(symbol, 18.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(rgb(theme::colors(cx).text))
+                .child(name),
+        )
+}
+
 impl Mobile {
     fn add_file(&mut self, file: File, cx: &mut Context<Self>) {
         let files = &mut self.reader.actions.files;
@@ -87,33 +115,75 @@ impl Mobile {
 
     pub(super) fn actions(&self, chat: &Chat, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = &self.reader.actions;
+        let c = theme::colors(cx);
         let mut list = column()
             .id("session-actions")
             .flex_1()
             .overflow_y_scroll()
-            .p(px(12.))
-            .gap(px(10.));
+            .px(px(16.))
+            .pb(px(16.));
         if let Some(review) = &chat.review {
             list = list.child(self.review(0, None, review, cx));
         }
         for (i, child) in chat.children.iter().enumerate() {
             list = list.child(self.review(i + 1, Some(child.task.clone()), &child.review, cx));
         }
+        if chat.queue.iter().any(|entry| entry.record.is_none()) {
+            list = list.child(heading("Queue").mt(px(16.)));
+        }
         for (i, entry) in chat.queue.iter().enumerate() {
             if entry.record.is_some() {
                 continue;
             }
-            let mut card = section(cx)
-                .child(format!("Queue · {:?}", entry.phase))
-                .child(entry.text.clone());
+            let mut card = group(cx).child(caption(format!("{:?}", entry.phase), cx));
             let submission = entry.id;
             let expected = entry.text.clone();
             if entry.editable() {
+                if let Some((id, original)) = &panel.editing
+                    && *id == submission
+                    && *original == entry.text
+                {
+                    let expected = original.clone();
+                    card = card
+                        .child(
+                            input::textarea(&panel.editor)
+                                .aria_label("Edit queued prompt")
+                                .min_h(px(64.)),
+                        )
+                        .child(
+                            row()
+                                .gap(px(12.))
+                                .child(action("cancel-edit", "Cancel", cx).on_click(cx.listener(
+                                    |this, _, w, cx| {
+                                        dismiss(w, cx);
+                                        this.reader.actions.editing = None;
+                                        cx.notify();
+                                    },
+                                )))
+                                .child(primary("save", "Save", cx).flex_1().on_click(cx.listener(
+                                    move |this, _, w, cx| {
+                                        dismiss(w, cx);
+                                        let text =
+                                            this.reader.actions.editor.read(cx).text().to_string();
+                                        this.act(
+                                            Action::EditQueuedPrompt {
+                                                submission,
+                                                expected: expected.clone(),
+                                                text,
+                                            },
+                                            cx,
+                                        );
+                                    },
+                                ))),
+                        );
+                    list = list.child(card);
+                    continue;
+                }
                 let body = expected.clone();
-                card = card.child(
+                card = card.child(entry.text.clone()).child(
                     row()
                         .gap(px(8.))
-                        .child(button(("edit", i), "Edit", cx).on_click(cx.listener(
+                        .child(action(("edit", i), "Edit", cx).on_click(cx.listener(
                             move |this, _, w, cx| {
                                 let p = &mut this.reader.actions;
                                 p.editing = Some((submission, body.clone()));
@@ -122,78 +192,67 @@ impl Mobile {
                                 cx.notify();
                             },
                         )))
-                        .child(button(("delete", i), "Remove", cx).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.act(
-                                    Action::RemoveQueuedPrompt {
-                                        submission,
-                                        expected: expected.clone(),
-                                    },
-                                    cx,
-                                )
-                            },
-                        ))),
+                        .child(
+                            action(("delete", i), "Remove", cx)
+                                .text_color(rgb(c.error))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.act(
+                                        Action::RemoveQueuedPrompt {
+                                            submission,
+                                            expected: expected.clone(),
+                                        },
+                                        cx,
+                                    )
+                                })),
+                        ),
                 );
-                if let Some((id, original)) = &panel.editing
-                    && *id == submission
-                    && *original == entry.text
+            } else {
+                card = card.child(entry.text.clone());
+                if e_runtime::shared_session::cancellable_submission(&chat.queue)
+                    == Some(submission)
                 {
-                    let expected = original.clone();
-                    card = card.child(input::textarea(&panel.editor)).child(
-                        button("save", "Save", cx).on_click(cx.listener(move |this, _, _, cx| {
-                            let text = this.reader.actions.editor.read(cx).text().to_string();
-                            this.act(
-                                Action::EditQueuedPrompt {
-                                    submission,
-                                    expected: expected.clone(),
-                                    text,
-                                },
-                                cx,
-                            );
-                        })),
+                    card = card.child(
+                        action(("cancel-queued", i), "Cancel queued prompt", cx)
+                            .text_color(rgb(c.error))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(Action::CancelQueuedPrompt { submission }, cx)
+                            })),
                     );
                 }
-            } else if e_runtime::shared_session::cancellable_submission(&chat.queue)
-                == Some(submission)
-            {
-                card = card.child(
-                    button(("cancel-queued", i), "Cancel queued prompt", cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.act(Action::CancelQueuedPrompt { submission }, cx)
-                        },
-                    )),
-                );
             }
             list = list.child(card);
         }
+        let timing = if panel.asap {
+            "As soon as possible"
+        } else {
+            "After turn"
+        };
         list = list.child(
-            button(
-                "delivery",
-                if panel.asap {
-                    "Delivery · As soon as possible"
-                } else {
-                    "Delivery · After turn"
-                },
-                cx,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.reader.actions.asap = !this.reader.actions.asap;
-                cx.notify();
-            })),
+            target("delivery", format!("Delivery: {timing}"), cx)
+                .my(px(6.))
+                .child(div().text_color(rgb(c.text)).child("Delivery"))
+                .child(div().flex_1())
+                .child(div().text_size(px(14.)).child(timing))
+                .child(glyph(Glyph::RefreshCw, 14.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reader.actions.asap = !this.reader.actions.asap;
+                    cx.notify();
+                })),
         );
-        let mut attachments = section(cx)
-            .child("Attachments · uploaded on Send only")
+        let mut attachments = group(cx)
+            .child(heading("Attachments"))
+            .child(caption("Files upload only when you send the message.", cx))
             .child(
-                button("file", "Choose file or image", cx)
+                option("file", Glyph::FolderOpen, "Choose file or image", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.choose_file(false, cx))),
             )
             .child(
-                button("paste-image", "Attach clipboard image", cx)
+                option("paste-image", Glyph::Image, "Attach clipboard image", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.choose_file(true, cx))),
             )
             .child(
-                button("paste", "Attach clipboard text", cx).on_click(cx.listener(
-                    |this, _, _, cx| {
+                option("paste", Glyph::ClipboardPaste, "Attach clipboard text", cx).on_click(
+                    cx.listener(|this, _, _, cx| {
                         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
                             && !text.is_empty()
                         {
@@ -205,12 +264,12 @@ impl Mobile {
                                 cx,
                             );
                         }
-                    },
-                )),
+                    }),
+                ),
             );
         for (i, file) in panel.files.iter().enumerate() {
             attachments = attachments.child(
-                button(
+                action(
                     ("drop-file", i),
                     format!(
                         "Remove #{} · {:?} · {} B",
@@ -220,16 +279,21 @@ impl Mobile {
                     ),
                     cx,
                 )
+                .text_color(rgb(c.error))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.reader.actions.files.remove(i);
                     cx.notify();
                 })),
             );
         }
-        let mut paths = section(cx)
-            .child("Host file name")
-            .child(input::input(&panel.query, cx).h(px(44.)))
-            .child(button("find-files", "Find files", cx).on_click(cx.listener(
+        let mut paths = group(cx)
+            .child(heading("Host files"))
+            .child(caption(
+                "Select a result to mention it in your message.",
+                cx,
+            ))
+            .child(search(&panel.query, "Host file name", cx).mt(px(6.)))
+            .child(action("find-files", "Find files", cx).on_click(cx.listener(
                 |this, _, w, cx| {
                     w.blur(cx);
                     w.dismiss_virtual_keyboard();
@@ -241,8 +305,9 @@ impl Mobile {
         for (i, path) in panel.suggestions.iter().enumerate() {
             let path = path.clone();
             paths = paths.child(
-                button(("host-file", i), path.clone(), cx).on_click(cx.listener(
+                option(("host-file", i), Glyph::File, path.clone(), cx).on_click(cx.listener(
                     move |this, _, w, cx| {
+                        dismiss(w, cx);
                         let draft = this.reader.composer.read(cx).text().to_string();
                         this.reader
                             .composer
@@ -253,7 +318,15 @@ impl Mobile {
                 )),
             );
         }
-        list.child(attachments).child(paths)
+        list.child(attachments).child(paths).child(
+            action("stop-session", "Stop", cx)
+                .mt(px(8.))
+                .text_color(rgb(c.error))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    dismiss(w, cx);
+                    this.act(Action::StopAll, cx);
+                })),
+        )
     }
 
     fn review(
@@ -263,7 +336,10 @@ impl Mobile {
         review: &ChildReview,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut card = section(cx).when_some(task.clone(), |p, t| p.child(format!("Task · {t}")));
+        let c = theme::colors(cx);
+        let mut card = group(cx).gap(px(10.)).when_some(task.clone(), |p, t| {
+            p.child(caption(format!("Task · {t}"), cx))
+        });
         match review {
             ChildReview::Approval {
                 label,
@@ -274,12 +350,17 @@ impl Mobile {
                     return card.child("Review on the host.");
                 }
                 card = card
-                    .child(label.clone())
-                    .child(reason.clone())
-                    .child(format!("{:?} · Once", review.action))
-                    .when_some(review.reason.clone(), |p, r| p.child(r));
+                    .child(heading(label.clone()))
+                    .when(!reason.trim().is_empty(), |v| v.child(reason.clone()))
+                    .child(caption(format!("{:?} · Once", review.action), cx))
+                    .when_some(review.reason.clone(), |p, r| p.child(caption(r, cx)));
                 for field in &review.fields {
-                    card = card.child(format!("{}: {}", field.label, field.value));
+                    card = card.child(
+                        column()
+                            .flex_shrink_0()
+                            .child(caption(field.label.clone(), cx))
+                            .child(field.value.clone()),
+                    );
                 }
                 for (name, decision) in [
                     ("Deny", ApprovalDecision::Deny),
@@ -287,21 +368,24 @@ impl Mobile {
                 ] {
                     let key = review.key.clone();
                     let task = task.clone();
-                    card = card.child(button((name, idx), name, cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let key = key.clone();
-                            this.act(
-                                match task.clone() {
-                                    Some(task) => Action::RespondToChild {
-                                        task,
-                                        response: ChildResponse::Approval { key, decision },
-                                    },
-                                    None => Action::DecideApproval { key, decision },
+                    let choice = if decision == ApprovalDecision::Deny {
+                        action((name, idx), name, cx).text_color(rgb(c.error))
+                    } else {
+                        primary((name, idx), name, cx)
+                    };
+                    card = card.child(choice.on_click(cx.listener(move |this, _, _, cx| {
+                        let key = key.clone();
+                        this.act(
+                            match task.clone() {
+                                Some(task) => Action::RespondToChild {
+                                    task,
+                                    response: ChildResponse::Approval { key, decision },
                                 },
-                                cx,
-                            );
-                        },
-                    )));
+                                None => Action::DecideApproval { key, decision },
+                            },
+                            cx,
+                        );
+                    })));
                 }
             }
             ChildReview::Questions {
@@ -310,12 +394,12 @@ impl Mobile {
                 questions,
             } => {
                 for (q, question) in questions.iter().enumerate() {
-                    card = card.child(question.question.clone());
+                    card = card.child(heading(question.question.clone()));
                     let key = (idx, q);
                     let multi = question.multi_select;
                     let id = question.id.clone();
-                    for (j, option) in question.options.iter().flatten().enumerate() {
-                        let label = option.label.clone();
+                    for (j, answer_option) in question.options.iter().flatten().enumerate() {
+                        let label = answer_option.label.clone();
                         let id = id.clone();
                         let selected = self
                             .reader
@@ -323,12 +407,16 @@ impl Mobile {
                             .answers
                             .get(&key)
                             .is_some_and(|a| a.selected.contains(&label));
-                        let title = format!("{}{}", if selected { "✓ " } else { "" }, label);
                         card = card
                             .child(
-                                button(
+                                option(
                                     SharedString::from(format!("answer-{idx}-{q}-{j}")),
-                                    title,
+                                    if selected {
+                                        Glyph::CircleCheck
+                                    } else {
+                                        Glyph::Square
+                                    },
+                                    label.clone(),
                                     cx,
                                 )
                                 .on_click(cx.listener(
@@ -354,11 +442,13 @@ impl Mobile {
                                     },
                                 )),
                             )
-                            .when_some(option.description.clone(), |p, d| p.child(d));
+                            .when_some(answer_option.description.clone(), |p, d| {
+                                p.child(caption(d, cx))
+                            });
                     }
                     card = card
                         .child(
-                            button(
+                            action(
                                 SharedString::from(format!("custom-{idx}-{q}")),
                                 "Use composer text as answer",
                                 cx,
@@ -408,37 +498,40 @@ impl Mobile {
                         session_id.clone(),
                         answers.clone(),
                     );
-                    card = card.child(button((name, idx), name, cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let (request_id, session_id, answers) =
-                                (request_id.clone(), session_id.clone(), answers.clone());
-                            this.act(
-                                match task.clone() {
-                                    Some(task) => Action::RespondToChild {
-                                        task,
-                                        response: if cancel {
-                                            ChildResponse::CancelQuestions { request_id }
-                                        } else {
-                                            ChildResponse::Answers {
-                                                request_id,
-                                                answers,
-                                            }
-                                        },
-                                    },
-                                    None if cancel => Action::CancelQuestions {
-                                        request_id,
-                                        session_id,
-                                    },
-                                    None => Action::AnswerQuestions {
-                                        request_id,
-                                        session_id,
-                                        answers,
+                    let choice = if cancel {
+                        action((name, idx), name, cx).text_color(rgb(c.error))
+                    } else {
+                        primary((name, idx), name, cx)
+                    };
+                    card = card.child(choice.on_click(cx.listener(move |this, _, _, cx| {
+                        let (request_id, session_id, answers) =
+                            (request_id.clone(), session_id.clone(), answers.clone());
+                        this.act(
+                            match task.clone() {
+                                Some(task) => Action::RespondToChild {
+                                    task,
+                                    response: if cancel {
+                                        ChildResponse::CancelQuestions { request_id }
+                                    } else {
+                                        ChildResponse::Answers {
+                                            request_id,
+                                            answers,
+                                        }
                                     },
                                 },
-                                cx,
-                            );
-                        },
-                    )));
+                                None if cancel => Action::CancelQuestions {
+                                    request_id,
+                                    session_id,
+                                },
+                                None => Action::AnswerQuestions {
+                                    request_id,
+                                    session_id,
+                                    answers,
+                                },
+                            },
+                            cx,
+                        );
+                    })));
                 }
             }
         }
