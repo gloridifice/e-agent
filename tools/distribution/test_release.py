@@ -67,8 +67,10 @@ class ReleaseContract(unittest.TestCase):
                 return previous
 
             def inspect(args, **_kwargs):
-                self.assertEqual(args, [stage / 'e-desktop.exe', '--build-info'])
-                return args[0].read_text('utf-8')
+                exe, flag = args
+                self.assertEqual(flag, '--build-info')
+                self.assertTrue(exe.samefile(stage / 'e-desktop.exe'))
+                return exe.read_text('utf-8')
 
             with (patch.object(release, 'baseline', side_effect=baseline),
                   patch.object(release, 'inputs', return_value={'client': 'unchanged', 'server': 'new'}),
