@@ -21,6 +21,17 @@ fn main() {
             fonts.extend(["Inter".into(), "JetBrains Mono".into()]);
             typography::Typography::default().install(&fonts, cx);
             theme::Themes::default().install(theme::Preset::Ferra, cx);
+            cx.set_global(e_native_ui::components::copy::CopyText::clipboard());
+            cx.set_global(e_native_ui::content::Labels {
+                code: || "Code",
+                copy_code: || "Copy code",
+                copy_table: || "Copy table",
+                copy_formula: || "Copy formula",
+                copy_chart: || "Copy chart",
+                copy_mermaid: || "Copy diagram",
+                truncated: || "Truncated",
+                image_unavailable: || "Image unavailable",
+            });
             gpui_ios::ios::set_status_bar_style(gpui_ios::StatusBarContentStyle::Light);
             yummy_gpui::kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| app::Mobile::new(window, cx))

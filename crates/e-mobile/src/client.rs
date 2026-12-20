@@ -1,3 +1,4 @@
+pub mod workspace;
 use anyhow::{Result, ensure};
 use e_client::{
     devices::{VisitorCommand, VisitorState},
@@ -9,6 +10,7 @@ use tokio::sync::mpsc;
 pub enum Command {
     Device(VisitorCommand),
     Refresh,
+    Open(Box<workspace::Open>),
 }
 
 pub enum Update {
@@ -55,6 +57,11 @@ async fn run(mut commands: mpsc::Receiver<Command>, ui: &mpsc::Sender<Update>) -
             command = commands.recv() => match command {
                 None => break,
                 Some(Command::Refresh) => None,
+                Some(Command::Open(open)) => {
+                    let mount = fleet.workspace(&open.key);
+                    tokio::spawn(open.run(mount));
+                    None
+                },
                 Some(Command::Device(device)) => fleet.command(device).err().map(|_| "Request rejected. Check the address or reconnect."),
             },
             event = fleet.next() => match event {

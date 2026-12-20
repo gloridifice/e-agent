@@ -10,7 +10,10 @@ use e_native_ui::{
 use tokio::sync::mpsc;
 use yummy_gpui::kit::{component::input::InputState, prelude::FluentBuilder, *};
 
+mod reader;
+
 pub struct Mobile {
+    reader: reader::Reader,
     tx: mpsc::Sender<Command>,
     devices: VisitorState,
     address: Entity<InputState>,
@@ -69,11 +72,14 @@ impl Mobile {
         .detach();
         cx.observe_window_activation(window, |this, w, cx| {
             if w.is_window_active() {
-                this.send(Command::Refresh, cx);
+                let _ = this.tx.try_send(Command::Refresh);
+                this.reader.resume();
+                cx.notify();
             }
         })
         .detach();
         Self {
+            reader: reader::Reader::new(window, cx),
             tx,
             devices: VisitorState::default(),
             address: cx.new(|cx| InputState::new(window, cx)),
@@ -204,7 +210,20 @@ impl Mobile {
                 card = card.child(
                     row()
                         .gap(px(6.))
-                        .child(div().flex_1().child(project.label.clone()))
+                        .child(div().flex_1().min_w_0().child(
+                            if project.path.is_some() && host.connected {
+                                let project = project.clone();
+                                button(("browse", j), project.label.clone(), cx)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.browse(project.clone(), w, cx)
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .child(format!("{} · Offline", project.label))
+                                    .into_any_element()
+                            },
+                        ))
                         .child(button(("remove", j), "Remove", cx).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.send(Command::Device(Device::Remove(key.clone())), cx)
@@ -242,9 +261,9 @@ impl Mobile {
         } else {
             connect = connect
                 .child("LAN address · IPv4:port")
-                .child(input::input(&self.address, cx))
+                .child(input::input(&self.address, cx).h(px(44.)))
                 .child("Pairing code or password")
-                .child(input::input(&self.password, cx))
+                .child(input::input(&self.password, cx).h(px(44.)))
                 .child(
                     row()
                         .flex_wrap()
@@ -298,6 +317,17 @@ impl Render for Mobile {
             .when_some(self.notice, |page, text| {
                 page.child(div().p(px(12.)).text_color(rgb(c.warning)).child(text))
             })
-            .child(self.devices(cx))
+            .child(if self.reader.project.is_none() {
+                self.devices(cx)
+            } else if w.viewport_size().width >= px(820.) {
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(column().w(px(336.)).child(self.devices(cx)))
+                    .child(self.workspace(w, cx))
+            } else {
+                self.workspace(w, cx)
+            })
     }
 }

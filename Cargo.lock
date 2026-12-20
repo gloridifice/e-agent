@@ -2486,6 +2486,7 @@ dependencies = [
  "e-native-ui",
  "e-runtime",
  "gpui-pre-ios",
+ "serde_json",
  "tokio",
  "yummy-gpui",
 ]
