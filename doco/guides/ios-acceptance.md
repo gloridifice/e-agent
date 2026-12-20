@@ -1,10 +1,10 @@
-# iOS loopback acceptance
+# iOS acceptance
 
-Run from the checkout being accepted on Apple Silicon with Xcode and an installed iOS simulator runtime. Use only disposable simulators, synthetic prompts and the loopback address printed by this host. This does not qualify physical devices, network routing, provider accounts or signing.
+Run from the checkout being accepted on Apple Silicon with Xcode. The default is loopback for disposable simulators with an installed iOS runtime. It does not qualify physical devices, routing or signing. For a separate manual run on a consenting owner's test phone, follow [Physical iPhone](#physical-iphone). Use only synthetic prompts, files and projects in either mode.
 
 ## Execution host
 
-In one terminal, build and start the real `e-server` and the test-only manager:
+Build the real `e-server` and test-only manager. Run the last line only for a simulator:
 
 ```sh
 export PATH="$(dirname "$(rustup which cargo)"):$PATH"
@@ -16,9 +16,9 @@ cargo build --locked -p e-client --features lan --example mobile_acceptance_host
 target/debug/examples/mobile_acceptance_host target/debug/e-server
 ```
 
-The manager creates an owner-only `/private/tmp/emh.*` run. The service gets a fresh home, state, config, project and native Pi JSONL peer; it does not start Desktop, load account credentials or advertise. It listens on an ephemeral `127.0.0.1` port and registers `Synthetic Project` through same-user management. The manager saves the Pi `Sample` and `Alternate` routes through the live service catalog API. The fixture never executes `echo sample` or calls a model provider.
+The manager creates an owner-only `/private/tmp/emh.*` run. The service gets a fresh home, state, config, project and native Pi JSONL peer; it does not start Desktop or load account credentials. Only `Synthetic Project` is registered through same-user management. By default the service listens on an ephemeral `127.0.0.1` port without discovery broadcasts. The manager saves the Pi `Sample` and `Alternate` routes through the live service catalog API. The fixture never executes `echo sample` or calls a model provider.
 
-The manager publishes a loopback relay address and one-time code in `invitation.json` (0600). Use this address, not the service's underlying listener, to exercise reply loss. Do not print the file or record the code in shared evidence. Issue another invitation with `issue`. Watch `Status:` lines for the pending request, then type `allow ID` or `deny ID` with that request's number. Consent is never automatic. Only approve the request made by your disposable simulator. `disconnect FINGERPRINT` closes an admitted link; `revoke FINGERPRINT` also removes trust. These are production management operations, **not** packet loss or faults at a delivery-acknowledgement boundary.
+The manager publishes the address and one-time code in `invitation.json` (0600). On loopback this is the relay address; use it instead of the underlying listener to exercise reply loss. Do not print the file or record the code in shared evidence. Issue another invitation with `issue`. Watch `Status:` lines for the pending request, then type `allow ID` or `deny ID` with that request's number. Consent is never automatic. Only approve the request made by your test device. `disconnect FINGERPRINT` closes an admitted link; `revoke FINGERPRINT` also removes trust. These are production management operations, **not** packet loss or faults at a delivery-acknowledgement boundary.
 
 For automation without an interactive terminal, create a separate private run directory and FIFO; keep the writer open for the lifetime of the host:
 
@@ -32,6 +32,20 @@ host_pid=$!
 # After reviewing the pending request in host.log: printf 'allow %s\n' "$request" >&3
 # At the end: printf 'quit\n' >&3; wait "$host_pid"; exec 3>&-
 ```
+
+## Physical iPhone
+
+1. Use a separately [signed test build](mobile-ios.md) with its own app identifier and no real bookmarks or data. Get permission from the device and network owners first. Use a trusted, isolated private LAN that permits peer UDP traffic. **Discovery is active:** on non-loopback the service attempts UDP broadcasts to port 47621 every two seconds with `Mobile QA Host`, its public fingerprint and listening port, not the invitation code. These hints do not authenticate a host.
+2. Stop any previous manager with `quit` and wait for it to exit. Each run has a new identity even though the name repeats. In Devices, Disconnect then Forget only confirmed old fixture entries; never replace an unexpected pin. Keep the same manager alive throughout recovery checks.
+3. Set `MAC_IPV4` to the Mac's address on that LAN, **not** the phone's address. Use a single numeric address in `10/8`, `172.16/12` or `192.168/16`, without a port. Start one manager in the foreground:
+
+   ```sh
+   target/debug/examples/mobile_acceptance_host target/debug/e-server --bind-private "${MAC_IPV4:?set the Mac LAN address}"
+   ```
+
+   The service binds directly to that address on an ephemeral UDP port. There is no relay or reply fault injection. Check `Status:` for the exact IP, assigned port and only the synthetic project enabled. If prompted, have the owner review macOS Local Network and incoming connection requests for the expected test process and the iPhone's Local Network request for the test app. Allow only with explicit permission. If denied or unexpected, stop and record the blocker; do not disable the firewall or reset permissions.
+4. Read the current run's `invitation.json` privately on the Mac and manually type its `address` and `code` in the app. Avoid shared clipboards, recordings and logs. If the invitation expires (five minutes) or was used, type `issue` and reread the file. Verify the pending request before deciding. Follow [Product observations](#product-observations), matching the phone's host fingerprint to the current manager identity and checking `incoming` and `wire` through foreground and relaunch. Record device model, OS, revisions, outcomes and gaps separately from simulator results. Do not claim lost-reply coverage on this route.
+5. Revoke the test visitor with `revoke FINGERPRINT`, check reconnect is refused, then Disconnect if active and Forget this fixture on the phone. Type `quit`, wait for exit and verify `invitation.json` is gone. Delete only this run's printed directory after private evidence review. After an interrupted run, verify its manager and matching `e-server --state-dir .../emh.*/state` have exited before removing leftover files or starting another host. Never stop unrelated services or bulk-delete temporary directories.
 
 ## Simulator
 
@@ -58,7 +72,7 @@ A plan is a JSON array of steps. `launch`, `activate`, `terminate`, `home`, `por
 - Before consent no project is available. Cancel or deny the first request and verify it clears at the host. Reissue and approve remembered access; manually mount the one project.
 - Open an existing conversation as observer, then explicitly take control. A new conversation starts under its creator's control. Select `Alternate` before sending one synthetic message such as `inspect once`. Observe `checking workspace` while work is still live; open the tool row and verify authorized Preview shows `echo sample` and `sample output`. Approve the one-time read of `sample.png`, check that the review disappears, and inspect the authorized image. Stop and check settlement. For that run, `$HOST/wire` must contain exactly `fixture/alternate: inspect once`, `read-once True` and `abort`, on separate lines. If another model was intentionally selected, use its actual ID in the expectation. No native dispatch or abort should be inferred from a button tap alone.
 - Background with Home and reactivate the app. Check fresh access, transcript, role, pending state and Preview. Also terminate and relaunch with the remembered, mounted host. The previous link may still occupy its slot during the recovery window. If the visitor is offline, verify controls are absent and retry Reconnect after `incoming` clears on the host. Compare the synthetic visitor fingerprint in successive host `incoming` states and confirm no new consent or extra Pi dispatch. That checks identity continuity, not the Keychain protection class or lock behavior. After revocation, retry must not silently repair trust. Check narrow and wide presentation separately.
-- Record unsupported actions and unexercised cases as such. The fixture keeps the turn open until stopped. While it is running, queue a follow-up, edit it and remove it before stopping. The fixture must receive no second prompt. For the lost-reply case, follow the steps below instead of sending the follow-up over a healthy link.
+- Record unsupported actions and unexercised cases as such. The fixture keeps the turn open until stopped. While it is running, queue a follow-up, edit it and remove it before stopping. The fixture must receive no second prompt. For the simulator-only lost-reply case, follow the steps below instead of sending the follow-up over a healthy link.
 
 ## Lost queue acknowledgement
 
