@@ -39,7 +39,7 @@ pub enum Signal {
     Chat(Box<Chat>, Batch),
     Preview(Source, String),
     Image(Source, Vec<u8>),
-    Suggestions(String, Vec<String>),
+    Suggestions(u64, Option<Vec<String>>),
     Confirm(RequestKey),
     Receipt(bool),
     Error(&'static str),
@@ -50,7 +50,7 @@ pub enum Signal {
 pub enum Op {
     More(ConversationCursor),
     Write(Box<Intent>, Vec<crate::picker::File>),
-    Complete(String),
+    Complete(u64, String),
     Resource(Source, Occurrence, ResourceKind),
     Resync,
     Older,
@@ -163,6 +163,7 @@ impl Open {
         let mut pending = None;
         let mut uploads = tokio::task::JoinSet::<std::io::Result<StagedFiles>>::new();
         let mut resources = tokio::task::JoinSet::<Result<Signal>>::new();
+        let mut completions = tokio::task::JoinSet::new();
         loop {
             ensure!(ws.live());
             let (state, batch) = chat.publish(session.can_page(), std::mem::take(&mut reset));
@@ -186,15 +187,24 @@ impl Open {
                         pending=Some(write.key); ensure!(write.failure.is_none());
                     } else {self.emit(Signal::Receipt(false)).await?;}
                 }
+                Some(result) = completions.join_next() => {
+                    if let Ok(signal) = result {
+                        ensure!(ws.live());
+                        self.emit(signal).await?;
+                    }
+                }
                 Some(result) = resources.join_next() => {
                     ensure!(ws.live());
                     self.emit(result?.unwrap_or(Signal::Error("Resource unavailable or protected."))).await?;
                 }
                 op = ops.recv() => match op {
                     Some(Op::Refresh) => { if pending.is_none() && uploads.is_empty() {anyhow::bail!("refresh");} }
-                    Some(Op::Complete(query)) if resources.is_empty() => {
-                        let workspace=ws.clone();
-                        resources.spawn(async move {let matches=workspace.complete(query.clone()).await?;Ok(Signal::Suggestions(query,matches))});
+                    Some(Op::Complete(id, query)) => {
+                        completions.abort_all();
+                        let workspace = ws.clone();
+                        completions.spawn(async move {
+                            Signal::Suggestions(id, workspace.complete(query).await.ok())
+                        });
                     }
                     Some(Op::Older) if session.can_page() => session.older().await?,
                     Some(Op::Resync) => reset=true,
