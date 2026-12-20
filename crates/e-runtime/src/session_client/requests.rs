@@ -35,6 +35,31 @@ pub enum SendError {
     Unknown(RequestKey, io::Error),
 }
 
+/// A mutation that may have reached the actor. Keep the original draft until
+/// a correlated reply. Losing this owner without a reply is *not* rejection:
+/// reconnect for state, never replay the request.
+#[derive(Debug)]
+#[must_use]
+pub struct PendingWrite {
+    pub key: RequestKey,
+    /// Retire the connection after recording the pending owner when present.
+    pub failure: Option<io::Error>,
+}
+
+impl PendingWrite {
+    /// Classify a request or staged-file commit. Only `Err` is definitely unsent.
+    pub fn track(result: Result<RequestKey, SendError>) -> io::Result<Self> {
+        match result {
+            Ok(key) => Ok(Self { key, failure: None }),
+            Err(SendError::Unknown(key, error)) => Ok(Self {
+                key,
+                failure: Some(error),
+            }),
+            Err(SendError::Unsent(error)) => Err(error),
+        }
+    }
+}
+
 pub enum Intent {
     Act(Action),
     TakeControl,

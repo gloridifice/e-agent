@@ -93,7 +93,7 @@ pub(super) fn row(status: &Status, clock: &AnimationClock, cx: &App) -> Div {
     };
     let started = (status.phase == Phase::Active).then_some(status.started);
     let wait = status.retry.as_ref().and_then(|r| r.wait);
-    let (attempt, info) = status.text(clock.now);
+    let (attempt, info) = status.text(clock.now, crate::i18n::tr);
     let marker = if retry {
         RetryIndicator { started, color }.render(clock, cx)
     } else {

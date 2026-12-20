@@ -21,11 +21,9 @@ fn gaps_request_one_local_reset_and_reject_retired_or_partly_invalid_changes() {
     };
     let check = |items: &[Item], expected: &str| {
         assert_eq!(items.len(), 2);
-        assert!(
-            items
-                .iter()
-                .all(|i| matches!(i, Item::Answer(a) if a.text == expected))
-        );
+        assert!(items
+            .iter()
+            .all(|i| matches!(i, Item::Answer(a) if a.text == expected)));
     };
     assert!(matches!(
         index.apply(&mut items, send(&mut publisher, view, "one", 1, false)),
