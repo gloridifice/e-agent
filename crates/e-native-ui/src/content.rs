@@ -1,5 +1,6 @@
 //! Install `Labels` and `components::copy::CopyText` on the GPUI app.
 //! Keep copy sources separate from display text.
+pub mod activity;
 pub mod code;
 pub mod rich;
 
