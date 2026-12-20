@@ -75,6 +75,9 @@ winapi = { version = "0.3", features = ["winbase", "wincon", "winuser", "process
 [build-dependencies]
 embed-resource = "3"
 
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+e-server = { workspace = true, features = ["lan"] }
+
 [dev-dependencies]
 e-tui = { workspace = true, features = ["test-support"] }
 futures-util = { version = "0.3", features = ["sink"] }

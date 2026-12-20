@@ -216,7 +216,11 @@ Cargo uses the official crates.io registry. Add dependencies to the owning packa
 - Execution host selection and headless client: `crates/e-client/Cargo.toml`
 - Shared highlighting and key bindings: `crates/e-frontend/Cargo.toml`
 - Terminal state or rendering: `crates/e-tui/Cargo.toml`
-- Native desktop, including the `vendor/yummy-gpui` path dependency: `crates/e-desktop/Cargo.toml`
+- Storage, offline maintenance and worktree tracking: `crates/e-agent-store/Cargo.toml`
+- Shared native controls and assets: `crates/e-native-ui/Cargo.toml`
+- Desktop and iOS applications: `crates/e-desktop/Cargo.toml` and `crates/e-mobile/Cargo.toml`
+
+The workspace manifest defines the shared `vendor/yummy-gpui` path dependency.
 
 Commit the root workspace `Cargo.lock`. The legacy vendoring script (`tools/vendor-crates.mjs`) is retired; do not depend on it.
 
