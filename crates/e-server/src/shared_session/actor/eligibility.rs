@@ -119,10 +119,6 @@ impl Evidence {
 
 pub(super) fn implements(backend: BackendId, action: &Action) -> bool {
     match action {
-        Action::ResumeCallbacks => matches!(
-            backend,
-            BackendId::Pi | BackendId::Codex | BackendId::Antigravity | BackendId::Dsh
-        ),
         Action::DelegateCodex { .. } => backend == BackendId::Codex,
         Action::Delegate { .. } => matches!(backend, BackendId::Pi | BackendId::Codex),
         Action::DecideApproval { .. }
@@ -139,7 +135,10 @@ pub(super) fn implements(backend: BackendId, action: &Action) -> bool {
                     e_runtime::shared_session::NativeControl::Compact { .. }
                 )
         }
-        Action::Interrupt | Action::StopAll | Action::DismissTask { .. } => true,
+        Action::Interrupt
+        | Action::StopAll
+        | Action::ResumeCallbacks
+        | Action::DismissTask { .. } => true,
         _ => false,
     }
 }

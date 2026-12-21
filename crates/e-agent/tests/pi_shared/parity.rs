@@ -1,4 +1,6 @@
 use super::*;
+#[path = "parity/callbacks.rs"]
+mod callbacks;
 #[path = "parity/mcp.rs"]
 mod mcp;
 use e_runtime::shared_session::{BtwState, Route};
@@ -243,6 +245,28 @@ model_marks = [{ letter = "q", provider = "test", model = "fixture-model" }]
             fs::remove_file(dir.join(scenario)).unwrap();
         }
     }
+    if matches!(backend, BackendId::Claude | BackendId::Cursor) {
+        assert_eq!(
+            act(
+                &mut client,
+                generation,
+                12,
+                binding.unwrap(),
+                send("interrupt me")
+            )
+            .await,
+            None
+        );
+        callbacks::check(
+            &mut client,
+            generation,
+            binding.unwrap(),
+            &dir,
+            &endpoint,
+            &conversation,
+        )
+        .await;
+    }
     server.kill().await.unwrap();
     if backend != BackendId::Codex {
         let store = Store::open(Some(endpoint.state_dir().to_owned()))
@@ -314,6 +338,7 @@ pub(super) fn acp() {
     let cwd = std::env::current_dir().unwrap();
     let dsh = std::env::args().nth(1).as_deref() == Some("--profile");
     let cursor = !dsh && cwd.ends_with(BackendId::Cursor.name());
+    let replacement = dsh && !cwd.ends_with(BackendId::Dsh.name());
     let session = format!("peer-{}", std::process::id());
     let mut descriptor = Value::Null;
     let mut wire = io::stdin().lock().lines();
@@ -372,6 +397,9 @@ pub(super) fn acp() {
                     assert!(!managed);
                 }
                 if callback {
+                    if replacement {
+                        fs::write("replayed", []).unwrap();
+                    }
                     assert!(managed);
                     if text.contains("delegated answer") {
                         fs::write("callback", "received").unwrap();
@@ -402,6 +430,13 @@ pub(super) fn acp() {
                         assert_eq!(managed, dsh || cursor);
                     }
                 }
+                if !managed {
+                    for label in ["Resume", "Retire"] {
+                        if text.contains(&format!("child check {label}")) {
+                            wait_for_file(label);
+                        }
+                    }
+                }
                 let parts = if child && !callback {
                     vec!["delegated answer"]
                 } else if text.contains("private question") {
@@ -414,12 +449,17 @@ pub(super) fn acp() {
                         json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":part}}}}),
                     );
                 }
-                if managed && text.contains("after compact") && !callback {
+                let interrupt = cursor && text == "interrupt me";
+                if managed && !replacement && text.contains("after compact") && !callback {
                     assert!(text.contains("e_history_search") && text.contains("e_spawn_session"));
-                    mcp::exercise(&mcp::http(&descriptor));
+                    mcp::exercise(text, &mcp::http(&descriptor));
+                } else if interrupt {
+                    mcp::exercise(text, &mcp::http(&descriptor));
                 }
-                if child && text.contains("child check cancel") {
-                    fs::write("child-started", []).unwrap();
+                if (child && text.contains("child check cancel")) || interrupt {
+                    if child {
+                        fs::write("child-started", []).unwrap();
+                    }
                     let input = wire.next().unwrap().unwrap();
                     let cancel: Value = serde_json::from_str(&input).unwrap();
                     assert_eq!(cancel["method"], "session/cancel");

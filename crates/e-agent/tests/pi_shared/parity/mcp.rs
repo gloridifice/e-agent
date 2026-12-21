@@ -40,7 +40,7 @@ pub(super) fn http(descriptor: &Value) -> impl Fn(u64, &str, Value) -> Value {
     }
 }
 
-pub(super) fn exercise(rpc: &dyn Fn(u64, &str, Value) -> Value) {
+pub(super) fn exercise(text: &str, rpc: &dyn Fn(u64, &str, Value) -> Value) {
     let inventory = rpc(1, "tools/list", json!({}));
     let tools = inventory["tools"].as_array().unwrap();
     assert!(tools
@@ -76,6 +76,17 @@ pub(super) fn exercise(rpc: &dyn Fn(u64, &str, Value) -> Value) {
             result => break result.unwrap(),
         }
     };
+    if text == "interrupt me" {
+        for (id, label) in [(20, "Resume"), (21, "Retire")] {
+            call(
+                id,
+                "e_delegate",
+                json!({"agent":"dsh","prompt":format!("child check {label}"),"label":label}),
+            )
+            .unwrap();
+        }
+        return;
+    }
     let record = &history["records"][0]["id"];
     let page = call(5, "e_history_read", json!({"id":record,"bytes":5})).unwrap();
     assert_eq!(page["message"]["text"], "first");
