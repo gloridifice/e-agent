@@ -163,7 +163,7 @@ async fn shared_message(client: &mut Connection) -> ServerMessage {
     }
 }
 
-async fn wait_for_detach(endpoint: &Endpoint, conversation: &str) {
+async fn wait_for_detach(endpoint: &Endpoint, conversation: &str) -> Connection {
     let mut watch = endpoint.connect().await.unwrap();
     watch
         .send(&ClientMessage::WatchPresence {
@@ -181,6 +181,7 @@ async fn wait_for_detach(endpoint: &Endpoint, conversation: &str) {
     })
     .await
     .expect("not all frontends detached");
+    watch
 }
 
 async fn takeover_result(client: &mut Connection, last: u64, generation: u64) -> bool {
