@@ -225,6 +225,12 @@ Desktop writes bounded JSON atomically on orderly close and when hiding a conver
 - Legacy chips keep their existing files in the conversation store. Removing a chip does not delete the file; explicit conversation deletion removes those files without deleting native history. Reopening restores checkpointed chips and verifies recorded size and hash on Preview, submission or recovery. A confirmed legacy file-backed input links the ordered paste IDs to its semantic user record.
 - Use `history list` to find the owner, `history pastes <conversation-id>` to list retained paste IDs and byte counts, and `history paste <conversation-id> <artifact-id>` to recover the verified, JSON-quoted local path. Close the owning pane/application before CLI recovery and use the same state root. The CLI does not print the file body or grant native access.
 
+## Local conversation usage ledger
+
+The private SQLite store records a bounded usage summary and call descriptions with a settled delivery in the same transaction. The record belongs to that conversation, binding and run, and keeps the project identity at execution. Branch prefixes copy transcript context, not usage rows. Deleted or delegated conversations do not appear in usage queries. Independently admitted conversations own their own rows. Migration does not reconstruct older measurements.
+
+Usage records store numeric observations, confirmed model identities, safe tool names and outcomes, not copies of user or model messages, attachments, tool arguments, output, or subscription data. A conversation-detail query may include a short excerpt from the corresponding saved user record. Range queries do not read per-turn excerpts or call bodies. They use the same saved or inferred conversation title as the history list, bounded for display. Each read uses a finite ledger watermark and bounded pages, separate from transcript paging.
+
 ## Execution history
 
 The retired runner wrote separate append-only JSONL execution traces. The server frontend does not write or display these traces. They are distinct from the SQLite application transcripts used by `e history`.

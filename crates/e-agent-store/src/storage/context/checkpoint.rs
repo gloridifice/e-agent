@@ -252,6 +252,10 @@ impl Conversation {
         binding: BindingId,
         operation: OperationId,
         boundary: bool,
+        usage: Option<(
+            e_runtime::usage_stats::Turn,
+            Vec<e_runtime::usage_stats::Call>,
+        )>,
     ) -> Result<()> {
         self.request(move |db, id| {
             let tx = db.sql.transaction_with_behavior(Immediate)?;
@@ -268,6 +272,9 @@ impl Conversation {
             )?;
             if boundary {
                 tx.execute("INSERT INTO conversation_turn_ends (conversation, through_seq) VALUES (?1, ?2)", params![id, mark.0])?;
+            }
+            if let Some((turn, calls)) = usage {
+                super::super::usage_stats::insert(&tx, id, &operation, turn, calls)?;
             }
             tx.commit()?;
             Ok(())

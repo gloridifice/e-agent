@@ -55,6 +55,13 @@ impl Service {
                         .collect()
                 }))
             }
+            Request::UsageStatistics(query) => Reply::UsageStatistics(
+                self.0
+                    .store
+                    .usage_statistics(query)
+                    .await
+                    .map_err(|error| error.to_string()),
+            ),
             Request::Save {
                 backend: BackendId::Dsh,
                 ..

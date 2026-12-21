@@ -295,7 +295,7 @@ pub(super) fn message_update(adapter: &mut PiAdapter, record: &RpcRecord) -> Ada
         reasoning: reasoning.to_owned(),
         turn: Some(adapter.current_turn.max(1)),
         step: Some(0),
-        usage: record.field("usage").map(token_usage),
+        usage: record.field("usage").and_then(token_usage),
     })
 }
 

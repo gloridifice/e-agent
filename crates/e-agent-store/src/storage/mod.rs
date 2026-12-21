@@ -12,6 +12,7 @@ pub use environment::{config_root, initialize_environment};
 pub mod root;
 mod tasks;
 mod temporary;
+mod usage_stats;
 #[cfg(windows)]
 pub use temporary::directory_handle;
 pub use temporary::identity as directory_identity;

@@ -1,5 +1,6 @@
 mod devices;
 mod gallery;
+mod statistics;
 
 use crate::{i18n::tr, live::Preferences, port::*};
 use e_runtime::{
@@ -226,6 +227,7 @@ struct Demo {
     views: HashMap<Key, View>,
     rows: Vec<Fixture>,
     samples: gallery::Samples,
+    bundled_usage: bool,
     prefs: Preferences,
     active: HashMap<Key, usize>,
     pending: HashMap<usize, usize>,
@@ -239,6 +241,7 @@ pub fn bundled() -> anyhow::Result<Driver> {
         serde_json::from_str(include_str!("demo.json"))?,
         None,
         DeviceScene::Available,
+        true,
     )
 }
 
@@ -264,12 +267,12 @@ pub fn start(source: &str) -> anyhow::Result<Driver> {
         },
     }
     match serde_json::from_str(source)? {
-        Source::Rows(rows) => run(rows, None, DeviceScene::Empty),
+        Source::Rows(rows) => run(rows, None, DeviceScene::Empty, false),
         Source::Scenario {
             sessions,
             dictation,
             devices,
-        } => run(sessions, dictation, devices),
+        } => run(sessions, dictation, devices, false),
     }
 }
 
@@ -277,6 +280,7 @@ fn run(
     mut rows: Vec<Fixture>,
     dictation: Option<crate::correction::Fixture>,
     devices: DeviceScene,
+    bundled_usage: bool,
 ) -> anyhow::Result<Driver> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -330,6 +334,7 @@ fn run(
                 prompts: Default::default(),
                 rows,
                 samples: Default::default(),
+                bundled_usage,
                 prefs: Preferences::default(),
                 active: HashMap::new(),
                 views: HashMap::new(),
@@ -389,6 +394,9 @@ impl Demo {
     fn command(&mut self, command: Command) -> Vec<Event> {
         let mut batch = Vec::new();
         match command {
+            Command::UsageStatistics(scope, reply) => {
+                let _ = reply.send(Ok(statistics::sample(self, scope)));
+            }
             Command::Rename(key, Some(title)) => batch.push(Event::Title(key, title)),
             Command::Rename(_, None) => {}
             Command::ReadDictationContext(_, reply) => {

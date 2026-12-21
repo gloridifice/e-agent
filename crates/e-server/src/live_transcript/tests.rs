@@ -1,4 +1,182 @@
 use super::*;
+use e_runtime::{
+    agent::{
+        timeline::{LifecycleOutcome, TimelineRecord, TokenUsage},
+        ActivityState, ToolActivity, ToolCapability,
+    },
+    usage_stats::{CallKind, Query, Scope},
+};
+
+#[tokio::test]
+async fn usage_statistics_count_settled_model_calls_and_union_parallel_tools() -> anyhow::Result<()>
+{
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("state");
+    let store = storage::Store::open(Some(root.clone())).await?;
+    let id = storage::ConversationId::random()?;
+    let lease = store
+        .create_provisional(id.clone(), tmp.path().into(), None, None)
+        .await?;
+    let session = AttachedSession {
+        id: "current".into(),
+        status: e_runtime::agent::AgentStatus::Idle,
+        protocol_version: None,
+        max_frame_bytes: None,
+        provider: None,
+        model: None,
+        mode: None,
+        title: None,
+        workspace: None,
+    };
+    let (mut log, _) = LiveTranscript::attach(
+        lease,
+        BackendId::Pi,
+        &session,
+        None,
+        "test".into(),
+        None,
+        None,
+    )
+    .await?;
+    let mut input = AgentRequest::Input {
+        prompt: e_runtime::PromptInput::text("Check two documents"),
+    };
+    log.before_send(OperationId(1), &mut input, vec![]).await?;
+    let AgentRequest::Input { prompt } = input else {
+        unreachable!()
+    };
+    let tokens = TokenUsage {
+        input_tokens: 10,
+        output_tokens: 5,
+        cache_read_tokens: 6,
+        cache_write_tokens: 7,
+    };
+    let final_response = || TimelineFact::AssistantMessage {
+        text: "Result".into(),
+        reasoning: String::new(),
+        content: vec![],
+        turn: None,
+        step: None,
+        usage: Some(tokens),
+    };
+    let metrics = || TimelineFact::ResponseMetrics {
+        duration_ms: None,
+        outcome: Some(LifecycleOutcome::Success),
+        provider: Some("test".into()),
+        model: Some("test-model".into()),
+    };
+    let tool = |id: &str, state| {
+        TimelineFact::ToolCall(ToolActivity {
+            metadata: None,
+            id: id.into(),
+            capability: ToolCapability::Read,
+            label: "PRIVATE_ARGUMENT".into(),
+            summary: "PRIVATE_RESULT".into(),
+            state,
+            reference: None,
+            items: vec![],
+            preview: None,
+        })
+    };
+    let facts = [
+        TimelineFact::RunStarted,
+        TimelineFact::UserMessage {
+            text: prompt.plain_text().unwrap().into(),
+            source_kind: Some("user".into()),
+            content: vec![],
+            source: Default::default(),
+        },
+        TimelineFact::TurnStart,
+        TimelineFact::AssistantChunk {
+            text: "Partial".into(),
+            reasoning: String::new(),
+            turn: None,
+            step: None,
+            usage: Some(tokens),
+        },
+        metrics(),
+        TimelineFact::UsageCost {
+            usd_nanos: 50_000_000,
+        },
+        final_response(),
+        final_response(),
+        tool("a", ActivityState::Running),
+        tool("b", ActivityState::Running),
+        tool("a", ActivityState::Success),
+        tool("b", ActivityState::Success),
+        tool("b", ActivityState::Success),
+        TimelineFact::TurnStart,
+        metrics(),
+        TimelineFact::UsageCost { usd_nanos: 0 },
+        final_response(),
+        TimelineFact::RunFinished,
+        TimelineFact::RunFinished,
+    ];
+    for fact in facts {
+        if matches!(&fact, TimelineFact::ToolCall(_)) {
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+        log.observe(
+            None,
+            &AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+                sequence: None,
+                time_ms: None,
+                surface: None,
+                source_sequences: vec![],
+                fact,
+            })),
+            None,
+        )
+        .await?;
+    }
+    drop(log);
+    drop(store);
+    let reopened = storage::Store::open(Some(root)).await?;
+    let page = reopened
+        .usage_statistics(Query {
+            scope: Scope::Conversation(id.as_str().into()),
+            cursor: None,
+        })
+        .await?;
+    let [entry] = page.entries.as_slice() else {
+        panic!("expected exactly one settled usage entry")
+    };
+    let total = entry.turn.groups.iter().fold(
+        e_runtime::usage_stats::Totals::default(),
+        |mut total, group| {
+            total.merge(group.totals);
+            total
+        },
+    );
+    assert_eq!(total.calls.known, Some(2));
+    assert_eq!(total.token_total().known, Some(56));
+    assert_eq!(total.cost_nanos.known, Some(50_000_000));
+    assert!(total.cost_nanos.partial);
+    assert_eq!(entry.session.title, "Check two documents");
+    let detail = entry.detail.as_ref().unwrap();
+    assert_eq!(detail.excerpt.as_deref(), Some("Check two documents"));
+    let tools: Vec<_> = detail
+        .calls
+        .iter()
+        .filter(|call| matches!(call.kind, CallKind::Tool { .. }))
+        .map(|call| call.interval.unwrap())
+        .collect();
+    let [[start, first_end], [second_start, end]] = tools.as_slice() else {
+        panic!("expected two distinct tools")
+    };
+    assert!(start <= second_start && second_start <= first_end && first_end <= end);
+    assert_eq!(entry.turn.tool_ms, Some(end - start));
+    assert_eq!(
+        total.elapsed_ms.known,
+        Some(
+            entry.turn.tool_ms.unwrap()
+                + entry.turn.model_ms.unwrap()
+                + entry.turn.other_ms.unwrap()
+        )
+    );
+    assert!(!serde_json::to_string(detail)?.contains("PRIVATE_"));
+    Ok(())
+}
 
 #[tokio::test]
 async fn pi_local_handling_requires_both_observations_on_the_same_dispatch() -> anyhow::Result<()> {

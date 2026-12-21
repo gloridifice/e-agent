@@ -14,6 +14,7 @@ use e_runtime::{
 #[cfg(test)]
 mod tests;
 mod tool_activity;
+mod usage;
 pub(crate) use tool_activity::image_path;
 
 pub struct LiveTranscript {
@@ -55,6 +56,7 @@ struct Input {
     text: String,
     state: DeliveryState,
     buffered: Vec<(RecordContent, Option<String>)>,
+    usage: Option<usage::Capture>,
     wire_text: String,
     artifacts: Vec<storage::ArtifactId>,
     context: Option<storage::OperationId>,
@@ -510,6 +512,7 @@ impl LiveTranscript {
             text,
             state: DeliveryState::Uncertain,
             buffered: Vec::new(),
+            usage: None,
             wire_text: wire_text.clone(),
             artifacts,
             context,
@@ -723,6 +726,18 @@ impl LiveTranscript {
                 self.settle().await?;
             }
             AgentEvent::Timeline(TimelineEvent::Append(record)) => {
+                if let Some(input) = self
+                    .native_input
+                    .as_mut()
+                    .filter(|input| !input.context_excluded)
+                {
+                    if matches!(record.fact, TimelineFact::RunStarted) && input.usage.is_none() {
+                        input.usage = Some(usage::Capture::new(self.backend, model.as_ref()));
+                    }
+                    if let Some(usage) = &mut input.usage {
+                        usage.observe(&record.fact);
+                    }
+                }
                 if self.backend == BackendId::Pi && self.native_input.is_some() {
                     if let TimelineFact::UserMessage {
                         text,
@@ -818,6 +833,9 @@ impl LiveTranscript {
     async fn accept(&mut self, model: Option<storage::UsedModel>) -> storage::Result<()> {
         let mut input = self.native_input.take().expect("matched input");
         if input.state == DeliveryState::Uncertain {
+            if self.backend == BackendId::Dsh && !input.context_excluded {
+                input.usage = Some(usage::Capture::new(self.backend, model.as_ref()));
+            }
             let mut user = self.record(
                 Some(input.run.clone()),
                 RecordContent::User {
@@ -860,7 +878,7 @@ impl LiveTranscript {
     }
 
     async fn settle(&mut self) -> storage::Result<()> {
-        let Some(input) = &self.native_input else {
+        let Some(input) = &mut self.native_input else {
             return Ok(());
         };
         if input.state == DeliveryState::Accepted {
@@ -883,6 +901,7 @@ impl LiveTranscript {
                     self.binding.clone(),
                     input.delivery.clone(),
                     !input.context_excluded && !input.record,
+                    input.usage.take().map(usage::Capture::finish),
                 )
                 .await?;
             self.native_input = None;

@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 23;
+const SCHEMA_VERSION: i64 = 24;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -234,6 +234,9 @@ impl Database {
             if version < 23 {
                 tx.execute_batch("CREATE INDEX IF NOT EXISTS pending_btw ON records(conversation)
                     WHERE json_extract(body, '$.kind') = 'btw' AND json_extract(body, '$.exchange.state') = 'pending';")?;
+            }
+            if version < 24 {
+                tx.execute_batch(include_str!("usage-stats.sql"))?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -496,8 +499,6 @@ impl Database {
         before: Option<(i64, ConversationId)>,
         exact: Option<&str>,
     ) -> Result<Vec<ResumeSummary>> {
-        // Allow for activation and other records ahead of the first prompt without scanning a long transcript.
-        const TITLE_HEAD_RECORDS: i64 = 128;
         let ResumeLayout {
             table,
             predicate,
@@ -528,37 +529,10 @@ impl Database {
                 })
             },
         )?;
-        let mut first_user = self.sql.prepare(
-            "SELECT body FROM (
-                SELECT seq, body FROM records WHERE conversation = ? ORDER BY seq LIMIT ?
-             ) WHERE CASE WHEN json_valid(body) THEN json_extract(body, '$.kind') END = 'user'
-             ORDER BY seq LIMIT 1",
-        )?;
         recent
             .map(|row| {
                 let mut row = row?;
-                let saved_title = row.title.trim();
-                row.title = if saved_title.is_empty() || saved_title == DEFAULT_CONVERSATION_TITLE {
-                    let body: Option<String> = first_user
-                        .query_row(params![row.id, TITLE_HEAD_RECORDS], |record| record.get(0))
-                        .optional()?;
-                    match body
-                        .as_deref()
-                        .and_then(|body| serde_json::from_str(body).ok())
-                    {
-                        Some(RecordContent::User { text }) => text
-                            .split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
-                            .map(|line| {
-                                line.trim_matches(|ch: char| ch.is_whitespace() || ch.is_control())
-                            })
-                            .find(|line| !line.is_empty())
-                            .unwrap_or_default()
-                            .to_owned(),
-                        _ => String::new(),
-                    }
-                } else {
-                    saved_title.to_owned()
-                };
+                row.title = display_title(&self.sql, row.id.as_str(), &row.title)?;
                 Ok(row)
             })
             .collect()
@@ -1403,6 +1377,32 @@ impl ResumeLayout {
             },
         })
     }
+}
+
+pub(super) fn display_title(sql: &Connection, id: &str, saved: &str) -> Result<String> {
+    let saved = saved.trim();
+    if !saved.is_empty() && saved != DEFAULT_CONVERSATION_TITLE {
+        return Ok(saved.to_owned());
+    }
+    let mut first_user = sql.prepare_cached(
+        "SELECT body FROM (
+            SELECT seq, body FROM records WHERE conversation = ? ORDER BY seq LIMIT 128
+         ) WHERE CASE WHEN json_valid(body) THEN json_extract(body, '$.kind') END = 'user'
+         ORDER BY seq LIMIT 1",
+    )?;
+    let body: Option<String> = first_user
+        .query_row([id], |record| record.get(0))
+        .optional()?;
+    let Some(RecordContent::User { text }) = body.and_then(|body| serde_json::from_str(&body).ok())
+    else {
+        return Ok(String::new());
+    };
+    Ok(text
+        .split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+        .map(|line| line.trim_matches(|ch: char| ch.is_whitespace() || ch.is_control()))
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_owned())
 }
 
 fn schema_version(sql: &Connection) -> Result<i64> {

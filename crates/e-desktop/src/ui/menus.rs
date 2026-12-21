@@ -39,6 +39,7 @@ pub(super) fn permission_label(level: PermissionLevel) -> &'static str {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
     Settings,
+    UsageStatistics,
     Setup,
     File,
     Edit,
@@ -76,6 +77,7 @@ impl Menu {
 #[derive(Clone)]
 enum Op {
     Add,
+    UsageStatistics,
     New,
     Terminal(PanelPlace),
     StopTerminal(Key),
@@ -134,6 +136,7 @@ impl Op {
         } else {
             match self {
                 Self::Add => MenuMark::Icon(Glyph::Folder),
+                Self::UsageStatistics => MenuMark::Icon(Glyph::ChartNoAxesColumn),
                 Self::New => MenuMark::Icon(Glyph::Plus),
                 Self::Terminal(_) | Self::SelectPanel(_, PanelTab::Instance(_)) => {
                     MenuMark::Icon(Glyph::Terminal)
@@ -528,7 +531,10 @@ impl Desktop {
             self.dispatch(Command::ReadPrompts);
         }
     }
-    fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.active_menu() == Some(Menu::UsageStatistics) {
+            self.statistics = None;
+        }
         if self.active_menu() == Some(Menu::Settings) {
             self.voice.clear_key(w, cx);
             if self.prompts.saving {
@@ -603,6 +609,7 @@ impl Desktop {
                 }
             }
             Op::Cancel => self.restore_menu_focus(w, cx),
+            Op::UsageStatistics => self.open_statistics(None, w, cx),
             Op::Add => self.choose(None, w, cx),
             Op::New => {
                 if let Some(workspace) = self.remote_workspace(self.current).cloned() {
@@ -742,7 +749,11 @@ impl Desktop {
             cx.notify();
             return;
         }
-        if self.active_menu() == Some(Menu::Setup) {
+        if self.active_menu() == Some(Menu::UsageStatistics) {
+            if !self.statistics_key(e, w, cx) {
+                return;
+            }
+        } else if self.active_menu() == Some(Menu::Setup) {
             if !m.modified() && !e.is_held {
                 match key {
                     "escape" => self.setup_escape(w, cx),
@@ -862,7 +873,7 @@ impl Desktop {
         let mut rows = vec![];
         let mut add = |text: &str, op| rows.push((text.to_owned(), op));
         match menu {
-            Menu::Settings | Menu::Setup | Menu::Models(_) => {}
+            Menu::Settings | Menu::UsageStatistics | Menu::Setup | Menu::Models(_) => {}
             Menu::Permissions(k) => {
                 let label = tr("跟随默认", "Use default");
                 if let Some(global) = self
@@ -916,6 +927,7 @@ impl Desktop {
                 }
             }
             Menu::View => {
+                add(tr("使用统计…", "Usage statistics…"), Op::UsageStatistics);
                 add(tr("项目栏", "Projects"), Op::Side);
                 if self.chats.contains_key(&k) {
                     add(tr("切换预览", "Toggle preview"), Op::Preview(k));
@@ -1114,6 +1126,7 @@ impl Desktop {
         let colors = crate::theme::colors(cx);
         match m {
             Menu::Setup => return self.setup_modal(w, cx).into_any_element(),
+            Menu::UsageStatistics => return self.statistics_modal(w, cx).into_any_element(),
             Menu::Settings => {
                 return self
                     .settings_modal(settings_progress, w, cx)

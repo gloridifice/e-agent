@@ -124,6 +124,18 @@ pub async fn prepare(cwd: &Path) -> Result<PathBuf> {
     let policy = e_server::acceptance::Policy::load()?;
     let state = root.join("state");
     let config_dir = root.join("config");
+    if env::var("EAGENT_ACCEPTANCE_REOPEN").as_deref() == Ok("1") {
+        ensure!(
+            env::var("EAGENT_ACCEPTANCE_MODE").as_deref() == Ok("offline")
+                && root.join("admissions.jsonl").is_file()
+                && !root.join("admissions-reopen.jsonl").try_exists()?
+                && state.canonicalize()?.parent() == Some(root.canonicalize()?.as_path())
+                && config_dir.canonicalize()?.parent() == Some(root.canonicalize()?.as_path())
+                && config_dir.join("config.toml").is_file(),
+            "expected a previously exercised offline case"
+        );
+        return Ok(state);
+    }
     ensure!(
         !state.try_exists()? && !config_dir.try_exists()?,
         "case root already used"

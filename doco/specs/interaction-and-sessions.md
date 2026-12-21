@@ -26,7 +26,7 @@ Process one request at a time. Invalid commands return an error and leave the st
 
 ## Desktop acceptance build
 
-The opt-in debug Windows [acceptance runner](../guides/testing.md#desktop-agent-acceptance) has a separate startup path, not an exception to `--hidden`. It drives a disposable local service through the same hidden input and readback discipline. Its observations are read-only; selecting a model is not evidence of a committed binding. A test run must not use the user's application state, resolve approvals automatically in hosted mode, install software or silently change a selected route. Live plans require prompt-free discovery and explicit scope authorization. Report machine outcomes separately from visual review. The development entry points are absent from ordinary product builds.
+The opt-in debug Windows [acceptance runner](../guides/testing.md#desktop-agent-acceptance) has a separate startup path, not an exception to `--hidden`. It drives a disposable local service through the same hidden input and readback discipline. Its observations are read-only; selecting a model is not evidence of a committed binding. A test run must not use the user's application state, resolve approvals automatically in hosted mode, install software or silently change a selected route. Live plans require prompt-free discovery and explicit scope authorization. Report machine outcomes separately from visual review. The development entry points are absent from ordinary product builds. An offline case can reopen its disposable state once for verification with no further send, command or task budget.
 
 ## Desktop dictation
 
@@ -141,6 +141,12 @@ On desktop, Alt+J moves down to the next visible sidebar conversation and Alt+K 
 Composition, shortcut recording, popups, completions and focused fields own their input before application shortcuts. Esc dismisses one local layer before it can cancel work. In a working conversation the cancel binding uses the Stop operation, cancelling one eligible submission before interrupting. It does not answer a decision or clear an idle draft. PageUp/PageDown and Ctrl+Home/End navigate the focused project list, Preview or loaded transcript; multiline edits and selections keep native navigation. See [Keyboard Shortcuts](../guides/key-mapping.md#desktop-shortcuts) to edit bindings.
 
 Desktop window menus are native, not terminal input contexts. Settings starts the title menu bar. Hover highlights a title without opening it. While a title menu is open, moving to another title (including Settings) immediately switches the popup and active highlight. Moving off the bar keeps the menu open. Choosing an action, clicking the active title or outside the menu, or pressing Escape ends this mode. Other popups do not activate the bar. The project toggle and history navigation remain available by keyboard. The following input and page contracts describe the terminal client.
+
+### Desktop usage statistics
+
+Open **View → Usage statistics** or use the project sidebar footer. The local conversation toolbar opens that conversation's overview. Visitor conversations have no usage button and the global dialog always reports this device's saved history. Choose Today, 3 days, 7 days, 30 days or Year. The ranges use the local calendar and filter turns by their execution start. A refresh rereads settled usage, not subscription limits.
+
+In conversation ranking, click a metric heading to sort and click it again to reverse the order. Search matches every space-separated term against the title, project, model and agent, without requiring the terms to be in order or in the same field. Ctrl+F (Command+F on macOS) focuses search, Up/Down picks a result, Enter opens it, and the clear button or Escape clears the query. Tab changes pages. Click a turn or use Up/Down and Enter to open its timeline directly. Left/Right changes views within execution details.
 
 ### Composer input history (desktop and terminal)
 

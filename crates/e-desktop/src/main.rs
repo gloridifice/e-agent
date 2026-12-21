@@ -31,6 +31,7 @@ mod pty;
 mod settings;
 mod shell;
 mod shortcuts;
+mod statistics;
 mod theme;
 mod ui;
 mod voice;
