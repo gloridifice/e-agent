@@ -381,6 +381,7 @@ fn unconfigured_dictation_preserves_spaces_and_opens_voice_settings_without_send
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| {
             s.demo = false;
+            s.voice.config.adapter = crate::voice::Adapter::Whisper;
             let editor = s.chats[&k].composer.editor.clone().unwrap();
             editor.update(cx, |e, cx| {
                 e.set_value("ab", w, cx);

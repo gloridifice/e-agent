@@ -2431,13 +2431,15 @@ dependencies = [
  "futures-channel",
  "gpui-pre",
  "gpui-pre-windows",
- "if-addrs",
+ "if-addrs 0.16.0",
  "ignore",
  "image",
  "markdown",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
+ "objc2-avf-audio",
  "objc2-foundation 0.3.2",
+ "objc2-speech",
  "percent-encoding",
  "portable-pty",
  "raw-window-handle",
@@ -2548,6 +2550,7 @@ dependencies = [
  "getrandom 0.4.3",
  "image",
  "libc",
+ "mdns-sd",
  "rusqlite",
  "serde",
  "serde-saphyr",
@@ -4645,6 +4648,16 @@ dependencies = [
 
 [[package]]
 name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "if-addrs"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
@@ -5465,6 +5478,20 @@ checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "mdns-sd"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f8b7c8adf0f20ef79dcd97e3d53ef9b733ed47496611a9abbccd2f8fd4eeaef"
+dependencies = [
+ "fastrand",
+ "flume",
+ "if-addrs 0.15.0",
+ "mio",
+ "socket-pktinfo",
+ "socket2",
 ]
 
 [[package]]
@@ -6333,6 +6360,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
 dependencies = [
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-speech"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9eb609f9d2a25e0f8b76954f3acaa58348ce2a91285fe867643b2224ac4d263"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.4",
+ "objc2-avf-audio",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -9135,6 +9174,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eeb7109d23f319619d4cc0de5464613c8b7b1a09db2774a58101459cf6be2f10"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "socket-pktinfo"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebed71a43801aa9e62b6d9a28c5b22802537920532af04b57138973e82961d26"
+dependencies = [
+ "libc",
+ "socket2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

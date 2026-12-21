@@ -154,49 +154,56 @@ impl Mobile {
     ) {
         let r = &self.reader;
         let work = |at: usize| !matches!(r.items[at], Item::Progress(_));
-        let middle = closed
-            .then(|| {
-                activity::folded_middle(
-                    lines
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, line)| work(line.start).then_some(i)),
-                )
-            })
-            .flatten();
+        // Compact counts individual calls, not the lines of grouped reads.
+        let mut entries = lines.iter().filter(|line| work(line.start));
+        let count: usize = entries.clone().map(Range::len).sum();
+        let latest = entries.next_back().map(|line| line.end - 1);
+        let mut fold = count > 1 || (closed && count == 1);
         let touches = TouchRows::default();
-        let mut hidden = 0..0;
+        let mut collapsed = false;
         for (n, line) in lines.iter().enumerate() {
             // Keep one scroll child per source item even inside wrapped or folded rows.
             out.resize_with(line.start, div);
             let mut block = column().flex_shrink_0().when(n == 0, |d| d.pt(px(gap)));
-            if let Some((range, count)) = &middle
-                && n == range.start
-            {
+            if fold && work(line.start) {
+                fold = false;
                 let key = r.index.token(line.start);
-                let open = w.with_element_namespace(("activity", r.composer.entity_id()), |w| {
+                let phase = if closed { "closed-work" } else { "live-work" };
+                let open = w.with_element_namespace((phase, r.composer.entity_id()), |w| {
                     w.use_keyed_state(("activity-open", key), cx, |_, _| false)
                 });
-                let label = if *open.read(cx) {
-                    "⌃ Collapse".to_owned()
+                collapsed = !*open.read(cx);
+                let unit = if count == 1 { "entry" } else { "entries" };
+                let (marker, action) = if !collapsed {
+                    ("⌃", " · Collapse")
+                } else if closed {
+                    ("›", "")
                 } else {
-                    hidden = range.clone();
-                    format!("… Show {count} more")
+                    ("›", " · Show all")
                 };
-                let fold = activity::line(px(ACTIVITY_PADDING), cx)
+                let label = format!("{count} {unit}{action}");
+                let control = activity::line(px(ACTIVITY_PADDING), cx)
                     .id(("activity-fold", key))
+                    .role(Role::Button)
+                    .aria_expanded(!collapsed)
                     .aria_label(label.clone())
                     .text_color(rgb(theme::colors(cx).message_secondary))
+                    .child(activity::activity_icon(
+                        div().text_center().child(marker),
+                        cx,
+                    ))
                     .child(label);
-                block = block.child(touches.bind(compact(fold, w, cx), move |_, _, cx| {
+                block = block.child(touches.bind(compact(control, w, cx), move |_, _, cx| {
                     open.update(cx, |value, cx| {
                         *value = !*value;
                         cx.notify();
                     });
                 }));
             }
-            if !hidden.contains(&n) || !work(line.start) {
+            if !collapsed || !work(line.start) {
                 block = block.child(self.activity_line(line.clone(), &touches, w, cx));
+            } else if !closed && latest == Some(line.end - 1) {
+                block = block.child(self.activity_line(line.end - 1..line.end, &touches, w, cx));
             }
             out.push(block);
         }
@@ -223,7 +230,11 @@ impl Mobile {
             matches!(item, Item::Tool { timing, .. } if timing.active())
                 || matches!(item, Item::Progress(_))
         });
-        let mut images = row().flex_wrap().pl(activity::marker_inset(cx));
+        let mut images = row()
+            .flex_wrap()
+            .gap(px(8.))
+            .pt(px(12.))
+            .pl(activity::marker_inset(cx));
         for at in range.clone() {
             let i = r.index.token(at);
             let source = r.index.source(at);
@@ -327,22 +338,8 @@ impl Mobile {
                 );
             }
             line = line.child(target);
-            if let Some(occ) = item.remote_image().cloned() {
-                let label = if items.len() > 1 {
-                    format!("View image {}", at - range.start + 1)
-                } else {
-                    "View image".into()
-                };
-                images = images.child(touches.bind(
-                    action(("image", i), label, cx),
-                    cx.listener(move |this, _, w, cx| {
-                        dismiss(w, cx);
-                        this.op(
-                            Op::Resource(source, occ.clone(), ResourceKind::ImagePng),
-                            cx,
-                        );
-                    }),
-                ));
+            if let Some(occ) = item.remote_image() {
+                images = images.child(self.thumbnail(at, occ.clone(), cx));
             }
         }
         if let [

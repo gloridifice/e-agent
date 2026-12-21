@@ -52,6 +52,8 @@ yummy-gpui.workspace = true
 block2 = "0.6"
 image = { version = "0.25", default-features = false, features = ["tiff"] }
 objc2 = "0.6"
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
+objc2-speech = { version = "0.3", default-features = false, features = ["block2", "objc2-avf-audio", "SFSpeechRecognizer", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognitionTaskHint", "SFTranscription"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["block2", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
 raw-window-handle = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSString"] }

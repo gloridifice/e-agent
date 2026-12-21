@@ -16,17 +16,21 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod adapter;
 pub mod downloads;
 mod engine;
 #[cfg(target_os = "macos")]
 mod macos;
-use engine::Engine;
+pub use adapter::Adapter;
+use adapter::Recognizer;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub cloud: bool,
-    pub sensevoice: bool,
+    #[serde(flatten)]
+    pub adapter: Adapter,
+    #[cfg(target_os = "macos")]
+    pub allow_apple_online: bool,
     pub mirror: String,
     pub model: String,
     pub endpoint: String,
@@ -39,8 +43,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            cloud: false,
-            sensevoice: false,
+            adapter: Adapter::default(),
+            #[cfg(target_os = "macos")]
+            allow_apple_online: false,
             mirror: String::new(),
             model: "base".into(),
             endpoint: "https://api.openai.com/v1/audio/transcriptions".into(),
@@ -110,23 +115,24 @@ impl Model {
 }
 
 impl Config {
-    pub fn selected(&self) -> &'static Model {
-        MODELS
-            .iter()
-            .find(|m| {
-                if self.sensevoice {
-                    m.id == "sensevoice"
-                } else {
-                    m.id == self.model && m.engine() == "whisper"
-                }
-            })
-            .unwrap_or(&MODELS[1])
+    pub fn local_model(&self) -> Option<&'static Model> {
+        match self.adapter {
+            Adapter::Whisper => Some(
+                MODELS
+                    .iter()
+                    .find(|m| m.id == self.model && m.engine() == "whisper")
+                    .unwrap_or(&MODELS[1]),
+            ),
+            Adapter::SenseVoice => MODELS.iter().find(|m| m.id == "sensevoice"),
+            _ => None,
+        }
     }
     pub fn ready(&self, dir: &Path) -> bool {
-        if self.cloud {
-            self.credentials().is_ok()
-        } else {
-            self.selected().installed(dir)
+        match self.adapter {
+            Adapter::Cloud => self.credentials().is_ok(),
+            #[cfg(target_os = "macos")]
+            Adapter::MacOs => true,
+            _ => self.local_model().is_some_and(|model| model.installed(dir)),
         }
     }
     fn credentials(&self) -> Result<Option<String>> {
@@ -343,9 +349,10 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<()> {
         "Invalid voice vocabulary"
     );
     #[cfg(target_os = "macos")]
-    if !macos::authorize(worker)? {
+    if !macos::authorize(worker, config.adapter)? {
         return Ok(());
     }
+    let mut recognizer = Recognizer::start(worker, config, dir)?;
     let device = cpal::default_host()
         .default_input_device()
         .context("No default microphone")?;
@@ -364,34 +371,11 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<()> {
     }?;
     worker.check()?;
     stream.play()?;
-    let (preview_tx, preview_rx) = mpsc::sync_channel::<Vec<f32>>(0);
-    let local = if config.cloud {
-        None
-    } else {
-        let model = config.selected();
-        let tx = worker.tx.clone();
-        let words = config.vocabulary.clone();
-        let control = worker.control.clone();
-        Some(std::thread::spawn(move || -> Result<Engine> {
-            let mut ctx = Engine::start(&dir, model, &words, control.clone())?;
-            while let Ok(samples) = preview_rx.recv() {
-                if control.cancel.load(Relaxed) || control.stop.load(Relaxed) {
-                    break;
-                }
-                let text = ctx.transcribe(&samples)?;
-                if !control.stop.load(Relaxed) {
-                    let _ = tx.try_send(Event::Partial(text));
-                }
-            }
-            Ok(ctx)
-        }))
-    };
     let mut stream = Some(stream);
     let mut audio = Vec::new();
     let mut remaining = rate;
     let mut weighted = 0.;
     let mut meter = Instant::now();
-    let mut preview = Instant::now();
     let mut peak = 0f32;
     let mut voiced = false;
     let max_samples = 16000 * RECORD_LIMIT.as_secs() as usize;
@@ -433,29 +417,19 @@ fn record(worker: &Worker, config: Config, dir: PathBuf) -> Result<()> {
             peak = 0.;
             meter = Instant::now();
         }
-        if local.is_some() && voiced && preview.elapsed() >= Duration::from_secs(2) {
-            let _ = preview_tx.try_send(audio[audio.len().saturating_sub(16000 * 12)..].to_vec());
-            preview = Instant::now();
-        }
+        audio.truncate(max_samples);
+        recognizer.update(worker, &audio, voiced)?;
     }
     worker.control.stop.store(true, Relaxed);
     drop(stream);
-    drop(preview_tx);
     worker.check()?;
     ensure!(
         (voiced || peak > 0.006) && audio.len() >= 3200,
         "No speech detected"
     );
     worker.emit(Event::Transcribing);
-    let text = if let Some(local) = local {
-        let mut ctx = local
-            .join()
-            .map_err(|_| anyhow::anyhow!("Local transcription failed"))??;
-        worker.check()?;
-        ctx.transcribe(&audio)?
-    } else {
-        config.cloud_text(&audio)?
-    };
+    let text = recognizer.finish(worker, &audio)?;
+    worker.check()?;
     let text = text.trim();
     ensure!(!text.is_empty(), "No speech detected");
     worker.emit(Event::Final(text.into()));

@@ -18,52 +18,62 @@ impl Mobile {
         if self.connect.adding || self.devices.outgoing.is_empty() {
             return self.pairing(sidebar, w, cx);
         }
-        let mut hosts = column()
+        let actions = row()
             .w_full()
             .max_w(px(560.))
-            .gap(px(10.))
             .flex_none()
-            .when(!sidebar, |v| v.mt_auto())
-            .child(
+            .justify_between()
+            .min_h(px(52.))
+            .child(if sidebar {
                 row()
-                    .justify_between()
-                    .min_h(px(52.))
-                    .child(if sidebar {
-                        row()
-                            .child(
-                                icon("devices-back", "Back to projects", Glyph::ArrowLeft, cx)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sidebar.manage = false;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(div().font_weight(FontWeight::MEDIUM).child("Devices"))
-                    } else {
-                        connect::page_title("Devices")
-                    })
                     .child(
-                        touch_button("add-host", Variant::Ghost, cx)
-                            .aria_label("Add host")
-                            .child(glyph(Glyph::Plus, 18.))
-                            .when(!sidebar, |v| v.child("Add host"))
-                            .on_click(cx.listener(|this, _, w, cx| this.add_host(w, cx))),
-                    ),
+                        icon("devices-back", "Back to projects", Glyph::ArrowLeft, cx).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.sidebar.manage = false;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Devices"))
+            } else {
+                connect::page_title("Devices")
+            })
+            .child(
+                touch_button("add-host", Variant::Ghost, cx)
+                    .aria_label("Add host")
+                    .child(glyph(Glyph::Plus, 18.))
+                    .when(!sidebar, |v| v.child("Add host"))
+                    .on_click(cx.listener(|this, _, w, cx| this.add_host(w, cx))),
             );
+        let mut hosts = column().w_full().max_w(px(560.)).gap(px(10.)).flex_none();
+        let footer = if sidebar {
+            hosts = hosts.child(actions);
+            None
+        } else {
+            hosts = hosts.mt_auto();
+            Some(actions)
+        };
         for (i, host) in self.devices.outgoing.iter().enumerate() {
             hosts = hosts.child(self.host(i, host, sidebar, cx));
         }
-        column().flex_1().child(
-            column()
-                .id("devices")
-                .flex_1()
-                .w_full()
-                .items_center()
-                .overflow_y_scroll()
-                .px(px(if sidebar { 10. } else { 16. }))
-                .pt(px(8.))
-                .pb(px(20.))
-                .child(hosts),
-        )
+        column()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .px(px(if sidebar { 10. } else { 16. }))
+            .child(
+                column()
+                    .id("devices")
+                    .flex_1()
+                    .w_full()
+                    .items_center()
+                    .overflow_y_scroll()
+                    .min_h_0()
+                    .pt(px(8.))
+                    .pb(px(if sidebar { 20. } else { 10. }))
+                    .child(hosts),
+            )
+            .children(footer)
     }
 
     fn host(&self, i: usize, host: &VisitorView, sidebar: bool, cx: &mut Context<Self>) -> Div {
@@ -85,7 +95,7 @@ impl Mobile {
             .aria_label(format!("{} · {status} · Projects", host.name))
             .flex_1()
             .min_w_0()
-            .min_h(px(48.))
+            .min_h(px(44.))
             .gap(px(6.))
             .pl(px(9.))
             .active(move |v| v.bg(rgb(c.hover)))
@@ -127,7 +137,9 @@ impl Mobile {
                 cx.notify();
             }));
         let server = host.server.clone();
+        let retry = host.trusted && !host.connected && !host.reconnecting;
         let menu = icon(("details", i), "Host details", Glyph::Ellipsis, cx)
+            .when(retry, |v| v.justify_start().pl(px(5.)))
             .aria_expanded(expanded)
             .when(expanded, |v| v.text_color(rgb(c.accent)))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -155,7 +167,7 @@ impl Mobile {
                     .bg(rgb(c.activity_detail)),
             );
         }
-        if host.trusted && !host.connected && !host.reconnecting {
+        if retry {
             let server = host.server.clone();
             header = header.child(
                 icon(("retry", i), "Reconnect", Glyph::RefreshCw, cx).on_click(cx.listener(
@@ -173,13 +185,6 @@ impl Mobile {
             .overflow_hidden()
             .child(header.child(menu));
         if expanded {
-            let fingerprint = host.server.fingerprint();
-            let grouped = fingerprint
-                .as_bytes()
-                .chunks(8)
-                .map(String::from_utf8_lossy)
-                .collect::<Vec<_>>()
-                .join(" ");
             let server = host.server.clone();
             let active = host.connected || host.reconnecting;
             let control = if active {
@@ -188,47 +193,36 @@ impl Mobile {
                 icon(("forget", i), "Forget host", Glyph::Trash, cx).text_color(rgb(c.error))
             };
             card = card.child(
-                column()
-                    .gap(px(4.))
-                    .pl(px(12.))
-                    .pb(px(12.))
+                row()
+                    .pl(px(29.))
                     .text_size(px(13.))
                     .child(
                         row()
-                            .child(
-                                row()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex_wrap()
-                                    .gap(px(8.))
-                                    .child(host.address.to_string())
-                                    .child(form::description(
-                                        if host.trusted {
-                                            "Remembered"
-                                        } else {
-                                            "Temporary"
-                                        },
-                                        cx,
-                                    )),
-                            )
-                            .child(control.on_click(cx.listener(move |this, _, _, cx| {
-                                this.expanded = None;
-                                let request = if active {
-                                    Device::Disconnect(server.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .relative()
+                            .top(px(-5.))
+                            .child(host.address.to_string())
+                            .child(form::description(
+                                if host.trusted {
+                                    "Remembered"
                                 } else {
-                                    Device::Forget(server.clone())
-                                };
-                                this.send(Command::Device(request), cx);
-                            }))),
+                                    "Temporary"
+                                },
+                                cx,
+                            )),
                     )
-                    .child(form::description("Host fingerprint", cx))
-                    .child(
-                        div()
-                            .pr(px(12.))
-                            .font(typography::mono_font(cx))
-                            .text_color(rgb(c.text_secondary))
-                            .child(grouped),
-                    ),
+                    .child(control.on_click(cx.listener(move |this, _, _, cx| {
+                        this.expanded = None;
+                        let request = if active {
+                            Device::Disconnect(server.clone())
+                        } else {
+                            Device::Forget(server.clone())
+                        };
+                        this.send(Command::Device(request), cx);
+                    }))),
             );
         }
         if !open {
@@ -288,14 +282,14 @@ impl Mobile {
             card = card.child(
                 row()
                     .relative()
-                    .pl(px(32.))
-                    .min_h(px(46.))
+                    .pl(px(29.))
+                    .min_h(px(44.))
                     .child(
                         div()
                             .absolute()
                             .left(px(16.))
                             .top_0()
-                            .w(px(11.))
+                            .w(px(9.))
                             .h(relative(0.5))
                             .border_l_1()
                             .border_b_1()
@@ -380,7 +374,7 @@ fn project_label(label: &str, online: bool, cx: &App) -> Div {
         .flex_1()
         .min_w_0()
         .min_h(px(44.))
-        .gap(px(8.))
+        .gap(px(6.))
         .text_size(px(15.))
         .child(
             glyph(

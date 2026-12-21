@@ -2,7 +2,7 @@ use super::*;
 mod preview;
 use crate::correction::{self, Error as CorrectionError, Fixture, Request, Worker};
 use crate::voice::{
-    Config, Event, Job,
+    Adapter, Config, Event, Job,
     downloads::{Action, Manager, Phase, Progress},
 };
 pub(super) use preview::VoicePreview;
@@ -430,17 +430,13 @@ impl Desktop {
         let config = self.voice.settings(cx);
         if !self.demo
             && (!config.ready(&self.voice.dir)
-                || (!config.cloud
-                    && self
-                        .voice
-                        .downloads
-                        .resource(config.selected())
-                        .engine_error
-                        .is_some()))
+                || config.local_model().is_some_and(|model| {
+                    self.voice.downloads.resource(model).engine_error.is_some()
+                }))
         {
             self.popup(Menu::Settings, w, cx);
             self.menu_index = 4;
-            self.voice.message = config.cloud.then(|| {
+            self.voice.message = (config.adapter == Adapter::Cloud).then(|| {
                 tr(
                     "请检查服务地址、模型和密钥环境变量",
                     "Check endpoint, model and API key environment variable",
@@ -727,11 +723,12 @@ impl Desktop {
                 .on_click(click(cx, move |s, w, cx| {
                     s.popup(Menu::Settings, w, cx);
                     s.menu_index = 4;
-                    s.voice.config.cloud = false;
-                    s.voice.config.sensevoice = p.model.id == "sensevoice";
-                    if !s.voice.config.sensevoice {
+                    s.voice.config.adapter = if p.model.id == "sensevoice" {
+                        Adapter::SenseVoice
+                    } else {
                         s.voice.config.model = p.model.id.into();
-                    }
+                        Adapter::Whisper
+                    };
                     s.voice.confirm = None;
                     s.voice.message = None;
                     if !p.pending() || matches!(p.phase, Phase::Failed(_) | Phase::CleanupFailed(_))

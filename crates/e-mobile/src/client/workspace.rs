@@ -41,6 +41,7 @@ pub enum Signal {
     Chat(Box<Chat>, Batch),
     Preview(Source, String),
     Image(Source, Vec<u8>),
+    Thumbnail(Source, Option<Vec<u8>>),
     Suggestions(u64, Option<Vec<String>>),
     Confirm(RequestKey),
     Receipt(bool),
@@ -57,6 +58,17 @@ pub enum Op {
     Resync,
     Older,
     Refresh,
+}
+
+fn thumbnail(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if bytes.len() > 512 * 1024 {
+        return None;
+    }
+    let (width, height) =
+        image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
+            .into_dimensions()
+            .ok()?;
+    ((1..=256).contains(&width) && (1..=256).contains(&height)).then_some(bytes)
 }
 
 impl Open {
@@ -180,6 +192,7 @@ impl Open {
         let mut pending = None;
         let mut uploads = tokio::task::JoinSet::<std::io::Result<StagedFiles>>::new();
         let mut resources = tokio::task::JoinSet::<Result<Signal>>::new();
+        let mut thumbnails = tokio::task::JoinSet::new();
         let mut completions = tokio::task::JoinSet::new();
         loop {
             ensure!(ws.live());
@@ -210,6 +223,10 @@ impl Open {
                         self.emit(signal).await?;
                     }
                 }
+                Some(result) = thumbnails.join_next() => {
+                    ensure!(ws.live());
+                    self.emit(result?).await?;
+                }
                 Some(result) = resources.join_next() => {
                     ensure!(ws.live());
                     self.emit(result?.unwrap_or(Signal::Error("Resource unavailable or protected."))).await?;
@@ -225,6 +242,13 @@ impl Open {
                     }
                     Some(Op::Older) if session.can_page() => session.older().await?,
                     Some(Op::Resync) => reset=true,
+                    Some(Op::Resource(source, occurrence, ResourceKind::ThumbnailPng)) => {
+                        let download = ws.resource(&session, occurrence, ResourceKind::ThumbnailPng);
+                        thumbnails.spawn(async move {
+                            let bytes = download.await.ok().and_then(|(_, bytes)| thumbnail(bytes));
+                            Signal::Thumbnail(source, bytes)
+                        });
+                    }
                     Some(Op::Resource(source,occurrence,kind)) if resources.is_empty() => {
                         let download = ws.resource(&session,occurrence,kind);
                         resources.spawn(async move { let (_,bytes) = download.await?;

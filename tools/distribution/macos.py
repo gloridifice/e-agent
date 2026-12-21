@@ -65,6 +65,7 @@ def resources(app, build, stage):
         'CFBundleShortVersionString': build.version, 'CFBundleVersion': build.version,
         'LSMinimumSystemVersion': MIN_OS, 'NSHighResolutionCapable': True,
         'NSMicrophoneUsageDescription': 'Record speech for dictation into your message using the recognizer you select.',
+        'NSSpeechRecognitionUsageDescription': 'Transcribe speech into your draft. Audio may go to Apple only if you allow online recognition in Voice Input.',
     }
     (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
 
@@ -155,6 +156,7 @@ def smoke(stage, tarball, dmg, pins, identity, build):
         entitlements = plistlib.loads(subprocess.check_output(['codesign', '-d', '--entitlements', '-', '--xml', app]))
         require(info.get('NSMicrophoneUsageDescription') and entitlements.get(AUDIO) is True,
                 'Missing microphone usage description or audio input entitlement')
+        require(info.get('NSSpeechRecognitionUsageDescription'), 'Missing speech recognition usage description')
         require(info['LSMinimumSystemVersion'] == MIN_OS, 'Incorrect macOS deployment target')
         binaries = app / 'Contents/MacOS'
         require(info['CFBundleExecutable'] == 'e-desktop', 'Unexpected Desktop executable')

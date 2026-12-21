@@ -5,6 +5,37 @@ use std::{
 };
 
 #[test]
+fn voice_preferences_distinguish_first_use_from_a_saved_engine() -> Result<()> {
+    let fresh: Config = serde_json::from_str("{}")?;
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(fresh.adapter, Adapter::MacOs);
+        assert!(fresh.ready(tempfile::tempdir()?.path()));
+        assert!(!fresh.allow_apple_online);
+    }
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(fresh.adapter, Adapter::Whisper);
+    for (saved, expected) in [
+        (r#"{"cloud":false,"sensevoice":false}"#, Adapter::Whisper),
+        (r#"{"cloud":false,"sensevoice":true}"#, Adapter::SenseVoice),
+        (r#"{"cloud":true,"sensevoice":false}"#, Adapter::Cloud),
+        #[cfg(target_os = "macos")]
+        (
+            r#"{"macos":true,"allow_apple_online":true}"#,
+            Adapter::MacOs,
+        ),
+    ] {
+        let config: Config = serde_json::from_str(saved)?;
+        assert_eq!(config.adapter, expected);
+        let restored: Config = serde_json::from_slice(&serde_json::to_vec(&config)?)?;
+        assert_eq!(restored.adapter, expected);
+        #[cfg(target_os = "macos")]
+        assert_eq!(restored.allow_apple_online, expected == Adapter::MacOs);
+    }
+    Ok(())
+}
+
+#[test]
 fn transcription_sends_mono_pcm_and_vocabulary_only_to_selected_local_endpoint() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/v1/audio/transcriptions", listener.local_addr()?);
@@ -35,7 +66,7 @@ fn transcription_sends_mono_pcm_and_vocabulary_only_to_selected_local_endpoint()
         Ok(())
     });
     let config = Config {
-        cloud: true,
+        adapter: Adapter::Cloud,
         endpoint: url,
         key_env: String::new(),
         cloud_model: "test-model".into(),

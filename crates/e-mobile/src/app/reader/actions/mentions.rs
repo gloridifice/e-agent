@@ -70,7 +70,7 @@ impl Mobile {
         if !editor.read(cx).focus_handle(cx).is_focused(w)
             || r.pending.is_some()
             || r.actions.visible
-            || r.choosing
+            || r.choosing.is_some()
         {
             return;
         }

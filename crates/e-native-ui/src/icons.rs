@@ -32,6 +32,8 @@ define_icons!(
     Check,
     ChevronDown,
     ChevronRight,
+    ChevronUp,
+    Circle,
     CircleAlert,
     CircleCheck,
     ClipboardPaste,
@@ -69,6 +71,7 @@ define_icons!(
     PanelLeft,
     PanelRight,
     PanelTop,
+    Pause,
     Pencil,
     Plus,
     Quote,
@@ -94,4 +97,5 @@ define_icons!(
     Undo2,
     Unplug,
     Workflow,
+    Zap,
 );

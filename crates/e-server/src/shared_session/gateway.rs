@@ -19,6 +19,7 @@ use tokio::{
     time::{interval, timeout, MissedTickBehavior},
 };
 
+mod bonjour;
 #[cfg(all(test, windows))]
 pub(super) mod tests;
 
@@ -298,7 +299,12 @@ impl Gateway {
                 let hint = peer.clone();
                 let address = listener.address;
                 listener.advertising = Some(tokio::spawn(async move {
+                    let announcement = bonjour::Announcement::publish(&hint, address).ok();
                     let _ = discovery::advertise(hint, address).await;
+                    // A failed broadcast must not withdraw Bonjour before sharing stops.
+                    if announcement.is_some() {
+                        std::future::pending::<()>().await;
+                    }
                 }));
             }
         }

@@ -1,6 +1,7 @@
 use super::*;
 
 mod picker;
+pub(super) use picker::ModelPicker;
 use picker::agent_mark;
 
 impl Mobile {
@@ -39,8 +40,14 @@ impl Mobile {
                     this.op(Op::Refresh, cx);
                 }),
             ));
-        } else if let Some(source) = &r.preview {
-            header = header.child(copy("copy-preview", source.clone(), cx));
+        } else if let Some(text) = &r.preview
+            && let Some(at) = r.resource.and_then(|source| r.index.current(source))
+        {
+            header = header.child(
+                self.copy_button(at, text.clone(), cx)
+                    .justify_center()
+                    .mr(px(10.)),
+            );
         }
         let page = column().relative().flex_1().child(header);
         let page = if let Some(image) = &r.image {
@@ -103,14 +110,11 @@ impl Mobile {
                 ),
             )
         })
-        .when(r.choosing, |page| {
-            page.child(self.sheet("Choose a model", self.models(cx), cx))
+        .when_some(r.choosing.as_ref(), |page, picker| {
+            page.child(self.model_sheet(picker, cx))
         })
         .when(r.actions.visible && !preview, |page| {
             page.child(self.sheet("Attachments", self.attachments(cx), cx))
-        })
-        .when(r.actions.timing && !preview, |page| {
-            page.child(self.sheet("Send next message", self.delivery(cx), cx))
         })
     }
 
@@ -121,7 +125,11 @@ impl Mobile {
             .as_ref()
             .map(model_name)
             .unwrap_or_else(|| "No models".into());
-        target("model", format!("Choose a model: {label}"), cx)
+        let accessible = self.reader.route.as_ref().map_or_else(
+            || label.clone(),
+            |route| format!("{} · {label}", route.backend.display_name()),
+        );
+        target("model", format!("Choose a model: {accessible}"), cx)
             .flex_shrink(1.)
             .text_size(px(14.))
             .text_color(rgb(theme::colors(cx).text_secondary))
@@ -135,79 +143,6 @@ impl Mobile {
             .child(div().min_w_0().truncate().child(label))
             .child(picker::caret())
             .on_click(cx.listener(|this, _, w, cx| this.choose_model(w, cx)))
-    }
-
-    fn models(&self, cx: &Context<Self>) -> impl IntoElement {
-        let c = theme::colors(cx);
-        let mut list = column().id("models").overflow_y_scroll().p(px(16.));
-        let Some(models) = self
-            .reader
-            .models
-            .as_ref()
-            .filter(|m| !m.choices.is_empty())
-        else {
-            return list.child(empty(
-                Glyph::Cpu,
-                "No models available",
-                "This host hasn’t offered a model.",
-                cx,
-            ));
-        };
-        let mut previous = None;
-        for (i, choice) in models.choices.iter().enumerate() {
-            let specific = choice.route.model.is_some();
-            if previous != Some(specific) {
-                list = list.child(
-                    form::section(if specific { "Models" } else { "Agent defaults" }, cx)
-                        .when(previous.is_some(), |v| v.mt(px(16.))),
-                );
-                previous = Some(specific);
-            }
-            let mut routes = vec![choice.route.clone()];
-            for effort in &choice.efforts {
-                let mut route = choice.route.clone();
-                if let Some(m) = &mut route.model {
-                    m.reasoning_effort = Some(effort.clone());
-                    if route != choice.route {
-                        routes.push(route);
-                    }
-                }
-            }
-            for (j, route) in routes.into_iter().enumerate() {
-                let label = model_name(&route);
-                let selected = self.reader.route.as_ref() == Some(&route);
-                list = list.child(
-                    target(
-                        SharedString::from(format!("model-{i}-{j}")),
-                        label.clone(),
-                        cx,
-                    )
-                    .py(px(14.))
-                    .aria_selected(selected)
-                    .child(agent_mark(route.backend, 20.).text_color(rgb(if selected {
-                        c.accent
-                    } else {
-                        c.text_secondary
-                    })))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .text_color(rgb(c.text))
-                            .child(label),
-                    )
-                    .when(selected, |v| {
-                        v.child(glyph(Glyph::Check, 19.).text_color(rgb(c.accent)))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reader.route = Some(route.clone());
-                        this.reader.choosing = false;
-                        cx.notify();
-                    })),
-                );
-            }
-        }
-        list
     }
 
     fn catalog(

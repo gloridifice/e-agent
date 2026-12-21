@@ -18,8 +18,14 @@ impl Mobile {
             Item::Thinking(_) | Item::Tool { .. } | Item::Progress(_) => {
                 unreachable!("activity block")
             }
-            Item::Notice(text) => (Some(Glyph::CircleAlert), text.clone()),
-            Item::TurnOutcome(text) => (Some(Glyph::Info), text.clone()),
+            Item::Notice(text) | Item::TurnOutcome(text) => {
+                return column()
+                    .flex_shrink_0()
+                    .text_center()
+                    .text_size(px(13.))
+                    .text_color(rgb(c.message_secondary))
+                    .child(text.clone());
+            }
             Item::Status(s) => (
                 Some(Glyph::Info),
                 s.text(std::time::Instant::now(), |_, en| en).1,
@@ -28,7 +34,6 @@ impl Mobile {
             Item::Btw(exchange) => (Some(Glyph::MessageSquare), exchange.question.clone()),
         };
         let text = SharedString::from(body);
-        let tools = copy(("copy", i), text.clone(), cx);
         let block = column().flex_shrink_0();
         if let Some(symbol) = symbol {
             return block.child(
@@ -36,32 +41,44 @@ impl Mobile {
                     .gap(px(8.))
                     .text_color(rgb(c.text_secondary))
                     .child(glyph(symbol, 16.))
-                    .child(caption(text, cx).flex_1())
-                    .child(tools),
+                    .child(caption(text, cx).flex_1()),
             );
         }
         if matches!(msg, Item::Answer(_)) {
-            let prose = rich::prose(text, ("prose", i), w, cx);
+            let prose = rich::prose(text.clone(), ("prose", i), w, cx);
             block
                 .child(
                     r.markdown
                         .clone()
                         .view(base::TextView::markdown(("body", i), prose), cx),
                 )
-                .child(tools)
+                .child(self.copy_button(at, text, cx))
         } else {
+            let source = r.index.source(at);
+            let showing = r.copying == Some(source);
             block
                 .items_end()
                 .child(
                     div()
+                        .id(("bubble", i))
+                        .role(Role::Button)
+                        .aria_label("Message actions")
+                        .aria_expanded(showing)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.reader.copying = (!showing).then_some(source);
+                            cx.notify();
+                        }))
+                        .min_h(px(44.))
                         .max_w(relative(0.86))
                         .bubble(cx)
                         .px(px(15.))
                         .py(px(10.))
                         .line_height(px(23.))
-                        .child(text),
+                        .child(text.clone()),
                 )
-                .child(tools)
+                .when(showing, |v| {
+                    v.child(self.copy_button(at, text, cx).justify_end())
+                })
         }
     }
 
@@ -186,13 +203,36 @@ impl Mobile {
         page.child(dock.child(self.compose_area(chat, w, cx)))
     }
 
+    fn submit(&mut self, delivery: PromptDelivery, w: &mut Window, cx: &mut Context<Self>) {
+        let r = &self.reader;
+        if r.uncertain || r.pending.is_some() || !r.chat.as_ref().is_some_and(|c| c.controller) {
+            return;
+        }
+        let text = r.composer.read(cx).text().to_string();
+        if !text.trim().is_empty()
+            && let Some(route) = r.route.clone()
+        {
+            dismiss(w, cx);
+            self.write(
+                Intent::Act(Action::Submit {
+                    text: text.clone(),
+                    route,
+                    delivery,
+                }),
+                Some(text),
+                cx,
+            );
+        }
+    }
+
     pub(super) fn composer(&self, chat: &Chat, cx: &mut Context<Self>) -> Div {
         let r = &self.reader;
         let c = theme::colors(cx);
         let count = r.actions.files.len();
+        let working = has_work(chat);
         let mut bar = row()
             .flex_none()
-            .gap(px(6.))
+            .gap(px(if working { 2. } else { 6. }))
             .child(
                 target("attachments", format!("Attachments: {count}"), cx)
                     .justify_center()
@@ -209,12 +249,10 @@ impl Mobile {
                     })),
             )
             .child(div().min_w_0().flex_1().child(self.model_button(cx)));
-        if has_work(chat) {
+        if working {
             bar = bar.child(
-                target("stop", "Stop conversation", cx)
-                    .size(px(44.))
-                    .justify_center()
-                    .child(div().size(px(16.)).rounded(px(3.)).bg(rgb(c.text)))
+                icon("stop", "Stop conversation", Glyph::Pause, cx)
+                    .text_color(rgb(c.text))
                     .on_click(cx.listener(|this, _, w, cx| {
                         dismiss(w, cx);
                         this.reader.actions.mentions.close();
@@ -224,39 +262,30 @@ impl Mobile {
             );
         }
         if r.route.is_some() && !r.uncertain {
+            let tint = if r.composer.read(cx).text().len() == 0 {
+                c.text_muted
+            } else {
+                c.accent
+            };
+            let (label, symbol, delivery) = if working {
+                bar = bar.child(
+                    icon("after-turn", "Send after this turn", Glyph::Circle, cx)
+                        .text_color(rgb(tint))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.submit(PromptDelivery::AfterTurn, w, cx)
+                        })),
+                );
+                ("Send as soon as possible", Glyph::Zap, PromptDelivery::Asap)
+            } else {
+                ("Send", Glyph::ArrowUp, PromptDelivery::AfterTurn)
+            };
             bar = bar.child(
-                icon("send", "Send", Glyph::ArrowUp, cx)
+                icon("send", label, symbol, cx)
                     .rounded_full()
-                    .bg(rgb(if r.composer.read(cx).text().len() == 0 {
-                        c.text_muted
-                    } else {
-                        c.accent
-                    }))
+                    .bg(rgb(tint))
                     .text_color(rgb(c.background))
                     .active(move |s| s.bg(rgb(c.link_hover)))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        let text = this.reader.composer.read(cx).text().to_string();
-                        if !text.trim().is_empty()
-                            && !this.reader.uncertain
-                            && let Some(chat) = this.reader.chat.as_ref().filter(|c| c.controller)
-                            && let Some(route) = this.reader.route.clone()
-                        {
-                            dismiss(w, cx);
-                            this.write(
-                                Intent::Act(Action::Submit {
-                                    text: text.clone(),
-                                    route,
-                                    delivery: if has_work(chat) && this.reader.actions.asap {
-                                        PromptDelivery::Asap
-                                    } else {
-                                        PromptDelivery::AfterTurn
-                                    },
-                                }),
-                                Some(text),
-                                cx,
-                            );
-                        }
-                    })),
+                    .on_click(cx.listener(move |this, _, w, cx| this.submit(delivery, w, cx))),
             );
         }
         column()
@@ -265,35 +294,14 @@ impl Mobile {
             .my(px(6.))
             .p(px(6.))
             .composer(cx)
-            .child(
-                row()
-                    .items_start()
-                    .child(input::hinted_textarea(
-                        div().flex_1().min_w_0().min_h(px(44.)),
-                        &r.composer,
-                        "Message · @ for project files",
-                        Default::default(),
-                        cx,
-                        |field| field.min_h(px(44.)),
-                    ))
-                    .when(has_work(chat) && !r.uncertain && r.route.is_some(), |row| {
-                        let timing = if r.actions.asap { "ASAP" } else { "After turn" };
-                        row.child(
-                            target("delivery", format!("Delivery: {timing}"), cx)
-                                .text_size(px(13.))
-                                .gap(px(5.))
-                                .px(px(6.))
-                                .child(timing)
-                                .child(glyph(Glyph::ChevronDown, 14.))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    dismiss(w, cx);
-                                    this.reader.actions.mentions.close();
-                                    this.reader.actions.timing = true;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
+            .child(input::hinted_textarea(
+                div().w_full().min_w_0().min_h(px(44.)),
+                &r.composer,
+                "Message · @ for project files",
+                Default::default(),
+                cx,
+                |field| field.min_h(px(44.)),
+            ))
             .child(bar)
     }
 }

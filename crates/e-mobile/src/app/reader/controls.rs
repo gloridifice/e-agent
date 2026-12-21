@@ -131,20 +131,53 @@ pub(super) fn search(state: &Entity<InputState>, hint: &'static str, cx: &App) -
         )
 }
 
-pub(super) fn copy(
-    id: impl Into<ElementId>,
-    source: impl Into<SharedString>,
-    cx: &App,
-) -> Stateful<Div> {
-    let source = source.into();
-    target(id, "Copy", cx)
-        .w(px(44.))
-        .justify_center()
-        .text_color(rgb(theme::colors(cx).text_secondary))
-        .child(glyph(Glyph::Copy, 16.))
-        .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(source.to_string()))
-        })
+impl Mobile {
+    pub(super) fn copy_button(
+        &self,
+        at: usize,
+        text: impl Into<SharedString>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = ("copy", self.reader.index.token(at));
+        let source = self.reader.index.source(at);
+        let text = text.into();
+        let c = theme::colors(cx);
+        let copied = self
+            .reader
+            .copied
+            .as_ref()
+            .is_some_and(|(key, _)| *key == source);
+        let button = if copied {
+            let label = localized("已复制", "Copied");
+            target(id, label, cx)
+                .text_color(rgb(c.success))
+                .text_size(px(14.))
+                .child(glyph(Glyph::Check, 16.))
+                .child(label)
+        } else {
+            target(id, "Copy", cx)
+                .w(px(44.))
+                .text_color(rgb(c.text_secondary))
+                .child(glyph(Glyph::Copy, 16.))
+        };
+        button.on_click(cx.listener(move |this, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            let reset = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.reader.copied = None;
+                    if this.reader.copying == Some(source) {
+                        this.reader.copying = None;
+                    }
+                    cx.notify();
+                });
+            });
+            this.reader.copied = Some((source, reset));
+            cx.notify();
+        }))
+    }
 }
 
 pub(super) fn dismiss(w: &mut Window, cx: &mut App) {

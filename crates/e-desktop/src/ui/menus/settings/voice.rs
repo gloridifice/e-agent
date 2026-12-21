@@ -3,7 +3,7 @@ mod correction_settings;
 use crate::{
     ui::dictation::size,
     voice::{
-        MODELS, Model,
+        Adapter, MODELS, Model,
         downloads::{Action, Phase, Progress, Resource},
     },
 };
@@ -12,24 +12,26 @@ use e_native_ui::components::surface::ControlSize;
 impl Desktop {
     fn engine_tabs(&self, w: &mut Window, cx: &Cx) -> Div {
         let config = &self.voice.config;
-        let selected = if config.cloud {
-            2
-        } else {
-            usize::from(config.sensevoice)
-        };
+        let adapters = [
+            #[cfg(target_os = "macos")]
+            (Adapter::MacOs, "macOS"),
+            (Adapter::Whisper, "Whisper"),
+            (Adapter::SenseVoice, "SenseVoice"),
+            (Adapter::Cloud, tr("云端 API", "Cloud API")),
+        ];
+        let selected = adapters
+            .iter()
+            .position(|(a, _)| *a == config.adapter)
+            .unwrap();
         let choices = Segments::new("voice-engine", selected, w);
         let mut tabs = choices.container(cx);
-        for (i, label) in ["Whisper", "SenseVoice", tr("云端 API", "Cloud API")]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, (adapter, label)) in adapters.into_iter().enumerate() {
             tabs = tabs.child(
                 choices
                     .item(i, ("voice-mode", i), label, cx)
                     .on_click(click(cx, move |s, _, _| {
-                        s.voice.config.cloud = i == 2;
-                        s.voice.config.sensevoice = i == 1;
-                        if i == 2 {
+                        s.voice.config.adapter = adapter;
+                        if s.voice.config.local_model().is_none() {
                             s.voice.mirror_expanded = false;
                         }
                         s.voice.message = None;
@@ -236,11 +238,10 @@ impl Desktop {
             })
     }
 
-    fn local_settings(&self, w: &mut Window, cx: &Cx) -> Div {
-        let m = self.voice.config.selected();
+    fn local_settings(&self, m: &'static Model, w: &mut Window, cx: &Cx) -> Div {
         let info = self.voice.downloads.resource(m);
         let mut body = column().flex_none().gap(px(9.)).child(secondary_label(
-            if self.voice.config.sensevoice {
+            if self.voice.config.adapter == Adapter::SenseVoice {
                 tr(
                     "中文、粤语、英语、日语和韩语 · 本地 CPU · 不支持自定义词典",
                     "Chinese, Cantonese, English, Japanese and Korean · CPU · No vocabulary hints",
@@ -377,7 +378,7 @@ impl Desktop {
             .text_size(type_size(13.))
             .child(section(tr("识别引擎", "Speech engine"), cx))
             .child(self.engine_tabs(w, cx));
-        if config.cloud {
+        if config.adapter == Adapter::Cloud {
             body = body.child(secondary_label(
                 tr(
                     "停止录音后，音频和词典将发送到以下地址。填写环境变量名，不要粘贴密钥。",
@@ -400,8 +401,33 @@ impl Desktop {
                     ),
                 );
             }
-        } else {
-            body = body.child(self.local_settings(w, cx));
+        } else if let Some(model) = config.local_model() {
+            body = body.child(self.local_settings(model, w, cx));
+        }
+        #[cfg(target_os = "macos")]
+        if config.adapter == Adapter::MacOs {
+            let online = Toggle::new(
+                "voice-apple-online",
+                tr("允许 Apple 在线识别", "Allow online recognition by Apple"),
+                config.allow_apple_online,
+            )
+            .on_toggle(
+                w,
+                cx,
+                click(cx, |s, _, _| {
+                    s.voice.config.allow_apple_online = !s.voice.config.allow_apple_online;
+                }),
+            );
+            body = body
+                .child(secondary_label(tr(
+                    "使用 macOS 默认语音语言和自定义词典。请在系统设置 → 键盘 → 听写中启用相应语言。",
+                    "Uses the default macOS speech language and vocabulary hints. Enable the language in System Settings → Keyboard → Dictation.",
+                ), cx))
+                .child(online)
+                .child(secondary_label(tr(
+                    "默认仅在本机识别。开启后，若本机识别不可用，录音期间音频和词典可能会发送给 Apple。",
+                    "On-device only by default. If enabled and local recognition is unavailable, audio and vocabulary may go to Apple during recording.",
+                ), cx));
         }
         let hold = tr("输入框内长按空格说话", "Hold Space in the composer to talk");
         let shortcut = self
@@ -445,7 +471,7 @@ impl Desktop {
                 input(&self.voice.fields[3], cx)
                     .context_menu(text_context(cx, self.voice.fields[3].clone())),
             )
-            .when(config.sensevoice && !config.cloud, |f| {
+            .when(config.adapter == Adapter::SenseVoice, |f| {
                 f.child(description(
                     tr(
                         "SenseVoice 识别不使用词典；校正仍可使用。",

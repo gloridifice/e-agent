@@ -1,7 +1,7 @@
 use super::*;
 use crate::client::workspace::{Chat, Op, Open, Signal, Target};
 use e_client::{
-    conversation::{Applied, Index, Item},
+    conversation::{Applied, Index, Item, Source},
     devices::ProjectView,
 };
 use e_native_ui::{Glyph, components::glyph, content::rich};
@@ -27,6 +27,7 @@ mod actions;
 mod chat;
 mod controls;
 mod sidebar;
+mod thumbnails;
 mod workspace;
 use controls::*;
 pub(super) use sidebar::Sidebar;
@@ -64,7 +65,7 @@ pub(super) struct Reader {
     branch: Option<String>,
     models: Option<Models>,
     route: Option<Route>,
-    choosing: bool,
+    choosing: Option<workspace::ModelPicker>,
     search: Entity<InputState>,
     chat: Option<Chat>,
     index: Index,
@@ -73,7 +74,10 @@ pub(super) struct Reader {
     composer: Entity<TextareaState>,
     drafts: HashMap<(WorkspaceKey, String), Draft>,
     visibility: HashMap<(WorkspaceKey, String), bool>,
-    resource: Option<e_client::conversation::Source>,
+    resource: Option<Source>,
+    copying: Option<Source>,
+    copied: Option<(Source, Task<()>)>,
+    thumbnails: thumbnails::Thumbnails,
     pending: Option<Option<String>>,
     uncertain: bool,
     preview: Option<String>,
@@ -98,7 +102,7 @@ impl Reader {
             branch: None,
             models: None,
             route: None,
-            choosing: false,
+            choosing: None,
             search,
             chat: None,
             index: Index::default(),
@@ -108,6 +112,9 @@ impl Reader {
             drafts: HashMap::new(),
             visibility: HashMap::new(),
             resource: None,
+            copying: None,
+            copied: None,
+            thumbnails: Default::default(),
             pending: None,
             uncertain: false,
             preview: None,
@@ -160,6 +167,9 @@ impl Reader {
         w.blur(cx);
         w.dismiss_virtual_keyboard();
         self.resource = None;
+        self.copying = None;
+        self.copied = None;
+        self.thumbnails = Default::default();
         self.composer = Self::new_composer(w, cx);
         self.listener = None;
         self.project = None;
@@ -171,7 +181,7 @@ impl Reader {
         self.branch = None;
         self.pending = None;
         self.uncertain = false;
-        self.choosing = false;
+        self.choosing = None;
         self.preview = None;
         self.actions = actions::Panel::default();
         self.image = None;
@@ -181,26 +191,27 @@ impl Reader {
     }
 }
 
+fn effort_label(backend: BackendId, effort: &str) -> &str {
+    if backend == BackendId::Codex && effort == "persistent" {
+        "∞ Long task"
+    } else {
+        effort
+    }
+}
+
 fn model_name(route: &Route) -> String {
-    let backend = route.backend.display_name();
     match &route.model {
         Some(model) => format!(
-            "{backend} · {}/{}{}",
+            "{}/{}{}",
             model.provider,
             model.model,
             model
                 .reasoning_effort
                 .as_ref()
-                .map(
-                    |s| if s == "persistent" && route.backend == BackendId::Codex {
-                        " · ∞ Long task".into()
-                    } else {
-                        format!(" · {s}")
-                    }
-                )
+                .map(|s| format!(" · {}", effort_label(route.backend, s)))
                 .unwrap_or_default()
         ),
-        None => backend.to_string(),
+        None => "Default".into(),
     }
 }
 
@@ -265,6 +276,7 @@ impl Mobile {
                         .clone()
                         .or_else(|| m.choices.first().map(|v| v.route.clone()))
                 });
+                r.choosing = None;
                 r.models = models;
             }
             Signal::Recent(page) => {
@@ -302,6 +314,7 @@ impl Mobile {
                             .update(cx, |state, cx| state.set_value(draft.text, w, cx));
                     }
                 }
+                r.thumbnails.retain(&r.index);
                 if r.resource.is_some_and(|src| r.index.current(src).is_none()) {
                     r.image = None;
                     r.preview = None;
@@ -352,16 +365,20 @@ impl Mobile {
                 r.branch = None;
                 r.preview = None;
                 r.actions.retire();
+                r.copying = None;
+                r.copied = None;
+                r.thumbnails = Default::default();
                 r.resource = None;
                 r.image = None;
                 r.confirm = None;
                 r.ops = None;
-                r.choosing = false;
+                r.choosing = None;
                 if matches!(signal, Signal::Retired) && self.notice.is_none() {
                     self.notice = Some("Workspace unavailable. Return to Devices and reconnect.");
                 }
             }
             Signal::Error(error) => self.notice = Some(error),
+            Signal::Thumbnail(source, bytes) => r.thumbnails.receive(&r.index, source, bytes),
             Signal::Image(source, bytes) => {
                 if r.index.current(source).is_some() {
                     r.resource = Some(source);
@@ -439,13 +456,11 @@ impl Mobile {
         let r = &mut self.reader;
         r.resource = None;
         self.notice = None;
-        if r.choosing {
-            r.choosing = false;
+        if r.choosing.is_some() {
+            r.choosing = None;
         } else if r.preview.is_some() || r.image.is_some() {
             r.preview = None;
             r.image = None;
-        } else if r.actions.timing {
-            r.actions.timing = false;
         } else if r.actions.visible {
             r.actions.visible = false;
         } else {

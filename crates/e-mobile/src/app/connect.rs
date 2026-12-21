@@ -8,6 +8,8 @@ pub(super) struct Connect {
     password: Entity<InputState>,
     remember: bool,
     help: bool,
+    browser: Option<discovery::Browser>,
+    nearby: bool,
     request: u64,
     problem: Option<&'static str>,
 }
@@ -47,8 +49,16 @@ impl Connect {
             password: pairing_input(true, w, cx),
             remember: false,
             help: false,
+            browser: None,
+            nearby: false,
             request: 0,
             problem: None,
+        }
+    }
+
+    pub fn discover(&mut self, active: bool, cx: &mut Context<Mobile>) {
+        if active != self.browser.is_some() {
+            self.browser = active.then(|| discovery::Browser::new(cx));
         }
     }
 
@@ -96,6 +106,7 @@ impl Mobile {
             .address
             .update(cx, |s, cx| s.set_value("", w, cx));
         self.connect.adding = true;
+        self.connect.nearby = false;
         self.connect.problem = None;
         self.connect.remember = false;
         self.notice = None;
@@ -143,7 +154,13 @@ impl Mobile {
         let editing = form.address.focus_handle(cx).is_focused(w)
             || form.password.focus_handle(cx).is_focused(w);
         let waiting = self.devices.pairing.filter(|(_, p)| *p == Pairing::Waiting);
-        let back = form.help || (!self.devices.outgoing.is_empty() && waiting.is_none());
+        let back =
+            form.help || form.nearby || (!self.devices.outgoing.is_empty() && waiting.is_none());
+        let nearby = form
+            .browser
+            .as_ref()
+            .map(|b| b.nearby(&self.devices))
+            .unwrap_or_default();
         let mut bar = row().flex_none().w_full().min_h(px(56.)).justify_between();
         if back {
             bar = bar.child(
@@ -152,7 +169,9 @@ impl Mobile {
                     .child(glyph(Glyph::ArrowLeft, 18.))
                     .child("Back")
                     .on_click(cx.listener(|this, _, w, cx| {
-                        if this.connect.help {
+                        if this.connect.nearby {
+                            this.connect.nearby = false;
+                        } else if this.connect.help {
                             this.connect.help = false;
                         } else {
                             this.connect.adding = false;
@@ -176,7 +195,7 @@ impl Mobile {
                         w.dismiss_virtual_keyboard();
                     }),
             );
-        } else if !form.help && waiting.is_none() {
+        } else if !form.help && !form.nearby && waiting.is_none() {
             bar = bar.child(
                 touch_button("pair-help", Variant::Ghost, cx)
                     .aria_label("Pairing help")
@@ -193,8 +212,11 @@ impl Mobile {
             .max_w(px(476.))
             .flex_none()
             .gap(px(16.))
-            .when(!form.help, |v| v.my_auto());
-        if form.help {
+            .when(!form.help, |v| v.mt_auto())
+            .when(!form.help && !form.nearby, |v| v.mb_auto());
+        if form.nearby {
+            content = content.child(self.lan_devices(nearby, cx));
+        } else if form.help {
             content = content.child(setup(cx));
         } else if let Some((request, _)) = waiting {
             content = content
@@ -233,7 +255,23 @@ impl Mobile {
                     },
                     cx,
                 ))
-                .child(self.fields(w, cx));
+                .child(self.fields(w, cx))
+                .when(!nearby.is_empty(), |page| {
+                    let label = format!("{} {}", discovery::label(), nearby.len());
+                    page.child(
+                        touch_button("nearby", Variant::Default, cx)
+                            .aria_label(label.clone())
+                            .child(glyph(Glyph::Globe, 18.))
+                            .child(div().flex_1().child(label))
+                            .child(glyph(Glyph::ChevronRight, 16.))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                w.blur(cx);
+                                w.dismiss_virtual_keyboard();
+                                this.connect.nearby = true;
+                                cx.notify();
+                            })),
+                    )
+                });
         }
         column()
             .flex_1()
@@ -258,6 +296,57 @@ impl Mobile {
                     .pb(px(20.))
                     .child(content),
             )
+    }
+
+    fn lan_devices(&self, nearby: Vec<discovery::Hint>, cx: &Context<Self>) -> Div {
+        let c = theme::colors(cx);
+        let mut page = column()
+            .gap(px(8.))
+            .child(form::section(discovery::label(), cx));
+        if nearby.is_empty() {
+            return page.child(form::secondary_label(
+                "No nearby hosts. Go back to enter an address.",
+                cx,
+            ));
+        }
+        for host in nearby {
+            let address = host.address.to_string();
+            page = page.child(
+                touch_button(
+                    SharedString::from(format!("host-{}", host.server.fingerprint())),
+                    Variant::Ghost,
+                    cx,
+                )
+                .aria_label(format!("{} · {address}", host.name))
+                .py(px(10.))
+                .gap(px(12.))
+                .child(glyph(Glyph::Monitor, 19.))
+                .child(
+                    column()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(4.))
+                        .child(div().text_color(rgb(c.text)).truncate().child(host.name))
+                        .child(form::secondary_label(address.clone(), cx)),
+                )
+                .child(glyph(Glyph::ChevronRight, 16.))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    let form = &mut this.connect;
+                    if form.address.read(cx).value().trim() != address {
+                        form.password = pairing_input(true, w, cx);
+                        form.remember = false;
+                    }
+                    form.address
+                        .update(cx, |s, cx| s.set_value(address.clone(), w, cx));
+                    form.nearby = false;
+                    form.problem = None;
+                    form.password.update(cx, |s, cx| s.focus(w, cx));
+                    w.request_virtual_keyboard();
+                    cx.notify();
+                })),
+            );
+        }
+        page
     }
 
     fn fields(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -318,13 +407,12 @@ impl Mobile {
                     ),
             )
             .child(
-                row()
-                    .justify_end()
-                    .gap(px(12.))
+                column()
+                    .flex_none()
+                    .gap(px(10.))
                     .when_some(form.problem, |r, text| {
                         r.child(
                             div()
-                                .flex_1()
                                 .min_w_0()
                                 .text_size(px(14.))
                                 .text_color(rgb(c.error))
@@ -334,7 +422,8 @@ impl Mobile {
                     .child(
                         touch_button("pair", Variant::Primary, cx)
                             .aria_label("Pair")
-                            .px(px(22.))
+                            .w_full()
+                            .min_h(px(48.))
                             .child(glyph(Glyph::Link, 17.))
                             .child("Pair")
                             .on_click(cx.listener(|this, _, w, cx| this.pair(w, cx))),
@@ -362,7 +451,7 @@ fn setup(cx: &App) -> Div {
         (
             Glyph::Link,
             "Enter the invitation",
-            "Enter the address, port and pairing code or password shown on the computer. Only remember hosts on a personal device.",
+            "Choose a LAN device or enter its address and port. Check the address, then enter the code or password shown on the computer.",
         ),
         (
             Glyph::CircleCheck,

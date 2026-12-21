@@ -15,7 +15,19 @@ use yummy_gpui::kit::{component::input::InputState, prelude::FluentBuilder, *};
 
 mod connect;
 mod devices;
+mod discovery;
 mod reader;
+
+fn localized(zh: &'static str, en: &'static str) -> &'static str {
+    unsafe extern "C" {
+        fn e_prefers_chinese() -> bool;
+    }
+    if unsafe { e_prefers_chinese() } {
+        zh
+    } else {
+        en
+    }
+}
 
 pub struct Mobile {
     reader: reader::Reader,
@@ -72,6 +84,7 @@ impl Mobile {
                 let _ = this.tx.try_send(Command::Refresh);
                 this.reader.resume();
             } else {
+                this.connect.discover(false, cx);
                 w.blur(cx);
                 w.dismiss_virtual_keyboard();
             }
@@ -143,6 +156,10 @@ impl Render for Mobile {
         let devices_page = self.reader.project.is_none()
             && !self.connect.adding
             && !self.devices.outgoing.is_empty();
+        let pairing = (self.reader.project.is_none() || wide)
+            && (self.connect.adding || self.devices.outgoing.is_empty())
+            && !matches!(self.devices.pairing, Some((_, Pairing::Waiting)));
+        self.connect.discover(pairing && w.is_window_active(), cx);
         let reveal =
             e_native_ui::components::motion::changed("devices-reveal", devices_page, 200., w, cx);
         let body = if self.reader.project.is_none() {

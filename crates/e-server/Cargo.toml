@@ -11,7 +11,7 @@ include = ["src/**", "tests/**", "README.md", "LICENSE.md"]
 
 [features]
 acceptance = []
-lan = ["e-runtime/lan"]
+lan = ["e-runtime/lan", "dep:mdns-sd"]
 
 [dependencies]
 e-agent-store = { workspace = true, features = ["host"] }
@@ -23,6 +23,7 @@ directories = "6"
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+mdns-sd = { version = "0.23.1", default-features = false, optional = true }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "0.0.29", default-features = false, features = ["deserialize"] }

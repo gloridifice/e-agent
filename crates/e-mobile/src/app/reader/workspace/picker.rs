@@ -2,6 +2,9 @@ use super::*;
 use e_native_ui::components::surface::ControlSize;
 use std::time::Duration;
 
+mod models;
+pub(in crate::app::reader) use models::ModelPicker;
+
 pub(super) fn agent_mark(backend: BackendId, size: f32) -> Svg {
     svg()
         .path(format!("agents/{}.svg", backend.name()))
@@ -9,14 +12,16 @@ pub(super) fn agent_mark(backend: BackendId, size: f32) -> Svg {
         .size(px(size))
 }
 
-pub(super) fn caret() -> Div {
-    div().flex_shrink_0().text_size(px(10.)).child("▲")
+pub(super) fn caret() -> impl IntoElement {
+    glyph(Glyph::ChevronUp, 15.)
 }
 
 impl Mobile {
     pub(super) fn choose_model(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         dismiss(w, cx);
-        self.reader.choosing = true;
+        self.reader.choosing = Some(ModelPicker::new(
+            self.reader.route.as_ref().map(|r| r.backend),
+        ));
         cx.notify();
     }
 
@@ -53,7 +58,10 @@ impl Mobile {
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(route.backend.display_name()),
+                            .child(route.model.as_ref().map_or_else(
+                                || route.backend.display_name().to_owned(),
+                                |model| model.model.clone(),
+                            )),
                     )
                     .child(caret())
                     .on_click(cx.listener(|this, _, w, cx| this.choose_model(w, cx))),
@@ -83,6 +91,24 @@ impl Mobile {
                     .pr(px(6.))
                     .border_b_1()
                     .border_color(rgb(c.surface))
+                    .when(
+                        self.reader
+                            .choosing
+                            .as_ref()
+                            .is_some_and(ModelPicker::nested),
+                        |bar| {
+                            bar.pl(px(4.)).child(
+                                icon("picker-back", "Back", Glyph::ArrowLeft, cx).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(picker) = &mut this.reader.choosing {
+                                            picker.back();
+                                            cx.notify();
+                                        }
+                                    }),
+                                ),
+                            )
+                        },
+                    )
                     .child(heading(title).flex_1())
                     .child(
                         icon("close-sheet", "Close", Glyph::Close, cx)

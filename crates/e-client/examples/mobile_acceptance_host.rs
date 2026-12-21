@@ -145,10 +145,23 @@ mod macos {
 
     async fn seed(endpoint: &Endpoint) -> Result<()> {
         let mut catalog = endpoint.connect().await?;
-        catalog.send(&ClientMessage::LocalCatalog { request: Request::Save {
-            backend: BackendId::Pi,
-            providers: serde_json::from_str(r#"[{"id":"fixture","name":"Fixture","models":[{"id":"sample","name":"Sample"},{"id":"alternate","name":"Alternate"}]}]"#)?,
-        }}).await?;
+        catalog
+            .send(&ClientMessage::LocalCatalog {
+                request: Request::Save {
+                    backend: BackendId::Pi,
+                    providers: serde_json::from_value(serde_json::json!([
+                        {"id":"fixture", "name":"Fixture", "models":[
+                            {"id":"sample", "name":"Sample", "reasoning":{"efforts":[
+                                {"id":"low", "name":"Low"}, {"id":"medium", "name":"Medium"},
+                                {"id":"high", "name":"High"}
+                            ]}},
+                            {"id":"alternate", "name":"Alternate"}
+                        ]},
+                        {"id":"lab", "name":"Lab", "models":[{"id":"sample", "name":"Sample"}]}
+                    ]))?,
+                },
+            })
+            .await?;
         match catalog.recv().await? {
             Some(Reply::Saved(Ok(()))) => Ok(()),
             Some(Reply::Saved(Err(message))) => bail!("catalog save: {message}"),

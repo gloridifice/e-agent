@@ -12,8 +12,6 @@ mod review;
 #[derive(Default)]
 pub(super) struct Panel {
     pub visible: bool,
-    pub timing: bool,
-    pub asap: bool,
     pub files: Vec<File>,
     pub stopping: bool,
     pub mentions: mentions::Mentions,
@@ -41,8 +39,6 @@ impl Panel {
         }
         if !has_work(chat) {
             self.stopping = false;
-            self.timing = false;
-            self.asap = false;
         }
         if let Some(old) = previous
             && (old.review != chat.review || old.children != chat.children)
@@ -195,31 +191,6 @@ impl Mobile {
                                 cx.notify();
                             })),
                     ),
-            );
-        }
-        list
-    }
-
-    pub(super) fn delivery(&self, cx: &Context<Self>) -> Div {
-        let mut list = column().p(px(16.));
-        for (asap, label) in [
-            (false, "After the current turn"),
-            (true, "As soon as possible"),
-        ] {
-            let selected = self.reader.actions.asap == asap;
-            list = list.child(
-                target(label, label, cx)
-                    .aria_selected(selected)
-                    .justify_between()
-                    .child(label)
-                    .when(selected, |v| {
-                        v.child(glyph(Glyph::Check, 18.).text_color(rgb(theme::colors(cx).accent)))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reader.actions.asap = asap;
-                        this.reader.actions.timing = false;
-                        cx.notify();
-                    })),
             );
         }
         list
