@@ -6,7 +6,7 @@ use std::{
 };
 
 use e_runtime::{RuntimeError, RuntimeErrorKind};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, Command},
@@ -17,7 +17,7 @@ use tokio::{
 
 use crate::native_process::{OwnedProcess, ProcessError};
 
-use super::{error, invalid, CONTROL_LIMIT, QUALIFIED_VERSIONS};
+use super::{error, invalid, request_id, CONTROL_LIMIT, QUALIFIED_VERSIONS};
 
 pub(crate) const MAX_FRAME: usize = 2 * 1024 * 1024;
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
@@ -71,14 +71,6 @@ pub(super) async fn check_version(
     exe: &Path,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<Option<&'static str>, RuntimeError> {
-    check_probe_version(exe, shutdown, false).await
-}
-
-pub(super) async fn check_probe_version(
-    exe: &Path,
-    shutdown: &mut watch::Receiver<bool>,
-    usage_only: bool,
-) -> Result<Option<&'static str>, RuntimeError> {
     let mut cmd = command(exe);
     cmd.arg("--version");
     let mut process = spawn(cmd)?;
@@ -109,9 +101,6 @@ pub(super) async fn check_probe_version(
                 .find(|&&allowed| version == allowed)
             {
                 return Ok(Some(qualified));
-            }
-            if usage_only && version == "2.1.330" {
-                return Ok(Some("2.1.330"));
             }
         }
     }
@@ -226,9 +215,108 @@ impl Drop for Transport {
     }
 }
 
+pub(super) async fn control(
+    pipe: &mut Transport,
+    session: &str,
+    request: Value,
+) -> Result<Value, RuntimeError> {
+    exchange(pipe, session, request, None).await
+}
+
+pub(super) async fn set_model(
+    pipe: &mut Transport,
+    session: &str,
+    selector: &str,
+    model: &str,
+) -> Result<Value, RuntimeError> {
+    let alias_notice = (selector != model).then(|| format!("{selector} ({model})"));
+    exchange(
+        pipe,
+        session,
+        json!({"subtype":"set_model", "model":selector}),
+        Some(alias_notice.as_deref().unwrap_or(model)),
+    )
+    .await
+}
+
+async fn exchange(
+    pipe: &mut Transport,
+    session: &str,
+    request: Value,
+    replay: Option<&str>,
+) -> Result<Value, RuntimeError> {
+    let id = request_id()?;
+    pipe.send(&json!({"type":"control_request", "request_id":id, "request":request}))
+        .await?;
+    timeout(CONTROL_LIMIT, async {
+        let mut replay = replay;
+        loop {
+            let frame = pipe.recv().await?;
+            let kind = text(&frame, "type");
+            if kind == Some("control_response") {
+                let response = frame.get("response").ok_or_else(invalid)?;
+                if text(response, "request_id") != Some(&id) {
+                    return Err(invalid());
+                }
+                return if text(response, "subtype") == Some("success") {
+                    Ok(response.get("response").cloned().unwrap_or(Value::Null))
+                } else {
+                    Err(error(
+                        RuntimeErrorKind::Rejected,
+                        "Claude Code rejected a native initialization or model control",
+                    ))
+                };
+            }
+            if text(&frame, "session_id") != Some(session) {
+                return Err(invalid());
+            }
+            if kind == Some("system")
+                && matches!(text(&frame, "subtype"), Some("status" | "ui_invalidate"))
+            {
+                continue;
+            }
+            // A setter's local command replay does not acknowledge the model or admit a prompt.
+            if kind == Some("user")
+                && frame["isReplay"].as_bool() == Some(true)
+                && frame["parent_tool_use_id"].is_null()
+                && text(&frame["message"], "role") == Some("user")
+                && replay.is_some_and(|model| {
+                    text(&frame["message"], "content")
+                        .and_then(|content| {
+                            content.strip_prefix("<local-command-stdout>Set model to ")
+                        })
+                        .and_then(|content| content.strip_suffix("</local-command-stdout>"))
+                        .is_some_and(|value| {
+                            value == model
+                                || value.strip_prefix('`').and_then(|v| v.strip_suffix('`'))
+                                    == Some(model)
+                        })
+                })
+            {
+                replay = None;
+                continue;
+            }
+            return Err(invalid());
+        }
+    })
+    .await
+    .map_err(|_| {
+        error(
+            RuntimeErrorKind::Transport,
+            "Claude Code control reply timed out",
+        )
+    })?
+}
+
+pub(super) fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key)?.as_str()
+}
+
 fn eof() -> RuntimeError {
-    error(RuntimeErrorKind::Transport,
-        "Claude Code closed or stopped responding on its streaming connection; native work was not retried")
+    error(
+        RuntimeErrorKind::Transport,
+        "Claude Code closed or stopped responding on its streaming connection; native work was not retried",
+    )
 }
 
 async fn read_json(

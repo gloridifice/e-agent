@@ -643,7 +643,9 @@ async fn prompt_refresh() {
         .unwrap()
         .unwrap()
         .success());
-    println!("Prompt refresh: configuration coalesced behind review, history retained and clean turns reused");
+    println!(
+        "Prompt refresh: configuration coalesced behind review, history retained and clean turns reused"
+    );
 }
 
 async fn owned_turns() {
@@ -1059,7 +1061,9 @@ async fn owned_turns() {
         .unwrap()
         .unwrap()
         .success());
-    println!("Claude native IPC: streamed turns, decisions, interruption, cleanup and cold handoff passed");
+    println!(
+        "Claude native IPC: streamed turns, decisions, interruption, cleanup and cold handoff passed"
+    );
 }
 
 async fn failure_cases() {
@@ -1067,7 +1071,8 @@ async fn failure_cases() {
     for case in [
         "missing",
         "model",
-        "usage-only-version",
+        "unqualified-version",
+        "wrong-effort",
         "refused-mcp",
         "extra-mcp",
         "version-mismatch",
@@ -1085,7 +1090,9 @@ async fn failure_cases() {
         fs::create_dir(&cwd).unwrap();
         let endpoint = Endpoint::new(root.join("state")).unwrap();
         let mut command = server(&root, &endpoint);
-        if case == "usage-only-version" {
+        if case == "unqualified-version" {
+            command.env("CLAUDE_FIXTURE_VERSION", "2.1.331");
+        } else if case == "wrong-effort" {
             command.env("CLAUDE_FIXTURE_VERSION", "2.1.330");
         }
         let mut server_process = command.spawn().unwrap();
@@ -1095,11 +1102,19 @@ async fn failure_cases() {
         } else {
             env::current_exe().unwrap()
         };
-        let route = (case == "model").then(|| ModelSelection {
-            provider: "claude".into(),
-            model: "wrong-model".into(),
-            reasoning_effort: None,
-        });
+        let route = match case {
+            "model" => Some(ModelSelection {
+                provider: "claude".into(),
+                model: "wrong-model".into(),
+                reasoning_effort: None,
+            }),
+            "wrong-effort" => Some(ModelSelection {
+                provider: "claude".into(),
+                model: "claude-fixture-1".into(),
+                reasoning_effort: Some("low".into()),
+            }),
+            _ => None,
+        };
         let mut client = Client::attach(connection, target(&cwd, exe, route.clone())).await;
         let id = client
             .action(Action::Submit {
@@ -1117,8 +1132,8 @@ async fn failure_cases() {
             assert!(!wire.contains("foreign provider payload"));
             let needle = match case {
                 "missing" => "executable not found",
-                "model" => "did not confirm the exact model",
-                "usage-only-version" => "Unsupported Claude Code CLI",
+                "model" | "wrong-effort" => "did not confirm the exact model and effort",
+                "unqualified-version" => "Unsupported Claude Code CLI",
                 "refused-mcp" | "extra-mcp" => {
                     "did not confirm the isolated application tool server"
                 }
@@ -1129,8 +1144,10 @@ async fn failure_cases() {
             wire.contains(needle).then_some(())
         })
         .await;
-        if case == "usage-only-version" {
+        if case == "unqualified-version" {
             assert!(!cwd.join("starts").exists());
+        } else if case == "wrong-effort" {
+            assert!(cwd.join("effort-readback").exists());
         }
         assert_eq!(
             fs::read_to_string(cwd.join("sends"))
@@ -1139,7 +1156,12 @@ async fn failure_cases() {
                 .count(),
             if matches!(
                 case,
-                "missing" | "model" | "usage-only-version" | "refused-mcp" | "extra-mcp"
+                "missing"
+                    | "model"
+                    | "unqualified-version"
+                    | "wrong-effort"
+                    | "refused-mcp"
+                    | "extra-mcp"
             ) {
                 0
             } else {

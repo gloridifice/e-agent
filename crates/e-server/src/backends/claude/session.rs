@@ -6,8 +6,7 @@ use std::{
 use e_runtime::{
     agent::{
         ActivityState, AgentStatus, AttachedSession, CatalogEvent, InteractionEvent, MessageSource,
-        ModelDescriptor, ModelProvider, ModelSelection, SessionEvent, TimelineEvent, TimelineFact,
-        TimelineRecord,
+        ModelProvider, ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
     },
     wait_for_deadline, AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, Capabilities,
     CommandEnvelope, LaunchRequest, OperationId, RuntimeCommand, RuntimeEndpoint, RuntimeError,
@@ -17,10 +16,11 @@ use serde_json::{json, Value};
 use tokio::time::{timeout, Instant};
 
 use super::{
-    allowed_tools, error, invalid, request_id, route_error,
-    tools::{self, text},
-    transport::{self, Transport},
-    valid_id, valid_route, CONTROL_LIMIT, PROVIDER,
+    allowed_tools, error, invalid,
+    models::Catalog,
+    request_id, route_error, tools,
+    transport::{self, control, text, Transport},
+    valid_id, valid_route, CATALOG_VERSION, CONTROL_LIMIT, PROVIDER,
 };
 
 const ADMISSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
@@ -33,30 +33,33 @@ type Result<T> = std::result::Result<T, RuntimeError>;
 pub(crate) async fn discover_models(cwd: &std::path::Path) -> Result<Vec<ModelProvider>> {
     let exe = transport::locate(super::executable(None)?)?;
     let (_stop, mut shutdown) = tokio::sync::watch::channel(false);
-    transport::check_version(&exe, &mut shutdown).await?;
+    let version = transport::check_version(&exe, &mut shutdown)
+        .await?
+        .ok_or_else(invalid)?;
     let session = request_id()?;
     let mut pipe = Transport::open(&exe, cwd, &session, None, "")?;
-    let result = timeout(
-        std::time::Duration::from_secs(20),
-        initialize(&mut pipe, &session, ""),
-    )
+    let result = timeout(e_runtime::agent::MODEL_DISCOVERY_TIMEOUT, async {
+        let catalog = initialize(&mut pipe, &session, "", version).await?;
+        if version == CATALOG_VERSION {
+            require_empty_mcp(&mut pipe, &session).await?;
+        }
+        let current = catalog.confirm(&mut pipe, &session, version, None).await?;
+        Ok(catalog.providers(&current.model))
+    })
     .await;
     pipe.close().await?;
-    let model = result.map_err(|_| {
+    result.map_err(|_| {
         error(
             RuntimeErrorKind::Transport,
             "Claude Code discovery timed out",
         )
-    })??;
-    Ok(providers(&model))
+    })?
 }
 
 pub(crate) async fn usage(cwd: &std::path::Path) -> Option<Vec<crate::usage::window::Window>> {
     let exe = transport::locate(super::executable(None).ok()?).ok()?;
     let (_stop, mut shutdown) = tokio::sync::watch::channel(false);
-    transport::check_probe_version(&exe, &mut shutdown, true)
-        .await
-        .ok()?;
+    transport::check_version(&exe, &mut shutdown).await.ok()??;
     let session = request_id().ok()?;
     let mut pipe = Transport::open(&exe, cwd, &session, None, "").ok()?;
     let result = async {
@@ -114,20 +117,6 @@ fn usage_distinguishes_missing_limits_from_spent_and_unused_windows() {
         .any(|w| w.minutes == 10080 && w.remaining == 100));
 }
 
-fn providers(model: &str) -> Vec<ModelProvider> {
-    vec![ModelProvider {
-        id: PROVIDER.into(),
-        name: "Claude Code".into(),
-        models: vec![ModelDescriptor {
-            id: model.into(),
-            name: model.into(),
-            description: None,
-            context_window: None,
-            reasoning: None,
-        }],
-    }]
-}
-
 pub(super) async fn run<T>(
     mut endpoint: RuntimeEndpoint,
     launch: LaunchRequest,
@@ -162,17 +151,30 @@ pub(super) async fn run<T>(
     outcome
 }
 
-async fn initialize(pipe: &mut Transport, session: &str, guidance: &str) -> Result<String> {
+async fn initialize(
+    pipe: &mut Transport,
+    session: &str,
+    guidance: &str,
+    version: &str,
+) -> Result<Catalog> {
     let init = control(
         pipe,
         session,
         json!({"subtype":"initialize", "appendSystemPrompt":guidance}),
     )
     .await?;
-    if !init.get("models").is_some_and(Value::is_array) {
-        return Err(invalid());
+    Catalog::read(&init, version)
+}
+
+async fn require_empty_mcp(pipe: &mut Transport, session: &str) -> Result<()> {
+    let status = control(pipe, session, json!({"subtype":"mcp_status"})).await?;
+    if status["mcpServers"] != json!([]) {
+        return Err(error(
+            RuntimeErrorKind::Rejected,
+            "Claude Code exposed servers outside the requested profile; nothing was sent",
+        ));
     }
-    current_model(pipe, session).await
+    Ok(())
 }
 
 async fn register<T>(
@@ -253,7 +255,13 @@ async fn serve<T>(
         Some((parent, _)) => parent.guidance(managed)?,
         None => launch.system_guidance,
     };
-    let model = initialize(pipe, &session, &guidance.join("\n\n")).await?;
+    let catalog = initialize(pipe, &session, &guidance.join("\n\n"), version).await?;
+    if version == CATALOG_VERSION {
+        require_empty_mcp(pipe, &session).await?;
+    }
+    let route = catalog
+        .confirm(pipe, &session, version, launch.initial_route.as_ref())
+        .await?;
     let mut application = HashSet::new();
     if let Some((parent, descriptor)) = parent {
         let bridge = if managed {
@@ -265,20 +273,14 @@ async fn serve<T>(
         };
         parent.confirm(bridge)?;
     }
-    if launch
-        .initial_route
-        .as_ref()
-        .is_some_and(|route| route.model != model)
-    {
-        return Err(route_error());
-    }
     let mut state = Session {
         events: endpoint.events.clone(),
         allowed: allowed_tools(launch.execution),
         application,
         cwd: launch.cwd,
         session,
-        model,
+        route,
+        catalog,
         version,
         turn: 0,
         active: None,
@@ -293,7 +295,7 @@ async fn serve<T>(
                 id: state.session.clone(),
                 status: AgentStatus::Idle,
                 provider: Some(PROVIDER.into()),
-                model: Some(state.model.clone()),
+                model: Some(state.route.model.clone()),
                 mode: None,
                 title: None,
                 workspace: Some(state.cwd.to_string_lossy().into_owned()),
@@ -335,7 +337,7 @@ async fn serve<T>(
             .map(Instant::into_std);
         tokio::select! {
             _ = wait_for_deadline(deadline) => return Err(error(RuntimeErrorKind::Uncertain,
-                "Claude Code did not confirm prompt admission or interruption; native work was not retried")),
+                "Claude Code did not confirm prompt admission, interruption or settlement; native work was not retried")),
             frame = pipe.recv() => state.receive(pipe, frame?).await?,
             command = endpoint.commands.recv() => match command {
                 Some(command) => state.command(pipe, command).await?,
@@ -346,82 +348,14 @@ async fn serve<T>(
     }
 }
 
-async fn control(pipe: &mut Transport, session: &str, request: Value) -> Result<Value> {
-    let id = request_id()?;
-    let mut model_notice = (text(&request, "subtype") == Some("set_model"))
-        .then(|| text(&request, "model"))
-        .flatten()
-        .map(|model| format!("<local-command-stdout>Set model to {model}</local-command-stdout>"));
-    pipe.send(&json!({"type":"control_request", "request_id":id, "request":request}))
-        .await?;
-    timeout(CONTROL_LIMIT, async {
-        loop {
-            let frame = pipe.recv().await?;
-            if text(&frame, "type") == Some("control_response") {
-                let response = frame.get("response").ok_or_else(invalid)?;
-                if text(response, "request_id") != Some(&id) {
-                    return Err(invalid());
-                }
-                return if text(response, "subtype") == Some("success") {
-                    Ok(response.get("response").cloned().unwrap_or(Value::Null))
-                } else {
-                    Err(error(
-                        RuntimeErrorKind::Rejected,
-                        "Claude Code rejected a native initialization or model control",
-                    ))
-                };
-            }
-            if text(&frame, "type") == Some("system")
-                && text(&frame, "subtype") == Some("ui_invalidate")
-            {
-                continue;
-            }
-            // The CLI replays a local command notice for set_model. It is not input admission.
-            if text(&frame, "session_id") == Some(session) {
-                if text(&frame, "type") == Some("system")
-                    && text(&frame, "subtype") == Some("status")
-                {
-                    continue;
-                }
-                if text(&frame, "type") == Some("user")
-                    && frame["isReplay"].as_bool() == Some(true)
-                    && frame.get("parent_tool_use_id").is_some_and(Value::is_null)
-                    && text(&frame["message"], "role") == Some("user")
-                    && model_notice
-                        .as_deref()
-                        .is_some_and(|notice| text(&frame["message"], "content") == Some(notice))
-                {
-                    model_notice = None;
-                    continue;
-                }
-            }
-            return Err(invalid());
-        }
-    })
-    .await
-    .map_err(|_| {
-        error(
-            RuntimeErrorKind::Transport,
-            "Claude Code control reply timed out",
-        )
-    })?
-}
-
-async fn current_model(pipe: &mut Transport, session: &str) -> Result<String> {
-    let directory = control(pipe, session, json!({"subtype":"get_context_usage"})).await?;
-    text(&directory, "model")
-        .filter(|id| valid_id(id))
-        .map(str::to_owned)
-        .ok_or_else(route_error)
-}
-
 struct Session {
     allowed: &'static str,
     application: HashSet<String>,
     events: RuntimeEventSender,
     cwd: PathBuf,
     session: String,
-    model: String,
+    route: ModelSelection,
+    catalog: Catalog,
     version: &'static str,
     turn: u64,
     active: Option<Active>,
@@ -437,6 +371,7 @@ struct Active {
     admission: Instant,
     initialized: bool,
     admitted: bool,
+    lifecycle_due: Option<Instant>,
     interrupted: Option<Interrupt>,
     terminal: Option<End>,
     native_error: bool,
@@ -487,6 +422,7 @@ impl Active {
             .map(|i| i.deadline)
             .into_iter()
             .chain((!self.admitted).then_some(self.admission))
+            .chain(self.lifecycle_due)
             .min()
     }
 
@@ -536,12 +472,8 @@ impl Session {
         self.emit(
             op,
             AgentEvent::Catalog(CatalogEvent::Models {
-                providers: providers(&self.model),
-                current: Some(ModelSelection {
-                    provider: PROVIDER.into(),
-                    model: self.model.clone(),
-                    reasoning_effort: None,
-                }),
+                providers: self.catalog.providers(&self.route.model),
+                current: Some(self.route.clone()),
             }),
         )
         .await
@@ -572,7 +504,7 @@ impl Session {
                     "parent_tool_use_id":null, "message":{"role":"user","content":input}})).await?;
                 self.active = Some(Active {
                     op, turn: self.turn, input_id: id, input: input.into(), admission: Instant::now() + ADMISSION_LIMIT,
-                    initialized: false, admitted: false, interrupted: None, terminal: None, native_error: false, auth_error: false,
+                    initialized: false, admitted: false, lifecycle_due: None, interrupted: None, terminal: None, native_error: false, auth_error: false,
                     message: None, step_base: 0, display_bytes: 0, received_bytes: 0, tools: HashMap::new(), reviews: Default::default(),
                 });
                 Ok(())
@@ -606,14 +538,19 @@ impl Session {
             }
             RuntimeCommand::Agent(AgentRequest::ModelGet | AgentRequest::Ping) if self.active.is_none() => self.catalog(Some(op)).await,
             RuntimeCommand::Agent(AgentRequest::ModelSet { provider, model, reasoning_effort }) if self.active.is_none() => {
-                if !valid_route(&ModelSelection { provider, model: model.clone(), reasoning_effort }) {
+                let requested = ModelSelection { provider, model, reasoning_effort };
+                if !valid_route(&requested) || !self.catalog.accepts(&requested) {
                     return self.reject(op, route_error()).await;
                 }
-                // A failed setter can have side effects. Retire rather than dispatch
-                // another prompt with the old model state after an ambiguous reply.
-                control(pipe, &self.session, json!({"subtype":"set_model","model":model})).await?;
-                self.model = current_model(pipe, &self.session).await?;
-                if self.model != model { return Err(route_error()); }
+                // Do not reuse the old route after an ambiguous mutation.
+                if self.route.model != requested.model {
+                    let selector = self.catalog.selector(&requested.model).unwrap_or(&requested.model);
+                    let set = transport::set_model(pipe, &self.session, selector, &requested.model).await?;
+                    if self.version == CATALOG_VERSION && text(&set, "model") != Some(&requested.model) {
+                        return Err(route_error());
+                    }
+                }
+                self.route = self.catalog.confirm(pipe, &self.session, self.version, Some(&requested)).await?;
                 self.catalog(Some(op)).await
             }
             _ => self.reject(op, error(RuntimeErrorKind::Unsupported,
@@ -656,6 +593,24 @@ impl Session {
         }
         if kind == "system" {
             return self.system(&frame);
+        }
+        if kind == "command_lifecycle" && self.version == CATALOG_VERSION {
+            let active = self
+                .active
+                .as_mut()
+                .filter(|turn| text(&frame, "command_uuid") == Some(&turn.input_id))
+                .ok_or_else(invalid)?;
+            match (text(&frame, "state"), active.terminal) {
+                (Some("queued" | "started"), None) if !active.admitted => {}
+                (Some("completed"), Some(End::Complete | End::Error))
+                | (Some("cancelled"), Some(End::Aborted | End::Error))
+                    if active.lifecycle_due.is_some() =>
+                {
+                    active.lifecycle_due = None;
+                }
+                _ => return Err(invalid()),
+            }
+            return Ok(());
         }
         let active = self
             .active
@@ -713,6 +668,13 @@ impl Session {
                 .await
             }
             "result" => {
+                if self.version == CATALOG_VERSION
+                    && frame
+                        .get("user_message_uuid")
+                        .is_some_and(|id| id != &active.input_id)
+                {
+                    return Err(invalid());
+                }
                 let end = match (
                     text(&frame, "subtype"),
                     frame["is_error"].as_bool(),
@@ -738,6 +700,9 @@ impl Session {
                 };
                 active.auth_error |= matches!(frame["api_error_status"].as_u64(), Some(401 | 403));
                 active.terminal = Some(end);
+                if self.version == CATALOG_VERSION {
+                    active.lifecycle_due = Some(Instant::now() + CONTROL_LIMIT);
+                }
                 Ok(())
             }
             _ => Err(invalid()),
@@ -754,7 +719,7 @@ impl Session {
                     .ok_or_else(invalid)?;
                 let cwd = text(frame, "cwd").ok_or_else(invalid)?;
                 let tools = frame["tools"].as_array().ok_or_else(invalid)?;
-                if text(frame, "model") != Some(&self.model)
+                if text(frame, "model") != Some(&self.route.model)
                     || text(frame, "claude_code_version") != Some(self.version)
                     || !std::fs::canonicalize(cwd).is_ok_and(|reported| reported == self.cwd)
                 {
@@ -774,7 +739,10 @@ impl Session {
                 }) || !application.is_empty()
                     || frame["mcp_servers"] != servers
                 {
-                    return Err(error(RuntimeErrorKind::Transport, "Claude Code exposed tools outside the requested profile; native work was not retried"));
+                    return Err(error(
+                        RuntimeErrorKind::Transport,
+                        "Claude Code exposed tools outside the requested profile; native work was not retried",
+                    ));
                 }
                 active.initialized = true;
             }
@@ -960,13 +928,18 @@ impl Session {
         if active.interrupted.as_ref().is_some_and(|i| !i.acknowledged) {
             return Ok(());
         }
+        if active.lifecycle_due.is_some() {
+            return Ok(());
+        }
         let auth = active.auth_error;
         if !active.admitted || active.tools.values().any(|tool| !tool.finished) {
             return Err(if auth {
                 auth_error()
             } else {
-                error(RuntimeErrorKind::Uncertain,
-                "Claude Code returned without confirming native input or outstanding tool settlement; native work was not retried")
+                error(
+                    RuntimeErrorKind::Uncertain,
+                    "Claude Code returned without confirming native input or outstanding tool settlement; native work was not retried",
+                )
             });
         }
         self.withdraw().await?;
@@ -1008,8 +981,10 @@ impl Session {
 }
 
 fn auth_error() -> RuntimeError {
-    error(RuntimeErrorKind::Rejected,
-        "Claude Code authentication failed; sign in using the native CLI or configure authorized gateway authentication in the service environment, then restart e-server if it changed")
+    error(
+        RuntimeErrorKind::Rejected,
+        "Claude Code authentication failed; sign in using the native CLI or configure authorized gateway authentication in the service environment, then restart e-server if it changed",
+    )
 }
 
 async fn decision_reply(pipe: &mut Transport, id: &str, input: Option<Value>) -> Result<()> {

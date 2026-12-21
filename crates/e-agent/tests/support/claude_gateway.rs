@@ -18,6 +18,9 @@ use tokio::{
 const WAIT: Duration = Duration::from_secs(25);
 pub const MODEL: &str = "claude-sonnet-4-6";
 pub const SECOND_MODEL: &str = "claude-sonnet-4-5";
+pub const CUSTOM_MODEL: &str = "fixture-pro";
+pub const LONG_CUSTOM_MODEL: &str = "fixture-pro[1m]";
+pub const CUSTOM_DEFAULT: &str = "fixture-flash[1m]";
 
 pub fn isolated(executable: &Path, root: &Path) -> Command {
     let mut command = Command::new(executable);
@@ -138,6 +141,7 @@ async fn respond(
     let mut first = String::new();
     reader.read_line(&mut first).await?;
     let mut content_length = 0;
+    let mut long_context = false;
     for _ in 0..96 {
         let mut line = String::new();
         reader.read_line(&mut line).await?;
@@ -149,6 +153,10 @@ async fn respond(
         };
         if name.eq_ignore_ascii_case("content-length") {
             content_length = value.trim().parse::<usize>().unwrap();
+        } else if name.eq_ignore_ascii_case("anthropic-beta") {
+            long_context = value
+                .split(',')
+                .any(|beta| beta.trim() == "context-1m-2025-08-07");
         }
     }
     assert!(content_length < 2 * 1024 * 1024);
@@ -173,9 +181,13 @@ async fn respond(
     let previous = messages
         .iter()
         .any(|message| message["role"] == "assistant");
-    let text = messages.last().unwrap()["content"].to_string();
+    let last = &messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .unwrap()["content"];
+    let text = last.to_string();
     let mut application = None;
-    let last = &messages.last().unwrap()["content"];
     let result = last
         .as_array()
         .and_then(|blocks| blocks.iter().find(|b| b["type"] == "tool_result"));
@@ -355,10 +367,26 @@ async fn respond(
     } else if text.contains("toolu_e_image") {
         assert!(text.contains("image/png"), "CLI did not read the PNG");
         7
+    } else if text.contains("loopback custom cold") {
+        assert!(long_context);
+        assert_eq!(request["output_config"]["effort"], "low");
+        24
+    } else if text.contains("loopback custom effort") {
+        assert!(long_context);
+        assert_eq!(request["output_config"]["effort"], "high");
+        25
+    } else if text.contains("loopback custom switch") {
+        assert!(!long_context);
+        assert_eq!(request["output_config"]["effort"], "medium");
+        26
     } else {
         panic!("unexpected or unauthenticated native model call");
     };
-    let model = if step <= 2 { MODEL } else { SECOND_MODEL };
+    let model = match step {
+        1 | 2 => MODEL,
+        24..=26 => CUSTOM_MODEL,
+        _ => SECOND_MODEL,
+    };
     assert_eq!(request["model"], model);
     observed.try_send((step, previous)).unwrap();
     socket

@@ -80,8 +80,12 @@ impl Plan {
         ensure!(
             self.route
                 .as_ref()
-                .is_none_or(|expected| Some(expected) == current),
-            "Claude Code did not confirm the requested model"
+                .is_none_or(|expected| current.is_some_and(|actual| expected.provider
+                    == actual.provider
+                    && expected.model == actual.model
+                    && (expected.reasoning_effort.is_none()
+                        || expected.reasoning_effort == actual.reasoning_effort))),
+            "Claude Code did not confirm the requested model and effort"
         );
         ensure!(
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
