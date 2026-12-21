@@ -72,7 +72,7 @@ node $runner run --plan target/local/plan.json
 
 ### Model compatibility
 
-After `build` and `doctor`, run this before qualifying an adapter or CLI update. Use a fresh output directory outside the project under test and trusted CLI installations. The command uses the selected registration profile (`EAGENT_CONFIG_DIR` when set). It never enables a disabled agent. Unlike `discover`, it **starts native workers** in temporary workspaces with existing native profiles. This can contact providers and create native session metadata. It sends no conversation input, grants no trust or permissions, and never retries a rejected selection as default.
+After `build` and `doctor`, run this before qualifying an adapter or CLI update. Use a fresh output directory outside the project under test and trusted CLI installations. The command uses the selected registration profile (`EAGENT_CONFIG_DIR` when set). It never enables a disabled agent. Unlike `discover`, it **starts native workers** in temporary workspaces with existing native profiles. This can contact providers and create native session metadata. It sends no conversation input, grants no trust or permissions, and never retries a rejected selection as default. Cursor can refuse fresh temporary directories. For that agent only, `--cursor-workspace DIR` selects an existing, already trusted workspace for both idle checks. Use a non-sensitive directory; the runner never adds trust.
 
 ```powershell
 node $runner compatibility --out $out

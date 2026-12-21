@@ -23,7 +23,7 @@ const help = `node tools/desktop-accept.mjs <command>
   build                                      compile and stage the debug pair
   doctor                                     check tools, native installation and GPUI
   discover --out DIR                         prompt-free inventory.json
-  compatibility --out DIR [--reference FILE] fresh idle sessions; no prompts or trust decisions
+  compatibility --out DIR [--reference FILE] [--cursor-workspace DIR] idle sessions only
   plan --mode fixture|offline|live --out DIR [--inventory FILE --selection FILE] [--only CASE,...] [--suite smoke|full]
   run --plan FILE [--live DIGEST] [--out DIR]
   review DIR [--failed]                      read-only; honors optional review.json
@@ -35,7 +35,7 @@ const {
   allowPositionals: true,
   options: {
     ...Object.fromEntries(
-      ['mode', 'inventory', 'selection', 'suite', 'only', 'out', 'plan', 'live', 'reference'].map((k) => [
+      ['mode', 'inventory', 'selection', 'suite', 'only', 'out', 'plan', 'live', 'reference', 'cursor-workspace'].map((k) => [
         k,
         { type: 'string' },
       ]),
@@ -114,7 +114,9 @@ function compatibility(dir, inventory) {
     function inspect(model, switchTo = null) {
       try {
         return JSON.parse(exec(exe, ['--inspect-model'], {
-          input: JSON.stringify([{ backend, model }, switchTo]), stdio: ['pipe', 'pipe', 'pipe'], timeout: 55000,
+          input: JSON.stringify([{ backend, model }, switchTo,
+            backend === 'cursor' && opts['cursor-workspace'] ? resolve(opts['cursor-workspace']) : null]),
+          stdio: ['pipe', 'pipe', 'pipe'], timeout: 55000,
         }));
       } catch { return { error: 'session helper failed or timed out' }; }
     }

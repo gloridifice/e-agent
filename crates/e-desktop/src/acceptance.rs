@@ -69,13 +69,21 @@ fn models(providers: &[e_runtime::agent::ModelProvider]) -> Vec<Value> {
 pub async fn inspect_model() -> Result<()> {
     own_process_tree()?;
     e_server::storage::initialize_environment()?;
-    let (route, switch_to): (
+    let (route, switch_to, cursor_workspace): (
         e_runtime::shared_session::Route,
         Option<e_runtime::agent::ModelSelection>,
+        Option<PathBuf>,
     ) = serde_json::from_reader(std::io::stdin())?;
     ensure!(registrations()?.contains(route.backend), "disabled agent");
-    let cwd = tempfile::tempdir()?;
-    let result = match e_server::acceptance::inspect_session(cwd.path(), route, switch_to).await {
+    ensure!(
+        cursor_workspace
+            .as_ref()
+            .is_none_or(|p| route.backend == BackendId::Cursor && p.is_absolute() && p.is_dir()),
+        "invalid Cursor workspace"
+    );
+    let temp = tempfile::tempdir()?;
+    let cwd = cursor_workspace.as_deref().unwrap_or(temp.path());
+    let result = match e_server::acceptance::inspect_session(cwd, route, switch_to).await {
         Ok(observed) => {
             json!({"models":models(&observed.providers),"current":observed.current,"switched":observed.switched})
         }
