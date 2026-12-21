@@ -137,6 +137,7 @@ pub(crate) struct Dictation {
     pub config: Config,
     pub(super) correction_adapter: Entity<SelectState<Vec<CorrectionAdapter>>>,
     pub fields: [Entity<InputState>; 5],
+    pub mirror_expanded: bool,
     pub rules: Entity<TextareaState>,
     pub correction_key: Entity<InputState>,
     pub correction_worker: Option<Worker>,
@@ -252,6 +253,7 @@ impl Dictation {
             fixture: false,
             config,
             fields,
+            mirror_expanded: false,
             dir,
             downloads,
             acknowledged: None,
@@ -438,20 +440,13 @@ impl Desktop {
         {
             self.popup(Menu::Settings, w, cx);
             self.menu_index = 4;
-            self.voice.message = Some(
-                if config.cloud {
-                    tr(
-                        "请检查服务地址、模型和密钥环境变量",
-                        "Check endpoint, model and API key environment variable",
-                    )
-                } else {
-                    tr(
-                        "请选择并下载本地模型，或配置云端听写",
-                        "Download a local model or configure cloud dictation",
-                    )
-                }
-                .into(),
-            );
+            self.voice.message = config.cloud.then(|| {
+                tr(
+                    "请检查服务地址、模型和密钥环境变量",
+                    "Check endpoint, model and API key environment variable",
+                )
+                .into()
+            });
             cx.notify();
             return;
         }
