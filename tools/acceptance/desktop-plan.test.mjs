@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { plan, validate } from './desktop-plan.mjs';
+import { assessModels } from './desktop-models.mjs';
 
 function request() {
   const row = {
@@ -66,6 +67,30 @@ test('no fallback to a native default, ambiguous or unpriced route', () => {
   assert.deepEqual(dsh.cases[0].policy.sends, [{ backend: 'dsh', model: null }, { backend: 'dsh', model: null }]);
   assert.throws(() => validate(dsh, 'a'), /explicit/);
   validate(dsh, 'a', dsh.digest);
+  args.inventory.agents.dsh = args.inventory.agents.pi;
+  args.selection.routes.dsh = args.selection.routes.pi;
+  const exact = plan(args);
+  assert.deepEqual(exact.cases[0].policy.sends[0], {
+    backend: 'dsh', model: { provider: 'lab', model: 'test/v1', reasoning_effort: 'low' },
+  });
+  assert.throws(() => validate(exact, 'a', dsh.digest), /explicit/);
+});
+
+test('compatibility distinguishes missing picker models, native aliases and wrong effort from blocked startup', () => {
+  const luna = { provider: 'cursor', model: 'gpt-6-luna', efforts: ['none', 'medium'] };
+  const models = [luna, { provider: 'cursor', model: 'auto', efforts: [] }];
+  const agent = { enabled: true, installed: true, status: 'ready', models, discovered: models };
+  const inspect = (route, switched) => ({ models, switched, current: route ?? { provider: 'cursor', model: 'auto' } });
+  const assess = (change, session = inspect) => assessModels({ ...agent, ...change }, '1.0.0', session);
+  assert.equal(assess({}).status, 'PASS');
+  assert.equal(assess({ models: [] }).status, 'FAIL');
+  assert.equal(assess({ models: [luna] }).status, 'FAIL');
+  assert.equal(assess({}, () => ({ models: [{ ...luna, model: 'gpt-6-luna-none' }] })).status, 'FAIL');
+  assert.equal(assess({}, (r, switched) => r ? { switched, current: { ...r, reasoning_effort: 'medium' } } : inspect(null)).status, 'FAIL');
+  assert.equal(assess({}, (r) => inspect(r, r)).failures[0].reason, 'switch not confirmed');
+  assert.equal(assess({}, () => ({ error: 'workspace trust required' })).status, 'BLOCKED');
+  assert.equal(assess({ status: 'failed', reason: 'Unsupported', models: [] }).status, 'FAIL');
+  assert.equal(assess({ enabled: false }, () => assert.fail('started a disabled CLI')).status, 'SKIPPED');
 });
 
 test('offline DSH matrix exercises routed sends, approval, managed launches and history', () => {

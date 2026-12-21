@@ -66,6 +66,40 @@ type Models = (BackendId, Vec<ModelProvider>);
 mod probes;
 use probes::{Probe, Probes};
 
+#[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+pub(crate) async fn picker_models(
+    inspection: &Inspection,
+    agents: e_runtime::AgentRegistry,
+) -> anyhow::Result<Vec<(Route, Vec<String>)>> {
+    let mut prefs = Preferences::default();
+    prefs.agents = agents;
+    let catalog = Catalog::new(inspection, prefs).await?;
+    let (tx, rx) = async_channel::unbounded();
+    catalog.publish(&tx).await?;
+    drop(tx);
+    let mut routes = Vec::new();
+    let mut efforts = Vec::new();
+    while let Ok(event) = rx.recv().await {
+        match event {
+            Event::Models(rows) => routes = rows,
+            Event::Efforts(rows) => efforts = rows,
+            _ => {}
+        }
+    }
+    Ok(routes
+        .into_iter()
+        .filter(|r| r.model.is_some())
+        .map(|route| {
+            let levels = efforts
+                .iter()
+                .find(|(r, _)| *r == route)
+                .map(|(_, e)| e.clone())
+                .unwrap_or_default();
+            (route, levels)
+        })
+        .collect())
+}
+
 pub fn start(state_dir: Option<PathBuf>, first_run: bool) -> (Commands, Events) {
     let (commands, inbox) = bounded(64);
     let (out, events) = bounded(16);

@@ -1,4 +1,7 @@
 //! Per-process admission budget for the opt-in desktop acceptance build.
+mod models;
+pub use models::inspect_session;
+
 use anyhow::{ensure, Context, Result};
 use e_runtime::{shared_session::Route, BackendId};
 use serde::Deserialize;
@@ -31,7 +34,7 @@ impl Policy {
         );
         for route in p.sends.iter().chain(&p.children).chain(&p.sessions) {
             ensure!(
-                route.model.is_some() != (route.backend == BackendId::Dsh),
+                route.model.is_some() || route.backend == BackendId::Dsh,
                 "expected an exact route or DSH native default"
             );
         }

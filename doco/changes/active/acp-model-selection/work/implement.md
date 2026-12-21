@@ -16,4 +16,4 @@ On activation or a route change confirm the requested model and any explicit eff
 Keep opaque options intact unless native evidence supports a reversible mapping. Never infer availability from display names. Adapter-specific parsing is local. No change to controller, trust, execution or authentication policy.
 
 ## Verification and documentation impact
-Verify against installed CLI metadata without hosted inference and deterministic service peers, then check the desktop picker and update the affected runtime and interaction contracts.
+The debug acceptance runner compares detached discovery, persisted Desktop catalog projection and fresh native idle sessions. It verifies explicit route samples before any prompt and accepts independently observed native directories as a separate oracle. Record the CLI version and report missing evidence rather than implying success. Keep authorized live inference separate. Update the testing guide, acceptance skill and affected runtime and interaction contracts.

@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { launch, launchAcceptance } from '../.agents/skills/desktop-hidden-test/scripts/desktop.mjs';
 import { checkRoute, digest, plan, validate } from './acceptance/desktop-plan.mjs';
 import { exercise, Verdict } from './acceptance/desktop-cases.mjs';
+import { assessModels } from './acceptance/desktop-models.mjs';
 import { isolated, loopback } from './acceptance/desktop-loopback.mjs';
 import { evidence, report, save } from './acceptance/desktop-evidence.mjs';
 
@@ -22,6 +23,7 @@ const help = `node tools/desktop-accept.mjs <command>
   build                                      compile and stage the debug pair
   doctor                                     check tools, native installation and GPUI
   discover --out DIR                         prompt-free inventory.json
+  compatibility --out DIR [--reference FILE] fresh idle sessions; no prompts or trust decisions
   plan --mode fixture|offline|live --out DIR [--inventory FILE --selection FILE] [--only CASE,...] [--suite smoke|full]
   run --plan FILE [--live DIGEST] [--out DIR]
   review DIR [--failed]                      read-only; honors optional review.json
@@ -33,7 +35,7 @@ const {
   allowPositionals: true,
   options: {
     ...Object.fromEntries(
-      ['mode', 'inventory', 'selection', 'suite', 'only', 'out', 'plan', 'live'].map((k) => [
+      ['mode', 'inventory', 'selection', 'suite', 'only', 'out', 'plan', 'live', 'reference'].map((k) => [
         k,
         { type: 'string' },
       ]),
@@ -58,6 +60,7 @@ function buildId() {
   for (const name of [
     'desktop-accept.mjs',
     'acceptance/desktop-plan.mjs',
+    'acceptance/desktop-models.mjs',
     'acceptance/desktop-cases.mjs',
     'acceptance/desktop-loopback.mjs',
     'acceptance/desktop-evidence.mjs',
@@ -73,15 +76,8 @@ function buildId() {
   }
   return hash.digest('hex');
 }
+const names = { pi: 'pi', codex: 'codex', antigravity: 'agy', claude: 'claude', cursor: 'cursor-agent', dsh: 'dsh' };
 function inspectAgents(probe, env) {
-  const names = {
-    pi: 'pi',
-    codex: 'codex',
-    antigravity: 'agy',
-    claude: 'claude',
-    cursor: 'cursor-agent',
-    dsh: 'dsh',
-  };
   const agents = JSON.parse(
     exec(exe, [probe ? '--inventory' : '--installed'], { timeout: probe ? 145000 : 15000, env }),
   );
@@ -98,6 +94,40 @@ function discover() {
   const agents = inspectAgents(true);
   const data = { build: buildId(), created: new Date().toISOString(), agents };
   return { ...data, id: digest(data) };
+}
+function cliVersion(id) {
+  const override = process.env[`EAGENT_${id === 'dsh' ? 'DSH_ACP' : id.toUpperCase()}_EXECUTABLE`];
+  try {
+    const output = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '$p = (Get-Command -CommandType Application -Name $env:E_ACCEPT_CLI -ErrorAction Stop | Select-Object -First 1).Source; & $p --version; exit $LASTEXITCODE'],
+      { env: { ...process.env, E_ACCEPT_CLI: override ?? names[id] } });
+    return output.match(/\b\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?\b/)?.[0] ?? null;
+  } catch { return null; }
+}
+function compatibility(dir, inventory) {
+  const reference = opts.reference ? read(opts.reference) : {};
+  const agents = {};
+  for (const id of Object.keys(reference))
+    if (!Object.hasOwn(inventory.agents, id)) throw Error(`Unknown reference agent: ${id}`);
+  for (const [backend, agent] of Object.entries(inventory.agents)) {
+    const version = agent.enabled && agent.installed ? cliVersion(backend) : null;
+    function inspect(model, switchTo = null) {
+      try {
+        return JSON.parse(exec(exe, ['--inspect-model'], {
+          input: JSON.stringify([{ backend, model }, switchTo]), stdio: ['pipe', 'pipe', 'pipe'], timeout: 55000,
+        }));
+      } catch { return { error: 'session helper failed or timed out' }; }
+    }
+    agents[backend] = assessModels(agent, version, inspect, reference[backend]);
+    console.log(`${backend} ${version ?? '-'}: ${agents[backend].status}`);
+  }
+  const rows = Object.values(agents);
+  const status = rows.some((r) => r.status === 'FAIL') ? 'FAIL' : rows.some((r) => r.status === 'BLOCKED') ? 'BLOCKED'
+    : rows.some((r) => r.status === 'PASS') ? 'PASS' : 'SKIPPED';
+  save(join(dir, 'compatibility.json'), { status, inventory: inventory.id, build: inventory.build,
+    created: inventory.created, revision: exec('git', ['rev-parse', 'HEAD']), dirty: !!exec('git', ['status', '--porcelain']),
+    inference: 'SKIPPED', agents });
+  if (status !== 'PASS') process.exitCode = 1;
 }
 function desktopEnv() {
   return Object.fromEntries(
@@ -397,12 +427,13 @@ async function main() {
     return print(status);
   }
   if (cmd === 'run') return run(read(opts.plan));
-  if (!opts.out || !['plan', 'discover'].includes(cmd)) throw Error(help);
+  if (!opts.out || !['plan', 'discover', 'compatibility'].includes(cmd)) throw Error(help);
   const dir = resolve(opts.out);
   mkdirSync(dir, { recursive: true });
-  if (cmd === 'discover') {
+  if (cmd === 'discover' || cmd === 'compatibility') {
     const inventory = discover();
     save(join(dir, 'inventory.json'), inventory);
+    if (cmd === 'compatibility') return compatibility(dir, inventory);
     return print(inventory);
   }
   const build = buildId();

@@ -35,14 +35,11 @@ fn own_process_tree() -> Result<()> {
     Ok(())
 }
 
-#[tokio::main(flavor = "current_thread")]
-pub async fn inventory(probe: bool) -> Result<()> {
-    own_process_tree()?;
-    e_server::storage::initialize_environment()?;
+fn registrations() -> Result<e_runtime::AgentRegistry> {
     let path = crate::settings::config_dir()
         .context("config root")?
         .join("config.toml");
-    let mut agents = match fs::read_to_string(path) {
+    Ok(match fs::read_to_string(path) {
         Ok(source) => {
             toml::from_str::<AgentSettings>(&source)
                 .map_err(|_| anyhow::anyhow!("invalid agent settings"))?
@@ -50,7 +47,49 @@ pub async fn inventory(probe: bool) -> Result<()> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
         Err(e) => return Err(e.into()),
+    })
+}
+
+fn models(providers: &[e_runtime::agent::ModelProvider]) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for provider in providers {
+        for model in &provider.models {
+            let efforts: Vec<_> = model
+                .reasoning
+                .iter()
+                .flat_map(|r| r.efforts.iter().map(|e| &e.id))
+                .collect();
+            rows.push(json!({"provider":provider.id,"model":model.id,"efforts":efforts}));
+        }
+    }
+    rows
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn inspect_model() -> Result<()> {
+    own_process_tree()?;
+    e_server::storage::initialize_environment()?;
+    let (route, switch_to): (
+        e_runtime::shared_session::Route,
+        Option<e_runtime::agent::ModelSelection>,
+    ) = serde_json::from_reader(std::io::stdin())?;
+    ensure!(registrations()?.contains(route.backend), "disabled agent");
+    let cwd = tempfile::tempdir()?;
+    let result = match e_server::acceptance::inspect_session(cwd.path(), route, switch_to).await {
+        Ok(observed) => {
+            json!({"models":models(&observed.providers),"current":observed.current,"switched":observed.switched})
+        }
+        Err(reason) => json!({"error":reason}),
     };
+    println!("{result}");
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn inventory(probe: bool) -> Result<()> {
+    own_process_tree()?;
+    e_server::storage::initialize_environment()?;
+    let mut agents = registrations()?;
     let installed = installed_agents();
     let mut rows = json!({});
     for id in BackendId::ALL {
@@ -60,8 +99,6 @@ pub async fn inventory(probe: bool) -> Result<()> {
             "disabled"
         } else if !found {
             "missing"
-        } else if id == BackendId::Dsh {
-            "native-default"
         } else if !probe {
             "installed"
         } else {
@@ -71,30 +108,37 @@ pub async fn inventory(probe: bool) -> Result<()> {
         agents.set(id, enabled && found && probe);
     }
     let cwd = tempfile::tempdir()?;
+    let state = Some(cwd.path().join("state"));
+    let catalog = CatalogRefresh::new(state.clone());
     let mut probes = ModelProbes::for_desktop(&agents, cwd.path().into());
     while let Some((id, result)) = probes.next().await {
         let row = &mut rows[id.name()];
         match result {
             Ok(providers) => {
-                let mut models = Vec::new();
-                for provider in providers {
-                    for model in provider.models {
-                        let efforts: Vec<_> = model
-                            .reasoning
-                            .iter()
-                            .flat_map(|r| r.efforts.iter().map(|e| &e.id))
-                            .collect();
-                        models.push(
-                            json!({"provider":provider.id,"model":model.id,"efforts":efforts}),
-                        );
-                    }
+                row["discovered"] = json!(models(&providers));
+                row["status"] = json!("empty");
+                if !providers.is_empty() && catalog.save(id, &providers).await.is_err() {
+                    row["status"] = json!("failed");
+                    row["reason"] = json!("catalog storage");
                 }
-                row["status"] = json!(if models.is_empty() { "empty" } else { "ready" });
-                row["models"] = json!(models);
             }
             Err(err) => {
                 row["status"] = json!("failed");
                 row["reason"] = json!(format!("{:?}", err.kind));
+            }
+        }
+    }
+    if probe {
+        for (route, efforts) in crate::live::picker_models(&Inspection::new(state), agents).await? {
+            let row = &mut rows[route.backend.name()];
+            if let Some(model) = route.model
+                && row["status"] != "failed"
+            {
+                row["models"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"provider":model.provider,"model":model.model,"efforts":efforts}));
+                row["status"] = json!("ready");
             }
         }
     }

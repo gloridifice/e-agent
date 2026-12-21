@@ -23,7 +23,7 @@ export const commandResult = {
   pause: 'QA_RESUMED',
 };
 export const childCases = ['delegate', 'cancel', 'parallel'];
-const valid = (id) => typeof id === 'string' && /^[A-Za-z0-9._:/@+-]{1,256}$/.test(id);
+const valid = (id) => typeof id === 'string' && /^[A-Za-z0-9._:/@+\[\]=,-]{1,256}$/.test(id);
 const exact = (backend, model) => ({ backend, model });
 const cap = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
 
@@ -37,9 +37,8 @@ export function checkRoute(id, choice, row) {
     choice.reason.length > 180
   )
     return 'price or authorization unknown';
-  if (id === 'dsh')
-    return row.status === 'native-default' &&
-      choice.nativeDefault === true &&
+  if (choice.nativeDefault === true)
+    return id === 'dsh' && ['native-default', 'ready'].includes(row.status) &&
       choice.cost === 'user-approved' &&
       !choice.model &&
       !choice.provider &&
@@ -96,7 +95,7 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
     routes.push(
       exact(
         id,
-        id === 'dsh' ? null : { provider: c.provider, model: c.model, reasoning_effort: c.effort ?? null },
+        c.nativeDefault === true ? null : { provider: c.provider, model: c.model, reasoning_effort: c.effort ?? null },
       ),
     );
   }

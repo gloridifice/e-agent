@@ -70,6 +70,28 @@ node $runner run --plan target/local/plan.json
 
 `fixture` replays Preview privacy and sidebar tasks without a service. `offline` uses the actual local Desktop, service and installed Pi, Codex and DSH CLIs with disposable profiles and loopback model endpoints. Use trusted executables; directory isolation is not a sandbox. Offline cases exercise both directions of handoff, separate chats, interruption and queueing. Pi supplies the deterministic file and shell tools, history, delegation, independent launch and command cases. Full also checks queued handoffs, alias resolution, failed reads, refusal of unplanned launches, a deliberately unavailable handoff target, paused wake-ups and late child results. A disposable Pi fixture exits during a pending write review to check withdrawal without approval or replay. DSH covers native-default chat and reopen, directed handoffs, interruption, queueing, a native read and a denied shell review, and managed delegation. `history-dsh` exercises model-facing search/read. Select `spawn-dsh-pi` or `spawn-dsh-codex` explicitly for an independent launch; DSH is not itself an independent session target. These cases do not establish hosted behavior.
 
+### Model compatibility
+
+After `build` and `doctor`, run this before qualifying an adapter or CLI update. Use a fresh output directory outside the project under test and trusted CLI installations. The command uses the selected registration profile (`EAGENT_CONFIG_DIR` when set). It never enables a disabled agent. Unlike `discover`, it **starts native workers** in temporary workspaces with existing native profiles. This can contact providers and create native session metadata. It sends no conversation input, grants no trust or permissions, and never retries a rejected selection as default.
+
+```powershell
+node $runner compatibility --out $out
+# For targeted regression checks, use another fresh output directory:
+node $runner compatibility --out $next --reference reference.json
+```
+
+`inventory.json` records detached discovery and the routes and efforts published by the Desktop catalog after a disposable storage round trip. `compatibility.json` records build, revision, CLI versions, initial session identity, directory differences, requested samples and confirmations. Check every enabled agent. Matching display names do not establish identity. By default the runner samples a different model with an effort when available. Each sample starts a fresh worker and requires a matching ready-session result. When the initial native route is selectable and differs from the sample, the runner also switches back in the same idle session and checks the correlated acknowledgment. A null `switchTo` means no in-place switch was tested. Neither check simulates a rendered click.
+
+A reference is keyed by agent. `samples` selects one to eight initial routes per agent. Optional `models` is the **complete** independent native directory normalized to selectable provider/model IDs and effort lists, not a copy of the Desktop inventory. Include `version` to pin that observation. A single entry needs independent confirmation because the same parser could truncate both directories. Use native evidence from the same account and CLI, not labels, speculative aliases or credentials. Example sample request (replace IDs with the native mapping under test):
+
+```json
+{"cursor":{"samples":[{"provider":"cursor","model":"MODEL_ID","reasoning_effort":"none"}]}}
+```
+
+`PASS` requires matching directories and sample confirmation. `FAIL` indicates a discovery failure, missing/extra/ambiguous route, effort mismatch or contradictory confirmation. `BLOCKED` means prerequisites or proof are missing, including a missing CLI, trust prompt or unavailable session catalog. `SKIPPED` identifies disabled agents. Any failure, blocker or all-skipped run exits nonzero. Do not treat a blocked agent, an omitted live route or an offline default as proof for an exact model. Investigate unavailable versions and changed profile data before recording a verdict.
+
+The compatibility report leaves inference `SKIPPED`. For a real response and rendered picker check, obtain approval for a low-cost live `chat-<agent>` case below. Use a directed `handoff` for a switch and review the confirmed route and screenshot tiles. A metadata pass does not qualify a hosted send.
+
 ### Selecting live routes
 
 Run `node $runner discover --out target/live` before authoring a live plan. Read `inventory.json` for installation, registration and fresh model candidates from the current native environment. Use an absolute `EAGENT_CONFIG_DIR` for a specific registration profile. Discovery sends no conversation prompts. It does not determine price, guarantee access or refresh the user's application catalog. Never select a stale application default because a probe failed.
@@ -93,7 +115,7 @@ node $runner plan --mode live --inventory target/live/inventory.json --selection
 node $runner run --plan target/live/plan.json --live APPROVED_DIGEST
 ```
 
-`--only` accepts comma-separated exact case IDs or families. The default smoke plan selects a handoff ring; `--suite full` expands ordered pairs and return trips. Cross-chat switches are distinct from handoffs. The planner prints omitted cases and blockers. Use `allow` entries `child`, `session` and `command` only where expressly authorized. For Antigravity managed tools include `personalOAuth: true` on the route only for a qualified personal profile. DSH requires a route with `nativeDefault: true`, `cost: "user-approved"` and a reason instead of an exact model. Inventories expire after 24 hours; changing the runner, staged executables or plan also requires a new approval.
+`--only` accepts comma-separated exact case IDs or families. The default smoke plan selects a handoff ring; `--suite full` expands ordered pairs and return trips. Cross-chat switches are distinct from handoffs. The planner prints omitted cases and blockers. Use `allow` entries `child`, `session` and `command` only where expressly authorized. For Antigravity managed tools include `personalOAuth: true` on the route only for a qualified personal profile. Prefer an exact DSH model. A DSH native-default case instead requires `nativeDefault: true`, `cost: "user-approved"` and a reason; omit provider, model and effort for that case. Inventories expire after 24 hours; changing the runner, staged executables or plan also requires a new approval.
 
 Live mode uses existing native authorization, not copied credentials. It can incur charges and create native history. Use a dedicated test environment with no sensitive project data. The plan limits application sends, managed launches and elapsed time, not native retries, tool loops or bills. A digest identifies a plan, not the identity of the approver. No automatic fallback to another model is allowed. Native trust, login and permission decisions require separate human attention; the runner never grants them. Resolve blockers outside the run and make a fresh plan.
 

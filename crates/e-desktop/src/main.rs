@@ -91,6 +91,7 @@ fn main() -> anyhow::Result<()> {
         match args.peek().and_then(|s| s.to_str()) {
             Some("--ledger") => return acceptance::ledger(false),
             Some("--records") => return acceptance::ledger(true),
+            Some("--inspect-model") => return acceptance::inspect_model(),
             Some("--inventory") => return acceptance::inventory(true),
             Some("--installed") => return acceptance::inventory(false),
             Some("--acceptance-build") => {
