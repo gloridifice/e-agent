@@ -86,6 +86,12 @@ impl Service {
 }
 
 impl Gateway {
+    pub(super) fn catalog_changed(&self, workspace: &std::path::Path) {
+        for link in self.links.lock().unwrap().values() {
+            link.catalog_changed(workspace);
+        }
+    }
+
     pub(super) fn publishing(&self) -> Option<HostCatalog> {
         let listening = self
             .listener

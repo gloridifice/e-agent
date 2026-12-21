@@ -228,6 +228,23 @@ fn enrich_dsh_choices(
     }
 }
 
+pub(super) async fn follow(host: LocalHost, changed: async_channel::Sender<()>) {
+    use std::time::Duration;
+    loop {
+        if let Ok(mut watch) = host.watch_catalog().await {
+            while let Ok(Some(())) = watch.recv::<()>().await {
+                if changed.try_send(()).is_err() && changed.is_closed() {
+                    return;
+                }
+            }
+        }
+        tokio::select! {
+            _ = changed.closed() => return,
+            _ = tokio::time::sleep(Duration::from_secs(2)) => (),
+        }
+    }
+}
+
 pub(super) async fn recent(inspection: &Inspection) -> Result<Vec<Session>> {
     let mut before = None;
     let mut sessions = Vec::new();

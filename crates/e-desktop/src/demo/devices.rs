@@ -37,6 +37,7 @@ fn attach(data: &mut Devices, key: WorkspaceKey) {
     };
     if !data.projects.iter().any(|p| p.key == key) {
         data.projects.push(ProjectView {
+            catalog_generation: 0,
             key,
             label: project.name.clone(),
             host: v.name.clone(),

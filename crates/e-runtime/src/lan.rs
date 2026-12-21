@@ -37,7 +37,7 @@ pub mod visit;
 pub use quinn;
 pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
-const ALPN: &[u8] = b"e-remote/6";
+const ALPN: &[u8] = b"e-remote/7";
 
 #[derive(Debug)]
 pub struct IncompatibleAdmission;

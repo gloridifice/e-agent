@@ -26,6 +26,7 @@ struct Mounted {
     scope: Arc<Scope>,
     hold: RemoteHold,
     branch: Arc<branch::Probe>,
+    catalog_generation: u64,
 }
 
 #[derive(Default)]
@@ -33,6 +34,7 @@ struct Mounts {
     active: HashMap<WorkspaceId, Mounted>,
     revisions: HashMap<WorkspaceId, u64>,
     closed: bool,
+    catalog_dirty: bool,
 }
 
 impl Mounts {
@@ -66,6 +68,21 @@ impl Link {
         ensure!(mounts.revision(id) == revision, "mount retired");
         let mount = mounts.active.get(id).context("not attached")?;
         Ok((mount.scope.clone(), mount.hold.name.clone()))
+    }
+
+    pub(crate) fn catalog_changed(&self, workspace: &std::path::Path) {
+        let mut mounts = self.mounts.lock().unwrap();
+        let Mounts {
+            active,
+            catalog_dirty,
+            ..
+        } = &mut *mounts;
+        for mount in active.values_mut() {
+            if mount.scope.workspace == workspace {
+                mount.catalog_generation = mount.catalog_generation.wrapping_add(1);
+                *catalog_dirty = true;
+            }
+        }
     }
 
     pub async fn exclude(&self, id: &WorkspaceId) {
@@ -117,17 +134,21 @@ impl Link {
                     }
                 }
                 let mounts = self.mounts.lock().unwrap();
-                let listings = rows
-                    .into_iter()
-                    .filter_map(|workspace| {
-                        let revision = mounts.revision(&workspace.id);
-                        (before.get(&workspace.id).copied().unwrap_or_default() == revision)
-                            .then_some(Listing {
-                                workspace,
-                                revision,
-                            })
-                    })
-                    .collect();
+                let listings =
+                    rows.into_iter()
+                        .filter_map(|workspace| {
+                            let revision = mounts.revision(&workspace.id);
+                            (before.get(&workspace.id).copied().unwrap_or_default() == revision)
+                                .then(|| Listing {
+                                    catalog_generation: mounts
+                                        .active
+                                        .get(&workspace.id)
+                                        .map_or(0, |m| m.catalog_generation),
+                                    workspace,
+                                    revision,
+                                })
+                        })
+                        .collect();
                 Ok(Reply::Directory(listings))
             }
             Request::Mount {
@@ -151,6 +172,7 @@ impl Link {
                             scope,
                             hold,
                             branch: Default::default(),
+                            catalog_generation: 0,
                         },
                     );
                 }
@@ -293,7 +315,9 @@ impl Link {
                         Incoming::Rpc(Request::Ping, response) => {
                             last_ping = Instant::now();
                             if tasks.len() < 40 {
-                                tasks.spawn(async move { let _ = response.reply(&Reply::Ok).await; });
+                                let dirty = std::mem::take(&mut self.mounts.lock().unwrap().catalog_dirty);
+                                let reply = if dirty { Reply::CatalogChanged } else { Reply::Ok };
+                                tasks.spawn(async move { let _ = response.reply(&reply).await; });
                             }
                         }
                         Incoming::Rpc(Request::Disconnect, response) => {

@@ -179,6 +179,15 @@ impl Visitors {
             };
             view.projects.push(ProjectView {
                 key: bookmark.key.clone(),
+                catalog_generation: self
+                    .nodes
+                    .get(&bookmark.key.server)
+                    .and_then(|node| {
+                        node.available
+                            .iter()
+                            .find(|row| row.workspace.id.0 == bookmark.key.workspace)
+                    })
+                    .map_or(0, |row| row.catalog_generation),
                 label: bookmark.label.clone(),
                 host: host.name.clone(),
                 path: host

@@ -39,6 +39,7 @@ impl Actor {
         let editor = lease
             .branch_history(conversation.clone(), point, route)
             .await?;
+        registry.catalog_changed(&self.cwd);
         if self.executable.is_some() || self.pi_approval.is_some() {
             registry.start_branch(
                 conversation.clone(),

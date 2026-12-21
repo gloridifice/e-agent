@@ -21,6 +21,7 @@ pub struct Open {
     pub key: WorkspaceKey,
     pub target: Target,
     pub ui: mpsc::Sender<Signal>,
+    pub catalog_changes: tokio::sync::watch::Receiver<()>,
 }
 
 pub enum Target {
@@ -35,6 +36,7 @@ pub enum Signal {
     Catalog(ConversationPage, Option<Models>, mpsc::Sender<Op>),
     Branch(String),
     More(ConversationPage),
+    Recent(ConversationPage),
     Session(mpsc::Sender<Op>),
     Chat(Box<Chat>, Batch),
     Preview(Source, String),
@@ -81,8 +83,10 @@ impl Open {
                         .await;
                     break;
                 }
+                let restore_sidebar = attempted && matches!(self.target, Target::Chat { .. });
                 attempted = true;
                 let outcome = tokio::select! {
+                    _ = self.follow_catalog(&ws, restore_sidebar) => return,
                     _ = self.ui.closed() => return,
                     changed = mount.changed() => changed.is_ok(),
                     result = self.connected(&ws,&mut saved,&mut retries) => {
@@ -106,6 +110,19 @@ impl Open {
             }
         }
         let _ = self.ui.send(Signal::Retired).await;
+    }
+
+    async fn follow_catalog(&self, ws: &RemoteWorkspace, mut refresh: bool) {
+        let mut changes = self.catalog_changes.clone();
+        while refresh || changes.changed().await.is_ok() {
+            refresh = false;
+            changes.borrow_and_update();
+            if let Ok(page) = ws.conversations(None).await
+                && ws.live()
+            {
+                let _ = self.emit(Signal::Recent(page)).await;
+            }
+        }
     }
 
     async fn emit(&self, signal: Signal) -> Result<()> {

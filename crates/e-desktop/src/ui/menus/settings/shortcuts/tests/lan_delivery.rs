@@ -357,6 +357,27 @@ fn live_proxy_unknown_delivery_recovers_without_resending(cx: &mut TestAppContex
         .unwrap();
         cx.simulate_input(handle, text);
     };
+    let (host_commands, host_events) = crate::live::start(Some(endpoint.state_dir().into()), false);
+    host_commands.send_blocking(Command::List).unwrap();
+    let host_catalog = |saved: bool| {
+        rt.block_on(async {
+            timeout(DEADLINE, async {
+                while let Ok(event) = host_events.recv().await {
+                    if let Event::Sessions(rows) = event {
+                        let count = rows.iter().filter(|row| row.id == id).count();
+                        if !saved || count > 0 {
+                            assert_eq!(count, usize::from(saved));
+                            return;
+                        }
+                    }
+                }
+                panic!("host desktop stopped");
+            })
+            .await
+            .expect("host desktop did not discover the visitor's conversation");
+        });
+    };
+    host_catalog(false);
     type_prompt(cx, FIRST);
     press(handle, cx, "enter", false);
     let first_write = format!("fixture/sample: {FIRST}");
@@ -374,6 +395,26 @@ fn live_proxy_unknown_delivery_recovers_without_resending(cx: &mut TestAppContex
                     .iter()
                     .any(|item| matches!(item, Item::User(text) if text == FIRST)))
             .then_some(())
+        })
+    });
+    host_catalog(true);
+    drop(host_commands);
+    drop(host_events);
+    ui_until(cx, "mounted catalog change", |cx| {
+        cx.update(|cx| {
+            let desktop = view.read(cx);
+            let project = desktop
+                .devices
+                .data
+                .projects
+                .iter()
+                .find(|p| p.key == key)?;
+            if project.catalog_generation == 0 || desktop.remote[&key].loading.is_some() {
+                return None;
+            }
+            assert_eq!(desktop.remote[&key].keys, [chat]);
+            assert_eq!(desktop.current, chat);
+            Some(())
         })
     });
     let decision = ui_until(cx, "fixture file review", |cx| {

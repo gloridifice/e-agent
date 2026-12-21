@@ -514,6 +514,7 @@ fn remote_reply_images_use_only_the_matching_host_read(cx: &mut TestAppContext) 
 fn mounted(ws: &WorkspaceKey, path: String) -> Devices {
     let mut devices = Devices::default();
     devices.projects.push(ProjectView {
+        catalog_generation: 0,
         key: ws.clone(),
         host: "host".into(),
         label: "project".into(),
@@ -556,7 +557,8 @@ fn remote_workspace_sidebar_inherits_until_minus_or_search_restore(cx: &mut Test
             crate::ui::effects::row_height(w),
         )
     });
-    let header = list.top() + px(24. + crate::ui::PROJECT_HEADER * 1.5 + h);
+    let header =
+        list.top() + px(2. * crate::ui::project_gap(1.) + crate::ui::PROJECT_HEADER * 1.5 + h);
     let session = header + px((crate::ui::PROJECT_HEADER + h) / 2.);
     let click = |window: &mut gpui::VisualTestContext, p| {
         window.simulate_mouse_move(p, None, Default::default());
@@ -657,13 +659,23 @@ fn remote_workspace_sidebar_inherits_until_minus_or_search_restore(cx: &mut Test
     window.run_until_parked();
     window.update(|w, cx| app.view.update(cx, |s, cx| s.request_close(key, w, cx)));
     assert_eq!(keys(&mut window, ""), [key]);
-    click(&mut window, folder);
-    click(&mut window, folder);
+    let mut changed = visitor.clone();
+    changed.projects[0].catalog_generation += 1;
+    app.tx
+        .try_send(Event::Devices(Box::new(changed.clone())))
+        .unwrap();
+    window.run_until_parked();
     page(
         &mut window,
         vec![row("a", true), row("b", false), row("c", false)],
         false,
         false,
+    );
+    app.tx.try_send(Event::Devices(Box::new(changed))).unwrap();
+    window.run_until_parked();
+    assert!(
+        app.rx.is_empty(),
+        "a catalog update must not open or refetch a conversation"
     );
     assert_eq!(keys(&mut window, "").len(), 2);
     assert!(keys(&mut window, "").contains(&key));

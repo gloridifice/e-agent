@@ -202,6 +202,8 @@ async fn run(
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
     let mut workers = JoinSet::new();
     let mut lists = JoinSet::new();
+    let (changes, catalog_updates) = bounded(1);
+    let mut start_watch = Some(changes);
     let lan = crate::lan_enabled();
     let mut fleet = if lan {
         Fleet::open(host.clone()).await.ok()
@@ -221,6 +223,12 @@ async fn run(
         let command = tokio::select! {
             _ = out.closed() => break,
             Some(_) = lists.join_next(), if !lists.is_empty() => continue,
+            Ok(()) = catalog_updates.recv() => {
+                if let Ok(rows) = catalog::recent(&inspection).await {
+                    out.send(Event::Sessions(rows)).await?;
+                }
+                continue;
+            }
             Some(event) = async { Some(fleet.as_mut()?.next().await) }, if fleet.is_some() => {
                 remote::publish(fleet.as_ref().map(Fleet::view), event, &out).await?;
                 continue;
@@ -596,6 +604,9 @@ async fn run(
                 continue;
             }
             Command::List => {
+                if let Some(changes) = start_watch.take() {
+                    lists.spawn(catalog::follow(host.clone(), changes));
+                }
                 catalog.publish(&out).await?;
                 match catalog::recent(&inspection).await {
                     Ok(rows) => out.send(Event::Sessions(rows)).await?,
@@ -1879,11 +1890,7 @@ impl Client {
                 self.transcript.submissions(entries);
                 self.publish_queue().await?;
             }
-            Update::SessionCreated(_) => {
-                if matches!(self.origin, Origin::Local { .. }) {
-                    self.out.send(Event::RefreshSessions).await?;
-                }
-            }
+            Update::SessionCreated(_) => (),
             Update::Notice(message)
                 if message == e_runtime::shared_session::LOCAL_COMPACT_NOTICE =>
             {

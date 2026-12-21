@@ -135,10 +135,11 @@ impl Driver {
                     })
                     .await?;
                 recovery = None;
+                let changed = tokio::sync::Notify::new();
                 tokio::select! {
                     _ = connection.closed() => (),
-                    _ = heartbeat(&connection) => (),
-                    result = refresh(&connection, owner) => result?,
+                    _ = heartbeat(&connection, &changed) => (),
+                    result = refresh(&connection, owner, &changed) => result?,
                 }
             }
             let terminated = matches!(connection.close_reason(), Some(ConnectionError::ApplicationClosed(reason)) if reason.error_code == 0u32.into());
@@ -180,9 +181,16 @@ async fn directory(connection: &Connection) -> Result<Vec<Listing>> {
     Ok(rows)
 }
 
-async fn refresh(connection: &Connection, owner: &mut impl Publisher) -> Result<()> {
+async fn refresh(
+    connection: &Connection,
+    owner: &mut impl Publisher,
+    changed: &tokio::sync::Notify,
+) -> Result<()> {
     loop {
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(10)) => (),
+            _ = changed.notified() => (),
+        }
         let Ok(rows) = directory(connection).await else {
             return Ok(());
         };
@@ -190,7 +198,7 @@ async fn refresh(connection: &Connection, owner: &mut impl Publisher) -> Result<
     }
 }
 
-async fn heartbeat(connection: &Connection) {
+async fn heartbeat(connection: &Connection, changed: &tokio::sync::Notify) {
     let mut timer = interval(Duration::from_secs(3));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut missed = 0;
@@ -198,6 +206,10 @@ async fn heartbeat(connection: &Connection) {
         timer.tick().await;
         match timeout(Duration::from_secs(3), call(connection, Request::Ping)).await {
             Ok(Ok(Reply::Ok)) => missed = 0,
+            Ok(Ok(Reply::CatalogChanged)) => {
+                missed = 0;
+                changed.notify_one();
+            }
             _ => missed += 1,
         }
         if missed >= 3 {

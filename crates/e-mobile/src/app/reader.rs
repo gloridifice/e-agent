@@ -31,6 +31,23 @@ mod workspace;
 use controls::*;
 pub(super) use sidebar::Sidebar;
 
+fn merge_page(catalog: &mut ConversationPage, page: ConversationPage) {
+    let mut positions: HashMap<_, _> = catalog
+        .conversations
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (row.id.clone(), i))
+        .collect();
+    for row in page.conversations {
+        if let Some(&i) = positions.get(&row.id) {
+            catalog.conversations[i] = row;
+        } else {
+            positions.insert(row.id.clone(), catalog.conversations.len());
+            catalog.conversations.push(row);
+        }
+    }
+}
+
 fn has_work(chat: &Chat) -> bool {
     chat.busy || chat.review.is_some() || !chat.children.is_empty()
 }
@@ -41,6 +58,7 @@ pub(super) struct Reader {
     confirm: Option<e_runtime::session_client::RequestKey>,
     pub project: Option<ProjectView>,
     listener: Option<Task<()>>,
+    catalog_changes: Option<tokio::sync::watch::Sender<()>>,
     ops: Option<mpsc::Sender<Op>>,
     catalog: Option<ConversationPage>,
     branch: Option<String>,
@@ -74,6 +92,7 @@ impl Reader {
             image: None,
             confirm: None,
             listener: None,
+            catalog_changes: None,
             ops: None,
             catalog: None,
             branch: None,
@@ -105,6 +124,20 @@ impl Reader {
         });
         cx.observe_in(&editor, w, Mobile::composer_changed).detach();
         editor
+    }
+
+    pub fn update_catalog(&mut self, projects: &[ProjectView]) {
+        if let Some(active) = &mut self.project
+            && let Some(current) = projects
+                .iter()
+                .find(|p| p.key == active.key && p.path.is_some())
+            && active.catalog_generation != current.catalog_generation
+        {
+            active.catalog_generation = current.catalog_generation;
+            if let Some(changes) = &self.catalog_changes {
+                changes.send_replace(());
+            }
+        }
     }
 
     pub fn resume(&self) {
@@ -196,9 +229,12 @@ impl Mobile {
         }
         self.reader.close(w, cx);
         let (ui, mut rx) = mpsc::channel(8);
+        let (changes, catalog_changes) = tokio::sync::watch::channel(());
+        self.reader.catalog_changes = Some(changes);
         self.send(
             Command::Open(Box::new(Open {
                 key: project.key.clone(),
+                catalog_changes,
                 target,
                 ui,
             })),
@@ -231,10 +267,17 @@ impl Mobile {
                 });
                 r.models = models;
             }
+            Signal::Recent(page) => {
+                if let Some(catalog) = r.catalog.as_mut().or(self.sidebar.recent.as_mut()) {
+                    merge_page(catalog, page);
+                } else {
+                    self.sidebar.recent = Some(page);
+                }
+            }
             Signal::More(page) => {
                 if let Some(catalog) = &mut r.catalog {
-                    catalog.conversations.extend(page.conversations);
-                    catalog.next = page.next;
+                    catalog.next.clone_from(&page.next);
+                    merge_page(catalog, page);
                 }
             }
             Signal::Branch(branch) => r.branch = Some(branch),

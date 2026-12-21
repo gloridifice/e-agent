@@ -727,12 +727,15 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     let service = Service::new(store);
     let mut listener = Endpoint::new(&root)?.listen()?;
     let server = service.clone();
+    let (stop, mut stopped) = tokio::sync::oneshot::channel();
     let handlers = tokio::spawn(async move {
         let mut tasks = JoinSet::new();
-        // Two catalog publications followed by the two subscriptions.
-        for _ in 0..4 {
+        loop {
             let server = server.clone();
-            let incoming = listener.accept().await?;
+            let incoming = tokio::select! {
+                _ = &mut stopped => break,
+                incoming = listener.accept() => incoming?,
+            };
             tasks.spawn(async move { server.serve(incoming.negotiate().await?).await });
         }
         while let Some(task) = tasks.join_next().await {
@@ -929,9 +932,10 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     }
     commands.send(Command::Detach(1)).await?;
     commands.send(Command::Detach(2)).await?;
-    timeout(Duration::from_secs(5), handlers).await???;
     drop(commands);
-    driver.await??;
+    timeout(Duration::from_secs(5), driver).await???;
+    let _ = stop.send(());
+    timeout(Duration::from_secs(5), handlers).await???;
     service.shutdown().await;
     Ok(())
 }

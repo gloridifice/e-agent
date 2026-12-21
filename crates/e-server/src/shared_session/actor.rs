@@ -80,6 +80,7 @@ struct Actor {
     epoch: u64,
     operation: u64,
     lease: Option<Conversation>,
+    catalogued: bool,
     resources: super::ResourceStore,
     backend: BackendId,
     cwd: PathBuf,
@@ -685,6 +686,7 @@ impl Actor {
             native_compaction: None,
             history_access: Default::default(),
             resources: Default::default(),
+            catalogued: lease.is_some(),
             lease,
             backend,
             cwd,
@@ -889,6 +891,11 @@ impl Actor {
     }
 
     fn broadcast(&mut self, update: Update) -> anyhow::Result<()> {
+        if self.catalogued && matches!(update, Update::Title(_)) {
+            if let Some(registry) = self.registry.upgrade() {
+                registry.catalog_changed(&self.cwd);
+            }
+        }
         let (wire, size) = self.update_subscriptions(|peers| peers.broadcast(update))?;
         if let ServerMessage::Update { update, .. } = wire.as_ref() {
             self.live.observe(self.backend, update, size);
@@ -2154,6 +2161,12 @@ impl Actor {
                     self.scheduler.clear_echo();
                     self.consumed_submission()?;
                 } else if admitted {
+                    if !self.catalogued {
+                        self.catalogued = true;
+                        if let Some(registry) = self.registry.upgrade() {
+                            registry.catalog_changed(&self.cwd);
+                        }
+                    }
                     self.scheduler.admitted();
                     self.scheduler.finish_flight();
                     self.record_consumed();

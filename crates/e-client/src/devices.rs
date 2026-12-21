@@ -57,6 +57,7 @@ pub struct VisitorView {
 #[derive(Clone)]
 pub struct ProjectView {
     pub key: WorkspaceKey,
+    pub catalog_generation: u64,
     pub label: String,
     pub host: String,
     pub path: Option<String>,

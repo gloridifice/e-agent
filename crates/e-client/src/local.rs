@@ -45,6 +45,15 @@ impl LocalHost {
         Ok(connection)
     }
 
+    /// Observe an existing service without starting one to read offline history.
+    pub async fn watch_catalog(&self) -> io::Result<e_runtime::local_ipc::Connection> {
+        let mut connection = self.endpoint.connect().await?;
+        connection
+            .send(&e_runtime::shared_session::ClientMessage::WatchCatalog)
+            .await?;
+        Ok(connection)
+    }
+
     pub async fn prompt_settings(&self) -> io::Result<Settings> {
         session_client::prompt_settings(&self.endpoint, self.frontend).await
     }

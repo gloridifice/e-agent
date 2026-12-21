@@ -91,6 +91,7 @@ struct Registry {
     sessions: Mutex<Sessions>,
     lifecycle: Arc<lifecycle::Lifecycle>,
     presence_changed: watch::Sender<()>,
+    catalog_changed: watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -182,6 +183,14 @@ enum Command {
 }
 
 impl Registry {
+    fn catalog_changed(&self, _workspace: &std::path::Path) {
+        self.catalog_changed.send_replace(());
+        #[cfg(feature = "lan")]
+        if let Some(gateway) = self.gateway.get() {
+            gateway.catalog_changed(_workspace);
+        }
+    }
+
     fn retire_if_detached(&self, id: &ConversationId) -> bool {
         let mut sessions = self.sessions.lock().unwrap();
         let Some(session) = sessions.entries.get_mut(id) else {
@@ -321,6 +330,7 @@ impl Service {
             sessions: Mutex::default(),
             lifecycle: lifecycle::Lifecycle::new(),
             presence_changed: watch::channel(()).0,
+            catalog_changed: watch::channel(()).0,
         }))
     }
 
@@ -505,6 +515,19 @@ impl Service {
                     .map_err(io::Error::other)?
                     .map_err(|e| e.to_string());
                 return timeout(WRITE_TIMEOUT, connection.send(&value)).await?;
+            }
+            Some(ClientMessage::WatchCatalog) => {
+                let mut changes = self.0.catalog_changed.subscribe();
+                let (mut reader, mut writer) = connection.split();
+                tokio::select! {
+                    result = async {
+                        loop {
+                            timeout(WRITE_TIMEOUT, writer.send(&())).await??;
+                            changes.changed().await.map_err(closed)?;
+                        }
+                    } => return result,
+                    result = reader.recv::<ClientMessage>() => return result.map(|_| ()),
+                }
             }
             Some(ClientMessage::WatchPresence { conversations }) => {
                 return presence::watch(&self.0, connection, conversations).await;

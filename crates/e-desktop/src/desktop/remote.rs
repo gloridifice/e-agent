@@ -2,17 +2,25 @@ use super::*;
 use e_client::directory::WorkspaceKey;
 use e_runtime::host_catalog::{ConversationCursor, ConversationPage, Models};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatalogRead {
+    Reset,
+    More,
+    Merge,
+}
+
 #[derive(Default)]
 pub(crate) struct RemoteProject {
     pub expanded: bool,
-    pub loading: Option<(u64, bool)>,
+    pub loading: Option<(u64, CatalogRead)>,
+    generation: u64,
     pub next: Option<ConversationCursor>,
     pub models: Option<Models>,
     pub error: Option<String>,
     pub keys: Vec<Key>,
     pub(super) unverified: HashSet<Key>,
     pub(super) hidden: HashSet<Key>,
-    refresh_pending: bool,
+    refresh_pending: Option<CatalogRead>,
     create_pending: bool,
     pub(super) refresh_attached: HashSet<Key>,
     held: Vec<(Key, Chat)>,
@@ -167,16 +175,41 @@ impl Desktop {
     }
 
     pub(crate) fn load_remote(&mut self, workspace: WorkspaceKey, append: bool) {
-        if !self.remote_online(&workspace) {
+        self.read_catalog(
+            workspace,
+            if append {
+                CatalogRead::More
+            } else {
+                CatalogRead::Reset
+            },
+        );
+    }
+
+    fn read_catalog(&mut self, workspace: WorkspaceKey, mode: CatalogRead) {
+        let Some(project) = self
+            .devices
+            .data
+            .projects
+            .iter()
+            .find(|p| p.key == workspace && self.online(p))
+        else {
             return;
-        }
+        };
         let Some(page) = self.remote.get_mut(&workspace) else {
             return;
         };
+        if mode != CatalogRead::More {
+            page.generation = project.catalog_generation;
+        }
         if page.loading.is_some() {
-            page.refresh_pending |= !append;
+            if mode == CatalogRead::Reset
+                || (mode == CatalogRead::Merge && page.refresh_pending.is_none())
+            {
+                page.refresh_pending = Some(mode);
+            }
             return;
         }
+        let append = mode == CatalogRead::More;
         if append && page.next.is_none() {
             return;
         }
@@ -184,7 +217,7 @@ impl Desktop {
         let request = self.alloc();
         if self.dispatch(Command::RemoteList(workspace.clone(), cursor, request)) {
             let page = self.remote.get_mut(&workspace).unwrap();
-            page.loading = Some((request, append));
+            page.loading = Some((request, mode));
             page.error = None;
         }
     }
@@ -203,17 +236,19 @@ impl Desktop {
         let Some(page) = self.remote.get_mut(&workspace) else {
             return;
         };
-        let Some((pending, append)) = page.loading else {
+        let Some((pending, mode)) = page.loading else {
             return;
         };
         if pending != request {
             return;
         }
         page.loading = None;
-        if std::mem::take(&mut page.refresh_pending) {
+        let follow = page.refresh_pending.take();
+        if follow == Some(CatalogRead::Reset) {
             self.load_remote(workspace, false);
             return;
         }
+        let append = mode == CatalogRead::More;
         let create = std::mem::take(&mut page.create_pending);
         let (rows, models) = match result {
             Ok(data) => data,
@@ -236,8 +271,10 @@ impl Desktop {
             page.error = Some(tr("无法读取远程会话", "Cannot read remote sessions").into());
             return;
         }
-        page.next = rows.next;
-        if !append {
+        if mode != CatalogRead::Merge {
+            page.next = rows.next;
+        }
+        if mode == CatalogRead::Reset {
             let listed: HashSet<_> = rows.conversations.iter().map(|row| &row.id).collect();
             page.refresh_attached.clear();
             page.keys.retain(|key| {
@@ -286,7 +323,9 @@ impl Desktop {
             }
         }
         let page = &self.remote[&workspace];
-        if page.expanded
+        if let Some(mode) = follow {
+            self.read_catalog(workspace.clone(), mode);
+        } else if page.expanded
             && page.next.is_some()
             && (!any_visible || !page.refresh_attached.is_empty())
         {
@@ -375,7 +414,13 @@ impl Desktop {
     pub(super) fn reconcile_remote(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let mut lost = false;
         for workspace in self.remote.keys().cloned().collect::<Vec<_>>() {
-            if self.remote_online(&workspace) {
+            if let Some(project) = self
+                .devices
+                .data
+                .projects
+                .iter()
+                .find(|p| p.key == workspace && self.online(p))
+            {
                 let page = self.remote.get_mut(&workspace).unwrap();
                 if !page.held.is_empty()
                     || (page.expanded
@@ -387,6 +432,10 @@ impl Desktop {
                         self.chats.insert(key, chat);
                     }
                     self.load_remote(workspace, false);
+                } else if page.generation != project.catalog_generation
+                    && (page.expanded || !self.search.read(cx).value().trim().is_empty())
+                {
+                    self.read_catalog(workspace, CatalogRead::Merge);
                 }
                 continue;
             }

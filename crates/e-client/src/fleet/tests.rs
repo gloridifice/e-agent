@@ -50,6 +50,7 @@ async fn accept(listener: &Endpoint, gate: &Gate, resumed: bool) -> Result<(Conn
                 path: format!("D:/{id}"),
             },
             revision: u64::from(resumed && id == "add"),
+            catalog_generation: 0,
         })
         .collect();
     response.reply(&Reply::Directory(listings)).await?;

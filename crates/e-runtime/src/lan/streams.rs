@@ -27,6 +27,8 @@ const DEADLINE: Duration = Duration::from_secs(8);
 pub struct Listing {
     pub workspace: Workspace,
     pub revision: u64,
+    /// Changes only for a mounted workspace; never used for admission.
+    pub catalog_generation: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,6 +74,7 @@ pub enum Request {
 )]
 pub enum Reply {
     Ok,
+    CatalogChanged,
     Unavailable,
     Unmounted { revision: u64 },
     Directory(Vec<Listing>),

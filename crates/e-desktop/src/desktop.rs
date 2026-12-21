@@ -785,6 +785,7 @@ impl Desktop {
                     && !chat.session.connected
                 {
                     chat.session.info.worktree_count = info.worktree_count;
+                    chat.session.info.title = info.title;
                 }
                 continue;
             }
@@ -1899,9 +1900,6 @@ impl Desktop {
             _ => None,
         };
         match e {
-            RefreshSessions => {
-                self.dispatch(Command::List);
-            }
             SetupScan(token, installed, configured) => {
                 self.setup_scan(token, Some(installed), configured)
             }

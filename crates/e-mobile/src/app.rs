@@ -53,6 +53,7 @@ impl Mobile {
                                 }) {
                                     this.expanded = None;
                                 }
+                                this.reader.update_catalog(&view.projects);
                                 this.devices = view;
                             }
                             Update::Error(error) => this.notice = Some(error),
