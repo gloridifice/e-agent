@@ -1094,11 +1094,8 @@ impl Desktop {
                     && !c.busy()
                     && !self.deleting_temporary.contains(&k)
                     && !c.session.info.id.is_empty()
-                    && c.composer.attachments.files.is_empty()
-                    && c.composer
-                        .editor
-                        .as_ref()
-                        .is_some_and(|e| e.read(cx).value().is_empty()))
+                    && c.composer.editor.is_some()
+                    && !c.composer.has_draft(cx))
                 .then_some(k)
             });
             if let Some(k) = idle
@@ -1536,8 +1533,12 @@ impl Desktop {
         if !attached || self.dispatch(Command::Detach(k)) {
             self.mark_hidden(k);
             self.publish_visibility();
+            let c = &self.chats[&k];
+            // A failed first attachment has no ID for a durable draft checkpoint.
+            if c.session.info.id.is_empty() && c.composer.has_draft(cx) {
+                return;
+            }
             if let Some(drafts) = &self.drafts {
-                let c = &self.chats[&k];
                 c.composer.checkpoint(drafts, &c.session.info.id, None, cx);
             }
             if attached {

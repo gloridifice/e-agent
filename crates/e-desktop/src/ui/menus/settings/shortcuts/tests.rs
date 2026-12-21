@@ -641,6 +641,55 @@ fn close_shortcut_keeps_work_running_but_hides_idle_conversations(cx: &mut TestA
 }
 
 #[gpui::test]
+fn failed_open_can_be_hidden_and_reopened_with_its_unsent_draft(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.create(s.cwd(), None, w, cx);
+            let editor = s.chats[&s.current].composer.editor.clone().unwrap();
+            editor.update(cx, |e, cx| e.set_value("unsent", w, cx));
+        });
+    })
+    .unwrap();
+    let Command::Attach {
+        key,
+        existing: None,
+        ..
+    } = app.rx.try_recv().unwrap()
+    else {
+        panic!("expected a new conversation")
+    };
+    app.tx
+        .try_send(Event::Disconnected(key, "capacity reached".into()))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(matches!(
+            app.view.read(cx).row_action(key),
+            Some(crate::desktop::RowAction::Hide)
+        ));
+    });
+    press(app.handle, cx, "secondary-w", false);
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            assert!(!s.is_open_chat(key) && !s.matches(key, ""));
+            assert!(s.matches(key, &s.title(key)));
+            s.open_sidebar_session(key, w, cx);
+            assert_eq!(
+                s.chats[&key].input_editor().unwrap().read(cx).value(),
+                "unsent"
+            );
+        });
+    })
+    .unwrap();
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Detach(k)) if k == key));
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::Attach { key: k, existing: None, .. }) if k == key)
+    );
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
 fn slash_quit_aliases_are_local_and_obey_the_close_shortcut(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let k = app.k;
