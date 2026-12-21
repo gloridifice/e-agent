@@ -187,7 +187,14 @@ pub fn tool_snapshot_preview(
             _ => {}
         }
     }
-    content.ok_or_else(|| "tool snapshot has no previewable content".into())
+    content
+        .or_else(|| match facts.first()? {
+            TimelineFact::ToolCall(activity) if !activity.label.trim().is_empty() => {
+                Some(PreviewContent::PlainText(activity.label.clone()))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| "tool snapshot has no previewable content".into())
 }
 
 pub struct RuntimeState {
@@ -1586,6 +1593,26 @@ mod tests {
         assert!(
             matches!(&state.transcript.get(&id).unwrap().item, DisplayItem::Block(block) if block.copy_source == "same")
         );
+    }
+
+    #[test]
+    fn sparse_tool_snapshot_previews_the_label_unless_output_is_available() {
+        use e_runtime::tool_observation::{Shell, ToolCall, ToolResult};
+
+        let call = ToolCall::command(Shell::Unknown, None, None)
+            .invoke("review", AgentActivityState::Waiting)
+            .fact();
+        for (output, expected) in [(None, "command"), (Some("not permitted"), "not permitted")] {
+            let result = ToolResult {
+                output: output.map(str::to_owned),
+                ..Default::default()
+            }
+            .project("review".into(), AgentActivityState::Failure, false);
+            assert_eq!(
+                tool_snapshot_preview(&[call.clone(), result], None).unwrap(),
+                PreviewContent::PlainText(expected.into())
+            );
+        }
     }
 
     #[test]
