@@ -4,10 +4,12 @@ pub(crate) mod permission;
 
 mod catalog;
 mod discovery;
+mod profile;
 mod session;
 pub(crate) use discovery::discover_models;
 mod tools;
 mod trust;
+mod wire;
 
 use std::{
     path::{Path, PathBuf},
@@ -20,6 +22,7 @@ use e_runtime::{
 use tokio::{process::Command, sync::oneshot};
 
 use crate::native_acp::{ProcessError, Transport};
+use profile::Profile;
 pub(crate) use session::MAX_PROMPT_TEXT;
 pub(crate) use trust::{Retry, SelectedWorkspace, TrustProof};
 
@@ -61,11 +64,16 @@ pub(crate) fn open_with_parent<T: Send + Sync + 'static>(
         ));
     }
     if launch.initial_route.as_ref().is_some_and(|route| {
-        route.provider != PROVIDER || !identity(&route.model) || route.reasoning_effort.is_some()
+        route.provider != PROVIDER
+            || !identity(&route.model)
+            || route
+                .reasoning_effort
+                .as_deref()
+                .is_some_and(|value| !identity(value))
     }) {
         return Err(error(
             RuntimeErrorKind::Rejected,
-            "Cursor requires an exact Cursor model ID without a separate effort",
+            "Cursor requires an exact Cursor model ID and, if specified, a native reasoning value",
         ));
     }
     let executable = configured_launcher(executable)?;
@@ -194,8 +202,9 @@ impl Launcher {
         cmd
     }
 
-    fn command(&self, cwd: &Path, trust: bool) -> Command {
+    fn command(&self, cwd: &Path, trust: bool, profile: &Profile) -> Command {
         let mut cmd = self.base_command(cwd);
+        profile.configure(&mut cmd);
         if trust {
             cmd.arg("--trust");
         }

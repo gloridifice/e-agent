@@ -29,6 +29,8 @@ use tokio::process::{Child, Command};
 
 const SESSION: &str = "fixture-cursor";
 const MODEL: &str = "fixture-fast";
+const ATTEMPT: &str = "E_TEST_CURSOR_MODEL_ATTEMPT";
+const NATIVE_CONFIG: &str = r#"{"version":1}"#;
 const TOOL: &str = "opaque native tool key";
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -49,6 +51,7 @@ async fn main() -> anyhow::Result<()> {
     }
     match first.as_deref() {
         Some("--desktop-discovery") => desktop_discovery().await?,
+        Some("--native-model-readback") => native_model_readback().await?,
         Some("--probe") => {
             assert_eq!(
                 std::env::var_os("EAGENT_CURSOR_EXECUTABLE"),
@@ -56,16 +59,8 @@ async fn main() -> anyhow::Result<()> {
             );
             probe().await?;
         }
-        Some("--list-models") => {
-            assert!(args.next().is_none());
-            assert_eq!(std::env::var("NO_OPEN_BROWSER").as_deref(), Ok("1"));
-            let attempt = fs::read_to_string("attempt")?.parse::<u32>()? + 1;
-            fs::write("attempt", attempt.to_string())?;
-            if attempt <= 5 {
-                std::process::exit(1);
-            }
-            println!("Available models\n\n{MODEL} - Test after retry\n");
-        }
+        Some("--list-models") => panic!("the human-readable listing is not an ACP model catalog"),
+        Some("acp") if std::env::var_os(ATTEMPT).is_some() => fixture_discovery()?,
         Some("acp") => fixture(false),
         Some("--trust") => {
             assert_eq!(args.collect::<Vec<_>>(), ["acp"]);
@@ -93,6 +88,7 @@ async fn main() -> anyhow::Result<()> {
             failure(fixture.clone(), Failure::Auth, true).await?;
             failure(fixture.clone(), Failure::Version, true).await?;
             failure(fixture.clone(), Failure::WrongModel, true).await?;
+            failure(fixture.clone(), Failure::WrongEffort, true).await?;
             failure(
                 fixture.with_file_name("nonexistent-cursor.exe"),
                 Failure::Missing,
@@ -128,6 +124,7 @@ async fn desktop_discovery() -> anyhow::Result<()> {
     let status = isolate(Command::new(&executable), root.path())?
         .current_dir(root.path())
         .env("EAGENT_CURSOR_EXECUTABLE", &executable)
+        .env(ATTEMPT, root.path().join("attempt"))
         .arg("--probe")
         .status()
         .await?;
@@ -142,7 +139,10 @@ async fn probe() -> anyhow::Result<()> {
         agents.set(id, id == BackendId::Cursor);
     }
     let cwd = tempfile::tempdir()?;
-    let attempt = cwd.path().join("attempt");
+    let attempt = PathBuf::from(std::env::var_os(ATTEMPT).unwrap());
+    let config =
+        PathBuf::from(std::env::var_os("CURSOR_CONFIG_DIR").unwrap()).join("cli-config.json");
+    fs::write(&config, NATIVE_CONFIG)?;
     fs::write(&attempt, "0")?;
     let mut probes =
         e_server::model_probes::ModelProbes::for_desktop(&agents, cwd.path().to_owned());
@@ -152,12 +152,157 @@ async fn probe() -> anyhow::Result<()> {
     assert_eq!(fs::read_to_string(&attempt)?, "4");
     assert!(!probes.pending(id));
 
-    // The first listing after manual retry also fails. The next must recover automatically.
+    // The first metadata read after manual retry also fails. The next must recover automatically.
     probes.register(id);
     let (id, result) = tokio::time::timeout(WAIT, probes.next()).await?.unwrap();
     assert_eq!(id, BackendId::Cursor);
-    assert_eq!(result.unwrap()[0].models[0].id, MODEL);
+    let directory = result.unwrap();
+    let compound = directory[0]
+        .models
+        .iter()
+        .find(|m| m.id == "fixture-default")
+        .unwrap();
+    assert!(
+        compound.reasoning.is_none(),
+        "a toggle and an effort cannot be represented as one reasoning value"
+    );
+    let model = directory[0].models.iter().find(|m| m.id == MODEL).unwrap();
+    let reasoning = model.reasoning.as_ref().unwrap();
+    assert_eq!(reasoning.default_effort.as_deref(), Some("medium"));
+    assert_eq!(
+        reasoning
+            .efforts
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        ["none", "medium"]
+    );
     assert_eq!(fs::read_to_string(&attempt)?, "6");
+    assert_eq!(fs::read_to_string(config)?, NATIVE_CONFIG);
+    Ok(())
+}
+
+fn fixture_discovery() -> anyhow::Result<()> {
+    let counter = PathBuf::from(std::env::var_os(ATTEMPT).unwrap());
+    let attempt = fs::read_to_string(&counter)?.parse::<u32>()? + 1;
+    fs::write(counter, attempt.to_string())?;
+    if attempt <= 5 {
+        std::process::exit(1);
+    }
+    assert_eq!(std::env::var("NO_OPEN_BROWSER").as_deref(), Ok("1"));
+    let config =
+        PathBuf::from(std::env::var_os("CURSOR_CONFIG_DIR").unwrap()).join("cli-config.json");
+    assert_eq!(fs::read_to_string(&config)?, NATIVE_CONFIG);
+    fs::write(config, "peer preference update")?;
+    let mut initialized = false;
+    for line in io::stdin().lock().lines() {
+        let msg: Value = serde_json::from_str(&line?)?;
+        match msg["method"].as_str() {
+            Some("initialize") if !initialized => {
+                initialized = true;
+                initialize_cursor(&msg, 1, false);
+            }
+            Some("cursor/list_available_models") if initialized => {
+                result(&msg["id"], model_metadata());
+            }
+            method => panic!("unexpected detached Cursor ACP method: {method:?}"),
+        }
+    }
+    Ok(())
+}
+
+async fn native_model_readback() -> anyhow::Result<()> {
+    use e_runtime::{
+        agent::CatalogEvent, AgentRequest, CommandEnvelope, LaunchPolicy, OperationId,
+        RuntimeCommand, RuntimeEventKind,
+    };
+    use e_server::delegation::NativeLaunch;
+
+    let cwd = PathBuf::from(
+        std::env::var_os("EAGENT_CURSOR_PROBE_WORKSPACE")
+            .expect("use an already-trusted, disposable Cursor workspace"),
+    )
+    .canonicalize()?;
+    let model = std::env::var("EAGENT_CURSOR_PROBE_MODEL").unwrap_or_else(|_| "gpt-6-luna".into());
+    let mut agents = AgentRegistry::default();
+    for id in BackendId::ALL {
+        agents.set(id, id == BackendId::Cursor);
+    }
+    let mut probes = e_server::model_probes::ModelProbes::for_desktop(&agents, cwd.clone());
+    let (backend, directory) = tokio::time::timeout(WAIT, probes.next()).await?.unwrap();
+    assert_eq!(backend, BackendId::Cursor);
+    let reasoning = directory?
+        .into_iter()
+        .flat_map(|p| p.models)
+        .find(|m| m.id == model)
+        .and_then(|m| m.reasoning)
+        .expect("expected a separately configurable native model");
+    for value in ["none", "medium"] {
+        assert!(
+            reasoning.efforts.iter().any(|effort| effort.id == value),
+            "Cursor metadata did not offer {value}"
+        );
+    }
+
+    let mut selection = ModelSelection {
+        provider: "cursor".into(),
+        model: model.clone(),
+        reasoning_effort: Some("none".into()),
+    };
+    let mut worker = NativeLaunch::defaults(BackendId::Cursor, cwd).open(
+        Binding {
+            instance: 1,
+            epoch: 1,
+        },
+        None,
+        Some(selection.clone()),
+        LaunchPolicy::NativeDefault,
+        None,
+        vec![],
+    )?;
+    let readback = tokio::time::timeout(WAIT, async {
+        let operation = OperationId(1);
+        let mut confirmed_initial = false;
+        while let Some(event) = worker.recv().await {
+            match event.kind {
+                RuntimeEventKind::Agent(AgentEvent::Catalog(CatalogEvent::Models {
+                    current,
+                    ..
+                })) => {
+                    assert_eq!(current.as_ref(), Some(&selection));
+                    if event.operation == Some(operation) {
+                        return Ok(());
+                    }
+                    confirmed_initial = true;
+                }
+                RuntimeEventKind::Ready(_) => {
+                    assert!(confirmed_initial);
+                    selection.reasoning_effort = Some("medium".into());
+                    worker
+                        .command_sender()
+                        .send(CommandEnvelope {
+                            operation,
+                            command: RuntimeCommand::Agent(AgentRequest::ModelSet {
+                                provider: selection.provider.clone(),
+                                model: selection.model.clone(),
+                                reasoning_effort: selection.reasoning_effort.clone(),
+                            }),
+                        })
+                        .await?;
+                }
+                RuntimeEventKind::WorkspaceTrustRequired => {
+                    anyhow::bail!("the supplied workspace is not trusted; no trust was granted")
+                }
+                RuntimeEventKind::Error(error) => return Err(error.into()),
+                _ => (),
+            }
+        }
+        anyhow::bail!("Cursor stopped without a correlated model readback")
+    })
+    .await;
+    worker.shutdown().await?;
+    readback??;
+    println!("ok: installed Cursor ACP metadata and exact {model} / none then medium readback, without prompts");
     Ok(())
 }
 
@@ -299,6 +444,15 @@ impl Peer {
         self.act(Action::Submit {
             text: text.into(),
             route: route(model),
+            delivery: PromptDelivery::AfterTurn,
+        })
+        .await
+    }
+
+    async fn submit_effort(&mut self, text: &str, effort: &str) -> u64 {
+        self.act(Action::Submit {
+            text: text.into(),
+            route: effort_route(effort),
             delivery: PromptDelivery::AfterTurn,
         })
         .await
@@ -477,6 +631,8 @@ async fn complete_conversation() -> anyhow::Result<()> {
         .create_temporary(None, route(None))
         .await?;
     let mut service = Service::start(root, &std::env::current_exe()?)?;
+    let native_config = root.join("CURSOR_CONFIG_DIR/cli-config.json");
+    fs::write(&native_config, NATIVE_CONFIG)?;
     fs::write(cwd.join("ignore-http-mcp"), [])?;
     let mut peer = service.connect(existing(id.as_str())).await?;
     peer.until(|m| matches!(m, ServerMessage::History { .. }))
@@ -528,7 +684,7 @@ async fn complete_conversation() -> anyhow::Result<()> {
     peer.ack(stale, false).await;
     let original = peer.binding.unwrap();
 
-    let req = peer.submit("recall synthetic color", Some(MODEL)).await;
+    let req = peer.submit_effort("recall synthetic color", "none").await;
     peer.ack(req, true).await;
     let key = peer.approval().await;
     let req = peer
@@ -545,6 +701,8 @@ async fn complete_conversation() -> anyhow::Result<()> {
         "onetime\nreject\n"
     );
     assert_eq!(fs::read_to_string(cwd.join("model"))?, MODEL);
+    assert_eq!(fs::read_to_string(cwd.join("effort"))?, "none");
+    assert_eq!(fs::read_to_string(&native_config)?, NATIVE_CONFIG);
     let req = peer
         .act(Action::AnswerQuestions {
             session_id: SESSION.into(),
@@ -559,7 +717,7 @@ async fn complete_conversation() -> anyhow::Result<()> {
     peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(&record.fact, TimelineFact::AssistantChunk { text, .. } if text == "Pending stop"))).await;
     let req = peer.act(Action::Interrupt).await;
     peer.ack(req, true).await;
-    let queued = peer.submit("after stop", Some(MODEL)).await;
+    let queued = peer.submit_effort("after stop", "medium").await;
     peer.ack(queued, true).await;
     wait_file(&cwd.join("cancel-seen")).await;
     assert_eq!(fs::read_to_string(cwd.join("prompts"))?.lines().count(), 3);
@@ -576,6 +734,7 @@ async fn complete_conversation() -> anyhow::Result<()> {
     peer.ack(stale, false).await;
     fs::write(cwd.join("checked-withdrawal"), [])?;
     peer.finish("end_turn").await;
+    assert_eq!(fs::read_to_string(cwd.join("effort"))?, "medium");
     assert_eq!(
         fs::read_to_string(cwd.join("prompts"))?,
         "remember synthetic orange\nrecall synthetic color\nstop synthetic turn\nafter stop\n"
@@ -820,9 +979,12 @@ async fn workspace_trust_suite() -> anyhow::Result<()> {
             route: None,
         })
         .await?;
-    let request = full.submit("verified workspace prompt", Some(MODEL)).await;
+    let request = full
+        .submit_effort("verified workspace prompt", "none")
+        .await;
     full.ack(request, true).await;
     full.finish("end_turn").await;
+    assert_eq!(fs::read_to_string(selected.join("effort"))?, "none");
     assert_eq!(
         fs::read_to_string(selected.join("launches"))?,
         "ordinary\ntrust\n"
@@ -1017,6 +1179,7 @@ enum Failure {
     Auth,
     Version,
     WrongModel,
+    WrongEffort,
     Missing,
     GenericInvalid,
     ForeignWorkspace,
@@ -1031,6 +1194,7 @@ async fn failure(executable: PathBuf, scenario: Failure, synthetic: bool) -> any
         Failure::Auth => ("auth", "not authenticated"),
         Failure::Version => ("version", "did not negotiate ACP v1"),
         Failure::WrongModel => ("wrong-model", "different or unverified model"),
+        Failure::WrongEffort => ("wrong-effort", "different or unverified reasoning"),
         Failure::Missing => ("missing", "CLI not found"),
         Failure::GenericInvalid => ("requires-trust", "Cursor rejected an ACP setup"),
         Failure::ForeignWorkspace => ("requires-trust", "Cursor rejected an ACP setup"),
@@ -1046,15 +1210,25 @@ async fn failure(executable: PathBuf, scenario: Failure, synthetic: bool) -> any
         )?;
     }
     let mut service = Service::start(root, &executable)?;
-    let model = matches!(scenario, Failure::WrongModel).then_some(MODEL);
+    let route = match scenario {
+        Failure::WrongModel => route(Some(MODEL)),
+        Failure::WrongEffort => effort_route("none"),
+        _ => route(None),
+    };
     let mut peer = service
         .connect(AttachTarget::NewCursor {
             cwd: Some(cwd.clone()),
             executable: None,
-            route: route(model).model,
+            route: route.model.clone(),
         })
         .await?;
-    let request = peer.submit("never dispatched", model).await;
+    let request = peer
+        .act(Action::Submit {
+            text: "never dispatched".into(),
+            route,
+            delivery: PromptDelivery::AfterTurn,
+        })
+        .await;
     peer.ack(request, true).await;
     let message = peer.until(|m| {
         assert!(!matches!(m, ServerMessage::WorkspaceTrustRequired { .. }));
@@ -1241,6 +1415,7 @@ fn fixture(trust: bool) {
     let http = cwd.join("ignore-http-mcp").exists() || cwd.join("auth").exists();
     let mut ignored = None;
     let mut current = "fixture-default";
+    let mut effort = "medium";
     let mut prompt = None;
     let mut memory = false;
     let mut stop = None;
@@ -1251,13 +1426,13 @@ fn fixture(trust: bool) {
         let p = &msg["params"];
         match msg["method"].as_str() {
             Some("initialize") => {
-                assert_eq!(p["protocolVersion"], 1);
-                assert_eq!(p["clientCapabilities"], json!({}));
-                result(
-                    id,
-                    json!({"protocolVersion":if cwd.join("version").exists() { 99 } else { 1 }, "agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":http}}, "authMethods":[{"id":"cursor_login","name":"Cursor Login"}]}),
+                initialize_cursor(
+                    &msg,
+                    if cwd.join("version").exists() { 99 } else { 1 },
+                    http,
                 );
             }
+            Some("cursor/list_available_models") => result(id, model_metadata()),
             Some("session/new") => {
                 if http {
                     assert!(ignored.is_none(), "refused MCP was retried");
@@ -1296,7 +1471,7 @@ fn fixture(trust: bool) {
                         }
                         result(
                             id,
-                            json!({"sessionId":SESSION,"configOptions":catalog(current)}),
+                            json!({"sessionId":SESSION,"configOptions":catalog(current, effort)}),
                         );
                     } else {
                         let wire_cwd = p["cwd"].as_str().unwrap();
@@ -1319,19 +1494,46 @@ fn fixture(trust: bool) {
                     assert!(!trust, "trust without a genuine challenge");
                     result(
                         id,
-                        json!({"sessionId":SESSION,"configOptions":catalog(current)}),
+                        json!({"sessionId":SESSION,"configOptions":catalog(current, effort)}),
                     );
                 }
             }
             Some("session/set_config_option") => {
-                assert_eq!(p["configId"], "fixture-option");
                 assert_eq!(p["sessionId"], SESSION);
-                assert_eq!(p["value"], MODEL);
-                if !cwd.join("wrong-model").exists() {
-                    current = MODEL;
+                match p["configId"].as_str() {
+                    Some("fixture-option") => {
+                        assert_eq!(p["value"], MODEL);
+                        assert_ne!(current, MODEL, "effort changes must not reselect the model");
+                        if !cwd.join("wrong-model").exists() {
+                            current = MODEL;
+                        }
+                        fs::write(cwd.join("model"), current).unwrap();
+                    }
+                    Some("reasoning") => {
+                        assert_eq!(current, MODEL);
+                        let requested = match p["value"].as_str() {
+                            Some("none") => "none",
+                            Some("medium") => "medium",
+                            other => panic!("unadvertised reasoning value: {other:?}"),
+                        };
+                        if cwd.join("wrong-effort").exists() {
+                            update(
+                                json!({"sessionUpdate":"config_option_update", "configOptions":catalog(current, requested)}),
+                            );
+                        } else {
+                            effort = requested;
+                        }
+                        fs::write(cwd.join("effort"), effort).unwrap();
+                    }
+                    other => panic!("unexpected config option {other:?}"),
                 }
-                fs::write(cwd.join("model"), current).unwrap();
-                result(id, json!({"configOptions":catalog(current)}));
+                fs::write(
+                    PathBuf::from(std::env::var_os("CURSOR_CONFIG_DIR").unwrap())
+                        .join("cli-config.json"),
+                    "peer preference update",
+                )
+                .unwrap();
+                result(id, json!({"configOptions":catalog(current, effort)}));
             }
             Some("session/prompt") => {
                 assert_eq!(p["sessionId"], SESSION);
@@ -1372,7 +1574,7 @@ fn fixture(trust: bool) {
                 match input {
                     "remember synthetic orange" | "recall synthetic color" => {
                         if input.starts_with("recall") {
-                            assert!(memory && current == MODEL);
+                            assert!(memory && current == MODEL && effort == "none");
                         } else {
                             memory = true;
                         }
@@ -1644,6 +1846,47 @@ fn chunk(text: &str) {
 fn tool(method: &str, status: &str) {
     update(json!({"sessionUpdate":method,"toolCallId":TOOL,"kind":"execute","status":status}));
 }
-fn catalog(current: &str) -> Value {
-    json!([{"id":"fixture-option","name":"Model","category":"model","type":"select","currentValue":current,"options":[{"value":"fixture-default","name":"Fixture Default"},{"value":MODEL,"name":"Fixture Fast"}]}])
+fn initialize_cursor(msg: &Value, version: u32, http: bool) {
+    assert_eq!(msg["params"]["protocolVersion"], 1);
+    assert_eq!(
+        msg["params"]["clientCapabilities"]["_meta"]["parameterizedModelPicker"],
+        true
+    );
+    result(
+        &msg["id"],
+        json!({"protocolVersion":version,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":http}},"authMethods":[{"id":"cursor_login","name":"Cursor Login"}]}),
+    );
+}
+
+fn effort_option(current: &str) -> Value {
+    json!({"id":"reasoning","name":"Reasoning","category":"thought_level","type":"select","currentValue":current,"options":[{"value":"none","name":"None"},{"value":"medium","name":"Medium"}]})
+}
+
+fn compound_effort() -> [Value; 2] {
+    [
+        json!({"id":"thinking","name":"Thinking","category":"thought_level","type":"select","currentValue":"true","options":[{"value":"false","name":"Off"},{"value":"true","name":"On"}]}),
+        effort_option("medium"),
+    ]
+}
+
+fn model_metadata() -> Value {
+    json!({"models":[{"value":"fixture-default","name":"Fixture Default","configOptions":compound_effort()},{"value":MODEL,"name":"Fixture Fast","configOptions":[effort_option("medium")]}]})
+}
+
+fn effort_route(effort: &str) -> Route {
+    let mut route = route(Some(MODEL));
+    route.model.as_mut().unwrap().reasoning_effort = Some(effort.into());
+    route
+}
+
+fn catalog(current: &str, effort: &str) -> Value {
+    let mut options = vec![
+        json!({"id":"fixture-option","name":"Model","category":"model","type":"select","currentValue":current,"options":[{"value":"fixture-default","name":"Fixture Default"},{"value":MODEL,"name":"Fixture Fast"}]}),
+    ];
+    if current == MODEL {
+        options.push(effort_option(effort));
+    } else {
+        options.extend(compound_effort());
+    }
+    json!(options)
 }

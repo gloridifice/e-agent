@@ -106,10 +106,17 @@ impl Plan {
             "Cursor did not confirm a fresh ACP v1 binding in the requested workspace"
         );
         ensure!(
-            self.route
-                .as_ref()
-                .is_none_or(|route| Some(route) == current),
-            "Cursor did not confirm the requested model"
+            self.route.as_ref().is_none_or(|route| {
+                current.is_some_and(|current| {
+                    route.provider == current.provider
+                        && route.model == current.model
+                        && route
+                            .reasoning_effort
+                            .as_ref()
+                            .is_none_or(|effort| current.reasoning_effort.as_ref() == Some(effort))
+                })
+            }),
+            "Cursor did not confirm the requested model and reasoning"
         );
         ensure!(
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
