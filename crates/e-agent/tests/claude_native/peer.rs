@@ -16,12 +16,12 @@ pub(super) fn descendant() -> ! {
 }
 
 pub(super) fn run(args: &[String]) {
-    run_with_tools(args, |_| unreachable!());
+    run_with_tools(args, |_, _| unreachable!());
 }
 
 type Rpc<'a> = dyn Fn(u64, &str, Value) -> Value + 'a;
 
-pub(super) fn run_with_tools(args: &[String], exercise: fn(&Rpc<'_>)) {
+pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
     if args == ["--version"] {
         let version = env::var("CLAUDE_FIXTURE_VERSION").unwrap_or_else(|_| "2.1.185".into());
         println!("{version} (Claude Code)");
@@ -336,8 +336,10 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&Rpc<'_>)) {
                         assert!(input.to_lowercase().contains("cancelled"));
                         fs::write("cancelled", []).unwrap();
                     }
-                } else if scenario == "claude" && input.contains("after compact") {
-                    exercise(&mcp.as_ref().unwrap().1);
+                } else if scenario == "claude"
+                    && (input.contains("after compact") || input == "interrupt me")
+                {
+                    exercise(input, &mcp.as_ref().unwrap().1);
                 }
                 if scenario == "auth" {
                     emit(
