@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 use e_runtime::{
     agent::{
         ActivityState, AgentStatus, AttachedSession, InteractionEvent, MessageSource,
-        ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
+        ModelProvider, ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
     },
     delegation_guidance::acp_prompt_with_instructions,
     tool_observation::{ToolCall, ToolInvocation},
@@ -17,13 +17,15 @@ use tokio::{
     time::{sleep_until, Instant},
 };
 
-use crate::native_acp::{rpc_error, Frame, RpcError, Transport, MAX_OUTBOUND_FRAME};
+use crate::native_acp::{Frame, RpcError, Transport, MAX_OUTBOUND_FRAME};
 
 use super::{
-    catalog::Catalog, close, error, identity, setup, spawn, tools, trust, Retry, AUTH, PROVIDER,
+    catalog::Catalog,
+    close, error, identity, setup, spawn, tools, trust,
+    wire::{self, refuse, setup_error, CONTROL},
+    Profile, Retry, AUTH, PROVIDER,
 };
 
-const CONTROL: Duration = Duration::from_secs(20);
 const TURN: Duration = Duration::from_secs(30 * 60);
 const STOP: Duration = Duration::from_secs(15);
 pub(crate) const MAX_PROMPT_TEXT: usize = 1024 * 1024;
@@ -44,7 +46,12 @@ pub(super) async fn run<T>(
         _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
         setup = setup(executable.clone(), launch.cwd.clone()) => setup?,
     };
-    let mut transport = spawn(launcher.command(&launch.cwd, false))?;
+    let mut profile = tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+        profile = Profile::prepare() => profile?,
+    };
+    let mut transport = spawn(launcher.command(&launch.cwd, false, &profile))?;
     let workspace = launch.cwd.to_str().expect("validated workspace");
     let wire_workspace = trust::native_path(workspace);
     let result = tokio::select! {
@@ -56,7 +63,13 @@ pub(super) async fn run<T>(
     let result = match (result, target) {
         (Ok(Err(rpc)), Some(target)) if target.qualifies(&rpc) => {
             close(transport).await?;
-            let (retry, start) = target.wait(executable);
+            drop(profile);
+            let retry_profile = tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+                profile = Profile::prepare() => profile?,
+            };
+            let (retry, start) = target.wait(executable, retry_profile);
             let interactive = review.send(retry).is_ok();
             endpoint
                 .events
@@ -74,6 +87,7 @@ pub(super) async fn run<T>(
                 return Ok(());
             };
             transport = start.transport;
+            profile = start.profile;
             guards = Some(start.guards);
             tokio::select! {
                 biased;
@@ -100,6 +114,7 @@ pub(super) async fn run<T>(
         Err(error) => Err(error),
     };
     close(transport).await?;
+    drop(profile);
     result
 }
 
@@ -108,21 +123,7 @@ async fn create_session<T>(
     wire_workspace: &str,
     parent: Option<&super::super::ParentMcp<T>>,
 ) -> Result<Result<(Value, Option<super::super::McpCandidate<T>>), RpcError>, RuntimeError> {
-    let result = exchange(transport, "initialize", json!({
-        "protocolVersion":1, "clientCapabilities":{}, "clientInfo":{"name":"e-agent", "version":env!("CARGO_PKG_VERSION")},
-    })).await?;
-    if result["protocolVersion"].as_u64() != Some(1) {
-        return Err(error(
-            Kind::Unsupported,
-            "Cursor Agent did not negotiate ACP v1; use a compatible native Cursor Agent CLI",
-        ));
-    }
-    if !result["authMethods"]
-        .as_array()
-        .is_some_and(|methods| methods.iter().any(|method| method["id"] == "cursor_login"))
-    {
-        return Err(error(Kind::Unsupported, "ACP launcher did not identify itself as the supported Cursor Agent CLI; do not use Cursor IDE or Grok CLI"));
-    }
+    let result = wire::initialize(transport).await?;
     let bridge = match parent {
         Some(parent) if result["agentCapabilities"]["mcpCapabilities"]["http"] == true => {
             Some(parent.candidate().await?)
@@ -165,7 +166,13 @@ async fn connected(
         .to_owned();
     let mut session = Session {
         id,
-        catalog: Catalog::parse(&result),
+        catalog: Catalog::parse(&result).ok_or_else(|| {
+            error(
+                Kind::Unsupported,
+                "Cursor did not provide a qualified live ACP model selection",
+            )
+        })?,
+        metadata: None,
         turn: None,
         decisions: Default::default(),
         requests: Default::default(),
@@ -175,7 +182,22 @@ async fn connected(
     if let Some(route) = &launch.initial_route {
         session.route(transport, route).await?;
     }
-    let model = session.catalog.as_ref().map(Catalog::selection);
+    session.metadata = match wire::read_metadata(transport, |method, params| {
+        if method == "session/update"
+            && params["sessionId"].as_str() == Some(&session.id)
+            && params["update"]["sessionUpdate"] == "config_option_update"
+        {
+            session.config_update(&params["update"])?;
+        }
+        Ok(())
+    })
+    .await
+    {
+        Ok(metadata) => Some(metadata),
+        Err(err) if err.kind == Kind::Unsupported => None,
+        Err(err) => return Err(err),
+    };
+    let model = session.catalog.selection();
     emit(
         &endpoint.events,
         None,
@@ -184,8 +206,8 @@ async fn connected(
             max_frame_bytes: Some(MAX_OUTBOUND_FRAME),
             id: session.id.clone(),
             status: AgentStatus::Idle,
-            provider: model.as_ref().map(|m| m.provider.clone()),
-            model: model.map(|m| m.model),
+            provider: Some(model.provider),
+            model: Some(model.model),
             mode: None,
             title: None,
             workspace: Some(launch.cwd.to_string_lossy().into_owned()),
@@ -220,40 +242,10 @@ async fn connected(
         .await
 }
 
-async fn exchange(
-    transport: &mut Transport,
-    method: &str,
-    params: Value,
-) -> Result<Value, RuntimeError> {
-    transport
-        .exchange(method, params, CONTROL, |_, _| Ok(()), refuse)
-        .await?
-        .map_err(setup_error)
-}
-
-fn setup_error(rpc: RpcError) -> RuntimeError {
-    if rpc.code == -32000 {
-        error(Kind::Rejected, AUTH)
-    } else {
-        error(Kind::Rejected, "Cursor rejected an ACP setup or model control request; verify CLI compatibility and native account access")
-    }
-}
-
-fn refuse(id: Value, method: &str, _: Value) -> Value {
-    if method == "session/request_permission" {
-        tools::permission(id, None)
-    } else {
-        rpc_error(
-            id,
-            -32601,
-            "This client does not support the requested Cursor ACP operation",
-        )
-    }
-}
-
 struct Session {
     id: String,
-    catalog: Option<Catalog>,
+    catalog: Catalog,
+    metadata: Option<ModelProvider>,
     turn: Option<Prompt>,
     decisions: std::collections::VecDeque<Decision>,
     requests: std::collections::HashSet<Value>,
@@ -335,31 +327,58 @@ impl Session {
         transport: &mut Transport,
         target: &ModelSelection,
     ) -> Result<(), RuntimeError> {
-        let catalog = self.catalog.as_ref().filter(|catalog| target.provider == PROVIDER && target.reasoning_effort.is_none() && catalog.contains(&target.model))
-            .ok_or_else(|| error(Kind::Rejected, "Cursor did not advertise that exact model; choose an available model or its native default"))?;
-        if catalog.current == target.model {
-            return Ok(());
+        if target.provider != PROVIDER || !self.catalog.contains(&target.model) {
+            return Err(error(Kind::Rejected, "Cursor did not advertise that exact model; choose a model from the current catalog"));
         }
-        let result = exchange(
+        let model_changed = self.catalog.current != target.model;
+        if model_changed {
+            let next = self
+                .set_config(transport, &self.catalog.option, &target.model)
+                .await?;
+            self.catalog = next
+                .filter(|catalog| catalog.current == target.model)
+                .ok_or_else(|| {
+                    error(
+                        Kind::Uncertain,
+                        "Cursor returned a different or unverified model; no input was sent",
+                    )
+                })?;
+        }
+        if let Some(wanted) = target.reasoning_effort.as_deref() {
+            let effort = self.catalog.effort.as_ref().filter(|effort| effort.contains(wanted))
+                .ok_or_else(|| error(
+                    if model_changed { Kind::Uncertain } else { Kind::Rejected },
+                    "Cursor did not advertise that exact reasoning value for the selected model; no input was sent",
+                ))?;
+            if effort.current != wanted {
+                let next = self.set_config(transport, &effort.option, wanted).await?;
+                self.catalog = next.filter(|catalog| {
+                    catalog.current == target.model && catalog.current_effort() == Some(wanted)
+                }).ok_or_else(|| error(Kind::Uncertain, "Cursor returned a different or unverified reasoning value or model; no input was sent"))?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn set_config(
+        &self,
+        transport: &mut Transport,
+        option: &str,
+        value: &str,
+    ) -> Result<Option<Catalog>, RuntimeError> {
+        let result = wire::exchange(
             transport,
             "session/set_config_option",
-            json!({"sessionId": self.id, "configId":catalog.option, "value":target.model}),
+            json!({"sessionId": self.id, "configId":option, "value":value}),
         )
         .await
         .map_err(|_| {
             error(
                 Kind::Uncertain,
-                "Cursor did not confirm the requested model change; no input was sent",
+                "Cursor did not confirm the requested route change; no input was sent",
             )
         })?;
-        self.catalog = Catalog::parse(&result).filter(|catalog| catalog.current == target.model);
-        if self.catalog.is_none() {
-            return Err(error(
-                Kind::Uncertain,
-                "Cursor returned a different or unverified model; no input was sent",
-            ));
-        }
-        Ok(())
+        Ok(Catalog::parse(&result))
     }
 
     async fn models(
@@ -370,7 +389,7 @@ impl Session {
         emit(
             out,
             op,
-            AgentEvent::Catalog(Catalog::event(self.catalog.as_ref())),
+            AgentEvent::Catalog(self.catalog.event(self.metadata.as_ref())),
         )
         .await
     }
@@ -764,6 +783,14 @@ impl Session {
         self.publish_front(out).await
     }
 
+    fn config_update(&mut self, update: &Value) -> Result<(), RuntimeError> {
+        self.catalog = Catalog::parse(update).filter(|next| {
+            self.catalog.current == next.current
+                && self.catalog.current_effort() == next.current_effort()
+        }).ok_or_else(|| error(Kind::Uncertain, "Cursor changed its confirmed model or reasoning outside an owned route request; the binding was retired"))?;
+        Ok(())
+    }
+
     async fn notification(
         &mut self,
         transport: &mut Transport,
@@ -783,15 +810,7 @@ impl Session {
         let update = &params["update"];
         match update["sessionUpdate"].as_str() {
             Some("config_option_update") => {
-                let update = Catalog::parse(update);
-                if self.catalog.as_ref().is_some_and(|previous| {
-                    update
-                        .as_ref()
-                        .is_none_or(|next| previous.current != next.current)
-                }) {
-                    return Err(error(Kind::Uncertain, "Cursor changed its confirmed model outside an owned route request; the binding was retired"));
-                }
-                self.catalog = update;
+                self.config_update(update)?;
                 self.models(out, None).await?;
             }
             Some("agent_message_chunk" | "tool_call" | "tool_call_update") => {

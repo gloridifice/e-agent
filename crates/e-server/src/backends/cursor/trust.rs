@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 use crate::native_acp::{RpcError, Transport};
 
-use super::{error, spawn, Launcher};
+use super::{error, spawn, Launcher, Profile};
 
 pub(super) struct Target {
     workspace: Stamp,
@@ -21,12 +21,14 @@ pub(super) struct Target {
 pub(crate) struct Retry {
     target: Target,
     executable: Option<PathBuf>,
+    profile: Profile,
     start: oneshot::Sender<TrustedStart>,
 }
 
 pub(super) struct TrustedStart {
     pub transport: Transport,
     pub guards: Arc<[fs::File]>,
+    pub profile: Profile,
 }
 
 pub(crate) struct TrustProof {
@@ -105,12 +107,14 @@ impl Target {
     pub(super) fn wait(
         self,
         executable: Option<PathBuf>,
+        profile: Profile,
     ) -> (Retry, oneshot::Receiver<TrustedStart>) {
         let (start, ready) = oneshot::channel();
         (
             Retry {
                 target: self,
                 executable,
+                profile,
                 start,
             },
             ready,
@@ -155,14 +159,15 @@ impl Retry {
             return Err(changed());
         }
         let guards = self.target.pin(cwd, self.executable.clone())?;
-        let transport = spawn(
-            self.target
-                .launcher
-                .command(&self.target.workspace.path, true),
-        )?;
+        let transport = spawn(self.target.launcher.command(
+            &self.target.workspace.path,
+            true,
+            &self.profile,
+        ))?;
         if let Err(start) = self.start.send(TrustedStart {
             transport,
             guards: guards.clone(),
+            profile: self.profile,
         }) {
             super::close(start.transport).await?;
             return Err(changed());

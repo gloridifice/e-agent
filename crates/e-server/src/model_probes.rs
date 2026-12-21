@@ -155,7 +155,7 @@ pub(crate) async fn discover_desktop(id: BackendId, cwd: PathBuf) -> Directory {
 async fn discover(id: BackendId, cwd: PathBuf, executable: Option<PathBuf>) -> Directory {
     match id {
         BackendId::Claude => claude::discover_models(&cwd).await,
-        BackendId::Cursor => cursor::discover_models(&cwd).await,
+        BackendId::Cursor => cursor::discover_models().await,
         BackendId::Pi => {
             let mut options = pi::process::PiLaunchOptions::for_cwd(cwd);
             if let Some(path) = executable {
