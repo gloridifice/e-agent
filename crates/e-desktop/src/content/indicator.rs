@@ -1,5 +1,5 @@
 use super::*;
-use e_native_ui::components::glyph;
+
 use std::{
     cell::{Cell, RefCell},
     f32::consts::TAU,
@@ -114,16 +114,8 @@ pub(super) struct WorkingIndicator;
 impl MessageIndicator for WorkingIndicator {
     fn render(&self, clock: &AnimationClock, cx: &App) -> AnyElement {
         let angle = TAU * clock.phase(clock.epoch, Duration::from_millis(1257));
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
+        activity::spinner(angle, cx)
             .when(clock.moving(), |icon| clock.animate(icon))
-            .child(
-                glyph(Glyph::LoaderCircle, 13.)
-                    .rotate(Radians(angle))
-                    .text_color(rgb(crate::theme::colors(cx).warning)),
-            )
             .into_any_element()
     }
 }

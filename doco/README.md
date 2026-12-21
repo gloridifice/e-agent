@@ -19,7 +19,7 @@ Exact registries, defaults, payload fields, and CLI options come from source, te
 - [Testing and validation](guides/testing.md) — scoped checks, protocol verification, DSH upgrades, and terminal compatibility.
 - [DSH integration](guides/dsh-integration.md) — native CLI installation, ACP startup, and troubleshooting.
 - [iOS visitor](guides/mobile-ios.md) — build and package the remote client.
-- [iOS loopback acceptance](guides/ios-acceptance.md) — run a private host and exercise the app on disposable simulators.
+- [iOS acceptance](guides/ios-acceptance.md) — exercise the isolated fixture on a simulator or a signed iPhone on a private LAN.
 - [Troubleshooting](guides/troubleshooting.md) — operational symptoms and diagnostic routes.
 - [Key mappings](guides/key-mapping.md) — customization, reload, model marks, link copy, and terminal limitations.
 - [Performance measurement](guides/performance.md) — repeatable profiling and frame measurement.

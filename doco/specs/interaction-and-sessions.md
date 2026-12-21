@@ -88,6 +88,12 @@ Open a remote history to observe it, even if the host offers no model routes. Cr
 
 Remote sends upload selected local attachments only on submission. The visitor keeps pasted images and long text in memory rather than creating scratch files for a remote draft. The host verifies the files, creates the native attachment mapping and admits it with the prompt. A failed upload leaves the draft available. After an ambiguous send, check the host's queue and history before sending again. The local terminal, local file actions and global agent preferences do not become remote controls.
 
+### iOS visitor
+
+The [iOS app](../guides/mobile-ios.md) connects by manual IPv4 address and port, with temporary or remembered access. It uses the same host consent, workspace and control rules as the [desktop visitor](#remote-workspaces). The phone cannot enable sharing or manage host agents. Mount a project before browsing titles. Search filters loaded pages, including hidden rows; Load more extends the results. Hide and Show change only this visitor's [in-memory view](configuration-and-storage.md#execution-host-bookmarks).
+
+Opening an existing conversation does not require a model. A controller selects from the host's advertised routes. In the composer, `+` manages local attachments and `@` completes paths in the authorized host project. Selecting a suggestion edits the draft, not the host or the upload list. Reviews and queue changes are available in the conversation. During active work the controller can change delivery timing or confirm a stop of the task, its subtasks and waiting messages. On reattachment, use the host's current queue and control state. If delivery is uncertain, preserve the draft and keep Send unavailable until the user dismisses the warning. Dismissal does not resend the draft or modify the host queue.
+
 ### Sidebar and temporary sessions
 
 In the unfiltered sidebar, drag a project header to move its entire group, or drag a conversation within its group. Temporary sessions stay at the top but can be reordered inside the group. Child agents move with their parent. A floating label and insertion line preview the drop. Rows make room as the pointer moves, without animation under reduced motion. Hold near the list edges to scroll. Escape or release outside the valid area cancels. Dragging does not open a tab, change selection, fold a group or affect work. Sidebar navigation follows the new order. New conversations append; activity and hiding then restoring a row do not reset its position.

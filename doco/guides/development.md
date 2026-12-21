@@ -217,8 +217,9 @@ Cargo uses the official crates.io registry. Add dependencies to the owning packa
 - Shared highlighting and key bindings: `crates/e-frontend/Cargo.toml`
 - Terminal state or rendering: `crates/e-tui/Cargo.toml`
 - Storage, offline maintenance and worktree tracking: `crates/e-agent-store/Cargo.toml`
-- Shared native controls and assets: `crates/e-native-ui/Cargo.toml`
-- Desktop and iOS applications: `crates/e-desktop/Cargo.toml` and `crates/e-mobile/Cargo.toml`
+- Shared GPUI controls, assets and rich content: `crates/e-native-ui/Cargo.toml`
+- Desktop application: `crates/e-desktop/Cargo.toml`
+- [iOS visitor and device builds](mobile-ios.md): `crates/e-mobile/Cargo.toml`
 
 The workspace manifest defines the shared `vendor/yummy-gpui` path dependency.
 

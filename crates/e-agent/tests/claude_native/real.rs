@@ -213,6 +213,16 @@ pub(super) async fn run(executable: &Path, remote: bool) {
     );
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
+    // Match Claude's long workspace paths when Windows TEMP contains an 8.3 alias.
+    #[cfg(windows)]
+    let canonical = root.canonicalize().unwrap();
+    #[cfg(windows)]
+    let root = canonical
+        .to_str()
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .unwrap_or(root);
     let cwd = root.join("workspace");
     fs::create_dir(&cwd).unwrap();
     fs::create_dir(cwd.join(".claude")).unwrap();

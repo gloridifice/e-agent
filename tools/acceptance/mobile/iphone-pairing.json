@@ -1,0 +1,12 @@
+[
+  {"action":"portrait"}, {"action":"launch","language":"en"},
+  {"action":"expect","text":"Connect to a host"},
+  {"action":"tap","text":"Help"}, {"action":"expect","text":"Approve the request"},
+  {"action":"tap","text":"Back"}, {"action":"tap","text":"Remember this host"},
+  {"action":"expect","text":"Reconnect without"},
+  {"action":"tap","text":"Pair"}, {"action":"expect","text":"Enter the LAN IPv4"},
+  {"action":"tap","text":"192.168.1.10:8443"}, {"action":"type","text":"127.0.0.1:8443"},
+  {"action":"expect","text":"Done"}, {"action":"absent","text":"Enter the LAN IPv4"},
+  {"action":"tap","text":"Pair"}, {"action":"expect","text":"Enter the host"},
+  {"action":"tap","text":"Done"}, {"action":"absent","text":"Done"}
+]

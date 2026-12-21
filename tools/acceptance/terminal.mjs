@@ -31,7 +31,9 @@ function environment(home) {
     if (process.env[key]) env[key] = process.env[key];
   }
   return Object.assign(env, {
-    HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+    HOME: home, USERPROFILE: home,
+    APPDATA: windows ? path.join(home, 'AppData', 'Roaming') : home,
+    LOCALAPPDATA: windows ? path.join(home, 'AppData', 'Local') : home,
     TMP: home, TEMP: home, TMPDIR: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home,
     EAGENT_CONFIG_DIR: path.join(home, 'config'), CODEX_HOME: path.join(home, '.codex'),
     PI_CODING_AGENT_DIR: path.join(home, 'pi'), PI_OFFLINE: '1', DSH_HOME: path.join(home, '.dsh'),
@@ -128,6 +130,11 @@ export async function terminalCase({ bin, log, signal, fixture }, scenario) {
   };
   try {
     mkdirSync(cwd);
+    // Windows known-folder lookup verifies these directories in the isolated profile.
+    if (windows) {
+      mkdirSync(env.APPDATA, { recursive: true });
+      mkdirSync(env.LOCALAPPDATA, { recursive: true });
+    }
     mkdirSync(env.EAGENT_CONFIG_DIR);
     writeFileSync(path.join(env.EAGENT_CONFIG_DIR, 'config.toml'), 'language = "en"\nshow_tips = false\n');
     await scenario(ctx);
