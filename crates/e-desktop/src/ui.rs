@@ -65,8 +65,10 @@ mod menus;
 mod navigation;
 mod paging;
 mod sidebar;
+mod statistics;
 mod usage;
 use sidebar::Source;
+pub(crate) use statistics::Statistics;
 pub(crate) use usage::Usage;
 mod terminal;
 mod toasts;
@@ -433,16 +435,27 @@ impl Desktop {
         let head = head.when(e_runtime::lan::SUPPORTED || self.demo, |row| {
             row.child(self.device_globe(w, cx))
         });
-        let head = head.child(
-            sidebar_tool(
-                w,
-                cx,
-                "add-project",
-                Glyph::Folder,
-                tr("添加项目文件夹", "Add project folder"),
+        let head = head
+            .child(
+                sidebar_tool(
+                    w,
+                    cx,
+                    "project-usage-statistics",
+                    Glyph::ChartNoAxesColumn,
+                    tr("历史", "History"),
+                )
+                .on_click(click(cx, |s, w, cx| s.open_statistics(None, w, cx))),
             )
-            .on_click(click(cx, |s, w, cx| s.choose(None, w, cx))),
-        );
+            .child(
+                sidebar_tool(
+                    w,
+                    cx,
+                    "add-project",
+                    Glyph::Folder,
+                    tr("添加项目文件夹", "Add project folder"),
+                )
+                .on_click(click(cx, |s, w, cx| s.choose(None, w, cx))),
+            );
         let list = column()
             .flex_1()
             .id("projects")
@@ -1600,6 +1613,24 @@ impl Desktop {
                 })),
             );
         } else {
+            if self
+                .chats
+                .get(&key)
+                .is_some_and(|chat| chat.remote.is_none())
+            {
+                bar = bar.child(
+                    tool(
+                        w,
+                        cx,
+                        ("session-statistics", id),
+                        Glyph::ChartNoAxesColumn,
+                        tr("会话使用统计", "Conversation usage statistics"),
+                    )
+                    .on_click(click(cx, move |s, w, cx| {
+                        s.open_statistics(Some(key), w, cx)
+                    })),
+                );
+            }
             bar = bar.child(
                 tool(
                     w,
@@ -1761,7 +1792,10 @@ impl Render for Desktop {
                     return;
                 }
                 if !s.devices.open() && !w.default_prevented() {
-                    if s.context_menu.is_none() && s.voice_key(e, w, cx) {
+                    if s.active_menu() != Some(Menu::UsageStatistics)
+                        && s.context_menu.is_none()
+                        && s.voice_key(e, w, cx)
+                    {
                         w.prevent_default();
                         cx.stop_propagation();
                         cx.notify();

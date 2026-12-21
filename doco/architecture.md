@@ -67,6 +67,10 @@ Desktop requests [temporary workspace allocation and deletion](specs/configurati
 
 Desktop owns selection and navigation for [reply references](specs/interaction-and-sessions.md#desktop-reply-references). The service qualifies live reply locators with the committed assistant record sequence; replay supplies the same sequence. `e-runtime` owns the bounded reversible text representation and provider projection. The service preserves the original submission for queue editing and history while sending only the provider projection to native workers.
 
+### Conversation usage statistics
+
+The shared session transcript owner captures settled usage observations in the leased SQLite transaction. The service answers [same-user catalog reads](specs/runtime-and-adapters.md#desktop-conversation-usage) on an independent storage worker. `e-client` transports the pages, and Desktop owns calendar bucketing, filtering, ranking and native chart rendering. The bundled Desktop fixture implements the same frontend port with synthetic values. Neither path reads subscription quotas to compute costs, depends on loaded transcript pages, or supplies host statistics to visitors.
+
 ### Parent prompt ownership
 
 `e-runtime` defines the provider and ordered section registry. `e-server` owns [saved settings](specs/configuration-and-storage.md#prompt-injection), common providers and binding lifetime. Desktop and TUI evaluate their own providers and privately advertise bounded sections over session IPC. The service composes the [parent snapshot](specs/runtime-and-adapters.md#parent-prompt-registration) from the submitting frontend's scope and the target adapter's capabilities. A settings save does not interrupt native work.

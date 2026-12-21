@@ -143,7 +143,7 @@ pub(super) fn assistant_fact(
         content,
         turn,
         step,
-        usage: message.get("usage").map(token_usage),
+        usage: message.get("usage").and_then(token_usage),
     }
 }
 pub(super) fn content_parts(message: &Value) -> impl Iterator<Item = &Value> {
@@ -175,11 +175,11 @@ pub(super) fn usage_cost_usd_nanos(message: &Value) -> Option<u64> {
         .then(|| (usd * 1_000_000_000.0).round() as u64)
 }
 
-pub(super) fn token_usage(value: &Value) -> TokenUsage {
-    TokenUsage {
-        input_tokens: value.get("input").and_then(Value::as_u64).unwrap_or(0),
-        output_tokens: value.get("output").and_then(Value::as_u64).unwrap_or(0),
-        cache_read_tokens: value.get("cacheRead").and_then(Value::as_u64).unwrap_or(0),
-        cache_write_tokens: value.get("cacheWrite").and_then(Value::as_u64).unwrap_or(0),
-    }
+pub(super) fn token_usage(value: &Value) -> Option<TokenUsage> {
+    Some(TokenUsage {
+        input_tokens: value.get("input")?.as_u64()?,
+        output_tokens: value.get("output")?.as_u64()?,
+        cache_read_tokens: value.get("cacheRead")?.as_u64()?,
+        cache_write_tokens: value.get("cacheWrite")?.as_u64()?,
+    })
 }

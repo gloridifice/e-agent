@@ -279,7 +279,10 @@ async fn project_delete_cannot_cascade_across_a_worktree_switch() -> Result<()> 
 
 #[tokio::test]
 async fn application_branches_keep_the_selected_prefix_without_native_ownership() -> Result<()> {
-    use e_runtime::shared_session::BranchPoint;
+    use e_runtime::{
+        shared_session::BranchPoint,
+        usage_stats::{Query, Scope, Turn},
+    };
 
     let dir = tempfile::tempdir()?;
     let workspace = dir.path().to_owned();
@@ -336,7 +339,22 @@ async fn application_branches_keep_the_selected_prefix_without_native_ownership(
             .await?;
         if settled {
             source
-                .transition_delivery(operation, DeliveryState::Accepted, DeliveryState::Settled)
+                .settle_context_turn(
+                    binding.clone(),
+                    operation,
+                    false,
+                    Some((
+                        Turn {
+                            started_ms: 1000,
+                            groups: vec![],
+                            model_ms: None,
+                            tool_ms: None,
+                            other_ms: None,
+                            partial_activity: true,
+                        },
+                        vec![],
+                    )),
+                )
                 .await?;
         }
         Ok::<_, Error>(mark)
@@ -344,6 +362,20 @@ async fn application_branches_keep_the_selected_prefix_without_native_ownership(
     let first = admit("first", true).await?;
     let second = admit("second", true).await?;
     admit("in flight", false).await?;
+    let totals = store
+        .usage_statistics(Query {
+            scope: Scope::Range {
+                since_ms: 0,
+                until_ms: 2000,
+            },
+            cursor: None,
+        })
+        .await?;
+    assert_eq!(totals.entries.len(), 2);
+    assert!(totals
+        .entries
+        .iter()
+        .all(|entry| entry.session.id == source_id.as_str()));
 
     let route = r#"{"backend":"antigravity","model":null}"#;
     for (point, expected, editor) in [
@@ -374,6 +406,16 @@ async fn application_branches_keep_the_selected_prefix_without_native_ownership(
             .await?;
         assert_ne!(id, source_id);
         assert_eq!(prefill.as_deref(), editor);
+        let totals = store
+            .usage_statistics(Query {
+                scope: Scope::Conversation(id.as_str().into()),
+                cursor: None,
+            })
+            .await?;
+        assert!(
+            totals.entries.is_empty(),
+            "a branch must not inherit usage observations"
+        );
         let target = store.acquire(id).await?;
         let info = target.info().await?;
         assert_eq!(info.workspace, workspace);

@@ -68,6 +68,7 @@ pub struct Desktop {
     pub models: Vec<Route>,
     pub discovery: HashMap<e_runtime::BackendId, crate::port::Discovery>,
     pub usage: crate::ui::Usage,
+    pub statistics: Option<crate::ui::Statistics>,
     pub picker: crate::ui::ModelPicker,
     pub picker_buttons: Vec<(Menu, Bounds<Pixels>)>,
     pub(crate) composer_activity: crate::ui::ComposerActivity,
@@ -256,7 +257,7 @@ impl Desktop {
                 s.navigation = None;
                 s.shortcuts.capture = None;
                 s.shortcut_menu = None;
-                if s.setup.is_none() {
+                if s.setup.is_none() && s.statistics.is_none() {
                     s.menu = None;
                     s.menu_terminal_focus = None;
                 }
@@ -347,6 +348,7 @@ impl Desktop {
             models: vec![],
             discovery: HashMap::new(),
             usage: Default::default(),
+            statistics: None,
             picker: Default::default(),
             picker_buttons: Vec::new(),
             composer_activity: Default::default(),

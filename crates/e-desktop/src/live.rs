@@ -45,6 +45,7 @@ mod catalog;
 mod decisions;
 mod remote;
 use remote::{Origin, Source};
+mod statistics;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -246,6 +247,11 @@ async fn run(
             }
         };
         let key = match command {
+            Command::UsageStatistics(scope, reply) => {
+                let host = host.clone();
+                lists.spawn(statistics::read(host, scope, reply));
+                continue;
+            }
             Command::RetryDiscovery(id) => {
                 if let Some(probes) = &mut probes
                     && catalog.prefs.agents.contains(id)

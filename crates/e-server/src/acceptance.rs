@@ -61,11 +61,25 @@ pub(crate) fn initialize(state: &Path) -> Result<()> {
         return Ok(());
     }
     let root = state.parent().context("missing test root")?;
+    let mut policy = Policy::load()?;
+    let audit = if std::env::var("EAGENT_ACCEPTANCE_REOPEN").as_deref() == Ok("1") {
+        ensure!(
+            std::env::var("EAGENT_ACCEPTANCE_MODE").as_deref() == Ok("offline")
+                && root.join("admissions.jsonl").is_file(),
+            "expected a previously exercised offline case"
+        );
+        policy.sends.clear();
+        policy.children.clear();
+        policy.sessions.clear();
+        policy.commands.clear();
+        File::create_new(root.join("admissions-reopen.jsonl"))?
+    } else {
+        File::create_new(root.join("admissions.jsonl"))?
+    };
     let case = Case {
         workspace: root.join("work").canonicalize()?,
-        policy: Policy::load()?,
-        // A restarted service must not replenish the case budget.
-        audit: File::create_new(root.join("admissions.jsonl"))?,
+        policy,
+        audit,
     };
     CASE.set(Mutex::new(case))
         .map_err(|_| anyhow::anyhow!("duplicate test service"))

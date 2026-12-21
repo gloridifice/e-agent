@@ -318,6 +318,20 @@ fn tab_fills_but_enter_opens_the_selected_local_command(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn history_completion_reads_only_the_current_conversation_while_working(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    app.draft(cx, "/his", 4);
+    press(app.handle, cx, "enter", false);
+    assert!(matches!(
+        app.rx.try_recv(),
+        Ok(Command::UsageStatistics(e_runtime::usage_stats::Scope::Conversation(id), _))
+            if id == "test"
+    ));
+    assert!(app.rx.is_empty());
+    assert!(app.text(cx).is_empty());
+}
+
+#[gpui::test]
 fn folder_then_file_keeps_the_suffix_and_submits_the_full_quoted_path(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let dir = app._dir.path().join("中文 @目录");

@@ -204,6 +204,10 @@ pub enum Command {
         tokio::sync::oneshot::Sender<Vec<e_runtime::ContextMessage>>,
     ),
     List,
+    UsageStatistics(
+        e_runtime::usage_stats::Scope,
+        tokio::sync::oneshot::Sender<Result<crate::statistics::Data, String>>,
+    ),
     Preference(Route, ModelPreference),
     SetAgent(e_runtime::BackendId, bool),
     ScanAgents(std::time::Instant),

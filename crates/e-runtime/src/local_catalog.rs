@@ -28,6 +28,7 @@ pub enum Request {
         backend: BackendId,
         cwd: PathBuf,
     },
+    UsageStatistics(crate::usage_stats::Query),
     Save {
         backend: BackendId,
         providers: Vec<ModelProvider>,
@@ -40,4 +41,5 @@ pub enum Reply {
     Models(Result<Vec<ModelProvider>, RuntimeErrorKind>),
     Usage(Option<Vec<Window>>),
     Saved(Result<(), String>),
+    UsageStatistics(Result<crate::usage_stats::Page, String>),
 }

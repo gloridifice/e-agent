@@ -38,6 +38,7 @@ pub mod tool_observation;
 pub mod tool_snapshot;
 pub mod transcript_image;
 pub mod transcript_key;
+pub mod usage_stats;
 
 pub use action::{AgentRequest, PromptImage, PromptInput, PromptPart, QuestionAnswer};
 pub use agent::AgentEvent;

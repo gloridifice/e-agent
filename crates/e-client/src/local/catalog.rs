@@ -59,6 +59,16 @@ impl LocalHost {
         }
     }
 
+    pub async fn usage_statistics(
+        &self,
+        query: e_runtime::usage_stats::Query,
+    ) -> io::Result<e_runtime::usage_stats::Page> {
+        match self.catalog(Request::UsageStatistics(query)).await? {
+            Reply::UsageStatistics(page) => page.map_err(io::Error::other),
+            _ => Err(unexpected()),
+        }
+    }
+
     pub async fn save_model_catalog(
         &self,
         backend: BackendId,

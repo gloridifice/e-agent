@@ -214,6 +214,14 @@ The desktop draws native charts in the resolved theme. Block copy returns the or
 - Command Preview MAY also recognize direct Node `-e`, `--eval`, and `--eval=` invocations with a complete, quoted, statically decodable code argument. Recognized inline code MUST appear as a separate muted script body, using the same bounded JavaScript formatter and source-preservation rules as stdin scripts. Dynamic shell expansion, ambiguous command composition, invalid code, and formatting-limit failures MUST fall back to ordinary command presentation. Inline recognition MUST NOT reinterpret stdin data as code or change composer styling.
 - Terminal Preview MUST show all retained inline output, without the message-pane row limit or a second deferred file-read cap. Draft-local terminal messages MUST remain in the canonical transcript and MAY be previewed/read without exposing any previous-session node.
 
+## Desktop usage statistics
+
+Use a native settings-style dialog with steady navigation and scrollable pages. The global overview and conversation ranking share the selected date range, project, model and metric. Group the trend by agent or exact provider/model. The model view initially plots the top four series by the active metric and can show all observed models. Hovering a bucket shows each displayed series' value. The overview links its top three conversations to the same drilldown as the full ranking. Searching or sorting the ranking does not change the overview's top three.
+
+The conversation overview summarizes all recorded turns in that conversation, independent of global filters. Show the observed routes, time allocation, token components and a flat chronological list of turns. A turn opens the selected, highlighted execution detail, with separate timeline, model and tool views. The timeline uses a common time scale for parallel calls. A call can show its observed timing, outcome and applicable measurements without exposing tool arguments or output.
+
+Use `—` for unknown values and `+` for a known subtotal with missing observations. Show a separate explanation that older history is not reconstructed and reported costs are not a bill. Keep loading, read failure and empty results distinct. The bundled Desktop mock labels its statistics as demo data and supplies no data to a normal launch.
+
 ## Execution-history timeline
 
 - The chronological history view uses a fixed vertical scale of five seconds per row and MUST preserve elapsed gaps. Events sharing a row remain message blocks inside their enclosing user-to-agent-stop turn; they MUST NOT become independent turns or duplicate usage.
