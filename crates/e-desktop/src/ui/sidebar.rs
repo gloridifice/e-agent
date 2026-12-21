@@ -133,7 +133,7 @@ impl Outline {
                         slots.push(Slot {
                             index,
                             top: frame.top,
-                            bottom: frame.branch_top + frame.height + 8. + 4. * frame.reveal,
+                            bottom: frame.branch_top + frame.height + project_gap(frame.reveal),
                         });
                     }
                 }

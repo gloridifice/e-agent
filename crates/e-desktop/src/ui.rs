@@ -86,10 +86,14 @@ pub(crate) use terminal::TerminalTab;
 use e_native_ui::components::motion::NAV_HOVER;
 const WORKSPACE_INSET: f32 = 8.;
 const PROJECT_INSET: Pixels = px(4.);
-const PROJECT_HEADER: f32 = 33.;
+const PROJECT_HEADER: f32 = 29.;
 const CHEVRON: f32 = 12.;
 
 type TreeRow = (Key, Option<String>);
+
+fn project_gap(reveal: f32) -> f32 {
+    4. + 3. * reveal
+}
 
 fn agent_group_height(extent: f32, row_height: f32, child_height: f32) -> f32 {
     let bottom = (row_height - child_height) * 0.5;
@@ -602,9 +606,9 @@ impl Desktop {
             height *= reveal;
             total = branch_top + height;
             gap = if project.active {
-                8. + 4. * reveal
+                project_gap(reveal)
             } else {
-                8. * project.extent
+                project_gap(0.) * project.extent
             };
             frames.push(ProjectFrame {
                 project,
