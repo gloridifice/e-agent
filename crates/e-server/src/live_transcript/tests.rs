@@ -52,6 +52,7 @@ async fn usage_statistics_count_settled_model_calls_and_union_parallel_tools() -
         cache_write_tokens: 7,
     };
     let final_response = || TimelineFact::AssistantMessage {
+        saved_sequence: None,
         text: "Result".into(),
         reasoning: String::new(),
         content: vec![],
