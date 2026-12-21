@@ -160,6 +160,7 @@ The headless client requests a bounded date range or one conversation by ID via 
 ## Interactive model retries
 
 - Pi native and fallback recovery, DSH model retries and Codex automatic retries publish correlated timeline facts for the owning conversation. Attempt, limit, wait and bounded single-line error are distinct from the lifecycle outcome. Missing limits and delays stay unknown. A frontend countdown reaching zero neither dispatches work nor proves recovery.
+- Pi and Codex emit `RetryFinished(Success)` on the first nonblank model output or valid tool call after a retry starts. This closes that retry, not the turn. A later failure belongs to the turn and a new retry gets a new identity. A native completion without streamed output can still settle an open retry.
 - For Codex, only an affirmative `willRetry` on the owned thread and active turn counts as a retry. The adapter counts those notifications from one when the server does not report an attempt index. Resumed model output or tool activity stops the retry animation; the turn's terminal outcome is independent. A stale notification or an ordinary error cannot start a retry. The child task strip retains its separate live signal.
 
 ## Pi fallback recovery

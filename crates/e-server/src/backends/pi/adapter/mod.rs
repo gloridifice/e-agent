@@ -1284,6 +1284,46 @@ mod tests {
     }
 
     #[test]
+    fn native_retry_succeeds_once_on_first_thinking_delta() {
+        use e_runtime::agent::timeline::LifecycleOutcome;
+        let mut adapter = PiAdapter::new(".", "sessions");
+        let mut emit = |value| adapter.record(record(value)).events;
+        let scheduled =
+            emit(serde_json::json!({"type":"auto_retry_start","attempt":2,"maxAttempts":3}));
+        let [AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+            fact: TimelineFact::RetryScheduled { id, .. },
+            ..
+        }))] = scheduled.as_slice()
+        else {
+            panic!()
+        };
+        emit(serde_json::json!({"type":"turn_start"}));
+        let chunk = |text: &str| serde_json::json!({"type":"message_update", "assistantMessageEvent":{"type":"thinking_delta","delta":text}});
+        let finished = |event: &AgentEvent| {
+            matches!(
+                event,
+                AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+                    fact: TimelineFact::RetryFinished { .. },
+                    ..
+                }))
+            )
+        };
+        assert!(!emit(chunk(" ")).iter().any(finished));
+        let resumed = emit(chunk("Preparing fixtures"));
+        assert!(matches!(resumed.as_slice(), [
+            AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+                fact: TimelineFact::RetryFinished { id: recovered, outcome: LifecycleOutcome::Success, .. }, ..
+            })),
+            AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord { fact: TimelineFact::AssistantChunk { .. }, .. }))
+        ] if recovered == id));
+        assert!(
+            !emit(serde_json::json!({"type":"auto_retry_end","attempt":2,"success":true}))
+                .iter()
+                .any(finished)
+        );
+    }
+
+    #[test]
     fn text_delta_and_tool_events_are_normalized() {
         let mut adapter = PiAdapter::new(".", "sessions");
         let delta = adapter.record(record(serde_json::json!({

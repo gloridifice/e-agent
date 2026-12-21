@@ -62,6 +62,14 @@ struct Waiting {
 }
 
 impl RetryState {
+    pub(super) fn awaiting_output(&self) -> bool {
+        !self.busy()
+            && match &self.native {
+                Some(native) => !native.waiting && !native.aborted,
+                None => self.activity.is_some(),
+            }
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.waiting.is_some() || self.starting
     }
@@ -313,6 +321,26 @@ pub(super) fn native_scheduled(adapter: &mut PiAdapter, record: &RpcRecord) -> A
         step: None,
         covered_turn_end: turn.map(|turn| turn.sequence),
     })
+}
+
+pub(super) fn resumed(adapter: &mut PiAdapter) -> AdapterOutput {
+    let mut output = AdapterOutput::default();
+    let state = &mut adapter.retry;
+    if !state.awaiting_output() {
+        return output;
+    }
+    // Close the displayed retries without resetting Pi's recovery budget mid-message.
+    let native = state.native.take().map(|n| n.id);
+    let fallback = state.activity.take().map(|a| a.id);
+    for id in [native, fallback].into_iter().flatten() {
+        output.merge(adapter.timeline(TimelineFact::RetryFinished {
+            id,
+            outcome: LifecycleOutcome::Success,
+            reason: None,
+            covered_turn_end: None,
+        }));
+    }
+    output
 }
 
 pub(super) fn native_finished(adapter: &mut PiAdapter, record: &RpcRecord) -> AdapterOutput {

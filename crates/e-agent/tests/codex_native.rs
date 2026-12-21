@@ -999,6 +999,24 @@ async fn lifecycle() {
         &format!("fixture-full|{}", interrupt_gate.display()),
     )
     .await;
+    until(&mut runtime, |e| {
+        let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(r))) = &e.kind
+        else {
+            return false;
+        };
+        assert!(
+            !matches!(r.fact, TimelineFact::AssistantChunk { .. }),
+            "output resumed before retry success"
+        );
+        matches!(
+            r.fact,
+            TimelineFact::RetryFinished {
+                outcome: e_runtime::agent::timeline::LifecycleOutcome::Success,
+                ..
+            }
+        )
+    })
+    .await;
     until(&mut runtime, |e| e.operation == Some(OperationId(2)) && matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(&r.fact, TimelineFact::AssistantChunk { text, .. } if text == "Codex fixture stream"))).await;
 
     let shell = activity(&mut runtime, "turn:cmd").await;
@@ -1104,6 +1122,7 @@ async fn lifecycle() {
     }).await;
     std::fs::write(&interrupt_gate, []).unwrap();
     until(&mut runtime, |e| {
+        assert!(!matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(r.fact, TimelineFact::RetryFinished { .. })));
         e.operation == Some(OperationId(2))
             && matches!(
                 &e.kind,
@@ -1817,6 +1836,12 @@ fn server() {
                     .strip_prefix("fixture-full|")
                     .map(std::path::PathBuf::from);
                 assert!(interrupt_gate.is_some() || text == "fixture-smoke");
+                if interrupt_gate.is_some() {
+                    notify(
+                        "error",
+                        json!({"threadId":thread,"turnId":"turn","willRetry":true,"error":{"message":"transient fixture error"}}),
+                    );
+                }
                 notify(
                     "item/agentMessage/delta",
                     json!({"threadId":thread,"turnId":"turn","itemId":"assistant","delta":"Codex fixture stream"}),

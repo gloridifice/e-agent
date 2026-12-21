@@ -124,6 +124,7 @@ struct Active {
 
 #[derive(Default)]
 struct RetryState {
+    episode: u64,
     attempt: u64,
     active: bool,
     final_reason: Option<String>,
@@ -145,7 +146,7 @@ enum ItemState {
 
 impl Active {
     fn retry_id(&self) -> String {
-        format!("model-retry:{}", self.turn)
+        format!("model-retry:{}:{}", self.turn, self.retry.episode)
     }
 
     fn item(&mut self, id: &str) -> Result<&mut Item, RuntimeError> {
@@ -1547,8 +1548,8 @@ impl Actor {
                                 } else {
                                     (String::new(), delta.delta)
                                 };
-                                if !text.is_empty() || !reasoning.is_empty() {
-                                    self.pause_retry(None).await?;
+                                if !text.trim().is_empty() || !reasoning.trim().is_empty() {
+                                    self.recover_retry().await?;
                                 }
                                 self.timeline(TimelineFact::AssistantChunk {
                                     text,
@@ -1568,7 +1569,7 @@ impl Actor {
                 // These streams prove resumption without surfacing their content.
                 if let Ok(delta) = serde_json::from_value::<Delta>(params) {
                     if self.owns(&delta.thread_id, &delta.turn_id)
-                        && !delta.delta.is_empty()
+                        && !delta.delta.trim().is_empty()
                         && protocol::valid_id(&delta.item_id)
                         && self.active.as_ref().is_some_and(|active| {
                             !active
@@ -1577,7 +1578,7 @@ impl Actor {
                                 .is_some_and(|item| item.state == ItemState::Completed)
                         })
                     {
-                        self.pause_retry(None).await?;
+                        self.recover_retry().await?;
                     }
                 }
             }
@@ -1811,6 +1812,31 @@ impl Actor {
         self.timeline(TimelineFact::TurnStart).await
     }
 
+    async fn recover_retry(&mut self) -> Result<(), RuntimeError> {
+        let Some(active) = self
+            .active
+            .as_mut()
+            .filter(|a| a.completed.is_none() && a.retry.active)
+        else {
+            return Ok(());
+        };
+        let id = active.retry_id();
+        active.retry = RetryState {
+            episode: active.retry.episode + 1,
+            ..Default::default()
+        };
+        self.output
+            .send(Some(active.operation), RuntimeEventKind::Retrying(false))
+            .await?;
+        self.timeline(TimelineFact::RetryFinished {
+            id,
+            outcome: timeline::LifecycleOutcome::Success,
+            reason: None,
+            covered_turn_end: None,
+        })
+        .await
+    }
+
     async fn pause_retry(&mut self, reason: Option<String>) -> Result<(), RuntimeError> {
         let Some(active) = self
             .active
@@ -2018,10 +2044,19 @@ impl Actor {
         }
         let call = tool.filter(|_| changed).map(|call| call.fact());
         let resumed = call.is_some()
-            || matches!(
-                item["type"].as_str(),
-                Some("agentMessage" | "reasoning" | "plan")
-            );
+            || match item["type"].as_str() {
+                Some("agentMessage" | "plan") => {
+                    item["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                }
+                Some("reasoning") => ["summary", "content"].iter().any(|key| {
+                    item[*key].as_array().is_some_and(|parts| {
+                        parts
+                            .iter()
+                            .any(|part| part.as_str().is_some_and(|s| !s.trim().is_empty()))
+                    })
+                }),
+                _ => false,
+            };
         let facts = if completed {
             let (tail, truncated) = active.output.remove(id).unwrap_or_default();
             [
@@ -2033,7 +2068,7 @@ impl Actor {
             [call, None]
         };
         if resumed {
-            self.pause_retry(None).await?;
+            self.recover_retry().await?;
         }
         if completed {
             self.observe_client_input(&item).await?;

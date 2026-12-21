@@ -85,7 +85,8 @@ fn tool_preparation(adapter: &mut PiAdapter, delta: &Value, kind: &str) -> Adapt
             received_chars: 0,
             last_update: now,
         };
-        let output = preparation(&tool, ActivityState::Running);
+        let mut output = super::retry::resumed(adapter);
+        output.merge(preparation(&tool, ActivityState::Running));
         adapter.preparing_tools.insert(index, tool);
         return output;
     }
@@ -290,13 +291,19 @@ pub(super) fn message_update(adapter: &mut PiAdapter, record: &RpcRecord) -> Ada
         Some("thinking_delta") => ("", delta.get("delta").and_then(Value::as_str).unwrap_or("")),
         _ => return AdapterOutput::default(),
     };
-    adapter.timeline(TimelineFact::AssistantChunk {
+    let chunk = TimelineFact::AssistantChunk {
         text: text.to_owned(),
         reasoning: reasoning.to_owned(),
         turn: Some(adapter.current_turn.max(1)),
         step: Some(0),
         usage: record.field("usage").and_then(token_usage),
-    })
+    };
+    if !adapter.retry.awaiting_output() || (text.trim().is_empty() && reasoning.trim().is_empty()) {
+        return adapter.timeline(chunk);
+    }
+    let mut output = super::retry::resumed(adapter);
+    output.merge(adapter.timeline(chunk));
+    output
 }
 
 pub(super) fn tool_start(adapter: &mut PiAdapter, record: &RpcRecord) -> AdapterOutput {
@@ -304,7 +311,9 @@ pub(super) fn tool_start(adapter: &mut PiAdapter, record: &RpcRecord) -> Adapter
     adapter.preparing_tools.retain(|_, tool| tool.id != id);
     let name = record.string("toolName").unwrap_or("tool");
     let args = record.field("args").cloned().unwrap_or(Value::Null);
-    adapter.timeline(TimelineFact::ToolCall(tool_activity(id, name, args)))
+    let mut output = super::retry::resumed(adapter);
+    output.merge(adapter.timeline(TimelineFact::ToolCall(tool_activity(id, name, args))));
+    output
 }
 
 pub(super) fn tool_end(adapter: &mut PiAdapter, record: &RpcRecord) -> AdapterOutput {
