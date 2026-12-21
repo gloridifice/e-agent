@@ -352,14 +352,25 @@ impl Desktop {
                             let restore = restore.clone();
                             let delete = delete.clone();
                             line.rounded(px(crate::theme::radius(cx).md.into()))
+                                .gap(px(5.))
                                 .hover(|s| s.bg(rgb(colors.hover).opacity(0.6)))
+                                .child(
+                                    sidebar_tool_with_hover(
+                                        w,
+                                        cx,
+                                        ("history-restore", key),
+                                        Glyph::Plus,
+                                        tr("取消隐藏", "Unhide"),
+                                        colors.accent,
+                                    )
+                                    .disabled(deleting == Some(key))
+                                    .on_click(move |_, w, cx| restore(&key, w, cx)),
+                                )
                                 .child(div().flex_1().min_w_0().truncate().child(title.clone()))
                                 .child(
                                     div()
                                         .id("hide-time")
                                         .flex_none()
-                                        .mr(px(8.))
-                                        .ml(px(4.))
                                         .text_size(mono(cx, 11.))
                                         .font(mono_font(cx))
                                         .text_color(rgb(colors.text_secondary))
@@ -369,33 +380,16 @@ impl Desktop {
                                         }),
                                 )
                                 .child(
-                                    row()
-                                        .flex_none()
-                                        .gap(px(1.))
-                                        .child(
-                                            sidebar_tool_with_hover(
-                                                w,
-                                                cx,
-                                                ("history-delete", key),
-                                                Glyph::Trash,
-                                                tr("删除会话", "Delete conversation"),
-                                                colors.error,
-                                            )
-                                            .disabled(deleting.is_some())
-                                            .on_click(move |_, w, cx| delete(&key, w, cx)),
-                                        )
-                                        .child(
-                                            sidebar_tool_with_hover(
-                                                w,
-                                                cx,
-                                                ("history-restore", key),
-                                                Glyph::Plus,
-                                                tr("取消隐藏", "Unhide"),
-                                                colors.accent,
-                                            )
-                                            .disabled(deleting == Some(key))
-                                            .on_click(move |_, w, cx| restore(&key, w, cx)),
-                                        ),
+                                    sidebar_tool_with_hover(
+                                        w,
+                                        cx,
+                                        ("history-delete", key),
+                                        Glyph::Trash,
+                                        tr("删除会话", "Delete conversation"),
+                                        colors.error,
+                                    )
+                                    .disabled(deleting.is_some())
+                                    .on_click(move |_, w, cx| delete(&key, w, cx)),
                                 )
                         }
                     }
