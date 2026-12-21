@@ -33,6 +33,9 @@ const PRIVATE_THINKING: &str = "synthetic-private-thinking";
 
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args == ["--profile", "acp"] {
+        return peer::dsh_child();
+    }
     if args.first().is_some_and(|arg| arg == "acp") {
         return peer::acp();
     }
