@@ -201,6 +201,7 @@ impl<'a> Pane<'a> {
                 message: msg,
                 request,
                 token,
+                ..
             })) => {
                 let prompt_reply = matches!(msg, ServerMessage::Reply { .. })
                     && client
