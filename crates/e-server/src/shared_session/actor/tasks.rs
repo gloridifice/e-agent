@@ -405,7 +405,7 @@ impl Actor {
     }
 
     pub(super) async fn bridge_request(&mut self, binding: Binding, request: Request) {
-        if request.reply.is_closed() {
+        if request.reply.is_closed() && !matches!(request.action, Action::Receipt { .. }) {
             return;
         }
         let caller_matches = self.operations.cancellation().is_none()
@@ -428,14 +428,11 @@ impl Actor {
                 return;
             }
         };
-        let Some(Request {
+        let Request {
             caller,
             action,
             reply,
-        }) = self.tasks.coordinator.gate_receipt(binding, request)
-        else {
-            return;
-        };
+        } = request;
         if matches!(action, Action::Receive) && matches!(caller, Caller::Pi { .. }) {
             self.tasks.coordinator.register_receiver(reply);
             return;
@@ -746,15 +743,17 @@ impl Actor {
             }
             Action::Receipt { task_id, receipt } if matches!(caller, Caller::Pi { .. }) => {
                 let task = self.owned_task(parent, &task_id).await?;
-                self.tasks
+                let consumed = self
+                    .tasks
                     .coordinator
                     .receipt(
                         self.lease.as_ref().expect("committed lease"),
-                        &task,
+                        &task.id,
                         &receipt,
                     )
                     .await?;
-                Ok(json!({"task_id": task.id, "status":"consumed"}))
+                let status = if consumed { "consumed" } else { "accepted" };
+                Ok(json!({"task_id": task.id, "status":status}))
             }
             Action::Receive | Action::Receipt { .. } => {
                 anyhow::bail!("Result receipts are available only to Pi parents")
@@ -1033,12 +1032,6 @@ impl Actor {
             }
         }
         Ok(())
-    }
-
-    pub(super) async fn settle_pi_followup(&mut self) {
-        if let Some((binding, receipt)) = self.tasks.coordinator.settle_pi_followup() {
-            self.bridge_request(binding, receipt).await;
-        }
     }
 
     pub(super) async fn observe_task_result(

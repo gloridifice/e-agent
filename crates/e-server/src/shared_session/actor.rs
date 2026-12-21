@@ -2114,7 +2114,10 @@ impl Actor {
                     }
                 }
                 if pi_finished {
-                    self.settle_pi_followup().await;
+                    self.tasks
+                        .coordinator
+                        .settle_pi_followup(self.lease.as_ref().expect("active lease"))
+                        .await?;
                 } else if is_pi
                     && matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
                     if matches!(record.fact, e_runtime::agent::TimelineFact::RunStarted))

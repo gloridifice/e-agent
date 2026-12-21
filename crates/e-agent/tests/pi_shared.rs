@@ -137,17 +137,28 @@ async fn read_only() {
     worker.shutdown().await.unwrap();
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReceiptOrder {
+    Early,
+    Late,
+    Missing,
+}
+
 async fn check_receipts() {
-    for (early_receipt, limit) in [
-        (true, None),
-        (false, Some("read_only")),
-        (false, Some("workspace_write")),
+    use ReceiptOrder::*;
+    for (order, limit) in [
+        (Early, None),
+        (Late, Some("read_only")),
+        (Late, Some("workspace_write")),
+        (Missing, None),
     ] {
-        tokio::time::timeout(Duration::from_secs(30), sharing(early_receipt, limit))
+        tokio::time::timeout(Duration::from_secs(45), sharing(order, limit))
             .await
-            .expect("shared Pi timeout");
+            .unwrap_or_else(|_| panic!("shared Pi {order:?} receipt timed out (limit: {limit:?})"));
     }
-    println!("Pi receipts: two qualified orders, one prompt and one consumed result per service");
+    println!(
+        "Pi receipts: early acknowledgement, both arrival orders, and missing receipt retirement"
+    );
 }
 
 async fn next(client: &mut Connection) -> ServerMessage {
@@ -1052,7 +1063,8 @@ async fn queue_after_turn() {
     server.kill().await.unwrap();
 }
 
-async fn sharing(early_receipt: bool, limit: Option<&str>) {
+async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
+    let early_receipt = order == ReceiptOrder::Early;
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
@@ -1061,11 +1073,14 @@ async fn sharing(early_receipt: bool, limit: Option<&str>) {
     }
     if early_receipt {
         fs::write(cwd.join("early-receipt"), []).unwrap();
+    } else if order == ReceiptOrder::Missing {
+        fs::write(cwd.join("missing-receipt"), []).unwrap();
     }
     let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
+        .env("EAGENT_CONFIG_DIR", temp.path().join("config"))
         .env("EAGENT_CODEX_EXECUTABLE", std::env::current_exe().unwrap())
         .env("EAGENT_DSH_ACP_EXECUTABLE", cwd.join("missing-dsh.exe"))
         .kill_on_drop(true)
@@ -1502,23 +1517,54 @@ async fn sharing(early_receipt: bool, limit: Option<&str>) {
             TaskDeliveryState::Pending
         );
         fs::write(cwd.join("allow-offer"), []).unwrap();
-        while !cwd.join("receipt-held").exists() {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if cwd.join("receipt-acknowledged").exists() {
+                    let tasks = read_tasks().await.unwrap();
+                    let next = tasks.iter().find(|t| t.target_agent == "command").unwrap();
+                    assert_eq!(next.delivery_state, TaskDeliveryState::Pending);
+                    if next.child_state == TaskChildState::Completed {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("Pi receipt was not acknowledged with the next callback held before settlement");
+    }
+    let tasks = read_tasks().await.unwrap();
+    let first = tasks.iter().find(|t| t.target_agent == "codex").unwrap();
+    assert_eq!(first.delivery_state, TaskDeliveryState::Delivered);
+    fs::write(cwd.join("release-result"), []).unwrap();
+    let expected = if order == ReceiptOrder::Missing {
+        TaskDeliveryState::Unreconciled
+    } else {
+        TaskDeliveryState::Consumed
+    };
+    let settled = async {
+        loop {
+            let tasks = read_tasks().await.unwrap();
+            assert_eq!(tasks.len(), if early_receipt { 2 } else { 1 });
+            if tasks.iter().all(|task| task.delivery_state == expected) {
+                break;
+            }
+            if order != ReceiptOrder::Missing {
+                assert!(tasks
+                    .iter()
+                    .all(|t| t.delivery_state != TaskDeliveryState::Unreconciled));
+            } else {
+                assert_eq!(tasks[0].delivery_state, TaskDeliveryState::Delivered);
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }
-    assert_eq!(
-        read_tasks().await.unwrap()[0].delivery_state,
-        TaskDeliveryState::Delivered
-    );
-    fs::write(cwd.join("release-result"), []).unwrap();
-    loop {
-        let tasks = read_tasks().await.unwrap();
-        assert_eq!(tasks.len(), 1);
-        if tasks[0].delivery_state == TaskDeliveryState::Consumed {
-            break;
-        }
-        assert_ne!(tasks[0].delivery_state, TaskDeliveryState::Unreconciled);
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    if early_receipt {
+        tokio::time::timeout(Duration::from_secs(5), settled)
+            .await
+            .expect("the next Pi callback did not run promptly after settlement");
+    } else {
+        settled.await;
     }
     let wire = fs::read_to_string(cwd.join("native-wire")).unwrap();
     assert_eq!(
@@ -1761,7 +1807,7 @@ impl TaskBridge {
         (task, receive)
     }
 
-    fn consume(&self, task: Value, receiver: JoinHandle<Value>) {
+    fn consume(&self, task: Value, receiver: JoinHandle<Value>, next_command: Option<Value>) {
         let delivery = receiver.join().unwrap();
         assert_eq!(delivery["task_id"], task);
         assert_eq!(delivery["agent"], "codex");
@@ -1794,29 +1840,33 @@ impl TaskBridge {
         assert_eq!(error["code"], "parent_run_pending");
         let request = json!({"action":"receipt", "task_id":task, "receipt":receipt});
         let answer = "Pi fixture incorporated the child answer";
-        if Path::new("early-receipt").exists() {
-            let (send, results) = std::sync::mpsc::channel();
-            for _ in 0..2 {
-                let bridge = self.clone();
-                let request = request.clone();
-                let send = send.clone();
-                std::thread::spawn(move || send.send(bridge.post(request)).unwrap());
-            }
-            let (code, duplicate) = results.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(code, 409, "{duplicate}");
-            assert!(duplicate["error"]
-                .as_str()
-                .unwrap()
-                .contains("awaiting settlement"));
-            fs::write("receipt-held", []).unwrap();
+        if let Some(next_command) = next_command {
+            let mut wrong_session = request.clone();
+            wrong_session["session_id"] = json!("fixture-id");
+            assert_eq!(self.post(wrong_session).0, 403);
+            self.ok(request.clone());
+            assert_eq!(self.post(request).0, 409, "duplicate receipt");
+            fs::write("receipt-acknowledged", []).unwrap();
             wait_for_file("release-result");
             finish_pi_turn(answer);
-            let (code, result) = results.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(code, 200, "{result}");
+            let next = self.ok(json!({"action":"receive"}));
+            assert_eq!(next["task_id"], next_command);
+            assert_eq!(next["agent"], "command");
+            emit(json!({"type":"agent_start"}));
+            emit(json!({"type":"turn_start"}));
+            finish_pi_turn("Pi fixture incorporated the next result");
+            self.ok(json!({"action":"receipt", "task_id":next_command, "receipt":next["receipt"]}));
         } else {
             finish_pi_turn(answer);
             wait_for_file("release-result");
-            assert_eq!(self.ok(request)["status"], "consumed");
+            if Path::new("missing-receipt").exists() {
+                let mut mismatch = request;
+                mismatch["receipt"] = json!(wrong);
+                assert_eq!(self.post(mismatch).0, 409);
+            } else {
+                assert_eq!(self.ok(request.clone())["status"], "consumed");
+                assert_eq!(self.post(request).0, 409, "receipt after consumption");
+            }
         }
     }
 }
@@ -2178,10 +2228,16 @@ fn native_fixture(args: &[String]) {
             "extension_ui_response" if request["id"] == "select-1" => {
                 assert_eq!(request["value"], "second");
                 writeln!(wire, "decision select-1 second").unwrap();
+                let next_command = Path::new("early-receipt").exists().then(|| {
+                    let started = bridge.ok(json!({"action":"command", "call_id":"next", "command":"printf next"}));
+                    let task_id = started["task_id"].clone();
+                    bridge.ok(json!({"action":"command_output", "task_id":task_id, "output":"next", "finished":true, "exit_code":0}));
+                    task_id
+                });
                 fs::write("pi-finishing", b"").unwrap();
                 finish_pi_turn("Pi fixture finished");
                 let (task, receiver) = managed.take().expect("managed task");
-                bridge.consume(task, receiver);
+                bridge.consume(task, receiver, next_command);
             }
             _ => panic!("unexpected Pi command: {request}"),
         }
