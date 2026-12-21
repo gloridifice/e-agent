@@ -8,6 +8,8 @@ use e_runtime::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::transport::text;
+
 pub(super) fn fingerprint(value: &Value) -> Option<[u8; 32]> {
     Some(Sha256::digest(serde_json::to_vec(value).ok()?).into())
 }
@@ -188,8 +190,4 @@ fn field(label: &str, value: &str) -> ApprovalField {
         label: label.into(),
         value: value.into(),
     }
-}
-
-pub(super) fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key)?.as_str()
 }

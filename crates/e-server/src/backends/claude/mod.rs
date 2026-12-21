@@ -7,6 +7,7 @@ use e_runtime::{
 
 pub(crate) mod permission;
 
+mod models;
 mod session;
 mod tools;
 mod transport;
@@ -14,7 +15,8 @@ mod transport;
 pub(crate) use session::{discover_models, usage};
 pub(crate) use transport::MAX_FRAME as MAX_CONTEXT_FRAME;
 
-const QUALIFIED_VERSIONS: &[&str] = &["2.1.185", "2.1.197"];
+const CATALOG_VERSION: &str = "2.1.330";
+const QUALIFIED_VERSIONS: &[&str] = &["2.1.185", "2.1.197", CATALOG_VERSION];
 const PROVIDER: &str = "claude";
 const CONTROL_LIMIT: Duration = Duration::from_secs(8);
 
@@ -117,8 +119,10 @@ fn invalid() -> RuntimeError {
 }
 
 fn route_error() -> RuntimeError {
-    error(RuntimeErrorKind::Rejected,
-        "Claude Code did not confirm the exact model; choose the native default or a confirmed Claude Code model without effort")
+    error(
+        RuntimeErrorKind::Rejected,
+        "Claude Code did not confirm the exact model and effort; choose the native default or a supported Claude Code route",
+    )
 }
 
 fn valid_id(id: &str) -> bool {
@@ -139,7 +143,12 @@ fn ordinary_text(text: &str) -> bool {
 }
 
 fn valid_route(route: &ModelSelection) -> bool {
-    route.provider == PROVIDER && route.reasoning_effort.is_none() && valid_id(&route.model)
+    route.provider == PROVIDER
+        && valid_id(&route.model)
+        && route
+            .reasoning_effort
+            .as_deref()
+            .is_none_or(models::valid_effort)
 }
 
 fn request_id() -> Result<String, RuntimeError> {

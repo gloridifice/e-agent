@@ -80,6 +80,7 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
     let mut turn = 0;
     let mut checks = 0;
     let mut delayed_echo = None;
+    let mut effort_requested = false;
     let mut model = if args.iter().any(|a| a == "--model=claude-fixture-2") {
         "claude-fixture-2".to_owned()
     } else {
@@ -120,7 +121,15 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                     }
                     assert_eq!(text.matches("_FIXTURE").count(), 2);
                 }
-                response(&msg["request_id"], json!({"models":[]}))
+                let init = if scenario == "wrong-effort" {
+                    json!({"claude_code_version":"2.1.330", "session_state":"idle", "models":[{
+                        "value":model, "resolvedModel":model, "supportsEffort":true,
+                        "supportedEffortLevels":["low","high"]
+                    }]})
+                } else {
+                    json!({"models":[]})
+                };
+                response(&msg["request_id"], init)
             }
             ("control_request", Some("mcp_status")) => {
                 response(&msg["request_id"], json!({"mcpServers":servers}));
@@ -187,6 +196,19 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
             }
             ("control_request", Some("get_context_usage")) => {
                 response(&msg["request_id"], json!({"model":model}))
+            }
+            ("control_request", Some("apply_flag_settings")) if scenario == "wrong-effort" => {
+                assert_eq!(msg["request"]["settings"], json!({"effortLevel":"low"}));
+                effort_requested = true;
+                response(&msg["request_id"], json!({}));
+            }
+            ("control_request", Some("get_settings")) if scenario == "wrong-effort" => {
+                assert!(effort_requested);
+                fs::write("effort-readback", []).unwrap();
+                response(
+                    &msg["request_id"],
+                    json!({"applied":{"model": model, "effort":"high"}}),
+                );
             }
             ("control_request", Some("set_model")) => {
                 model = msg["request"]["model"].as_str().unwrap().into();

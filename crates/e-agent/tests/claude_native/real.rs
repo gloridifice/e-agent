@@ -1,5 +1,5 @@
 use super::*;
-use gateway::{Gateway, SECOND_MODEL};
+use gateway::{Gateway, CUSTOM_DEFAULT, CUSTOM_MODEL, LONG_CUSTOM_MODEL, SECOND_MODEL};
 #[cfg(windows)]
 use tokio::sync::mpsc;
 
@@ -204,6 +204,127 @@ async fn orchestration(client: &mut Client, cwd: &Path, endpoint: &Endpoint) {
     }
 }
 
+async fn custom_routes(
+    root: &Path,
+    cwd: &Path,
+    executable: &Path,
+    gateway: &mut Gateway,
+    key: &str,
+) {
+    use e_runtime::local_catalog::{Reply, Request};
+
+    let state = root.join("custom-model-test");
+    fs::create_dir(&state).unwrap();
+    let endpoint = Endpoint::new(state.join("state")).unwrap();
+    let mut command = server(&state, &endpoint);
+    let native_settings = state.join("claude/settings.json");
+    let native_defaults = br#"{"effortLevel":"high"}"#;
+    fs::write(&native_settings, native_defaults).unwrap();
+    gateway.configure(&mut command);
+    command
+        .env("EAGENT_CLAUDE_EXECUTABLE", executable)
+        .env("ANTHROPIC_API_KEY", key)
+        .env("ANTHROPIC_MODEL", CUSTOM_DEFAULT)
+        .env("ANTHROPIC_DEFAULT_OPUS_MODEL", LONG_CUSTOM_MODEL)
+        .env("ANTHROPIC_DEFAULT_SONNET_MODEL", LONG_CUSTOM_MODEL)
+        .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", CUSTOM_MODEL)
+        .env("ANTHROPIC_DEFAULT_OPUS_MODEL_NAME", "Fixture Pro")
+        .env("ANTHROPIC_DEFAULT_SONNET_MODEL_NAME", "Fixture Pro")
+        .env("ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME", "Fixture Pro");
+    let mut process = command.spawn().unwrap();
+    let mut catalog = connect(&endpoint, &mut process).await;
+    catalog
+        .send(&ClientMessage::LocalCatalog {
+            request: Request::Models {
+                backend: BackendId::Claude,
+                cwd: cwd.into(),
+            },
+        })
+        .await
+        .unwrap();
+    let reply: Reply = timeout(WAIT, catalog.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let providers = match reply {
+        Reply::Models(Ok(providers)) => providers,
+        Reply::Models(Err(error)) => panic!("Claude Code model discovery failed: {error:?}"),
+        _ => panic!("expected native Claude Code model metadata"),
+    };
+    let [provider] = providers.as_slice() else {
+        panic!("expected one Claude Code provider")
+    };
+    assert_eq!(provider.id, "claude");
+    let models = &provider.models;
+    assert!(!models.iter().any(|m| matches!(
+        m.id.as_str(),
+        "Fixture Pro" | "default" | "opus" | "sonnet" | "haiku"
+    )));
+    for id in [LONG_CUSTOM_MODEL, CUSTOM_MODEL] {
+        let found: Vec<_> = models.iter().filter(|m| m.id == id).collect();
+        let [model] = found.as_slice() else {
+            panic!("expected one exact row for {id}, found {found:?}")
+        };
+        assert_eq!(model.name, "Fixture Pro");
+        assert!(model
+            .reasoning
+            .as_ref()
+            .unwrap()
+            .efforts
+            .iter()
+            .any(|level| level.id == "low"));
+    }
+    assert!(models.iter().any(|m| m.id == CUSTOM_DEFAULT));
+    assert!(
+        gateway.requests.try_recv().is_err(),
+        "model discovery used inference"
+    );
+    drop(catalog);
+
+    let connection = connect(&endpoint, &mut process).await;
+    let mut client = Client::attach(connection, target(cwd, executable.into(), None)).await;
+    for (input, model, effort, step) in [
+        ("loopback custom cold", LONG_CUSTOM_MODEL, "low", 24),
+        ("loopback custom effort", LONG_CUSTOM_MODEL, "high", 25),
+        ("loopback custom switch", CUSTOM_MODEL, "medium", 26),
+    ] {
+        let id = client
+            .action(Action::Submit {
+                text: input.into(),
+                route: Route {
+                    backend: BackendId::Claude,
+                    model: Some(ModelSelection {
+                        provider: "claude".into(),
+                        model: model.into(),
+                        reasoning_effort: Some(effort.into()),
+                    }),
+                },
+                delivery: PromptDelivery::AfterTurn,
+            })
+            .await;
+        assert_eq!(client.reply(id).await, None);
+        if step == 24 {
+            client.bind().await;
+        }
+        client
+            .turn(Some(&format!("loopback output {step}")), false)
+            .await;
+        assert_eq!(gateway.requests.try_recv().unwrap(), (step, step != 24));
+        assert!(gateway.requests.try_recv().is_err());
+    }
+    drop(client);
+    assert!(timeout(WAIT, process.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    assert_eq!(fs::read(native_settings).unwrap(), native_defaults);
+    println!(
+        "Claude Code 2.1.330: detached model identities, deduplicated aliases, context variant and independent effort confirmed by loopback requests"
+    );
+}
+
 pub(super) async fn run(executable: &Path, remote: bool) {
     #[cfg(not(windows))]
     assert!(!remote);
@@ -245,8 +366,17 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         let mut random = [0; 24];
         getrandom::fill(&mut random).unwrap();
         let placeholder: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let mut version = isolated(executable, root);
+        gateway.configure(&mut version);
+        let version = version.arg("--version").output().await.unwrap();
+        if version.stdout.starts_with(b"2.1.330 ") && !remote {
+            custom_routes(root, &cwd, executable, &mut gateway, &placeholder).await;
+        }
         let mut command = with_gateway(&gateway);
         command.env("ANTHROPIC_API_KEY", &placeholder);
+        if version.stdout.starts_with(b"2.1.330 ") {
+            command.env("ANTHROPIC_DEFAULT_SONNET_MODEL", SECOND_MODEL);
+        }
         #[cfg(windows)]
         if remote {
             command.env("EAGENT_CLAUDE_EXECUTABLE", executable);
@@ -262,7 +392,9 @@ pub(super) async fn run(executable: &Path, remote: bool) {
                 .unwrap()
                 .success());
             gateway.tasks.shutdown().await;
-            println!("Claude Code + real e-server: QUIC approval recovery, lost acknowledgement, host model selection, interrupt and image replay passed");
+            println!(
+                "Claude Code + real e-server: QUIC approval recovery, lost acknowledgement, host model selection, interrupt and image replay passed"
+            );
             return;
         }
         command.env("EAGENT_DSH_ACP_EXECUTABLE", env::current_exe().unwrap());
@@ -300,14 +432,13 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         client.turn(None, true).await;
         send_exact(&mut client, "loopback continue successfully").await;
         client.turn(Some("loopback output 5"), false).await;
-        let mut version = isolated(executable, root);
-        gateway.configure(&mut version);
-        let version = version.arg("--version").output().await.unwrap();
         let qualified = version.stdout.starts_with(b"2.1.185 ");
         if qualified {
             application_tools(&mut client).await;
             orchestration(&mut client, &cwd, &endpoint).await;
-            println!("Claude Code 2.1.185: e-tool consent, capabilities, paged history, isolated side and DSH peer delegation, status, cancellation and callbacks passed");
+            println!(
+                "Claude Code 2.1.185: e-tool consent, capabilities, paged history, isolated side and DSH peer delegation, status, cancellation and callbacks passed"
+            );
         }
         drop(client);
         assert!(timeout(WAIT, server_process.wait())
@@ -363,5 +494,7 @@ pub(super) async fn run(executable: &Path, remote: bool) {
     drop(client);
     server_process.kill().await.unwrap();
     gateway.tasks.shutdown().await;
-    println!("Claude Code + local e-server: loopback context, streaming, native write approval, interruption and isolated no-auth passed");
+    println!(
+        "Claude Code + local e-server: loopback context, streaming, native write approval, interruption and isolated no-auth passed"
+    );
 }
