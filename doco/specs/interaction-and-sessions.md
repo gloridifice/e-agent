@@ -96,6 +96,8 @@ Opening an existing conversation does not require a model. A controller selects 
 
 ### Sidebar and temporary sessions
 
+The sidebar does not show a search field by default. Open conversation search from the Edit menu, with the Search shortcut (Ctrl+K by default), or with `/resume`. The field stays visible while focused or while a query filters the sidebar. Press Escape in the field to clear and dismiss it.
+
 In the unfiltered sidebar, drag a project header to move its entire group, or drag a conversation within its group. Temporary sessions stay at the top but can be reordered inside the group. Child agents move with their parent. A floating label and insertion line preview the drop. Rows make room as the pointer moves, without animation under reduced motion. Hold near the list edges to scroll. Escape or release outside the valid area cancels. Dragging does not open a tab, change selection, fold a group or affect work. Sidebar navigation follows the new order. New conversations append; activity and hiding then restoring a row do not reset its position.
 
 Temporary sessions is a permanent, collapsible group above ordinary projects. It stays visible even when empty and has a hover action for creating a session, but no Git label or project management menu. New conversations from a temporary session, including `/new`, open separately with a new empty directory. They never settle or replace their source. Exiting or closing only the tab preserves a temporary session for later use.

@@ -381,11 +381,9 @@ impl Desktop {
         }
         bar
     }
-    fn explorer(&mut self, width: f32, w: &mut Window, cx: &mut Cx) -> Div {
+    fn conversation_search(&self, has_query: bool, w: &mut Window, cx: &Cx) -> impl IntoElement {
         let colors = crate::theme::colors(cx);
-        let radius = crate::theme::radius(cx);
-        let q = self.search.read(cx).value();
-        let input = e_native_ui::components::input::search_field(
+        e_native_ui::components::input::search_field(
             &self.search,
             tr("搜索会话", "Search conversations"),
             cx,
@@ -394,7 +392,7 @@ impl Desktop {
         .mx(px(12.))
         .mt(px(4.))
         .mb(px(12.))
-        .when(!q.is_empty(), |el| {
+        .when(has_query, |el| {
             el.child(
                 sidebar_tool(
                     w,
@@ -411,7 +409,7 @@ impl Desktop {
                 })),
             )
         })
-        .when(q.is_empty(), |el| {
+        .when(!has_query, |el| {
             el.child(
                 div()
                     .text_size(mono(cx, 10.))
@@ -419,7 +417,14 @@ impl Desktop {
                     .font(mono_font(cx))
                     .child(self.shortcuts.hint(e_frontend::key_mapping::Action::Search)),
             )
-        });
+        })
+    }
+    fn explorer(&mut self, width: f32, w: &mut Window, cx: &mut Cx) -> Div {
+        let colors = crate::theme::colors(cx);
+        let radius = crate::theme::radius(cx);
+        let search = self.search.read(cx);
+        let q = search.value();
+        let show_search = !q.is_empty() || search.focus_handle(cx).is_focused(w);
         let head = row()
             .pl(px(20.))
             .pr(action_inset(radius))
@@ -673,7 +678,9 @@ impl Desktop {
         .flex_none();
         column()
             .flex_1()
-            .child(input)
+            .when(show_search, |el| {
+                el.child(self.conversation_search(!q.is_empty(), w, cx))
+            })
             .child(head)
             .child(column().flex_shrink_0().px(px(12.)).child(pinned))
             .child(list.child(tree).when(!has_matches && !q.is_empty(), |l| {
