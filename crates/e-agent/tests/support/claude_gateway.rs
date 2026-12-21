@@ -77,7 +77,7 @@ impl Gateway {
         let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", gateway.local_addr().unwrap());
         let write = Arc::new(cwd.join("native-review.txt"));
-        let (observed, requests) = mpsc::channel(16);
+        let (observed, requests) = mpsc::channel(32);
         let mut tasks = JoinSet::new();
         let path = write.clone();
         tasks.spawn(async move {
@@ -112,6 +112,20 @@ impl Gateway {
             .env("NO_PROXY", "127.0.0.1")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     }
+}
+
+fn tool_result(block: &Value) -> Value {
+    assert_ne!(
+        block["is_error"], true,
+        "failed tool {}",
+        block["tool_use_id"]
+    );
+    let content = &block["content"];
+    let body = content
+        .as_str()
+        .or_else(|| content[0]["text"].as_str())
+        .unwrap();
+    serde_json::from_str(body).expect("expected structured tool result")
 }
 
 /// The HTTP fixture is reached by the real CLI, not by the e-server adapter.
@@ -165,6 +179,16 @@ async fn respond(
     let result = last
         .as_array()
         .and_then(|blocks| blocks.iter().find(|b| b["type"] == "tool_result"));
+    let delegation = || {
+        let block = messages
+            .iter()
+            .rev()
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .find(|b| b["tool_use_id"] == "toolu_finish" || b["tool_use_id"] == "toolu_hold")
+            .expect("parent must retain the delegation result");
+        tool_result(block)
+    };
     let step = if text.contains("loopback isolated side") || text.contains("loopback disabled MCP")
     {
         assert!(request["tools"]
@@ -178,6 +202,44 @@ async fn respond(
         } else {
             15
         }
+    } else if text.contains("loopback delegate completion") {
+        application = Some((
+            "toolu_finish",
+            "mcp__e-agent__e_delegate",
+            json!({"agent":"dsh","label":"Finish","prompt":"finish synthetic child"}),
+        ));
+        16
+    } else if text.contains("loopback delegate cancellation") {
+        application = Some((
+            "toolu_hold",
+            "mcp__e-agent__e_delegate",
+            json!({"agent":"dsh","label":"Hold","prompt":"hold synthetic child"}),
+        ));
+        19
+    } else if text.contains("<e_task_result>") {
+        assert_eq!(text.matches("<e_task_result>").count(), 1);
+        let callback = last
+            .as_str()
+            .or_else(|| {
+                last.as_array()?
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .find(|s| s.contains("<e_task_result>"))
+            })
+            .unwrap();
+        let (_, payload) = callback.split_once("<e_task_result>").unwrap();
+        let (payload, _) = payload.split_once("</e_task_result>").unwrap();
+        let task: Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(task["task_id"], delegation()["task_id"]);
+        assert_eq!(task["agent"], "dsh");
+        match task["status"].as_str().unwrap() {
+            "Completed" => {
+                assert_eq!(task["result"], "synthetic child answer");
+                18
+            }
+            "Cancelled" => 23,
+            other => panic!("unexpected child outcome: {other}"),
+        }
     } else if text.contains("loopback application tools") {
         assert!(request["system"].to_string().contains("e_history_search"));
         assert!(!request.to_string().contains("EAGENT_MCP_STDIO"));
@@ -187,19 +249,43 @@ async fn respond(
         .filter(|b| b["tool_use_id"] != "toolu_e_native" && b["tool_use_id"] != "toolu_e_image")
     {
         let id = block["tool_use_id"].as_str().unwrap();
-        let content = &block["content"];
-        let body = content
-            .as_str()
-            .or_else(|| content[0]["text"].as_str())
-            .unwrap();
         if id == "toolu_denied" {
             assert_eq!(block["is_error"], true);
             application = Some(("toolu_caps", "mcp__e-agent__e_capabilities", json!({})));
             9
         } else {
-            assert_ne!(block["is_error"], true, "failed application tool {id}");
-            let value: Value = serde_json::from_str(body).expect("expected structured tool result");
+            let value = tool_result(block);
             match id {
+                "toolu_finish" | "toolu_hold" => {
+                    assert!(value["task_id"].is_string());
+                    assert_eq!(value["agent"], "dsh");
+                    assert_eq!(value["status"], "running");
+                    if id == "toolu_finish" {
+                        17
+                    } else {
+                        application = Some((
+                            "toolu_status",
+                            "mcp__e-agent__e_task_status",
+                            json!({"task_id":value["task_id"]}),
+                        ));
+                        20
+                    }
+                }
+                "toolu_status" => {
+                    assert_eq!(value["task_id"], delegation()["task_id"]);
+                    assert_eq!(value["status"], "running");
+                    application = Some((
+                        "toolu_cancel",
+                        "mcp__e-agent__e_task_cancel",
+                        json!({"task_id":value["task_id"]}),
+                    ));
+                    21
+                }
+                "toolu_cancel" => {
+                    assert_eq!(value["task_id"], delegation()["task_id"]);
+                    assert_eq!(value["status"], "cancellation_requested");
+                    22
+                }
                 "toolu_caps" => {
                     assert_eq!(value["session_targets"], json!(["pi", "codex"]));
                     assert!(value.get("commands").is_none());
@@ -274,7 +360,7 @@ async fn respond(
     };
     let model = if step <= 2 { MODEL } else { SECOND_MODEL };
     assert_eq!(request["model"], model);
-    observed.send((step, previous)).await.unwrap();
+    observed.try_send((step, previous)).unwrap();
     socket
         .write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",

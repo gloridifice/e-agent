@@ -413,6 +413,50 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
     }
 }
 
+pub(super) fn dsh_child() {
+    let session = "fixture-dsh-child";
+    let mut wire = io::stdin().lock().lines();
+    while let Some(line) = wire.next() {
+        let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let params = &msg["params"];
+        let result = match msg["method"].as_str().unwrap() {
+            "initialize" => json!({"protocolVersion":1,"agentCapabilities":{}}),
+            "session/new" => {
+                assert_eq!(params["mcpServers"], json!([]));
+                json!({"sessionId":session,"cwd":env::current_dir().unwrap()})
+            }
+            "session/prompt" => {
+                assert_eq!(params["sessionId"], session);
+                let prompt = params["prompt"][0]["text"].as_str().unwrap();
+                assert!(!params.to_string().contains("loopback keep prior turn"));
+                if prompt.contains("hold synthetic child") {
+                    fs::write("child-ready", []).unwrap();
+                    let cancel: Value =
+                        serde_json::from_str(&wire.next().unwrap().unwrap()).unwrap();
+                    assert_eq!(cancel["method"], "session/cancel");
+                    assert_eq!(cancel["params"]["sessionId"], session);
+                    fs::write("child-cancelled", []).unwrap();
+                    json!({"stopReason":"cancelled"})
+                } else {
+                    assert!(prompt.contains("finish synthetic child"));
+                    println!(
+                        "{}",
+                        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,
+                        "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"synthetic child answer"}}}})
+                    );
+                    json!({"stopReason":"end_turn"})
+                }
+            }
+            method => panic!("unexpected child request: {method}"),
+        };
+        println!(
+            "{}",
+            json!({"jsonrpc":"2.0","id":msg["id"],"result":result})
+        );
+        io::stdout().flush().unwrap();
+    }
+}
+
 pub(super) fn acp() {
     let cwd = env::current_dir().unwrap();
     let session = "fixture-acp-destination";

@@ -124,6 +124,86 @@ async fn application_tools(client: &mut Client) {
     assert_eq!(answer, BtwState::Answered("loopback output 14".into()));
 }
 
+async fn orchestration(client: &mut Client, cwd: &Path, endpoint: &Endpoint) {
+    use e_server::storage::{Store, TaskChildState, TaskDeliveryState};
+    use serde_json::{json, Value};
+
+    async fn approve(client: &mut Client, tool: &str, args: Value) {
+        let review = client.review().await;
+        assert_eq!(review.scope, e_runtime::ApprovalScope::Once);
+        assert_eq!(review.fields[0].value, tool);
+        assert_eq!(
+            serde_json::from_str::<Value>(&review.fields[1].value).unwrap(),
+            args
+        );
+        let id = client
+            .action(Action::DecideApproval {
+                key: review.key,
+                decision: ApprovalDecision::Approve,
+            })
+            .await;
+        assert_eq!(client.reply(id).await, None);
+    }
+
+    let conversation = ConversationId::parse(&client.conversation).unwrap();
+    let tasks = || {
+        Store::inspect_tasks(
+            Some(endpoint.state_dir().into()),
+            conversation.clone(),
+            None,
+        )
+    };
+    send_exact(client, "loopback delegate completion").await;
+    approve(
+        client,
+        "e_delegate",
+        json!({"agent":"dsh","label":"Finish","prompt":"finish synthetic child"}),
+    )
+    .await;
+    client.turn(Some("loopback output 17"), false).await;
+    client.turn(Some("loopback output 18"), false).await;
+
+    send_exact(client, "loopback delegate cancellation").await;
+    approve(
+        client,
+        "e_delegate",
+        json!({"agent":"dsh","label":"Hold","prompt":"hold synthetic child"}),
+    )
+    .await;
+    timeout(WAIT, async {
+        while !cwd.join("child-ready").exists() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("DSH peer did not receive its brief");
+    let running = tasks()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.child_state == TaskChildState::Running)
+        .unwrap();
+    for tool in ["e_task_status", "e_task_cancel"] {
+        approve(client, tool, json!({"task_id":running.id})).await;
+    }
+    client.turn(Some("loopback output 22"), false).await;
+    client.turn(Some("loopback output 23"), false).await;
+    assert!(cwd.join("child-cancelled").exists());
+    let tasks = tasks().await.unwrap();
+    assert_eq!(tasks.len(), 2);
+    for task in tasks {
+        assert_eq!(
+            task.child_state,
+            if task.id == running.id {
+                TaskChildState::Cancelled
+            } else {
+                TaskChildState::Completed
+            }
+        );
+        assert_eq!(task.delivery_state, TaskDeliveryState::Consumed);
+    }
+}
+
 pub(super) async fn run(executable: &Path, remote: bool) {
     #[cfg(not(windows))]
     assert!(!remote);
@@ -175,6 +255,7 @@ pub(super) async fn run(executable: &Path, remote: bool) {
             println!("Claude Code + real e-server: QUIC approval recovery, lost acknowledgement, host model selection, interrupt and image replay passed");
             return;
         }
+        command.env("EAGENT_DSH_ACP_EXECUTABLE", env::current_exe().unwrap());
         let mut server_process = command.spawn().unwrap();
         let connection = connect(&endpoint, &mut server_process).await;
         let mut client = Client::attach(connection, target(&cwd, executable.into(), None)).await;
@@ -215,8 +296,15 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         let qualified = version.stdout.starts_with(b"2.1.185 ");
         if qualified {
             application_tools(&mut client).await;
-            println!("Claude Code 2.1.185: e-tool consent, capabilities, paged history and isolated side passed");
+            orchestration(&mut client, &cwd, &endpoint).await;
+            println!("Claude Code 2.1.185: e-tool consent, capabilities, paged history, isolated side and DSH peer delegation, status, cancellation and callbacks passed");
         }
+        drop(client);
+        assert!(timeout(WAIT, server_process.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success());
         let mut observations = Vec::new();
         while let Ok(observation) = gateway.requests.try_recv() {
             observations.push(observation);
@@ -225,14 +313,9 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         if qualified {
             expected.extend((8..=13).map(|step| (step, true)));
             expected.push((14, false));
+            expected.extend((16..=23).map(|step| (step, true)));
         }
         assert_eq!(observations, expected);
-        drop(client);
-        assert!(timeout(WAIT, server_process.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success());
         if qualified {
             let mut disabled = with_gateway(&gateway)
                 .env("ANTHROPIC_API_KEY", placeholder)
