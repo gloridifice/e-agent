@@ -35,6 +35,7 @@ pub fn configure(options: &mut WindowOptions) {
 pub fn install(handle: AnyWindowHandle, view: &Entity<Desktop>, cx: &mut App) {
     handle
         .update(cx, |_, window, cx| {
+            monitor_option_keys(window, view, cx);
             window.on_window_should_close(cx, |_, cx| {
                 // Keep the single workspace and its live tabs available for Dock reopen.
                 cx.hide();
@@ -64,6 +65,69 @@ pub fn install(handle: AnyWindowHandle, view: &Entity<Desktop>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+// GPUI can send printable Option keys to an active IME before its keystroke interceptors.
+fn monitor_option_keys(window: &Window, view: &Entity<Desktop>, cx: &App) {
+    use block2::RcBlock;
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags as Flags, NSView};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ptr::NonNull;
+
+    let Ok(RawWindowHandle::AppKit(handle)) =
+        HasWindowHandle::window_handle(window).map(|h| h.as_raw())
+    else {
+        return;
+    };
+    // GPUI supplies the live AppKit content view on the main thread.
+    let Some(workspace) = (unsafe { handle.ns_view.cast::<NSView>().as_ref() }).window() else {
+        return;
+    };
+    let desktop = view.downgrade();
+    let context = window.to_async(cx);
+    let handler = RcBlock::new(move |ptr: NonNull<NSEvent>| {
+        // AppKit lends the event for this synchronous callback.
+        let event = unsafe { ptr.as_ref() };
+        let flags = event.modifierFlags();
+        if !flags.contains(Flags::Option)
+            || flags.intersects(Flags::Command | Flags::Control | Flags::Function)
+            || event.windowNumber() != workspace.windowNumber()
+            || !workspace.isKeyWindow()
+        {
+            return ptr.as_ptr();
+        }
+        let Some(text) = event.charactersByApplyingModifiers(Flags::empty()) else {
+            return ptr.as_ptr();
+        };
+        let key = text.to_string().to_ascii_lowercase();
+        if key.len() != 1 || !key.is_ascii() || key.as_bytes()[0].is_ascii_control() {
+            return ptr.as_ptr();
+        }
+        let mut stroke = Keystroke::default();
+        stroke.key = if key == " " { "space".into() } else { key };
+        stroke.modifiers.alt = true;
+        stroke.modifiers.shift = flags.contains(Flags::Shift);
+        let handled = context
+            .clone()
+            .update(|w, cx| {
+                desktop
+                    .update(cx, |s, cx| s.option_key(stroke, event.isARepeat(), w, cx))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if handled {
+            std::ptr::null_mut()
+        } else {
+            ptr.as_ptr()
+        }
+    });
+    // Return only the original event or nil, and unregister when the workspace is released.
+    if let Some(token) = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler)
+    } {
+        cx.observe_release(view, move |_, _| unsafe { NSEvent::removeMonitor(&token) })
+            .detach();
+    }
 }
 
 fn menus(cx: &App) {

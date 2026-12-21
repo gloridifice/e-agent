@@ -59,6 +59,49 @@ impl Desktop {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn option_key(
+        &mut self,
+        stroke: Keystroke,
+        held: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> bool {
+        if self.devices.open() || self.composing(w, cx) {
+            return false;
+        }
+        let Some(key) = chord(&stroke) else {
+            return false;
+        };
+        let scope = self.message_scope();
+        if self.shortcuts.capture.is_none()
+            && self
+                .shortcuts
+                .active
+                .resolve_stack(&[scope, Scope::Global], &key)
+                .is_none()
+        {
+            return false;
+        }
+        let handled = self.route_key(&stroke, InputPreference::KeyBindings, held, w, cx);
+        if handled {
+            cx.notify();
+        }
+        handled
+    }
+
+    fn message_scope(&self) -> Scope {
+        if self
+            .chats
+            .get(&self.current)
+            .is_some_and(|chat| chat.session.status == Status::Working)
+        {
+            Scope::MessageWorking
+        } else {
+            Scope::MessageIdle
+        }
+    }
+
     pub(crate) fn shortcut_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Cx) {
         #[cfg(target_os = "macos")]
         if self.composing(w, cx) {
@@ -92,7 +135,7 @@ impl Desktop {
             && self.viewer.is_none()
             && event.input_preference != InputPreference::CharacterInput
             && self.citation_key(&event.keystroke, held, w, cx))
-            || self.route_key(event, held, w, cx)
+            || self.route_key(&event.keystroke, event.input_preference, held, w, cx)
         {
             cx.notify();
         } else if self.active_menu().is_none()
@@ -113,13 +156,13 @@ impl Desktop {
 
     fn route_key(
         &mut self,
-        event: &KeystrokeEvent,
+        stroke: &Keystroke,
+        preference: InputPreference,
         held: bool,
         w: &mut Window,
         cx: &mut Cx,
     ) -> bool {
         use AppKey::*;
-        let stroke = &event.keystroke;
         let navigation = self
             .chats
             .get_mut(&self.current)
@@ -142,7 +185,7 @@ impl Desktop {
             }
             return true;
         }
-        if event.input_preference == InputPreference::CharacterInput
+        if preference == InputPreference::CharacterInput
             || self.viewer.is_some()
             || self.active_menu().is_some()
         {
@@ -297,12 +340,8 @@ impl Desktop {
             }
         }
         let chat = self.chats.get(&k);
-        let working = chat.is_some_and(|chat| chat.session.status == Status::Working);
-        let scope = if working {
-            Scope::MessageWorking
-        } else {
-            Scope::MessageIdle
-        };
+        let scope = self.message_scope();
+        let working = scope == Scope::MessageWorking;
         let action = if terminal.is_some() {
             global
         } else {
