@@ -142,24 +142,10 @@ struct Line {
 }
 
 impl Line {
-    fn render(
-        &self,
-        index: usize,
-        colors: crate::theme::Colors,
-        light: bool,
-        failed: bool,
-        cx: &App,
-    ) -> Div {
+    fn render(&self, index: usize, colors: crate::theme::Colors, light: bool, cx: &App) -> Div {
         let highlights = styled(&self.spans, light && !self.terminal).map(|(range, mut style)| {
             if self.terminal && style.color.is_some() {
-                style.color = Some(
-                    rgb(if failed {
-                        colors.error
-                    } else {
-                        colors.activity_detail
-                    })
-                    .into(),
-                );
+                style.color = Some(rgb(colors.activity_detail).into());
             }
             (range, style)
         });
@@ -204,13 +190,7 @@ impl Line {
                     .min_w_0()
                     .flex_1()
                     .when(!diff, |s| s.pl(px(16.)))
-                    .when(self.terminal, |s| {
-                        s.text_color(rgb(if failed {
-                            colors.error
-                        } else {
-                            colors.activity
-                        }))
-                    })
+                    .when(self.terminal, |s| s.text_color(rgb(colors.activity)))
                     .child(
                         base::SelectableText::new(("line", index), self.body.clone())
                             .document_order(index as u64)
@@ -224,7 +204,6 @@ impl Line {
 pub struct Listing {
     lines: Vec<Line>,
     clipped: bool,
-    failed: bool,
 }
 
 pub fn tool_parts(label: &str) -> (&str, &str) {
@@ -398,11 +377,9 @@ impl Listing {
         label: &str,
         raw: &str,
         sections: impl IntoIterator<Item = (Range<usize>, Section<'a>)>,
-        failed: bool,
     ) -> Self {
         let mut listing = Self {
             clipped: raw.len() > MAX_BYTES,
-            failed,
             ..Self::default()
         };
         let body = &raw[..raw.floor_char_boundary(MAX_BYTES)];
@@ -584,7 +561,7 @@ pub fn tool(listing: &Listing, cx: &App) -> AnyElement {
                 .lines
                 .iter()
                 .enumerate()
-                .map(|(index, line)| line.render(index, colors, light, listing.failed, cx)),
+                .map(|(index, line)| line.render(index, colors, light, cx)),
         )
         .when(listing.clipped, |s| {
             s.child(
@@ -613,7 +590,6 @@ mod tests {
                 (0..command.len(), Section::Command),
                 (command.len() + 1..raw.len(), Section::Terminal),
             ],
-            false,
         );
         let rows = &listing.lines;
         assert_eq!(
@@ -644,7 +620,6 @@ mod tests {
                 (start..start + path.len(), Section::Name),
                 (2 * start..raw.len(), Section::Source { path, start: 17 }),
             ],
-            false,
         );
         let rows = &listing.lines;
         assert_eq!(
@@ -663,7 +638,7 @@ mod tests {
     #[test]
     fn incomplete_json_preserves_escaped_strings_and_distinguishes_nested_tokens() {
         let raw = r#"{"key":["a\"b",-1.2e+3,true,null],"尾"#;
-        let listing = Listing::new("tool", raw, [(0..raw.len(), Section::Json)], false);
+        let listing = Listing::new("tool", raw, [(0..raw.len(), Section::Json)]);
         let row = &listing.lines[0];
         assert_eq!(row.body.as_str(), raw);
         let tone = |token: &str| {
@@ -686,7 +661,6 @@ mod tests {
             "编辑 foo.rs",
             "--- a/foo.rs\n+++ b/foo.rs\n@@ -3,2 +3 @@\n-旧\n 保留\n@@ -10 +9,2 @@\n 原文\n+新增",
             [],
-            false,
         );
         let rows: Vec<_> = listing
             .lines

@@ -134,6 +134,7 @@ fn target(index: usize, preview: &Preview) -> Stateful<Div> {
 
 use e_native_ui::content::activity::{self, marker_inset, skill_identity};
 pub(crate) use e_native_ui::content::activity::{ACTIVITY_HEIGHT, ACTIVITY_PADDING, activity_icon};
+use e_runtime::shared_session::ToolStatus;
 
 pub(crate) fn activity_text_inset(cx: &App) -> Pixels {
     marker_inset(cx) + px(ACTIVITY_PADDING)
@@ -190,6 +191,9 @@ fn activity_row(
     let active = items
         .iter()
         .any(|item| matches!(item, Item::Tool { timing, .. } if timing.active()));
+    let failed = items.iter().any(|item| {
+        matches!(item, Item::Tool { detail, .. } if detail.facts.status == ToolStatus::Failed)
+    });
     let duration = match items {
         [
             Item::Tool {
@@ -219,7 +223,7 @@ fn activity_row(
                     ),
                     _ => None,
                 };
-                (name, path, detail.facts.status)
+                (name, path)
             }),
             _ => None,
         };
@@ -282,15 +286,21 @@ fn activity_row(
                 if active {
                     return this.child(activity_marker(WorkingIndicator, clock, cx));
                 }
-                use e_runtime::shared_session::ToolStatus;
-                let marker = match skill.as_ref().map(|s| s.2) {
-                    Some(ToolStatus::Failed) => {
-                        activity_marker(Symbol("×"), clock, cx).text_color(rgb(colors.error))
-                    }
-                    Some(ToolStatus::Cancelled) => activity_marker(Symbol("–"), clock, cx),
-                    _ => activity_marker(Symbol("•"), clock, cx),
+                if let Item::Tool { detail, .. } = item
+                    && skill.is_some()
+                    && detail.facts.status == ToolStatus::Cancelled
+                {
+                    return this.child(activity_marker(Symbol("–"), clock, cx));
+                }
+                let color = if failed {
+                    colors.error
+                } else {
+                    colors.activity
                 };
-                this.child(marker)
+                this.child(
+                    activity_marker(Symbol("•"), clock, cx)
+                        .when(!thinking, |marker| marker.text_color(rgb(color))),
+                )
             });
         if items.len() > 1
             && !active
@@ -326,7 +336,7 @@ fn activity_row(
                             cx,
                         )),
                 )
-                .when_some(skill.as_ref(), |this, (name, path, _)| {
+                .when_some(skill.as_ref(), |this, (name, path)| {
                     this.child(div().ml(px(4.)).min_w_0().truncate().child(skill_identity(
                         name,
                         path.as_deref(),
@@ -1038,12 +1048,7 @@ fn preview_sections(
 }
 
 fn listing(label: &str, detail: &ToolDetail) -> code::Listing {
-    code::Listing::new(
-        label,
-        &detail.raw,
-        preview_sections(detail),
-        detail.facts.status == e_runtime::shared_session::ToolStatus::Failed,
-    )
+    code::Listing::new(label, &detail.raw, preview_sections(detail))
 }
 
 struct PreviewRequest {
