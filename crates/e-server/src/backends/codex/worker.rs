@@ -268,8 +268,9 @@ impl Actor {
         use e_runtime::LaunchPolicy;
 
         let full_access = launch.policy == LaunchPolicy::FullAccess;
-        let additional_context = !launch.system_guidance.is_empty();
-        wire.initialize(additional_context).await?;
+        // Both thread/settings/update and additionalContext require experimentalApi.
+        wire.initialize(self.shared_steering || !launch.system_guidance.is_empty())
+            .await?;
         let cwd = launch.cwd.to_str().ok_or_else(|| {
             RuntimeError::new(Rejected, "Codex requires a Unicode workspace path")
         })?;

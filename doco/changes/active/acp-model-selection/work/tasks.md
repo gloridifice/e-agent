@@ -6,8 +6,12 @@
   - Acceptance: Exercise a multi-model directory, exact route confirmation and native default behavior without creating a conversation at startup.
 - [ ] 1.3 Qualify Claude Code 2.1.330 discovery and activation.
   - Acceptance: Check custom model selection and context identity, including repeated role mappings, without relaxing tool isolation or dispatching mismatched routes.
-- [ ] 1.4 Add a model compatibility stage to Desktop acceptance and its guide.
+- [x] 1.4 Add a model compatibility stage to Desktop acceptance and its guide.
   - Acceptance: Report per-agent CLI version, picker and idle-session differences, effort and route confirmation, failures and missing evidence. Preserve explicit authorization for inference.
+  - Verification: All five [desktop plan tests](../../../../../tools/acceptance/desktop-plan.test.mjs) passed with `node --test`. Installed Windows CLIs on the pre-fix product exposed 387 Cursor picker routes versus 57 ACP entries, DSH without a directory and Claude Code 2.1.330 rejected before discovery. Pi confirmed 34 routes and Antigravity 23, including a sampled switch on each. The Codex check exposed 1.5.
+- [x] 1.5 Qualify Codex shared model controls without additional guidance.
+  - Acceptance: Negotiate the native capability for thread settings independently of additional context. Confirm initial model, effort and a switch with the installed CLI.
+  - Verification: Codex 0.178.0 rejected settings updates without the negotiated capability (-32600). The rebuilt acceptance helper confirmed `gpt-6.3-astra` low, then `gpt-6.1-sol` medium on the same idle session without additional context. The first staging command timed out reading the build ID; the staged pair passed `doctor` on recheck.
 - [ ] 2.1 Verify integrated desktop selection and synchronize current contracts.
-  - Dependencies: 1.1, 1.2, 1.3, 1.4
+  - Dependencies: 1.1, 1.2, 1.3, 1.4, 1.5
   - Acceptance: Check all three adapters through desktop and scoped service checks, report native limitations and run formatting, lint and Doco checks.
