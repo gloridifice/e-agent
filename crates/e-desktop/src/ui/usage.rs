@@ -17,6 +17,7 @@ pub(crate) struct Usage {
     hover: Option<BackendId>,
     close_timer: Option<Task<()>>,
     pinned: Option<BackendId>,
+    reset_wake: Option<(i64, Task<()>)>,
 }
 
 impl Usage {
@@ -65,13 +66,37 @@ impl Usage {
         cx.notify();
     }
 
+    fn wake_for_reset(&mut self, deadline: Option<i64>, cx: &mut Cx) {
+        if self.reset_wake.as_ref().map(|(at, _)| *at) == deadline {
+            return;
+        }
+        self.reset_wake = deadline.map(|at| {
+            let task = cx.spawn(async move |view, cx| {
+                let delay = (at - chrono::Utc::now().timestamp_millis()).max(0) as u64;
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                let _ = view.update(cx, |s, cx| {
+                    s.usage.stop_reset_wake();
+                    cx.notify();
+                });
+            });
+            (at, task)
+        });
+    }
+
+    pub(super) fn stop_reset_wake(&mut self) {
+        self.reset_wake = None;
+    }
+
     pub(super) fn footer(
-        &self,
+        &mut self,
         width: f32,
         w: &mut Window,
-        cx: &Cx,
+        cx: &mut Cx,
     ) -> Option<impl IntoElement + use<>> {
         if self.accounts.is_empty() {
+            self.stop_reset_wake();
             return None;
         }
         let colors = crate::theme::colors(cx);
@@ -126,15 +151,20 @@ impl Usage {
                     })),
             );
         }
+        let mut wake = None;
         if let Some((id, opacity, live)) = effects::presence("quota-panel", active, FADE_MS, w, cx)
             && let Some((windows, stale)) = self.accounts.get(&id)
         {
+            let (card, next_change) = details(id, windows, *stale, width, cx);
+            if live {
+                wake = next_change;
+            }
             bar = bar.child(
-                details(id, windows, *stale, cx)
-                    .opacity(opacity)
+                card.opacity(opacity)
                     .when(live, |el| el.overflow_y_scroll().occlude()),
             );
         }
+        self.wake_for_reset(wake, cx);
         Some(bar)
     }
 }
@@ -183,26 +213,65 @@ fn ring(remaining: u8, highlight: f32, cx: &App) -> impl IntoElement + use<> {
     .flex_shrink_0()
 }
 
-fn details(id: BackendId, windows: &[Quota], stale: bool, cx: &Cx) -> Stateful<Div> {
+fn countdown(remaining_ms: i64) -> Option<(String, i64)> {
+    if remaining_ms <= 0 {
+        return None;
+    }
+    const MINUTE: i64 = 60_000;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+    let mut rest = remaining_ms;
+    let mut units = [('d', DAY), ('h', HOUR), ('m', MINUTE)]
+        .into_iter()
+        .filter_map(|(suffix, unit)| {
+            let count = rest / unit;
+            rest %= unit;
+            (count > 0).then_some((count, suffix, unit))
+        });
+    let Some((first, suffix, unit)) = units.next() else {
+        return Some(("<1m".into(), remaining_ms));
+    };
+    let (label, smallest) = match units.next() {
+        Some((second, next_suffix, next_unit)) => {
+            (format!("{first}{suffix} {second}{next_suffix}"), next_unit)
+        }
+        None => (format!("{first}{suffix}"), unit),
+    };
+    // The truncated label changes just below the current whole-unit boundary.
+    Some((label, remaining_ms % smallest + 1))
+}
+
+fn details(
+    id: BackendId,
+    windows: &[Quota],
+    stale: bool,
+    width: f32,
+    cx: &Cx,
+) -> (Stateful<Div>, Option<i64>) {
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut next_change = None;
     let c = crate::theme::colors(cx);
     let name = match id {
         BackendId::Codex => "Codex",
         BackendId::Antigravity => "Antigravity",
         _ => id.display_name(),
     };
+    // Keep both reset labels on one line by yielding horizontal space in narrow docks.
+    let inset = ((width - 190.) / 4.).clamp(4., 13.);
     let mut card = column()
         .id(("quota-details", id as usize))
         .absolute()
         .bottom(meter_px(52.))
-        .left(px(10.))
-        .right(px(10.))
+        .left(px(inset.min(10.)))
+        .right(px(inset.min(10.)))
         .max_h(px(300.))
         .overflow_hidden()
         .rounded(px(12.))
         .border_1()
         .border_color(rgb(c.border))
         .bg(rgb(c.surface))
-        .p(px(13.))
+        .py(px(13.))
+        .px(px(inset))
         .gap(px(10.))
         .text_size(type_size(13.))
         .text_color(rgb(c.text))
@@ -235,6 +304,9 @@ fn details(id: BackendId, windows: &[Quota], stale: bool, cx: &Cx) -> Stateful<D
         };
         let pct = window.remaining;
         let color = ink(pct, 0., cx);
+        let reset = window
+            .reset_unix_ms
+            .and_then(chrono::DateTime::from_timestamp_millis);
         card = card.child(
             column()
                 .flex_shrink_0()
@@ -262,24 +334,56 @@ fn details(id: BackendId, windows: &[Quota], stale: bool, cx: &Cx) -> Stateful<D
                             .w(relative(f32::from(pct) / 100.)),
                     ),
                 )
-                .when_some(
-                    window
-                        .reset_unix_ms
-                        .and_then(chrono::DateTime::from_timestamp_millis),
-                    |el, time| {
-                        el.child(
-                            div()
-                                .text_size(type_size(12.))
-                                .text_color(rgb(c.text_secondary))
-                                .child(format!(
-                                    "{} {}",
-                                    tr("重置", "Resets"),
-                                    time.with_timezone(&chrono::Local).format("%m-%d %H:%M")
-                                )),
-                        )
-                    },
-                ),
+                .when_some(reset, |el, time| {
+                    let label = match countdown(time.timestamp_millis() - now) {
+                        Some((duration, delay)) => {
+                            let at = now + delay;
+                            next_change = Some(next_change.map_or(at, |old: i64| old.min(at)));
+                            tr("{time} 后重置", "In {time}").replace("{time}", &duration)
+                        }
+                        None => tr("等待重置", "Reset pending").into(),
+                    };
+                    el.child(
+                        row()
+                            .justify_between()
+                            .gap(px(4.))
+                            .text_size(type_size(12.))
+                            .text_color(rgb(c.text_secondary))
+                            .child(div().flex_shrink_0().child(format!(
+                                "{} {}",
+                                tr("重置", "Resets"),
+                                time.with_timezone(&chrono::Local).format("%m-%d %H:%M")
+                            )))
+                            .child(div().min_w_0().truncate().text_right().child(label)),
+                    )
+                }),
         );
     }
-    card
+    (card, next_change)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::countdown;
+
+    #[test]
+    fn quota_countdown_truncates_units_and_wakes_when_the_label_changes() {
+        let minute = 60_000;
+        let hour = 60 * minute;
+        let day = 24 * hour;
+        for (remaining, label, next_change) in [
+            (2 * day + 5 * hour + 30 * minute, "2d 5h", 30 * minute + 1),
+            (day, "1d", 1),
+            (day + 30 * minute, "1d 30m", 1),
+            (5 * hour + 20 * minute + 59_999, "5h 20m", minute),
+            (30 * minute, "30m", 1),
+            (minute, "1m", 1),
+            (minute - 1, "<1m", minute - 1),
+            (1, "<1m", 1),
+        ] {
+            assert_eq!(countdown(remaining), Some((label.into(), next_change)));
+        }
+        assert_eq!(countdown(0), None);
+        assert_eq!(countdown(-1), None);
+    }
 }

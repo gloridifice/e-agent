@@ -1909,6 +1909,7 @@ impl Render for Desktop {
             .retain(|id, _| geo.docks.iter().any(|(i, _)| i == id));
         if !visible(0) {
             self.branches.invalidate();
+            self.usage.stop_reset_wake();
         }
         let mut corners = Vec::with_capacity(geo.docks.len());
         for (id, goal) in geo.docks {
