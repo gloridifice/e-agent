@@ -12,7 +12,7 @@
 - [ ] 2.3 Move conversation authority, durable writes and live operations into the server.
   - Dependencies: 2.1, 2.2
   - Acceptance: One actor/lease and at most one current binding per conversation; lazy attach, backend switching, pending decisions, delegation and storage recovery retain their existing safeguards.
-  - The approved [DSH ACP cutover](../../agy-dsh-acp-delegation/work/tasks.md) supersedes the earlier host-plugin upgrade and its blocker. ACP tests verify sequential prompts, correlated settlement, stale decisions, process loss and incompatible launchers without replay.
+  - The approved DSH ACP cutover (`doco:agy-dsh-acp-delegation`) supersedes the earlier host-plugin upgrade and its blocker. ACP tests verify sequential prompts, correlated settlement, stale decisions, process loss and incompatible launchers without replay.
   - Blocked: Ordinary Pi ASAP needs a native operation- and run-qualified consumption fence; Pi 1.6.0 correlates only custom messages, which change ordinary input behavior. See the [cutover evidence and upstream requirements](server-only-cutover.md#pi-asap-blocked-on-native-correlation).
 - [ ] 2.4 Implement subscriptions, control transfer and reconnect in server and frontend.
   - Dependencies: 2.3
