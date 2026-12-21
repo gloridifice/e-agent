@@ -77,6 +77,14 @@ impl Desktop {
                 h.key("Enter", tr("保存", "Save"));
                 h.cancel();
             }
+            Menu::ProjectHistory => {
+                h.name = tr("会话历史", "Conversation history");
+                if self.project_history.confirm.is_some() {
+                    h.cancel();
+                } else {
+                    h.close();
+                }
+            }
             Menu::Help => {
                 h.name = tr("帮助", "Help");
                 h.close();

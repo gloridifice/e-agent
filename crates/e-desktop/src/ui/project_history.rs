@@ -10,7 +10,7 @@ use yummy_gpui::kit::component::input::{InputEvent, InputState};
 pub(crate) struct ProjectHistory {
     search: Entity<InputState>,
     scroll: UniformListScrollHandle,
-    confirm: Option<Key>,
+    pub(super) confirm: Option<Key>,
 }
 
 impl ProjectHistory {
@@ -207,11 +207,11 @@ impl Desktop {
                     .flex_none()
                     .pl(px(6.))
                     .gap(px(8.))
-                    .child(glyph(Glyph::RotateCcwClock, 17.).text_color(rgb(colors.accent)))
+                    .child(glyph(Glyph::RotateCcwClock, 14.).text_color(rgb(colors.accent)))
                     .child(
                         div()
                             .flex_none()
-                            .text_size(type_size(15.))
+                            .text_size(type_size(13.))
                             .child(tr("会话历史", "Conversation history")),
                     )
                     .child(
