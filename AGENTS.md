@@ -34,6 +34,13 @@ Exact fields, defaults, registries, and capacities come from source, tests, sche
 
 ## Working policy
 
+- Prioritize long-term maintainability over minimizing the diff. Choose the appropriate scope of change based on the design, not the number of lines modified.
+- Preserve clear module boundaries, low coupling, and high cohesion. Consider performance implications when designing or modifying code.
+- When modifying existing systems, identify worthwhile refactoring opportunities and propose them to the user. Explain the benefits and trade-offs before undertaking broader refactoring outside the requested scope.
+- Avoid speculative abstractions and unnecessary complexity.
+- Do not assume backward compatibility is required. When a proposed change would break compatibility, inform the user of the impact and any necessary migration steps before proceeding.
+- Avoid retaining obsolete code, compatibility layers, or fallback paths solely for backward compatibility unless explicitly required.
+
 - Follow the owning subsystem's boundaries and keep each fact in one authoritative location.
 - Documentation is not an implementation mirror. No documentation change is normal for internal refactors, private renames, derivable details, and bug fixes that restore an existing contract.
 - Update documentation only for a documented public workflow/interface, architecture boundary/invariant, persistent format or cross-boundary ABI, or benchmark methodology. Full policy: [doco/README.md](doco/README.md).
