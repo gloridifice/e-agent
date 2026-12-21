@@ -146,6 +146,65 @@ async fn project_delete_preflights_every_lease_and_only_removes_exact_workspace_
 }
 
 #[tokio::test]
+async fn session_delete_preserves_other_sessions_and_protected_drafts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    let cwd = tmp.path().join("project");
+    fs::create_dir(&cwd)?;
+    let source = cwd.join("source");
+    fs::write(&source, "keep")?;
+    let store = Store::open(Some(state.clone())).await?;
+    let maintenance = WorkspaceMaintenance::new(Some(state.clone()));
+    let id = ConversationId::random()?;
+    let target = store
+        .create(id.clone(), cwd.clone(), "Target".into())
+        .await?;
+    let sibling = store
+        .create(ConversationId::random()?, cwd.clone(), "Sibling".into())
+        .await?;
+    let paste = target
+        .create_paste(ArtifactId::random()?, "old paste".into())
+        .await?;
+    assert!(matches!(
+        maintenance.delete_session(cwd.clone(), id.clone()).await,
+        Err(Error::Locked)
+    ));
+    drop(target);
+    assert!(matches!(
+        maintenance
+            .delete_session(tmp.path().to_owned(), id.clone())
+            .await,
+        Err(Error::Missing(_))
+    ));
+
+    let private = state.join("private-drafts/client-test");
+    fs::create_dir_all(&private)?;
+    let checkpoint = private.join(format!("{}.json", id.as_str()));
+    fs::write(&checkpoint, "draft")?;
+    assert!(matches!(
+        maintenance.delete_session(cwd.clone(), id.clone()).await,
+        Err(Error::Maintenance(ConflictReason::PrivateCheckpoint, _))
+    ));
+    assert_eq!(fs::read_to_string(&checkpoint)?, "draft");
+    assert_eq!(
+        store
+            .acquire(id.clone())
+            .await?
+            .read_artifact(paste.id)
+            .await?,
+        "old paste"
+    );
+    fs::remove_file(checkpoint)?;
+
+    maintenance.delete_session(cwd, id.clone()).await?;
+    assert!(matches!(store.acquire(id).await, Err(Error::Missing(_))));
+    assert!(!paste.path.exists());
+    assert_eq!(sibling.info().await?.title, "Sibling");
+    assert_eq!(fs::read_to_string(source)?, "keep");
+    Ok(())
+}
+
+#[tokio::test]
 async fn dropped_delivery_wait_does_not_authorize_project_deletion() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let store = Store::open(Some(tmp.path().join("state"))).await?;

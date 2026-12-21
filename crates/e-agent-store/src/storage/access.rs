@@ -379,6 +379,10 @@ impl WorkspaceMaintenance {
         self.0.open().await?.delete_project(workspace).await
     }
 
+    pub async fn delete_session(&self, workspace: PathBuf, id: ConversationId) -> Result<()> {
+        self.0.open().await?.delete_session(workspace, id).await
+    }
+
     pub async fn create_scratch_workspace(&self) -> Result<PathBuf> {
         self.0.open().await?.create_scratch_workspace().await
     }

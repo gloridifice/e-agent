@@ -470,6 +470,11 @@ async fn run(
                 });
                 continue;
             }
+            Command::DeleteSession(key, path, id) => {
+                let result = delete_session(&maintenance, path, &id).await;
+                out.send(Event::SessionDeleted(key, result)).await?;
+                continue;
+            }
             Command::DeleteProject(path) => {
                 use e_agent_store::offline::{ConflictReason, Error};
                 let result = maintenance
@@ -734,6 +739,44 @@ async fn run(
         fleet.shutdown().await;
     }
     Ok(())
+}
+
+async fn delete_session(
+    maintenance: &WorkspaceMaintenance,
+    path: PathBuf,
+    id: &str,
+) -> Result<(), String> {
+    use e_agent_store::offline::{ConflictReason, ConversationId, Error};
+    let id = ConversationId::parse(id).map_err(|e| e.to_string())?;
+    maintenance
+        .delete_session(path, id)
+        .await
+        .map_err(|e| match e {
+            Error::Busy | Error::Locked => tr(
+                "会话存储仍被占用，请关闭其他连接并稍后重试",
+                "Session storage is in use. Close other connections and try again later.",
+            )
+            .into(),
+            Error::Maintenance(ConflictReason::PrivateCheckpoint, _) => tr(
+                "会话留有私有草稿，请先在原客户端处理草稿",
+                "Resolve private drafts in the original client before deleting this session.",
+            )
+            .into(),
+            Error::Maintenance(ConflictReason::OutstandingWork, _) => tr(
+                "请先处理此会话未完成的任务、消息投递或草稿",
+                "Resolve this session's unfinished tasks, deliveries or drafts first.",
+            )
+            .into(),
+            Error::Maintenance(ConflictReason::CrossWorkspaceDelegation, _) => tr(
+                "此会话包含其他工作目录的子会话，无法删除",
+                "Cannot delete a session with children in other workspaces.",
+            )
+            .into(),
+            _ => format!(
+                "{}: {e}",
+                tr("删除会话历史失败", "Could not delete session history")
+            ),
+        })
 }
 
 async fn delete_temporary(maintenance: &WorkspaceMaintenance, id: &str) -> Result<(), String> {

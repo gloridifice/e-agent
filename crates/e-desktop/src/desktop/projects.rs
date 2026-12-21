@@ -42,10 +42,10 @@ impl Desktop {
         let Some(path) = self.projects.get(index).cloned() else {
             return;
         };
-        if self.deleting_project.is_some() {
+        if self.deleting_project.is_some() || self.deleting_session.is_some() {
             self.local_error(tr(
-                "请等待上一个项目删除完成",
-                "Wait for the previous project deletion to finish.",
+                "请等待上一次历史删除完成",
+                "Wait for the current history deletion to finish.",
             ));
             return;
         }
@@ -93,6 +93,101 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn in_project_history(&self, key: Key, project: &std::path::Path) -> bool {
+        self.chats.get(&key).is_some_and(|chat| {
+            chat.remote.is_none()
+                && !chat.session.info.temporary
+                && !chat.session.info.id.is_empty()
+                && chat.session.info.group() == project
+                && chat.session.settled == Some(Settlement::Hidden)
+        })
+    }
+
+    pub(crate) fn restore_session_row(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.deleting_session != Some(key)
+            && self
+                .menu_project
+                .as_ref()
+                .is_some_and(|p| self.in_project_history(key, p))
+        {
+            self.reveal(key);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn delete_hidden_session(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.deleting_session.is_some()
+            || self.deleting_project.is_some()
+            || !self
+                .menu_project
+                .as_ref()
+                .is_some_and(|p| self.in_project_history(key, p))
+        {
+            return;
+        }
+        let chat = &self.chats[&key];
+        if chat.busy()
+            || chat.session.stopping
+            || chat.composer.editor.is_some()
+            || self.is_open_chat(key)
+            || self.voice.active(key)
+        {
+            self.local_error(tr(
+                "会话仍在使用，请稍后重试",
+                "Session is still in use. Try again later.",
+            ));
+            return;
+        }
+        let id = chat.session.info.id.clone();
+        let command = Command::DeleteSession(key, chat.session.info.cwd.clone(), id.clone());
+        self.deleting_session = Some(key);
+        if let Some(drafts) = &self.drafts {
+            let drained = drafts.flush(&id);
+            cx.spawn(async move |view, cx| {
+                let ready = match drained {
+                    Some(drained) => drained.await == Ok(true),
+                    None => false,
+                };
+                let _ = view.update(cx, |s, cx| {
+                    if !ready {
+                        s.session_deleted(
+                            key,
+                            Err(tr(
+                                "无法确认草稿已保存，未删除会话",
+                                "Draft save could not be confirmed. Session kept.",
+                            )
+                            .into()),
+                        );
+                    } else if !s.dispatch(command) {
+                        s.deleting_session = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else if !self.dispatch(command) {
+            self.deleting_session = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn session_deleted(&mut self, key: Key, result: Result<(), String>) {
+        if self.deleting_session != Some(key) {
+            return;
+        }
+        self.deleting_session = None;
+        if let Err(error) = result {
+            self.local_error(error);
+            return;
+        }
+        if let Some(chat) = self.chats.remove(&key) {
+            self.aliases.remove(&chat.session.info.id);
+            self.statuses.remove(&chat.session.info.id);
+            self.forget_missing_history();
+            self.publish_visibility();
+        }
+    }
+
     pub(super) fn project_deleted(&mut self, path: PathBuf, result: Result<(), String>) {
         if self.deleting_project.as_ref() != Some(&path) {
             return;
@@ -128,6 +223,11 @@ impl Desktop {
             self.statuses.remove(&chat.session.info.id);
             false
         });
+        self.forget_missing_history();
+        self.dispatch(Command::List);
+    }
+
+    fn forget_missing_history(&mut self) {
         self.position = self
             .history
             .iter()
@@ -136,6 +236,5 @@ impl Desktop {
             .count();
         self.history.retain(|key| self.chats.contains_key(key));
         self.position = self.position.min(self.history.len().saturating_sub(1));
-        self.dispatch(Command::List);
     }
 }

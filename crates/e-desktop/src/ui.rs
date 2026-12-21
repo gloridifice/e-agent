@@ -64,6 +64,8 @@ mod hints;
 mod menus;
 mod navigation;
 mod paging;
+mod project_history;
+pub(crate) use project_history::ProjectHistory;
 mod sidebar;
 mod statistics;
 mod usage;
@@ -760,7 +762,10 @@ impl Desktop {
                 .into_any_element();
         }
         let scope = project.scope();
-        let (header, over) = interactive(scope.clone(), w, cx);
+        let (header, hover) = interactive(scope.clone(), w, cx);
+        let history_open = self.active_menu() == Some(Menu::ProjectHistory)
+            && matches!(project, ProjectKey::Local(path) if self.menu_project.as_ref() == Some(path));
+        let over = if history_open { 1. } else { hover };
         let angle = w.with_element_namespace(scope, |w| {
             effects::fade("project-chevron", expanded, 150., w, cx)
         });
@@ -850,10 +855,11 @@ impl Desktop {
                         let target = project.clone();
                         action
                             .when(local && !temporary, |action| {
-                                let ProjectKey::Local(folder) = project.clone() else {
+                                let ProjectKey::Local(path) = project else {
                                     return action;
                                 };
-                                let copy_path = folder.clone();
+                                let copy_path = path.clone();
+                                let folder = path.clone();
                                 action
                                     .child(
                                         sidebar_tool(
@@ -887,6 +893,7 @@ impl Desktop {
                                             open_workspace(&folder, cx)
                                         })),
                                     )
+                                    .child(self.history_trigger(path, history_open, w, cx))
                             })
                             .when(online, |action| {
                                 action.child(

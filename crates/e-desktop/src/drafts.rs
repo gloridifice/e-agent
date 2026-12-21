@@ -255,6 +255,7 @@ impl Store {
 enum Job {
     Load(Sender<Result<Option<Restored>>>),
     Save(Draft),
+    Flush(tokio::sync::oneshot::Sender<bool>),
 }
 
 pub struct Drafts {
@@ -279,6 +280,7 @@ impl Drafts {
             .name("desktop-drafts".into())
             .spawn(move || {
                 let mut invalid = HashSet::new();
+                let mut failed = HashSet::new();
                 while let Ok((id, job)) = rx.recv_blocking() {
                     let path = store.directory.join(format!("{}.json", id.as_str()));
                     match job {
@@ -290,14 +292,23 @@ impl Drafts {
                             let _ = reply.try_send(result);
                         }
                         Job::Save(draft) => {
-                            if !invalid.contains(&id)
-                                && let Err(error) = store.save(&path, draft)
-                            {
-                                eprintln!(
-                                    "{}: {error}",
-                                    tr("无法保存桌面草稿", "Cannot save desktop draft")
-                                );
+                            if !invalid.contains(&id) {
+                                match store.save(&path, draft) {
+                                    Ok(()) => {
+                                        failed.remove(&id);
+                                    }
+                                    Err(error) => {
+                                        failed.insert(id);
+                                        eprintln!(
+                                            "{}: {error}",
+                                            tr("无法保存桌面草稿", "Cannot save desktop draft")
+                                        );
+                                    }
+                                }
                             }
+                        }
+                        Job::Flush(reply) => {
+                            let _ = reply.send(!invalid.contains(&id) && !failed.contains(&id));
                         }
                     }
                 }
@@ -312,6 +323,13 @@ impl Drafts {
         let id = ConversationId::parse(id).ok()?;
         let (tx, rx) = bounded(1);
         let _ = self.tx.try_send((id, Job::Load(tx)));
+        Some(rx)
+    }
+
+    pub(crate) fn flush(&self, id: &str) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let id = ConversationId::parse(id).ok()?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.tx.try_send((id, Job::Flush(tx))).ok()?;
         Some(rx)
     }
 

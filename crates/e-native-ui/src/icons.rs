@@ -76,6 +76,7 @@ define_icons!(
     Redo2,
     RefreshCw,
     RotateCcw,
+    RotateCcwClock,
     Rows2,
     Save,
     Scissors,

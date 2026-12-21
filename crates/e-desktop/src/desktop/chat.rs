@@ -29,6 +29,7 @@ pub struct SessionState {
     pub compacting: bool,
     pub row_order: Option<Key>,
     pub settled: Option<Settlement>,
+    pub hidden_at_ms: Option<i64>,
     work_since: Instant,
     work_elapsed: Duration,
     pub context: Option<String>,
@@ -120,6 +121,7 @@ impl Chat {
                 compacting: false,
                 row_order: None,
                 settled: None,
+                hidden_at_ms: None,
                 work_since: Instant::now(),
                 work_elapsed: Duration::ZERO,
                 context: None,
@@ -189,6 +191,7 @@ impl Chat {
         let mut next = Self::new(self.session.info, status, self.preview.prefs);
         next.remote = self.remote;
         next.session.settled = self.session.settled;
+        next.session.hidden_at_ms = self.session.hidden_at_ms;
         next.session.connection_error = self.session.connection_error;
         next.session.decision_warning = self.session.decision_warning;
         next.composer.delivery_warning = self.composer.delivery_warning;

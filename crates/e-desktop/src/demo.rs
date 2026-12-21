@@ -444,6 +444,36 @@ impl Demo {
                 }
                 batch.push(Event::TemporaryDeleted(key, Ok(())));
             }
+            Command::DeleteSession(key, path, id) => {
+                let index = self
+                    .rows
+                    .iter()
+                    .position(|r| !r.info.temporary && r.info.id == id && r.info.cwd == path);
+                let result = match index {
+                    Some(i)
+                        if !self.active.values().any(|&active| active == i)
+                            && !self.pending.contains_key(&i)
+                            && self.rows[i].children.is_empty()
+                            && !matches!(
+                                self.rows[i].status,
+                                Status::Working | Status::Blocked
+                            ) =>
+                    {
+                        self.rows.remove(i);
+                        for index in self.active.values_mut() {
+                            *index -= usize::from(*index > i);
+                        }
+                        self.pending = self
+                            .pending
+                            .drain()
+                            .map(|(index, value)| (index - usize::from(index > i), value))
+                            .collect();
+                        Ok(())
+                    }
+                    _ => Err(tr("模拟会话不可删除", "Demo session cannot be deleted").into()),
+                };
+                batch.push(Event::SessionDeleted(key, result));
+            }
             Command::DeleteProject(path) => {
                 if self.rows.iter().enumerate().any(|(i, row)| {
                     row.info.cwd == path

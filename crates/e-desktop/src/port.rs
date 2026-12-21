@@ -220,6 +220,7 @@ pub enum Command {
     SetPermissionLevel(Key, e_runtime::PermissionLevel),
     SetSessionPermission(Key, Option<e_runtime::PermissionLevel>),
     DeleteProject(PathBuf),
+    DeleteSession(Key, PathBuf, String),
     CreateTemporary(Option<PathBuf>, Route, Option<crate::layout::Id>),
     DeleteTemporary(Key, String),
     Attach {
@@ -360,6 +361,7 @@ pub enum Event {
     RefreshSessions,
     Sessions(Vec<Session>),
     ProjectDeleted(PathBuf, Result<(), String>),
+    SessionDeleted(Key, Result<(), String>),
     TemporaryCreated(Session, Option<crate::layout::Id>),
     TemporaryDeleted(Key, Result<(), String>),
     Models(Vec<Route>),

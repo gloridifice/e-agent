@@ -1048,24 +1048,39 @@ impl Database {
         workspace: &str,
         temporary: Option<&ConversationId>,
     ) -> Result<()> {
-        // Freeze membership through admission. A parent's FK cascade must never reach
-        // a child in another checkout. Include tombstones so interrupted cleanup retries.
+        self.delete_selection(workspace, None, temporary)
+    }
+
+    pub(super) fn delete_session(&mut self, workspace: &str, id: &ConversationId) -> Result<()> {
+        self.delete_selection(workspace, Some(id), None)
+    }
+
+    fn delete_selection(
+        &mut self,
+        workspace: &str,
+        session: Option<&ConversationId>,
+        temporary: Option<&ConversationId>,
+    ) -> Result<()> {
+        // Freeze membership through admission. Include tombstones so interrupted cleanup retries.
         let tx = Transaction::new_unchecked(&self.sql, Immediate)?;
         let ids = tx
             .prepare(
                 "WITH RECURSIVE owned(id, workspace) AS (
                     SELECT id, workspace FROM conversations
-                    WHERE workspace = ? AND delegated_task IS NULL
+                    WHERE workspace = ?1 AND delegated_task IS NULL AND (?2 IS NULL OR id = ?2)
                     UNION ALL
                     SELECT c.id, c.workspace FROM owned p
                     JOIN app_tasks t ON t.conversation = p.id
                     JOIN conversations c ON c.delegated_task = t.id
                  ) SELECT id, workspace FROM owned ORDER BY id",
             )?
-            .query_map([workspace], |r| {
+            .query_map(params![workspace, session], |r| {
                 Ok((r.get::<_, ConversationId>(0)?, r.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        if session.is_some() && ids.is_empty() {
+            return Err(Error::Missing("conversation not found in this workspace"));
+        }
         if ids.iter().any(|(_, cwd)| cwd != workspace) {
             return Err(Error::Maintenance(
                 ConflictReason::CrossWorkspaceDelegation,

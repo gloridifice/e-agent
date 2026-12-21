@@ -356,6 +356,16 @@ impl Store {
             .await
     }
 
+    pub(super) async fn delete_session(
+        &self,
+        workspace: PathBuf,
+        id: ConversationId,
+    ) -> Result<()> {
+        let workspace = workspace_path(&workspace)?;
+        self.request(move |db| db.delete_session(&workspace, &id))
+            .await
+    }
+
     /// Also retries interrupted deletion. Stop native control and drop every lease first.
     pub async fn delete(&self, id: ConversationId) -> Result<()> {
         self.request(move |db| {

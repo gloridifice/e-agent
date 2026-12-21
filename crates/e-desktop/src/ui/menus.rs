@@ -48,6 +48,7 @@ pub enum Menu {
     Help,
     Dock(Id),
     HiddenProjects,
+    ProjectHistory,
     ConfirmDelete(usize),
     ConfirmTerminal(Key),
     ConfirmChatPanels(Key, ChatClose),
@@ -839,7 +840,11 @@ impl Desktop {
             }
         } else if key == "escape" && !m.modified() && self.active_menu().is_some() {
             if !e.is_held {
-                self.dismiss_menu(w, cx);
+                if self.active_menu() == Some(Menu::ProjectHistory) {
+                    self.history_escape(w, cx);
+                } else {
+                    self.dismiss_menu(w, cx);
+                }
             }
         } else if let Some(menu) = self.active_menu() {
             if matches!(menu, Menu::Rename(_)) || m.modified() {
@@ -873,7 +878,11 @@ impl Desktop {
         let mut rows = vec![];
         let mut add = |text: &str, op| rows.push((text.to_owned(), op));
         match menu {
-            Menu::Settings | Menu::UsageStatistics | Menu::Setup | Menu::Models(_) => {}
+            Menu::Settings
+            | Menu::UsageStatistics
+            | Menu::Setup
+            | Menu::Models(_)
+            | Menu::ProjectHistory => {}
             Menu::Permissions(k) => {
                 let label = tr("跟随默认", "Use default");
                 if let Some(global) = self
@@ -1127,6 +1136,7 @@ impl Desktop {
         match m {
             Menu::Setup => return self.setup_modal(w, cx).into_any_element(),
             Menu::UsageStatistics => return self.statistics_modal(w, cx).into_any_element(),
+            Menu::ProjectHistory => return self.project_history_popup(p, w, cx),
             Menu::Settings => {
                 return self
                     .settings_modal(settings_progress, w, cx)

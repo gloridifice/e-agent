@@ -109,6 +109,8 @@ pub struct Desktop {
     pub branches: crate::ui::Branches,
     pub hidden_projects: HashSet<PathBuf>,
     deleting_project: Option<PathBuf>,
+    pub(crate) deleting_session: Option<Key>,
+    pub(crate) project_history: crate::ui::ProjectHistory,
     pub temporary_root: Option<PathBuf>,
     deleting_temporary: HashSet<Key>,
     pub collapsed: HashSet<PathBuf>,
@@ -270,7 +272,10 @@ impl Desktop {
         cx.on_release(move |s, cx| {
             if let Some(drafts) = s.drafts.take() {
                 for (key, chat) in &s.chats {
-                    if chat.remote.is_none() && !s.deleting_temporary.contains(key) {
+                    if chat.remote.is_none()
+                        && !s.deleting_temporary.contains(key)
+                        && s.deleting_session != Some(*key)
+                    {
                         chat.composer.checkpoint(
                             &drafts,
                             &chat.session.info.id,
@@ -409,6 +414,8 @@ impl Desktop {
             branches: Default::default(),
             hidden_projects: HashSet::new(),
             deleting_project: None,
+            deleting_session: None,
+            project_history: crate::ui::ProjectHistory::new(window, cx),
             temporary_root: initial.as_ref().and_then(|s| s.temporary_root.clone()),
             deleting_temporary: HashSet::new(),
             collapsed: HashSet::new(),
@@ -542,6 +549,7 @@ impl Desktop {
         let mut tabs = HashMap::new();
         let mut preview = HashMap::new();
         let mut settled = HashMap::new();
+        let mut hidden_at_ms = HashMap::new();
         let mut ordered = HashMap::<_, Vec<_>>::new();
         for (&key, c) in &self.chats {
             if c.remote.is_some() || c.session.info.id.is_empty() {
@@ -557,6 +565,11 @@ impl Desktop {
             }
             if let Some(state) = c.session.settled {
                 settled.insert(c.session.info.id.clone(), state);
+                if state == Settlement::Hidden
+                    && let Some(at) = c.session.hidden_at_ms
+                {
+                    hidden_at_ms.insert(c.session.info.id.clone(), at);
+                }
             } else if self.is_open_chat(key) {
                 tabs.insert(key, c.session.info.id.clone());
             }
@@ -568,6 +581,7 @@ impl Desktop {
             layout,
             tabs,
             settled,
+            hidden_at_ms,
             remote_visibility: self.remote_visibility.clone(),
             lan_sharing: self.devices.sharing.clone(),
             preview,
@@ -778,9 +792,14 @@ impl Desktop {
                 .as_ref()
                 .and_then(|s| s.settled.get(&info.id))
                 .copied();
+            let hidden_at_ms = (settlement == Some(Settlement::Hidden))
+                .then(|| saved.as_ref()?.hidden_at_ms.get(&info.id).copied())
+                .flatten();
             known.insert(info.id.clone(), key);
             self.insert(key, info, prefs);
-            self.chats.get_mut(&key).unwrap().session.settled = settlement;
+            let session = &mut self.chats.get_mut(&key).unwrap().session;
+            session.settled = settlement;
+            session.hidden_at_ms = hidden_at_ms;
             defaults.push(key);
         }
         if !first {
@@ -959,10 +978,15 @@ impl Desktop {
         {
             return false;
         }
+        if let Some(drafts) = &self.drafts {
+            let chat = &self.chats[&k];
+            chat.composer
+                .checkpoint(drafts, &chat.session.info.id, None, cx);
+        }
         let next = self.fresh_chat(cwd, route);
         self.layout.replace_tab(k, next);
         self.spacing.remove(&k);
-        self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
+        self.mark_hidden(k);
         self.publish_visibility();
         self.retire(k);
         self.activate(next, Some(dock), w, cx);
@@ -1253,6 +1277,7 @@ impl Desktop {
     pub fn activate(&mut self, key: Key, dock: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
         zone!("Session.Activate");
         if self.deleting_temporary.contains(&key)
+            || self.deleting_session == Some(key)
             || matches!(self.panel_place(key), Some(PanelPlace::Conversation(_)))
         {
             return;
@@ -1341,9 +1366,23 @@ impl Desktop {
             self.recent_chats.push(key);
         }
     }
+    fn mark_hidden(&mut self, key: Key) {
+        let latest = self
+            .chats
+            .values()
+            .filter_map(|chat| chat.session.hidden_at_ms)
+            .max();
+        let session = &mut self.chats.get_mut(&key).unwrap().session;
+        session.settled = Some(Settlement::Hidden);
+        session.hidden_at_ms.get_or_insert_with(|| {
+            let now = chrono::Utc::now().timestamp_millis();
+            latest.map_or(now, |at| now.max(at.saturating_add(1)))
+        });
+    }
     fn reveal(&mut self, k: Key) {
         let c = self.chats.get_mut(&k).unwrap();
         c.session.settled = None;
+        c.session.hidden_at_ms = None;
         self.collapsed.remove(c.session.info.group());
         self.publish_visibility();
     }
@@ -1473,7 +1512,7 @@ impl Desktop {
             return;
         }
         if self.voice.active(k) {
-            self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
+            self.mark_hidden(k);
             self.publish_visibility();
             return;
         }
@@ -1482,7 +1521,7 @@ impl Desktop {
             return;
         }
         if !attached || self.dispatch(Command::Detach(k)) {
-            self.chats.get_mut(&k).unwrap().session.settled = Some(Settlement::Hidden);
+            self.mark_hidden(k);
             self.publish_visibility();
             if let Some(drafts) = &self.drafts {
                 let c = &self.chats[&k];
@@ -1990,6 +2029,7 @@ impl Desktop {
                 }
             }
             ProjectDeleted(path, result) => self.project_deleted(path, result),
+            SessionDeleted(key, result) => self.session_deleted(key, result),
             Discovery(id, status) => {
                 self.discovery.insert(id, status);
             }
@@ -2362,8 +2402,7 @@ impl Desktop {
                         if blocked {
                             self.reveal(k);
                         } else {
-                            self.chats.get_mut(&k).unwrap().session.settled =
-                                Some(Settlement::Hidden);
+                            self.mark_hidden(k);
                         }
                         self.retire(k);
                     } else {
