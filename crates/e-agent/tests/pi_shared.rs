@@ -1670,7 +1670,8 @@ impl TaskBridge {
         socket
             .set_write_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        write!(socket, "POST /{path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.address, self.token, body.len()).unwrap();
+        let request = format!("POST /{path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.address, self.token, body.len());
+        socket.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
         let (headers, body) = response.split_once("\r\n\r\n").unwrap();

@@ -351,7 +351,10 @@ pub(super) fn acp() {
             }
             "session/new" => {
                 if cwd.join("deny").exists() {
-                    let path = p["cwd"].as_str().unwrap();
+                    let canonical = cwd.canonicalize().unwrap();
+                    let path = canonical.to_str().unwrap();
+                    #[cfg(windows)]
+                    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
                     emit(
                         json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32600,"message":format!("Invalid request: Workspace Trust Required: {path} is not trusted."),"data":{"workspacePath":path}}}),
                     );
