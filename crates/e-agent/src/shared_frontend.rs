@@ -1785,6 +1785,15 @@ impl Client {
     }
 
     fn project(&mut self, mut event: AgentEvent) -> Vec<UiAction> {
+        if let AgentEvent::Timeline(TimelineEvent::Append(record)) = &mut event {
+            if let e_runtime::agent::TimelineFact::UserMessage { text, .. } = &mut record.fact {
+                if let std::borrow::Cow::Owned(display) =
+                    e_runtime::reply_citations::visible_text(text)
+                {
+                    *text = display;
+                }
+            }
+        }
         if let AgentEvent::Catalog(e_runtime::agent::CatalogEvent::Commands(commands)) = &mut event
         {
             commands.retain(|command| command.name != "side");
@@ -2433,7 +2442,10 @@ fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
     let HistoryEntry { sequence, fact } = entry;
     match fact {
         HistoryFact::Btw(exchange) => LocalTranscriptEntry::Btw { sequence, exchange },
-        HistoryFact::User(text) => LocalTranscriptEntry::User { sequence, text },
+        HistoryFact::User(text) => LocalTranscriptEntry::User {
+            sequence,
+            text: e_runtime::reply_citations::visible_text(&text).into_owned(),
+        },
         HistoryFact::Assistant(text) => LocalTranscriptEntry::Assistant { sequence, text },
         HistoryFact::Tool {
             tool,

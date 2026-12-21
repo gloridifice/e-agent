@@ -446,6 +446,7 @@ async fn update(
             };
             // DSH projects these from committed assistant blocks, not live token deltas.
             TimelineFact::AssistantMessage {
+                saved_sequence: None,
                 text,
                 reasoning,
                 content: vec![content],

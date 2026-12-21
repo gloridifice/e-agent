@@ -129,6 +129,9 @@ pub enum TimelineFact {
         usage: Option<TokenUsage>,
     },
     AssistantMessage {
+        /// Assigned by the service after the reply is committed to application history.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_sequence: Option<u64>,
         text: String,
         reasoning: String,
         content: Vec<ContentBlock>,

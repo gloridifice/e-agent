@@ -1304,6 +1304,7 @@ mod tests {
         state.prepend_host_events(&[record(
             1,
             TimelineFact::AssistantMessage {
+                saved_sequence: None,
                 text: "old".into(),
                 reasoning: String::new(),
                 content: Vec::new(),
@@ -1560,6 +1561,7 @@ mod tests {
             record(
                 2,
                 TimelineFact::AssistantMessage {
+                    saved_sequence: None,
                     text: "same".into(),
                     reasoning: String::new(),
                     content: vec![],

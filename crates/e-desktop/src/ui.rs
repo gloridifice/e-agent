@@ -38,6 +38,7 @@ macro_rules! primary_key {
 }
 
 mod branches;
+pub(crate) mod citations;
 mod files;
 pub(crate) use files::{AttachmentPeek, Deck};
 pub(crate) use images::deck::CardImages;
@@ -1692,7 +1693,11 @@ impl Render for Desktop {
             s.drag_to(e.position, cx);
         });
         let on_release = cx.listener(|s, e: &MouseUpEvent, w, cx| {
+            let was_selecting = s.selecting_text;
             s.finish_selection(w, cx);
+            if was_selecting && s.drag.is_none() {
+                s.capture_citation(e.position, w, cx);
+            }
             if matches!(s.drag, Some(Drag::Sidebar(_) | Drag::Thumb(_))) {
                 s.release(e, w, cx);
                 cx.stop_propagation();
@@ -1700,6 +1705,9 @@ impl Render for Desktop {
         });
         let remember_focus = cx.listener(Self::remember_context_focus);
         let wheel = cx.listener(|s, e: &ScrollEvent, w, cx| {
+            if !s.citations.peek_at(e.position) && s.citations.dismiss() {
+                cx.notify();
+            }
             s.paging = None;
             if e.modifiers.secondary(cx) {
                 s.zoom_wheel(e, w, cx);
@@ -1725,7 +1733,10 @@ impl Render for Desktop {
             .font(typography::regular_font(cx))
             .text_size(type_size(13.))
             .child(self.titlebar(w, cx))
-            .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                if s.citations.press(e.position) {
+                    cx.notify();
+                }
                 s.paging = None;
                 if let Some(chat) = s.chats.get_mut(&s.current) {
                     chat.composer.input_history.navigation = Default::default();
@@ -1922,6 +1933,7 @@ impl Render for Desktop {
         if let Some(overlay) = self.attachment_overlay(w, cx) {
             root = root.child(overlay);
         }
+        root = root.children(self.citation_overlays(w, cx));
         if let Some(overlay) = self.image_overlay(w, cx) {
             root = root.child(overlay);
         }

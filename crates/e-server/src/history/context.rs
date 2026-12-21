@@ -166,12 +166,16 @@ impl Snapshot {
             checkpoint,
             omitted,
         } = self;
+        let rendered = e_runtime::reply_citations::provider_text(input.text);
         let view = View {
             chat,
             backend,
             after,
             through,
-            input,
+            input: Input {
+                text: &rendered,
+                ..input
+            },
             checkpoint: checkpoint.as_ref(),
             retrieval,
         };

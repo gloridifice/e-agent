@@ -119,14 +119,14 @@ impl Reveal {
         body: SharedString,
         window: &mut Window,
         cx: &mut App,
-    ) -> base::TextView {
+    ) -> Entity<base::TextViewState> {
         window.with_element_namespace(("reply-last", self.key), |window| {
             window.with_global_id(index.into(), |id, window| {
                 window.with_element_state(id, |last: Option<Reply>, window| {
                     if let Some(reply) = &last
                         && reply.0 == body
                     {
-                        return (base::TextView::new(&reply.1), reply.clone());
+                        return (reply.1.clone(), reply.clone());
                     }
                     let mut replies = self.replies.borrow_mut();
                     if let Some(pos) = replies.iter().position(|(i, _)| *i == index)
@@ -135,7 +135,7 @@ impl Reveal {
                         && reply.0 == body
                     {
                         replies.push_back((index, reply.clone()));
-                        return (base::TextView::new(&reply.1), reply);
+                        return (reply.1.clone(), reply);
                     }
                     let state = last
                         .as_ref()
@@ -168,7 +168,7 @@ impl Reveal {
                         }
                         replies.push_back((index, (body.clone(), state.clone())));
                     }
-                    (base::TextView::new(&state), (body, state))
+                    (state.clone(), (body, state))
                 })
             })
         })

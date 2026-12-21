@@ -57,6 +57,10 @@ impl PromptInput {
         }
     }
 
+    pub fn provider_text(&self) -> Option<std::borrow::Cow<'_, str>> {
+        self.plain_text().map(crate::reply_citations::provider_text)
+    }
+
     pub fn skill_name(&self) -> Option<&str> {
         self.skill_invocation().map(|(name, _)| name)
     }

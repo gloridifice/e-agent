@@ -535,7 +535,8 @@ fn validate_prompt(text: &str) -> anyhow::Result<()> {
     ensure!(
         !text.trim().is_empty()
             && !text.trim_start().starts_with(['/', '!'])
-            && text.len() <= MAX_TEXT_BYTES,
+            && text.len() <= MAX_TEXT_BYTES
+            && e_runtime::reply_citations::provider_text(text).len() <= MAX_TEXT_BYTES,
         "Send a bounded ordinary text prompt"
     );
     Ok(())
@@ -1673,8 +1674,11 @@ impl Actor {
         );
         if task_result {
             log.prepare_task_result(operation, &mut request).await?;
-        } else if let AgentRequest::Steer { prompt } = &request {
+        } else if let AgentRequest::Steer { prompt } = &mut request {
             log.prepare_steer(operation, prompt).await?;
+            if let Some(std::borrow::Cow::Owned(text)) = prompt.provider_text() {
+                *prompt = PromptInput::text(text);
+            }
         } else {
             log.before_send(operation, &mut request, Vec::new()).await?;
         }
@@ -1836,7 +1840,7 @@ impl Actor {
                     ))?;
                 }
             }
-            RuntimeEventKind::SteerConsumed(record) => {
+            RuntimeEventKind::SteerConsumed(mut record) => {
                 let steer = self
                     .scheduler
                     .steer()
@@ -1853,6 +1857,18 @@ impl Actor {
                     .context("Missing steering submission")?
                     .id;
                 self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
+                if let (
+                    Some(head),
+                    e_runtime::agent::TimelineFact::UserMessage { text, content, .. },
+                ) = (self.scheduler.head(), &mut record.fact)
+                {
+                    if *text != head.text
+                        && e_runtime::reply_citations::provider_text(&head.text).as_ref() == text
+                    {
+                        text.clone_from(&head.text);
+                        content.clear();
+                    }
+                }
                 self.broadcast(Update::SubmissionEcho { submission, record })?;
                 self.scheduler.admitted();
                 self.scheduler.finish_flight();
@@ -2111,6 +2127,9 @@ impl Actor {
                     }
                 }
                 self.observe_task_result(operation, &event).await?;
+                if let Some(log) = &mut self.log {
+                    log.attach_assistant_source(&mut event);
+                }
                 let dsh_settled = self.backend == BackendId::Dsh
                     && matches!(
                         &event,

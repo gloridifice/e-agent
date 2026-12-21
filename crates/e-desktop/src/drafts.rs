@@ -44,15 +44,16 @@ impl Draft {
             .iter()
             .filter_map(|span| {
                 let token = span.token();
-                (token.id().starts_with("file:") || token.id().starts_with("attachment:")).then(
-                    || {
-                        (
-                            span.range(),
-                            token.id().to_string(),
-                            token.label().to_string(),
-                        )
-                    },
-                )
+                (token.id().starts_with("file:")
+                    || token.id().starts_with("attachment:")
+                    || crate::ui::citations::token_quote(token).is_some())
+                .then(|| {
+                    (
+                        span.range(),
+                        token.id().to_string(),
+                        token.label().to_string(),
+                    )
+                })
             })
             .collect();
         Self {
@@ -105,18 +106,17 @@ impl Draft {
                     missing = true;
                     continue;
                 }
-            } else {
-                ensure!(
-                    id.starts_with("file:") && value.starts_with('@'),
-                    "Invalid draft reference"
-                );
             }
             let start = text.len();
             text.push_str(value);
-            spans.push((
-                start..text.len(),
-                InlineToken::new(id, value.to_owned()).with_label(label),
-            ));
+            let token = InlineToken::new(id, value.to_owned()).with_label(label);
+            ensure!(
+                token.id().starts_with("attachment:")
+                    || (token.id().starts_with("file:") && value.starts_with('@'))
+                    || crate::ui::citations::token_quote(&token).is_some(),
+                "Invalid draft reference"
+            );
+            spans.push((start..text.len(), token));
         }
         text.push_str(&self.text[end..]);
         let mut content = InputContent::new(text);

@@ -499,7 +499,18 @@ pub fn transcript(
                             |window| deck.sent_cards(cards, window, cx),
                         ));
                 }
-                let copy_body = body.clone();
+                let sent = matches!(item, Item::User(_))
+                    .then(|| {
+                        crate::ui::citations::sent(key, token, message, &chat.session.info.id, cx)
+                    })
+                    .flatten();
+                let copy_body: SharedString = if sent.is_some() {
+                    e_runtime::reply_citations::visible_text(&body)
+                        .into_owned()
+                        .into()
+                } else {
+                    body.clone()
+                };
                 let surface = div()
                     .on_mouse_up(
                         MouseButton::Right,
@@ -538,9 +549,14 @@ pub fn transcript(
                         },
                     )
                     .when(!message.is_empty(), |el| {
-                        el.child(div().cursor_text().child(
-                            base::SelectableText::new("message", body).document_order(i as u64),
-                        ))
+                        el.child(
+                            div().cursor_text().child(match sent {
+                                Some(view) => view.into_any_element(),
+                                None => base::SelectableText::new("message", body)
+                                    .document_order(i as u64)
+                                    .into_any_element(),
+                            }),
+                        )
                     });
                 stack = stack.child(h_flex().justify_end().child(bubble.child(surface)));
                 if let Item::Btw(exchange) = item {
@@ -684,7 +700,27 @@ pub fn transcript(
                             (body, prose, icons, images)
                         })
                     });
-                let reply = reveal.reply(token, prose, window, cx);
+                let state = reveal.reply(token, prose, window, cx);
+                let replies = chat.transcript.citation_replies.clone();
+                let measured = state.clone();
+                let scroll = chat.viewport.scroll.clone();
+                let non_virtual = chat.viewport.list.is_none();
+                let reply = base::TextView::new(&state).on_reveal(move |line, w, _| {
+                    let viewport = scroll.bounds();
+                    let delta = if line.top() < viewport.top() {
+                        viewport.top() - line.top()
+                    } else if line.bottom() > viewport.bottom() {
+                        viewport.bottom() - line.bottom()
+                    } else {
+                        px(0.)
+                    };
+                    if delta != px(0.) {
+                        let mut offset = scroll.offset();
+                        offset.y += delta;
+                        scroll.set_offset(offset);
+                        w.refresh();
+                    }
+                });
                 let copy_body = body.clone();
                 stack = stack.child(
                     div()
@@ -705,6 +741,12 @@ pub fn transcript(
                         )
                         .w_full()
                         .min_w_0()
+                        .on_prepaint(move |bounds, w, _| {
+                            let clip = w.content_mask().bounds;
+                            if non_virtual || bounds.intersects(&clip) {
+                                replies.painted(token, &measured, clip);
+                            }
+                        })
                         .when_some(images.clone(), |row, images| {
                             row.on_prepaint(move |bounds, w, cx| {
                                 if bounds.intersects(&w.content_mask().bounds) {

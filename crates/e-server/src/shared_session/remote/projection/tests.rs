@@ -110,6 +110,7 @@ fn snapshot_and_live_timeline_rebuild_nested_payloads_without_losing_stream_slot
         }),
     });
     let reply = row(F::AssistantMessage {
+        saved_sequence: Some(17),
         text: "public reply".into(),
         reasoning: "PRIVATE-reasoning".into(),
         content: vec![ContentBlock::Text("PRIVATE-duplicate".into())],
@@ -134,7 +135,9 @@ fn snapshot_and_live_timeline_rebuild_nested_payloads_without_losing_stream_slot
     assert!(
         matches!(&records[1].fact, F::ToolResult { activity_id, state: ActivityState::Success, .. } if activity_id == "call-1")
     );
-    assert!(matches!(&records[2].fact, F::AssistantMessage { text, .. } if text == "public reply"));
+    assert!(
+        matches!(&records[2].fact, F::AssistantMessage { text, saved_sequence: Some(17), .. } if text == "public reply")
+    );
     for (sequence, event) in [
         (30, AgentEvent::Timeline(TimelineEvent::Append(tool))),
         (

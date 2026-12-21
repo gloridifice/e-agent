@@ -72,6 +72,7 @@ pub struct Transcript {
     pub(super) markdown: OnceCell<crate::content::MarkdownWorkspace>,
     pub(super) expanded: HashMap<usize, bool>,
     pub sent_files: attachments::History,
+    pub citation_replies: crate::ui::citations::VisibleReplies,
     pub last_answer: Option<usize>,
     pub timing_tools: bool,
     pub older: bool,
@@ -195,7 +196,7 @@ impl Chat {
     pub(super) fn submission_accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
         self.session.decision_warning = None;
         self.session.decision_error = None;
-        self.composer.accepted(w, cx);
+        self.composer.accepted(&self.session.info.id, w, cx);
     }
 
     pub(crate) fn set_feedback(&mut self, feedback: Option<crate::notifications::Feedback>) {
@@ -303,10 +304,13 @@ impl Composer {
         if self.draft_loading && field.value().is_empty() && self.attachments.files.is_empty() {
             return;
         }
-        let pending = self
-            .pending
-            .as_ref()
-            .is_some_and(|text| self.attachments.message(&field.value()).as_ref() == Some(text));
+        let pending = self.pending.as_ref().is_some_and(|text| {
+            crate::ui::citations::submitted(&field.content(), id)
+                .as_deref()
+                .and_then(|body| self.attachments.message(body))
+                .as_ref()
+                == Some(text)
+        });
         let mut draft = if pending {
             crate::drafts::Draft::default()
         } else {
@@ -327,13 +331,14 @@ impl Composer {
         true
     }
 
-    pub(super) fn accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
+    pub(super) fn accepted(&mut self, id: &str, w: &mut Window, cx: &mut Context<Desktop>) {
         let remote = self.pending_upload.take();
         if let Some(text) = self.pending.take()
             && let Some(edit) = &self.editor
+            && let Some(body) = crate::ui::citations::submitted(&edit.read(cx).content(), id)
             && match remote {
                 Some(files) => {
-                    edit.read(cx).value().as_ref() == text
+                    body == text
                         && files.len() == self.attachments.files.len()
                         && files.iter().all(|(id, file)| {
                             self.attachments
@@ -343,7 +348,7 @@ impl Composer {
                                 .is_some_and(|f| std::sync::Arc::ptr_eq(f, file))
                         })
                 }
-                None => self.attachments.message(&edit.read(cx).value()).as_ref() == Some(&text),
+                None => self.attachments.message(&body).as_ref() == Some(&text),
             }
         {
             self.cleared_send = true;

@@ -87,7 +87,13 @@ impl Desktop {
             event.keystroke.key.clone()
         };
         let held = !self.pressed.insert(latch);
-        if self.route_key(event, held, w, cx) {
+        if (self.menu.is_none()
+            && self.context_menu.is_none()
+            && self.viewer.is_none()
+            && event.input_preference != InputPreference::CharacterInput
+            && self.citation_key(&event.keystroke, held, w, cx))
+            || self.route_key(event, held, w, cx)
+        {
             cx.notify();
         } else if self.active_menu().is_none()
             && self.viewer.is_none()

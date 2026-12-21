@@ -9,7 +9,11 @@ impl Mobile {
         let c = theme::colors(cx);
         let i = r.index.token(at);
         let (symbol, body) = match msg {
-            Item::User(text) | Item::Skill { original: text, .. } => (None, text.clone()),
+            Item::User(text) => (
+                None,
+                e_runtime::reply_citations::visible_text(text).into_owned(),
+            ),
+            Item::Skill { original: text, .. } => (None, text.clone()),
             Item::Answer(answer) => (None, answer.text.clone()),
             Item::Thinking(_) | Item::Tool { .. } | Item::Progress(_) => {
                 unreachable!("activity block")

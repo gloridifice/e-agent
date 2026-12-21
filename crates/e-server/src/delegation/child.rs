@@ -292,6 +292,7 @@ mod tests {
                 usage: None,
             },
             TimelineFact::AssistantMessage {
+                saved_sequence: None,
                 text: "Final answer".into(),
                 reasoning: "hidden-final".into(),
                 content: vec![],

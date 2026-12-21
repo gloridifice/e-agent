@@ -92,6 +92,7 @@ pub struct Desktop {
     pub attachment_style: crate::settings::AttachmentStyle,
     pub card_images: crate::ui::CardImages,
     pub attachment_peek: crate::ui::AttachmentPeek,
+    pub citations: crate::ui::citations::CitationUi,
     pub viewer: Option<crate::ui::Viewer>,
     receipts: attachments::Receipts,
     settings_path: PathBuf,
@@ -376,6 +377,7 @@ impl Desktop {
             attachment_style,
             card_images: Default::default(),
             attachment_peek: Default::default(),
+            citations: Default::default(),
             paste_limit,
             key_filter,
             shortcut_menu: None,
@@ -1703,13 +1705,31 @@ impl Desktop {
         let Some(editor) = c.input_editor().cloned() else {
             return;
         };
-        let body = editor.read(cx).value();
+        let content = editor.read(cx).content();
+        let raw = content.text();
+        let Some(body) = crate::ui::citations::submitted(&content, &c.session.info.id) else {
+            self.input_error(
+                k,
+                tr("引用内容过长", "Reply references exceed the size limit"),
+            );
+            return;
+        };
         if (body.trim().is_empty() && c.composer.attachments.files.is_empty())
             || c.composer.pending.is_some()
         {
             return;
         }
-        let slash = body.trim_start().starts_with('/');
+        let slash = raw.trim_start().starts_with('/');
+        if slash && body != raw.as_str() {
+            self.input_error(
+                k,
+                tr(
+                    "命令不能包含回复引用",
+                    "Commands cannot contain reply references",
+                ),
+            );
+            return;
+        }
         if slash && !c.composer.attachments.files.is_empty() {
             self.input_error(
                 k,
@@ -1728,7 +1748,7 @@ impl Desktop {
                 .iter()
                 .map(|(&id, f)| Some((id, f.clone()?)))
                 .collect::<Option<Vec<_>>>()
-                .map(|files| (body.to_string(), Some(files)))
+                .map(|files| (body, Some(files)))
         } else {
             draft.message(&body).map(|text| (text, None))
         };
@@ -2261,7 +2281,15 @@ impl Desktop {
                             edit.saving = false;
                             match result {
                                 Err(error) => edit.error = Some(error),
-                                Ok(saved) if edit.editor.read(cx).value().as_ref() == saved => {
+                                Ok(saved)
+                                    if crate::ui::citations::submitted_queued(
+                                        &edit.editor.read(cx).content(),
+                                        &c.session.info.id,
+                                        &edit.target.entry.text,
+                                    )
+                                    .as_deref()
+                                        == Some(&saved) =>
+                                {
                                     c.composer.queue_edit = None;
                                 }
                                 Ok(saved) => {

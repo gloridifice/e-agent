@@ -237,6 +237,7 @@ pub(crate) fn item_fact(item: &Value, turn: Option<u64>, step: u64) -> Option<Ti
         "agentMessage" => {
             let text = item.get("text")?.as_str()?.to_owned();
             Some(TimelineFact::AssistantMessage {
+                saved_sequence: None,
                 content: vec![ContentBlock::Text(text.clone())],
                 text,
                 reasoning: String::new(),

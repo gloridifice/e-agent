@@ -93,7 +93,8 @@ impl RuntimeState {
             return;
         }
         self.fold_shell_output();
-        let prompt = crate::PromptInput::text(text);
+        let prompt =
+            crate::PromptInput::text(e_runtime::reply_citations::visible_text(text).into_owned());
         let mut card = self.submission_card(&prompt);
         card.id = id;
         let message = Self::submission_message_card(&prompt, &card);

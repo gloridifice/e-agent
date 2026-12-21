@@ -24,6 +24,7 @@ pub mod prompt;
 pub mod prompt_queue;
 pub mod remote;
 pub mod remote_resources;
+pub mod reply_citations;
 pub mod resume;
 #[cfg(any(unix, windows))]
 pub mod session_client;

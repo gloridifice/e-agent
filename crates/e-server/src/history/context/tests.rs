@@ -167,6 +167,7 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
                 surface: None,
                 source_sequences: vec![],
                 fact: TimelineFact::AssistantMessage {
+                    saved_sequence: None,
                     text: output.clone(),
                     reasoning: "private reasoning".into(),
                     content: vec![],

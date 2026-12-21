@@ -239,7 +239,10 @@ impl Transcript {
             let mut item = match entry.fact {
                 HistoryFact::Btw(exchange) => Item::Btw(exchange),
                 HistoryFact::User(text) => Item::submitted(text),
-                HistoryFact::Assistant(text) => Item::Answer(text.into()),
+                HistoryFact::Assistant(text) => Item::Answer(Answer {
+                    saved_sequence: Some(entry.sequence),
+                    ..text.into()
+                }),
                 HistoryFact::Tool {
                     tool,
                     summary,
@@ -776,6 +779,7 @@ impl Transcript {
         thinking: bool,
         text: String,
         done: bool,
+        saved_sequence: Option<u64>,
     ) {
         if text.is_empty() {
             return;
@@ -801,7 +805,10 @@ impl Transcript {
             if thinking {
                 Item::Thinking(text)
             } else if done {
-                Item::Answer(text.into())
+                Item::Answer(Answer {
+                    saved_sequence,
+                    ..text.into()
+                })
             } else {
                 Item::Answer(Answer::streaming(text))
             },
@@ -1131,18 +1138,19 @@ impl Transcript {
                 step,
                 ..
             } => {
-                self.assistant(turn, step, true, reasoning, false);
-                self.assistant(turn, step, false, text, false);
+                self.assistant(turn, step, true, reasoning, false, None);
+                self.assistant(turn, step, false, text, false, None);
             }
             AssistantMessage {
+                saved_sequence,
                 text,
                 reasoning,
                 turn,
                 step,
                 ..
             } => {
-                self.assistant(turn, step, true, reasoning, true);
-                self.assistant(turn, step, false, text, true);
+                self.assistant(turn, step, true, reasoning, true, None);
+                self.assistant(turn, step, false, text, true, saved_sequence);
             }
             TurnStart => {
                 self.cancellation = None;
@@ -1561,7 +1569,7 @@ mod tests {
                 t.fact(TimelineFact::TurnStart);
             }
             if expected == crate::conversation::Status::Unread {
-                t.assistant(None, None, false, "recovered".into(), true);
+                t.assistant(None, None, false, "recovered".into(), true, None);
             }
             t.fact(TimelineFact::TurnEnd {
                 reason: Some("stop".into()),
@@ -1721,6 +1729,7 @@ mod tests {
         let answer = transcript.rows[1].key.clone();
         let version = transcript.rows[1].revision;
         transcript.fact(TimelineFact::AssistantMessage {
+            saved_sequence: None,
             text: "same".into(),
             reasoning: String::new(),
             content: vec![],
@@ -1935,6 +1944,7 @@ mod tests {
             state: ActivityState::Running,
         });
         t.fact(AssistantMessage {
+            saved_sequence: None,
             text: "**Checking**".into(),
             reasoning: String::new(),
             content: vec![],
@@ -2234,7 +2244,7 @@ mod tests {
         let mut t = Transcript::new("chat", "actor", None);
         t.finish_restore();
         t.fact(TimelineFact::TurnStart);
-        t.assistant(Some(1), None, false, "old reply".into(), true);
+        t.assistant(Some(1), None, false, "old reply".into(), true, None);
         t.fact(TimelineFact::TurnEnd {
             reason: None,
             error_message: None,
@@ -2257,12 +2267,12 @@ mod tests {
                 Some(Item::Answer(answer)) if answer.text == expected)
             );
         };
-        transcript.assistant(Some(1), None, false, "complete".into(), true);
-        transcript.assistant(Some(2), None, false, "partial".into(), false);
+        transcript.assistant(Some(1), None, false, "complete".into(), true, None);
+        transcript.assistant(Some(2), None, false, "partial".into(), false, None);
         check(&mut transcript, "complete");
         transcript.idle();
         check(&mut transcript, "complete");
-        transcript.assistant(Some(3), None, false, "new answer".into(), true);
+        transcript.assistant(Some(3), None, false, "new answer".into(), true, None);
         check(&mut transcript, "new answer");
         transcript.idle();
         let items = transcript.items();

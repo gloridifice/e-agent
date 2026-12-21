@@ -923,6 +923,7 @@ impl Prompt {
             out,
             self.operation,
             TimelineFact::AssistantMessage {
+                saved_sequence: None,
                 text: std::mem::take(&mut self.text),
                 reasoning: String::new(),
                 content: Vec::new(),

@@ -171,11 +171,13 @@ fn fact(value: &F, receipts: Receipts<'_>) -> Option<F> {
             usage: None,
         },
         F::AssistantMessage {
+            saved_sequence,
             text: body,
             turn,
             step,
             ..
         } => F::AssistantMessage {
+            saved_sequence: *saved_sequence,
             text: text(body),
             reasoning: String::new(),
             content: Vec::new(),

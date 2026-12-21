@@ -25,6 +25,7 @@ pub struct LiveTranscript {
     backend: BackendId,
     native_input: Option<Input>,
     pending_steer: Option<SteeringInput>,
+    saved_assistant: Option<u64>,
     consumed_steers: Vec<storage::OperationId>,
     context: Option<ContextReference>,
     pi_inputs: VecDeque<String>,
@@ -170,6 +171,7 @@ impl LiveTranscript {
             backend,
             native_input: None,
             pending_steer: None,
+            saved_assistant: None,
             consumed_steers: Vec::new(),
             context,
             pi_inputs: VecDeque::new(),
@@ -313,6 +315,16 @@ impl LiveTranscript {
                     content.clear();
                 }
             }
+        }
+    }
+
+    pub(crate) fn attach_assistant_source(&mut self, event: &mut AgentEvent) {
+        let sequence = self.saved_assistant.take();
+        let AgentEvent::Timeline(TimelineEvent::Append(record)) = event else {
+            return;
+        };
+        if let TimelineFact::AssistantMessage { saved_sequence, .. } = &mut record.fact {
+            *saved_sequence = sequence;
         }
     }
 
@@ -478,8 +490,13 @@ impl LiveTranscript {
             ));
         }
         let text = text.to_owned();
+        let provider = if record || context_excluded {
+            std::borrow::Cow::Borrowed(text.as_str())
+        } else {
+            prompt.provider_text().expect("validated text prompt")
+        };
         let (context, wire_text) = if let Some(context) = &mut self.context {
-            let wire_text = context.context.prompt(self.backend, &text)?;
+            let wire_text = context.context.prompt(self.backend, &provider)?;
             let handoff = match context.prepared.take() {
                 Some(id) => id,
                 None => context.prepare(&self.conversation, &self.binding).await?,
@@ -495,7 +512,7 @@ impl LiveTranscript {
                 .await?;
             (Some(operation), wire_text)
         } else {
-            (None, text.clone())
+            (None, provider.into_owned())
         };
         let input = Input {
             op,
@@ -1069,7 +1086,11 @@ impl LiveTranscript {
             .map(|input| input.run.clone())
             .or_else(|| self.pi_run.clone())
         {
-            self.append_context(Some(run), content, full).await?;
+            let assistant = matches!(content, RecordContent::Assistant { .. });
+            let sequence = self.append_context(Some(run), content, full).await?;
+            if assistant {
+                self.saved_assistant = Some(sequence.sequence());
+            }
         }
         Ok(())
     }
@@ -1086,7 +1107,7 @@ impl LiveTranscript {
     }
 
     async fn append(&self, run: Option<RunId>, content: RecordContent) -> storage::Result<()> {
-        self.append_context(run, content, None).await
+        self.append_context(run, content, None).await.map(|_| ())
     }
 
     async fn append_context(
@@ -1094,11 +1115,10 @@ impl LiveTranscript {
         run: Option<RunId>,
         content: RecordContent,
         full: Option<String>,
-    ) -> storage::Result<()> {
+    ) -> storage::Result<storage::Watermark> {
         self.conversation
             .append_with_context(self.record(run, content)?, full)
-            .await?;
-        Ok(())
+            .await
     }
 }
 

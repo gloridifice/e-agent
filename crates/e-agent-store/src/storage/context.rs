@@ -301,6 +301,11 @@ impl Inspection {
                 let kind = ContextKind::ALL.into_iter().find(|kind| kind.name() == name)
                     .ok_or(Error::Invalid("invalid context record kind"))?;
                 let text: String = row.get(1)?;
+                let text = if kind == ContextKind::User {
+                    e_runtime::reply_citations::provider_text(&text).into_owned()
+                } else {
+                    text
+                };
                 let start = if query.character_budget.is_some() {
                     let mut chars = text.char_indices().rev();
                     remaining -= chars.by_ref().take(remaining).count();
@@ -346,10 +351,14 @@ impl Conversation {
             )?;
             let records = query
                 .query_map(selection.parameters(id), |row| {
-                    Ok(ContextRecord {
-                        entry: entry(row)?,
-                        body: row.get(6)?,
-                    })
+                    let entry = entry(row)?;
+                    let body: String = row.get(6)?;
+                    let body = if entry.kind == "user" {
+                        e_runtime::reply_citations::provider_text(&body).into_owned()
+                    } else {
+                        body
+                    };
+                    Ok(ContextRecord { entry, body })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(records)
@@ -438,8 +447,10 @@ impl Conversation {
                     "history record unavailable in this conversation",
                 ))?;
             let field = read.field.unwrap_or(Field::Message);
+            let user = entry.kind == "user";
             let mut response = json!({"record": entry});
             if matches!(field, Field::Message | Field::All) {
+                let text = if user { e_runtime::reply_citations::provider_text(&text) } else { std::borrow::Cow::Borrowed(text.as_str()) };
                 response["message"] = history_page(&text, read.offset.unwrap_or(0), read.bytes)?.0;
             }
             if !matches!(field, Field::Message) {

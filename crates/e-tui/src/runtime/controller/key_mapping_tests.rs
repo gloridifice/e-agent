@@ -725,6 +725,7 @@ fn quick_links_agent_settlement_arms_targets_only_until_the_next_user_turn() {
     let actions = h.agent_fact(
         2,
         TimelineFact::AssistantMessage {
+            saved_sequence: None,
             text: "https://example.com".into(),
             reasoning: String::new(),
             content: Vec::new(),

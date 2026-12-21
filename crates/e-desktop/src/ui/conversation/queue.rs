@@ -111,10 +111,12 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                             {
                                 return;
                             }
+                            let draft =
+                                citations::editable(&target.entry.text, &chat.session.info.id);
                             let editor = cx.new(|cx| {
-                                TextareaState::new(w, cx)
-                                    .auto_grow(1, 5)
-                                    .default_value(target.entry.text.clone())
+                                let mut field = TextareaState::new(w, cx).auto_grow(1, 5);
+                                field.set_value(draft, w, cx);
+                                field
                             });
                             cx.focus_view(&editor, w);
                             chat.composer.queue_edit = Some(QueueEdit {
@@ -166,7 +168,19 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         .text_color(rgb(colors.text))
         .child(
             embedded_textarea(&edit.editor)
-                .context_menu(menus::text_context(cx, edit.editor.clone())),
+                .context_menu(menus::text_context(cx, edit.editor.clone()))
+                .on_token_hover(citations::token_hover(k, edit.editor.clone(), cx))
+                .on_token_click(citations::token_click(k, edit.editor.clone(), cx))
+                .token(|token, _, cx| {
+                    citations::chip(
+                        token.token().label().clone(),
+                        token.line_height(),
+                        token.available_width(),
+                        token.is_selected(),
+                        true,
+                        cx,
+                    )
+                }),
         );
     if let Some(error) = &edit.error {
         panel = panel.child(div().text_color(rgb(colors.error)).child(error.clone()));
@@ -204,7 +218,17 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                         else {
                             return;
                         };
-                        let text = edit.editor.read(cx).value().to_string();
+                        let Some(text) = citations::submitted_queued(
+                            &edit.editor.read(cx).content(),
+                            &s.chats[&k].session.info.id,
+                            &edit.target.entry.text,
+                        ) else {
+                            s.input_error(
+                                k,
+                                tr("引用内容过长", "Reply references exceed the size limit"),
+                            );
+                            return;
+                        };
                         if s.dispatch(Command::Edit(k, edit.target.clone(), text)) {
                             let edit = s
                                 .chats

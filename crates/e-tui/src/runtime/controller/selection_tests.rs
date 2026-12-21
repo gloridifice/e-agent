@@ -333,6 +333,7 @@ async fn inbound_link_validation_renders_tag_and_copies_without_suffix() {
             surface: None,
             source_sequences: Vec::new(),
             fact: TimelineFact::AssistantMessage {
+                saved_sequence: None,
                 text: "请检查 [Rust 文档](https://www.rust-lang.org/learn)。".into(),
                 reasoning: String::new(),
                 content: Vec::new(),

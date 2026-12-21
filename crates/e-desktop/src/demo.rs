@@ -20,9 +20,8 @@ pub fn answer<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Answer, D::E
     Ok(match Reply::deserialize(input)? {
         Reply::Plain(text) => text.into(),
         Reply::Timed { text, completed } => Answer {
-            text,
-            unfinished: false,
             completed: Some(completed),
+            ..text.into()
         },
     })
 }

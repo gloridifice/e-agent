@@ -137,6 +137,7 @@ impl Prompt {
         let step = self.step;
         self.step += 1;
         Some(TimelineFact::AssistantMessage {
+            saved_sequence: None,
             text: std::mem::take(&mut self.text),
             reasoning,
             content: Vec::new(),
@@ -439,6 +440,7 @@ async fn setup(
                     user_fact(text, None)
                 } else {
                     TimelineFact::AssistantMessage {
+                        saved_sequence: None,
                         text,
                         reasoning: String::new(),
                         content: vec![],

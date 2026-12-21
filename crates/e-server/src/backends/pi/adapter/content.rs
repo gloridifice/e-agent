@@ -137,6 +137,7 @@ pub(super) fn assistant_fact(
         }
     }
     TimelineFact::AssistantMessage {
+        saved_sequence: None,
         text,
         reasoning,
         content,

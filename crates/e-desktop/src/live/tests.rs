@@ -1433,6 +1433,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             }),
         },
         TimelineFact::AssistantMessage {
+            saved_sequence: None,
             text: "final".into(),
             reasoning: String::new(),
             content: vec![],

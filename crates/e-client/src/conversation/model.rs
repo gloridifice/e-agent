@@ -13,6 +13,8 @@ pub struct Answer {
     pub unfinished: bool,
     #[serde(skip)]
     pub completed: Option<String>,
+    #[serde(skip)]
+    pub saved_sequence: Option<u64>,
 }
 
 impl Answer {
@@ -35,6 +37,7 @@ impl<T: Into<String>> From<T> for Answer {
             text: text.into(),
             unfinished: false,
             completed: None,
+            saved_sequence: None,
         }
     }
 }
@@ -235,8 +238,8 @@ impl Queued {
             .filter(|old| old.entry.editable() && entry.editable() && old.entry.text == entry.text)
             .map(|old| old.revision.clone())
             .unwrap_or_default();
-        let preview = entry
-            .text
+        let visible = e_runtime::reply_citations::visible_text(&entry.text);
+        let preview = visible
             .trim_start()
             .chars()
             .take(512)

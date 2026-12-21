@@ -120,7 +120,10 @@ impl Chat {
                 .as_ref()
                 .is_some_and(|e| e.read(cx).value().is_empty())
             && let Some(sent) = self.composer.input_history.entries.back()
-            && sent.attachments.message(sent.content.text()).as_deref() == Some(text)
+            && super::citations::submitted(&sent.content, &self.session.info.id)
+                .and_then(|body| sent.attachments.message(&body))
+                .as_deref()
+                == Some(text)
         {
             sent.clone().restore(self, w, cx);
         }

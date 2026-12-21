@@ -95,7 +95,8 @@ impl Actor {
         }
         self.text.sent = true;
         if !self.text.manual {
-            self.text.title = self.generate(TITLE, text.chars().take(1500).collect(), 48);
+            let visible = e_runtime::reply_citations::visible_text(text);
+            self.text.title = self.generate(TITLE, visible.chars().take(1500).collect(), 48);
         }
     }
     pub(super) fn maybe_summarize(&mut self) {

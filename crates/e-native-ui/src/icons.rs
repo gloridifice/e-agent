@@ -71,6 +71,7 @@ define_icons!(
     PanelTop,
     Pencil,
     Plus,
+    Quote,
     Radar,
     Redo2,
     RefreshCw,

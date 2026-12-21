@@ -1107,6 +1107,7 @@ async fn assistant(
                     events,
                     active.op,
                     TimelineFact::AssistantMessage {
+                        saved_sequence: None,
                         text: value.into(),
                         reasoning: String::new(),
                         content: Vec::new(),

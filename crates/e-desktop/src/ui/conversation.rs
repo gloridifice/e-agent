@@ -27,7 +27,9 @@ pub(super) fn selection_pane(
         TextSelectionScopeId::default()
     };
     let begin = cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-        if s.attachment_peek.covers_other_pane(pane, e.position) {
+        if s.attachment_peek.covers_other_pane(pane, e.position)
+            || s.citations.overlay_at(e.position)
+        {
             return;
         }
         if e.modifiers.shift && s.selection_owner != Some(pane) {
@@ -89,6 +91,7 @@ impl Desktop {
     pub(super) fn conversation(&mut self, k: Key, rect: Rect, w: &mut Window, cx: &mut Cx) -> Div {
         let owner = self.selection_owner.filter(|_| self.selecting_text);
         let c = self.chats.get_mut(&k).unwrap();
+        c.transcript.citation_replies.begin();
         zone!("Conversation.Render");
         plot!("Desktop.TotalItems", c.transcript.items.len());
         let collapsed = c.panels_collapsed();
@@ -1595,14 +1598,20 @@ fn composer(
             |textarea| {
                 textarea
                     .context_menu(menus::text_context(cx, editor.clone()))
-                    .on_token_hover(cx.listener(
-                        move |s, event: &base::input::InlineTokenHoverEvent, _, cx| {
-                            if let Some(id) = files::reference(event.token()) {
-                                s.hover_file(k, id, event.is_hovered(), cx);
-                            }
-                        },
-                    ))
-                    .token(move |token, _, _| {
+                    .on_token_hover(citations::token_hover(k, editor.clone(), cx))
+                    .on_token_click(citations::token_click(k, editor.clone(), cx))
+                    .token(move |token, _, cx| {
+                        if token.token().id().starts_with(citations::TOKEN) {
+                            return citations::chip(
+                                token.token().label().clone(),
+                                token.line_height(),
+                                token.available_width(),
+                                token.is_selected(),
+                                true,
+                                cx,
+                            )
+                            .into_any_element();
+                        }
                         let id = files::reference(token.token());
                         row()
                             .h(token.line_height())
@@ -1629,6 +1638,7 @@ fn composer(
                             .when_some(token.token().id().strip_prefix("file:"), |label, path| {
                                 label.tooltip(e_native_ui::components::tooltip(path.to_owned()))
                             })
+                            .into_any_element()
                     })
             },
         ))

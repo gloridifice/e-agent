@@ -182,7 +182,12 @@ pub struct Record {
     pub attachments: Vec<ArtifactId>,
 }
 
-pub fn record_json(record: Record) -> serde_json::Value {
+pub fn record_json(mut record: Record) -> serde_json::Value {
+    if let RecordContent::User { text } = &mut record.content {
+        if let std::borrow::Cow::Owned(rendered) = e_runtime::reply_citations::provider_text(text) {
+            *text = rendered;
+        }
+    }
     serde_json::json!({"binding": record.binding, "run": record.run, "record": record.id, "content": record.content, "artifacts": record.attachments})
 }
 
