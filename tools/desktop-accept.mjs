@@ -260,7 +260,7 @@ async function runCase(c, summary, dir, signal) {
     } catch {
       row.cleanup = false;
       row.status = 'fail';
-      row.reason = 'scratch cleanup failed';
+      row.reason = [row.reason, 'scratch cleanup failed'].filter(Boolean).join('; ');
       console.error('Inspect scratch:', home);
     }
     try {

@@ -6,7 +6,7 @@ export const adapters = ['pi', 'codex', 'antigravity', 'claude', 'cursor', 'dsh'
 export const offline = {
   pi: { provider: 'acceptance', model: 'baseline', cost: 'loopback' },
   codex: { provider: 'offline', model: 'gpt-5.5', cost: 'loopback' },
-  dsh: { nativeDefault: true, cost: 'loopback' },
+  dsh: { provider: 'deepseek-official', model: 'deepseek-v4-flash', effort: 'low', cost: 'loopback' },
 };
 export const commands = {
   command: ['printf QA_COMMAND_OK', 15],

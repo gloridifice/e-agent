@@ -93,6 +93,23 @@ test('compatibility distinguishes missing picker models, native aliases and wron
   assert.equal(assess({ enabled: false }, () => assert.fail('started a disabled CLI')).status, 'SKIPPED');
 });
 
+test('mounted DSH providers must reach the picker and selected efforts must match the profile', () => {
+  const primary = { provider: 'local', model: 'one', efforts: ['low', 'high'] };
+  const other = { provider: 'local', model: 'two', efforts: [] };
+  const plugin = { provider: 'mounted', model: 'three', efforts: [] };
+  const agent = { enabled: true, installed: true, status: 'ready', models: [primary, other], discovered: [primary, other] };
+  function run(hide, efforts = primary.efforts) {
+    return assessModels(agent, '1.0.0', (route, switched) => {
+      const models = [{ ...primary, efforts: route ? efforts : [] }, other, plugin];
+      return { models, mountedPicker: hide ? models.slice(0, 2) : models, current: route ?? other, switched };
+    });
+  }
+  assert.equal(run(false).status, 'PASS');
+  assert.deepEqual(run(false).liveOnly, [plugin]);
+  assert.equal(run(true).status, 'FAIL');
+  assert.equal(run(false, ['low']).status, 'FAIL');
+});
+
 test('offline DSH matrix exercises routed sends, approval, managed launches and history', () => {
   const result = plan({ mode: 'offline', suite: 'full', build: 'a',
     only: 'handoff-pi-dsh,handoff-dsh-pi,approval-dsh,delegate-dsh-dsh,history-dsh,spawn-dsh-pi,spawn-dsh-dsh' });
@@ -101,7 +118,9 @@ test('offline DSH matrix exercises routed sends, approval, managed launches and 
   assert.deepEqual(cases['handoff-pi-dsh'].sends.map(r => r.backend), ['pi', 'dsh', 'pi']);
   assert.deepEqual(cases['handoff-dsh-pi'].sends.map(r => r.backend), ['dsh', 'pi', 'dsh']);
   assert.equal(cases['approval-dsh'].sends.length, 2);
-  assert.deepEqual(cases['delegate-dsh-dsh'].children, [{ backend: 'dsh', model: null }]);
+  assert.deepEqual(cases['delegate-dsh-dsh'].children, [{ backend: 'dsh', model: {
+    provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoning_effort: 'low',
+  } }]);
   assert.deepEqual(cases['history-dsh'].sends.map(r => r.backend), ['dsh', 'dsh']);
   assert.deepEqual(cases['spawn-dsh-pi'].sessions.map(r => r.backend), ['pi']);
   assert.ok(result.excluded.some(c => c.id === 'spawn-dsh-dsh' && c.status === 'unsupported'));

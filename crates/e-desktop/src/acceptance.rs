@@ -74,7 +74,9 @@ pub async fn inspect_model() -> Result<()> {
         Option<e_runtime::agent::ModelSelection>,
         Option<PathBuf>,
     ) = serde_json::from_reader(std::io::stdin())?;
-    ensure!(registrations()?.contains(route.backend), "disabled agent");
+    let agents = registrations()?;
+    let backend = route.backend;
+    ensure!(agents.contains(backend), "disabled agent");
     ensure!(
         cursor_workspace
             .as_ref()
@@ -85,7 +87,25 @@ pub async fn inspect_model() -> Result<()> {
     let cwd = cursor_workspace.as_deref().unwrap_or(temp.path());
     let result = match e_server::acceptance::inspect_session(cwd, route, switch_to).await {
         Ok(observed) => {
-            json!({"models":models(&observed.providers),"current":observed.current,"switched":observed.switched})
+            let mut data = json!({"models":models(&observed.providers),"current":observed.current,"switched":observed.switched});
+            if backend == BackendId::Dsh && !observed.providers.is_empty() {
+                let state = Some(temp.path().join("state"));
+                CatalogRefresh::new(state.clone())
+                    .save(backend, &observed.providers)
+                    .await?;
+                let mut published = Vec::new();
+                for (route, efforts) in
+                    crate::live::picker_models(&Inspection::new(state), agents).await?
+                {
+                    if route.backend == backend
+                        && let Some(model) = route.model
+                    {
+                        published.push(json!({"provider":model.provider,"model":model.model,"efforts":efforts}));
+                    }
+                }
+                data["mountedPicker"] = json!(published);
+            }
+            data
         }
         Err(reason) => json!({"error":reason}),
     };

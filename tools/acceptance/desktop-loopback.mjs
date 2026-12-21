@@ -186,6 +186,7 @@ async function replyFor(ctx, messages, dsh = false) {
   if (ctx.policy.children.length || ctx.kind === 'spawn') {
     const route = ctx.policy.children[0] ?? ctx.policy.sessions[0];
     const args = { agent: route.backend, ...(route.model && { model: `${route.model.provider}/${route.model.model}` }) };
+    if (route.model?.reasoning_effort) args.reasoning_effort = route.model.reasoning_effort;
     if (!n) return call('e_capabilities');
     if (ctx.kind === 'spawn')
       return n === 1
@@ -215,6 +216,7 @@ export async function loopback(ctx, env) {
       if (req.url === '/v1/messages') {
         if ((req.headers['x-api-key'] ?? req.headers.authorization) !== 'sk-desktop-acceptance-only' &&
             req.headers.authorization !== 'Bearer sk-desktop-acceptance-only') throw Error('DSH synthetic token mismatch');
+        if (model !== offline.dsh.model) throw Error('DSH loopback model mismatch');
         const turn = ctx.dshRequests = (ctx.dshRequests ?? 0) + 1;
         const reply = await replyFor(ctx, dshMessages(messages), true);
         if (!res.destroyed) dshReply(res, model, reply, tools ?? [], turn);

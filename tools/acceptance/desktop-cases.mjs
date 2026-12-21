@@ -25,6 +25,12 @@ const request = (r) =>
 export async function exercise(ctx) {
   const { desk, step, capture, kind, policy, cwd, row, ledger } = ctx;
   const [a, b, back] = policy.sends;
+  // The service checks native-default admission before DSH resolves it to an exact model.
+  const bound = (actual, planned) => {
+    if (planned.backend !== 'dsh' || planned.model) return matches(actual, planned);
+    const first = row.confirmed.find((r) => r.backend === 'dsh');
+    return first ? matches(actual, first) : actual?.backend === 'dsh';
+  };
   const key = (key) => desk.send({ op: 'key', key });
   const type = (text) => desk.send({ op: 'text', text });
   const observe = () => desk.send({ op: 'observe' });
@@ -87,7 +93,7 @@ export async function exercise(ctx) {
   async function answer(route, wanted, minimum = 1) {
     step(`await ${route.backend} reply`);
     const { chat: c, lastUsage } = await until((s) => s.chat && !s.chat.busy && s.chat.answers.length >= minimum);
-    check(matches(c.route, route), 'confirmed route mismatch');
+    check(bound(c.route, route), 'confirmed route mismatch');
     row.confirmed.push(c.route);
     check(c.answers[0].trim() === wanted, 'unexpected assistant marker');
     step(`confirmed ${route.backend}`, {
@@ -159,7 +165,7 @@ export async function exercise(ctx) {
       check(
         restored.draft === draft &&
           restored.answers[0] === token &&
-          matches(restored.route, a) &&
+          bound(restored.route, a) &&
           restored.children === first.children &&
           restored.atEnd === first.atEnd,
         'chat state lost on return',
@@ -168,7 +174,7 @@ export async function exercise(ctx) {
     } else {
       if (kind === 'handoff') {
         check((await select(b)) === id, 'handoff created a different chat');
-        check(matches((await observe()).chat.route, a), 'selection changed binding before send');
+        check(bound((await observe()).chat.route, a), 'selection changed binding before send');
         await capture('Pending change to ' + b.backend);
       }
       await send(

@@ -31,6 +31,37 @@ function compare(picker, rows, source, failures) {
     if (!other.has(id)) failures.push({ source, reason: 'picker route not advertised', route });
 }
 
+// DSH mounts additional providers on session startup. Its reasoning option belongs
+// to the selected model only; an absent option on another row is not an empty list.
+function compareMounted(picker, native, report) {
+  const live = index(native.mountedPicker, 'mounted picker', report.failures);
+  compare(live, native.models, 'session', report.failures);
+  const configured = new Set([...picker.values()].map((r) => r.provider));
+  report.liveOnly = native.models.filter((r) => !configured.has(r.provider));
+  report.effortsChecked = [];
+  for (const route of picker.values()) {
+    if (!live.has(key(route))) report.failures.push({ reason: 'configured route unavailable in session', route });
+  }
+  for (const route of live.values()) {
+    if (configured.has(route.provider) && !picker.has(key(route)))
+      report.failures.push({ reason: 'configured provider missing picker model', route });
+  }
+  compareSelectedEfforts(picker, native, report);
+}
+
+function compareSelectedEfforts(picker, native, report) {
+  const id = key(native.current ?? {});
+  const selected = native.models?.find((r) => key(r) === id);
+  if (!selected) {
+    report.blocked.push('no current model in session directory');
+    return;
+  }
+  report.effortsChecked.push(selected);
+  const shown = picker.get(id);
+  if (shown && JSON.stringify(levels(selected)) !== JSON.stringify(levels(shown)))
+    report.failures.push({ reason: 'selected effort options differ', route: selected, shown: shown.efforts });
+}
+
 export function assessModels(agent, version, inspect, reference = {}) {
   const failures = [], blocked = [], samples = [];
   const report = { version, discovery: agent.status, pickerCount: agent.models.length, failures, blocked, samples };
@@ -54,6 +85,7 @@ export function assessModels(agent, version, inspect, reference = {}) {
     report.nativeCount = native.models.length;
     report.initial = native.current;
     if (!native.models.length) blocked.push('no native session directory');
+    else if (native.mountedPicker) compareMounted(picker, native, report);
     else compare(picker, native.models, 'session', failures);
     if (picker.size === 1 && !reference.models) blocked.push('single model needs independent native reference');
   }
@@ -74,7 +106,9 @@ export function assessModels(agent, version, inspect, reference = {}) {
       }
       const switchTo = native.current && picker.has(key(native.current)) && !confirmed(requested, native.current)
         ? native.current : null;
-      const { current, switched, error } = inspect(requested, switchTo);
+      const sample = inspect(requested, switchTo);
+      const { current, switched, error } = sample;
+      if (!error && report.effortsChecked) compareSelectedEfforts(picker, sample, report);
       samples.push({ requested, confirmed: current, switchTo, switched, error });
       if (error) {
         if (['model switch rejected', 'adapter startup rejected'].includes(error))
