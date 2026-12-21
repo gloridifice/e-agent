@@ -83,6 +83,8 @@ pub struct Viewport {
     pub scroll: ScrollHandle,
     pub scrolling_up: bool,
     pub manual_scroll: bool,
+    pub restored_top: Option<ListOffset>,
+    pub deferred_wheel: Pixels,
     pub scrollbar_timer: Option<Task<()>>,
     pub transcript_scope: base::TextSelectionScopeId,
 }
@@ -143,6 +145,8 @@ impl Chat {
                 scroll: ScrollHandle::new(),
                 scrolling_up: false,
                 manual_scroll: false,
+                restored_top: None,
+                deferred_wheel: px(0.),
                 scrollbar_timer: None,
                 transcript_scope: base::TextSelectionScopeId::new(),
             },
@@ -569,10 +573,16 @@ impl Chat {
                 && let Some(index) = anchor.restore(&self.transcript.index)
                 && let Some(item_ix) = Transcript::row_for_item(&rows, index)
             {
-                list.scroll_to(ListOffset {
+                let top = ListOffset {
                     item_ix,
                     offset_in_item,
-                });
+                };
+                if list.logical_scroll_top().item_ix != item_ix
+                    || self.viewport.restored_top.is_some()
+                {
+                    self.viewport.restored_top = Some(top);
+                }
+                list.scroll_to(top);
             }
         } else {
             // Include unseen history in the thumb range until layout measures each row.

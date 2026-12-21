@@ -351,6 +351,17 @@ fn chat(
     cx: &mut Cx,
 ) -> impl IntoElement + use<> {
     let k = transcript.reveal.key;
+    c.viewport.restored_top = None;
+    let delta = std::mem::take(&mut c.viewport.deferred_wheel);
+    if delta != px(0.)
+        && let Some(list) = c.viewport.list.clone()
+    {
+        // The prepended rows have usable heights only after this layout.
+        cx.defer_in(w, move |_, _, cx| {
+            list.scroll_by(-delta);
+            cx.notify();
+        });
+    }
     let button = return_button(k, c, w, cx);
     let frame = ChatFrame {
         composer,
@@ -379,6 +390,13 @@ fn chat(
         .on_scroll(cx.listener(move |s, event: &ScrollEvent, _, cx| {
             let c = s.chats.get_mut(&k).unwrap();
             c.show_scrollbar(k, cx);
+            // GPUI's list handler just scrolled from the previous paint's row index.
+            if let Some(top) = c.viewport.restored_top
+                && let Some(list) = &c.viewport.list
+            {
+                list.scroll_to(top);
+                c.viewport.deferred_wheel += event.delta.pixel_delta(px(20.)).y;
+            }
             c.viewport.scrolling_up = match event.delta {
                 gpui::ScrollDelta::Lines(p) => p.y > 0.,
                 gpui::ScrollDelta::Pixels(p) => p.y > px(0.),

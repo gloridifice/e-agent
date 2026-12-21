@@ -1339,9 +1339,35 @@ fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppCo
     assert!(app.rx.is_empty());
     press(app.handle, cx, "secondary-home", false);
     assert!(matches!(app.rx.try_recv(), Ok(Command::Older(key)) if key == k));
+    // Deliver two wheel events after the prepend but before the next paint.
+    let position = list.viewport_bounds().center();
+    let _wheel = cx
+        .update_window(app.handle, |_, w, cx| {
+            let mut sent = false;
+            w.observe(&app.view, cx, move |_, w, cx| {
+                if std::mem::replace(&mut sent, true) {
+                    return;
+                }
+                for _ in 0..2 {
+                    w.dispatch_event(
+                        PlatformInput::Scroll(gpui::ScrollEvent {
+                            position,
+                            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(10.))),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                }
+            })
+        })
+        .unwrap();
     history(0, false);
     cx.run_until_parked();
-    assert_eq!(list.logical_scroll_top().item_ix, 50);
+    assert_eq!(list.logical_scroll_top().item_ix, 49);
+    assert_eq!(
+        list.bounds_for_item(50).unwrap().top(),
+        list.viewport_bounds().top() + px(20.)
+    );
     press(app.handle, cx, "secondary-home", false);
     assert_eq!(list.logical_scroll_top().item_ix, 0);
     assert!(app.rx.is_empty());
