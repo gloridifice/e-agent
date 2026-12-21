@@ -132,6 +132,7 @@ enum Event {
     Permissions,
     Worktrees,
     Deadline,
+    DetachedDeadline,
     SwitchDeadline,
     ReservationEnd,
     RouteControlDeadline,
@@ -195,25 +196,6 @@ pub(super) async fn run(
                 .is_some()
                 .then(|| actor.subscriptions.presence()),
         );
-        if actor.temporary
-            && actor.subscriptions.can_retire()
-            && pending.is_none()
-            && actor.shutdown_idle()
-        {
-            detached_deadline
-                .get_or_insert_with(|| Instant::now() + std::time::Duration::from_millis(250));
-        } else if !actor.temporary
-            && actor.subscriptions.can_retire()
-            && actor.bindings.worker().is_none()
-            && !actor.bindings.cleanup_unconfirmed()
-            && actor.scheduler.is_empty()
-            && actor.btw.is_empty()
-            && !actor.tasks.holds_shutdown()
-        {
-            detached_deadline.get_or_insert_with(|| Instant::now() + DETACHED_IDLE);
-        } else {
-            detached_deadline = None;
-        }
         let handoff_deadline = actor.scheduler.interrupt_deadline();
         let delivery_deadline = actor.tasks.delivery_deadline();
         // Sample the Pi watch version before evaluating the actor's idle fence.
@@ -222,10 +204,20 @@ pub(super) async fn run(
             fence
         });
         let idle = !actor.subscriptions.reserved() && pending.is_none() && actor.shutdown_idle();
+        if idle && actor.subscriptions.can_retire() {
+            let grace = if actor.temporary {
+                Duration::from_millis(250)
+            } else {
+                DETACHED_IDLE
+            };
+            detached_deadline.get_or_insert_with(|| Instant::now() + grace);
+        } else {
+            detached_deadline = None;
+        }
         activity.report(idle, pi_fence.filter(|_| idle));
         let event = tokio::select! {
             _ = async { let _ = stop.wait_for(|stop| *stop).await; } => break,
-            _ = until(detached_deadline) => Event::Deadline,
+            _ = until(detached_deadline) => Event::DetachedDeadline,
             _ = actor.subscriptions.reservation_end() => Event::ReservationEnd,
             event = actor.operations.deadline() => event,
             _ = until(actor.text.deadline()) => Event::TextDeadline,
@@ -252,11 +244,12 @@ pub(super) async fn run(
                     let _ = actor.broadcast(Update::Failure(error.to_string()));
                 }
             }
-            Event::Deadline if detached_deadline.is_some() => {
-                if actor
-                    .registry
-                    .upgrade()
-                    .is_none_or(|registry| registry.retire_if_detached(&actor.id))
+            Event::DetachedDeadline => {
+                if actor.shutdown_idle()
+                    && actor
+                        .registry
+                        .upgrade()
+                        .is_none_or(|registry| registry.retire_if_detached(&actor.id))
                 {
                     break;
                 }
@@ -395,7 +388,7 @@ pub(super) async fn run(
                     actor.retire(&error.to_string()).await;
                 }
             }
-            Event::PiIdle => (),
+            Event::PiIdle => detached_deadline = None,
             Event::Worktrees => {
                 let next = actor.worktree_count();
                 if count != next {

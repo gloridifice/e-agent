@@ -131,6 +131,23 @@ async fn idle_before_detach() {
         "after reattaching and switching conversations",
     )
     .await;
+    let mut watch = wait_for_detach(&endpoint, &conversation).await;
+    let retired = tokio::time::timeout(Duration::from_secs(35), watch.recv::<PresenceSnapshot>())
+        .await
+        .expect("detached idle worker retained its session while another tab stayed open")
+        .unwrap()
+        .expect("presence watch disconnected");
+    assert!(retired.rows.is_empty());
+    let mut reopened = reattach(&endpoint, &conversation).await;
+    assert!(matches!(
+        shared_message(&mut reopened).await,
+        ServerMessage::Attached { binding: None, .. }
+    ));
+    assert!(matches!(shared_message(&mut reopened).await,
+        ServerMessage::History { entries, .. }
+        if entries.iter().any(|entry| matches!(&entry.fact, HistoryFact::User(text) if text == PROMPT))
+    ));
+    detach(reopened).await;
     let detached = Instant::now();
     detach(replacement).await;
     exits_gracefully(&mut server, detached, "last detach after native settlement").await;

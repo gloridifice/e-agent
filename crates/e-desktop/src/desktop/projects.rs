@@ -53,13 +53,7 @@ impl Desktop {
             .iter()
             .filter(|(_, c)| c.remote.is_none() && c.session.info.cwd == path);
         if chats.clone().any(|(&key, c)| {
-            self.voice.active(key)
-                || c.composer.pending.is_some()
-                || !c.composer.attachments.files.is_empty()
-                || c.composer
-                    .editor
-                    .as_ref()
-                    .is_some_and(|e| !e.read(cx).value().is_empty())
+            self.voice.active(key) || c.composer.pending.is_some() || c.composer.has_draft(cx)
         }) {
             self.local_error(tr(
                 "项目中有未发送的草稿或待确认的消息，请先处理",

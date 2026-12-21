@@ -276,6 +276,8 @@ impl SessionState {
     }
 
     pub(super) fn disconnected(&mut self, error: String) {
+        let failed_open = !self.connected
+            && matches!(self.status, Status::Idle | Status::Unread | Status::Failed);
         self.compacting = false;
         self.children.clear();
         self.callbacks_paused = false;
@@ -288,7 +290,11 @@ impl SessionState {
         self.connected = false;
         self.responding = false;
         self.directory = None;
-        self.set_status(Status::Blocked);
+        self.set_status(if failed_open {
+            Status::Failed
+        } else {
+            Status::Blocked
+        });
     }
 
     pub fn working_seconds(&self) -> Option<u64> {
@@ -299,6 +305,14 @@ impl SessionState {
 }
 
 impl Composer {
+    pub(super) fn has_draft(&self, cx: &App) -> bool {
+        !self.attachments.files.is_empty()
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(|e| !e.read(cx).value().is_empty())
+    }
+
     pub(super) fn checkpoint(
         &self,
         drafts: &crate::drafts::Drafts,
