@@ -41,6 +41,27 @@ mod presence;
 mod remote;
 use remote::Remote;
 
+fn parent_mcp(
+    backend: e_runtime::BackendId,
+    guidance: crate::backends::Guidance,
+) -> (
+    crate::backends::ParentMcp<crate::delegation::Bridge>,
+    tokio::sync::oneshot::Receiver<Option<crate::delegation::Bridge>>,
+) {
+    use crate::{
+        backends::{McpCandidate, ParentMcp},
+        delegation::Bridge,
+    };
+    ParentMcp::new(guidance, move || async move {
+        Ok(McpCandidate::new(
+            Bridge::shared_mcp(backend).await?,
+            Bridge::host_mcp,
+            |bridge| bridge.tool_names().collect(),
+            Bridge::listed,
+        ))
+    })
+}
+
 #[cfg(any(feature = "lan", test))]
 #[must_use = "dropping the hold closes the authenticated link"]
 pub(crate) struct RemoteHold {

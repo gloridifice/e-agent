@@ -31,12 +31,12 @@ const SEGMENT_BYTES: usize = 256 * 1024;
 const MAX_TURN_TEXT: usize = 8 * SEGMENT_BYTES;
 const TOOL_LIMIT: usize = 256;
 
-pub(super) async fn run(
+pub(super) async fn run<T>(
     executable: Option<PathBuf>,
     mut launch: LaunchRequest,
     review: oneshot::Sender<Retry>,
     mut endpoint: RuntimeEndpoint,
-    parent: Option<super::super::ParentMcp>,
+    parent: Option<super::super::ParentMcp<T>>,
 ) -> Result<(), RuntimeError> {
     let mut shutdown = endpoint.shutdown.clone();
     let (launcher, target) = tokio::select! {
@@ -103,11 +103,11 @@ pub(super) async fn run(
     result
 }
 
-async fn create_session(
+async fn create_session<T>(
     transport: &mut Transport,
     wire_workspace: &str,
-    parent: Option<&super::super::ParentMcp>,
-) -> Result<Result<(Value, Option<crate::delegation::Bridge>), RpcError>, RuntimeError> {
+    parent: Option<&super::super::ParentMcp<T>>,
+) -> Result<Result<(Value, Option<super::super::McpCandidate<T>>), RpcError>, RuntimeError> {
     let result = exchange(transport, "initialize", json!({
         "protocolVersion":1, "clientCapabilities":{}, "clientInfo":{"name":"e-agent", "version":env!("CARGO_PKG_VERSION")},
     })).await?;

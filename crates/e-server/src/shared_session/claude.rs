@@ -31,7 +31,7 @@ impl Plan {
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
-        let (parent, bridge) = crate::backends::ParentMcp::new(BackendId::Claude, guidance);
+        let (parent, bridge) = super::parent_mcp(BackendId::Claude, guidance);
         let worker = ClaudeFactory { executable }.open_with_parent(
             LaunchRequest {
                 binding,
@@ -47,7 +47,7 @@ impl Plan {
                 host_mcp: None,
                 system_guidance: Vec::new(),
             },
-            Some(parent),
+            Some((parent, crate::delegation::mcp_stdio::claude)),
         )?;
         Ok((
             Self {

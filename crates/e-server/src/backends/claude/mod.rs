@@ -36,15 +36,20 @@ impl RuntimeFactory for ClaudeFactory {
     }
 
     fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
-        self.open_with_parent(launch, None)
+        self.open_with_parent::<()>(launch, None)
     }
 }
 
+type Parent<T> = (
+    super::ParentMcp<T>,
+    fn(&e_runtime::HostMcpServer) -> std::io::Result<serde_json::Value>,
+);
+
 impl ClaudeFactory {
-    pub(crate) fn open_with_parent(
+    pub(crate) fn open_with_parent<T: Send + Sync + 'static>(
         &self,
         mut launch: LaunchRequest,
-        parent: Option<super::ParentMcp>,
+        parent: Option<Parent<T>>,
     ) -> Result<RuntimeHandle, RuntimeError> {
         if launch.execution.enforcement(self.backend()).is_none()
             || (launch.execution == e_runtime::ExecutionBoundary::Native

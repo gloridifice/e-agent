@@ -128,11 +128,11 @@ fn providers(model: &str) -> Vec<ModelProvider> {
     }]
 }
 
-pub(super) async fn run(
+pub(super) async fn run<T>(
     mut endpoint: RuntimeEndpoint,
     launch: LaunchRequest,
     explicit: Option<PathBuf>,
-    parent: Option<crate::backends::ParentMcp>,
+    parent: Option<super::Parent<T>>,
 ) -> Result<()> {
     let exe = transport::locate(explicit)?;
     if *endpoint.shutdown.borrow() {
@@ -175,10 +175,11 @@ async fn initialize(pipe: &mut Transport, session: &str, guidance: &str) -> Resu
     current_model(pipe, session).await
 }
 
-async fn register(
+async fn register<T>(
     pipe: &mut Transport,
     session: &str,
-    bridge: &crate::delegation::Bridge,
+    bridge: &crate::backends::McpCandidate<T>,
+    descriptor: fn(&e_runtime::HostMcpServer) -> std::io::Result<Value>,
 ) -> Result<HashSet<String>> {
     let rejected = || {
         error(
@@ -191,7 +192,7 @@ async fn register(
         return Err(rejected());
     }
     let host = bridge.host_mcp();
-    let descriptor = crate::delegation::mcp_stdio::claude(&host).map_err(|_| rejected())?;
+    let descriptor = descriptor(&host).map_err(|_| rejected())?;
     let response = control(
         pipe,
         session,
@@ -212,7 +213,8 @@ async fn register(
     else {
         return Err(rejected());
     };
-    let mut expected: HashSet<_> = bridge.tool_names().collect();
+    let names = bridge.tool_names();
+    let mut expected: HashSet<_> = names.iter().map(String::as_str).collect();
     let tools = server["tools"].as_array().ok_or_else(rejected)?;
     if !bridge.listed()
         || server["name"] != host.name
@@ -230,33 +232,33 @@ async fn register(
     {
         return Err(rejected());
     }
-    Ok(bridge
-        .tool_names()
+    Ok(names
+        .iter()
         .map(|name| format!("mcp__{}__{name}", host.name))
         .collect())
 }
 
-async fn serve(
+async fn serve<T>(
     pipe: &mut Transport,
     endpoint: &mut RuntimeEndpoint,
     launch: LaunchRequest,
     session: String,
     version: &'static str,
-    parent: Option<crate::backends::ParentMcp>,
+    parent: Option<super::Parent<T>>,
 ) -> Result<()> {
     let managed = parent.is_some()
         && version == "2.1.185"
         && std::env::var_os("CLAUDE_CODE_DISABLE_MCP").is_none();
     let guidance = match &parent {
-        Some(parent) => parent.guidance(managed)?,
+        Some((parent, _)) => parent.guidance(managed)?,
         None => launch.system_guidance,
     };
     let model = initialize(pipe, &session, &guidance.join("\n\n")).await?;
     let mut application = HashSet::new();
-    if let Some(parent) = parent {
+    if let Some((parent, descriptor)) = parent {
         let bridge = if managed {
             let bridge = parent.candidate().await?;
-            application = register(pipe, &session, &bridge).await?;
+            application = register(pipe, &session, &bridge, descriptor).await?;
             Some(bridge)
         } else {
             None

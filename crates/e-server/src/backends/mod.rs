@@ -8,26 +8,67 @@ pub mod pi;
 #[cfg(test)]
 mod tool_contract;
 
-use crate::delegation::Bridge;
-use e_runtime::{BackendId, RuntimeError, RuntimeErrorKind};
+use e_runtime::{HostMcpServer, RuntimeError, RuntimeErrorKind};
+use futures_util::future::BoxFuture;
 use tokio::sync::oneshot;
 
+type StartCandidate<T> =
+    dyn Fn() -> BoxFuture<'static, std::io::Result<McpCandidate<T>>> + Send + Sync;
+
 // A fresh candidate per native handshake, including a reviewed Cursor restart.
-pub(crate) struct ParentMcp {
-    backend: BackendId,
+pub(crate) struct ParentMcp<T> {
+    start: Box<StartCandidate<T>>,
     guidance: Guidance,
-    ready: oneshot::Sender<Option<Bridge>>,
+    ready: oneshot::Sender<Option<T>>,
 }
 
-impl ParentMcp {
+pub(crate) struct McpCandidate<T> {
+    owner: T,
+    host: fn(&T) -> HostMcpServer,
+    tools: fn(&T) -> Vec<String>,
+    listed: fn(&T) -> bool,
+}
+
+impl<T> McpCandidate<T> {
     pub(crate) fn new(
-        backend: BackendId,
+        owner: T,
+        host: fn(&T) -> HostMcpServer,
+        tools: fn(&T) -> Vec<String>,
+        listed: fn(&T) -> bool,
+    ) -> Self {
+        Self {
+            owner,
+            host,
+            tools,
+            listed,
+        }
+    }
+
+    fn host_mcp(&self) -> HostMcpServer {
+        (self.host)(&self.owner)
+    }
+
+    fn tool_names(&self) -> Vec<String> {
+        (self.tools)(&self.owner)
+    }
+
+    fn listed(&self) -> bool {
+        (self.listed)(&self.owner)
+    }
+}
+
+impl<T> ParentMcp<T> {
+    pub(crate) fn new<F>(
         guidance: Guidance,
-    ) -> (Self, oneshot::Receiver<Option<Bridge>>) {
+        start: impl Fn() -> F + Send + Sync + 'static,
+    ) -> (Self, oneshot::Receiver<Option<T>>)
+    where
+        F: std::future::Future<Output = std::io::Result<McpCandidate<T>>> + Send + 'static,
+    {
         let (ready, receiver) = oneshot::channel();
         (
             Self {
-                backend,
+                start: Box::new(move || Box::pin(start())),
                 guidance,
                 ready,
             },
@@ -35,8 +76,8 @@ impl ParentMcp {
         )
     }
 
-    async fn candidate(&self) -> Result<Bridge, RuntimeError> {
-        Bridge::shared_mcp(self.backend).await.map_err(|_| {
+    async fn candidate(&self) -> Result<McpCandidate<T>, RuntimeError> {
+        (self.start)().await.map_err(|_| {
             RuntimeError::new(
                 RuntimeErrorKind::Transport,
                 "Could not start the application tool bridge",
@@ -48,13 +89,15 @@ impl ParentMcp {
         (self.guidance)(enabled).map_err(|msg| RuntimeError::new(RuntimeErrorKind::Rejected, msg))
     }
 
-    fn confirm(self, bridge: Option<Bridge>) -> Result<(), RuntimeError> {
-        self.ready.send(bridge).map_err(|_| {
-            RuntimeError::new(
-                RuntimeErrorKind::Rejected,
-                "Application tool binding retired",
-            )
-        })
+    fn confirm(self, bridge: Option<McpCandidate<T>>) -> Result<(), RuntimeError> {
+        self.ready
+            .send(bridge.map(|candidate| candidate.owner))
+            .map_err(|_| {
+                RuntimeError::new(
+                    RuntimeErrorKind::Rejected,
+                    "Application tool binding retired",
+                )
+            })
     }
 }
 

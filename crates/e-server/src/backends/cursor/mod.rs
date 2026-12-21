@@ -32,13 +32,13 @@ pub(crate) fn open(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
 ) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
-    open_with_parent(executable, launch, None)
+    open_with_parent::<()>(executable, launch, None)
 }
 
-pub(crate) fn open_with_parent(
+pub(crate) fn open_with_parent<T: Send + Sync + 'static>(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
-    parent: Option<super::ParentMcp>,
+    parent: Option<super::ParentMcp<T>>,
 ) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
     if !launch.cwd.is_absolute() || launch.cwd.to_str().is_none() {
         return Err(error(

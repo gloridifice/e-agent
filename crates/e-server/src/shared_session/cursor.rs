@@ -35,7 +35,7 @@ impl Plan {
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
-        let (parent, bridge) = crate::backends::ParentMcp::new(BackendId::Cursor, guidance);
+        let (parent, bridge) = super::parent_mcp(BackendId::Cursor, guidance);
         let (worker, review) = cursor::open_with_parent(
             executable,
             LaunchRequest {
