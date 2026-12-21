@@ -107,6 +107,7 @@ struct Actor {
     worktree_discovery_us: Option<u64>,
     worktree_counts: watch::Receiver<crate::storage::tracking::Counts>,
     bindings: bindings::Bindings,
+    selected_workspace: Option<((u64, u64), cursor::SelectedWorkspace)>,
     workspace_trust: Option<workspace_trust::Pending>,
     native_children_unverified: bool,
     log: Option<LiveTranscript>,
@@ -336,6 +337,7 @@ pub(super) async fn run(
             }
             Event::Command(Some(Command::Join {
                 client,
+                selected_workspace,
                 remote,
                 frontend,
                 cursor,
@@ -349,6 +351,9 @@ pub(super) async fn run(
                 let failed = joined.is_err();
                 if reply.send(joined).is_err() || failed {
                     actor.update_subscriptions(|peers| peers.leave(client, failed));
+                } else if let Some(workspace) = selected_workspace {
+                    actor.selected_workspace =
+                        Some(((client, actor.subscriptions.generation()), workspace));
                 }
             }
             #[cfg(any(feature = "lan", test))]
@@ -446,11 +451,7 @@ pub(super) async fn run(
             }
         }
         actor.expire_history_access();
-        if !actor.owns_workspace_trust() {
-            actor
-                .fail_workspace_trust("Cursor workspace trust expired; the message was not sent")
-                .await;
-        }
+        actor.advance_workspace_trust().await;
         if actor.bindings.switching() && !actor.owns_switch() {
             actor
                 .fail_candidate("Source binding changed while preparing the route")
@@ -704,6 +705,7 @@ impl Actor {
             seed_draft,
             worktree_discovery_us,
             bindings,
+            selected_workspace: None,
             workspace_trust: None,
             native_children_unverified: false,
             log: None,

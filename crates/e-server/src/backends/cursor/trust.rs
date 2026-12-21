@@ -35,6 +35,18 @@ pub(crate) struct TrustProof {
     _guards: Arc<[fs::File]>,
 }
 
+pub(crate) struct SelectedWorkspace(Stamp);
+
+impl SelectedWorkspace {
+    pub(crate) fn capture(path: &Path) -> Option<Self> {
+        Stamp::read(path, false).ok().map(|(stamp, _)| Self(stamp))
+    }
+
+    pub(crate) fn matches(&self, path: &Path) -> bool {
+        self.0.pin(path).is_ok()
+    }
+}
+
 struct Stamp {
     path: PathBuf,
     file: bool,

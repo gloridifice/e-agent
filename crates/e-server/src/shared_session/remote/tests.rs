@@ -312,6 +312,7 @@ async fn slow_controller_eviction_reserves_and_link_release_returns_to_previous_
     let (reply, joined) = oneshot::channel();
     tx.send(Command::Join {
         client,
+        selected_workspace: None,
         remote: Some(Remote {
             link: hold.link.clone(),
             scope: host.scope.clone(),

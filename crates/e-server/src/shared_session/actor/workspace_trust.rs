@@ -5,6 +5,7 @@ pub(super) struct Pending {
     pub key: WorkspaceTrustKey,
     owner: (u64, u64),
     source: Option<Binding>,
+    automatic: bool,
     proof: Option<cursor::TrustProof>,
 }
 
@@ -34,6 +35,7 @@ impl Actor {
         };
         let source = self.binding();
         let workspace = self.bindings.review_trust(event)?;
+        let automatic = self.can_trust_selected_workspace(owner);
         let reply = ServerMessage::WorkspaceTrustRequired {
             review: WorkspaceTrustReview {
                 key,
@@ -47,10 +49,38 @@ impl Actor {
             key,
             owner,
             source,
+            automatic,
             proof: None,
         });
-        self.direct(owner.0, Arc::new(reply));
+        if !automatic {
+            self.direct(owner.0, Arc::new(reply));
+        }
         Ok(())
+    }
+
+    fn can_trust_selected_workspace(&self, owner: (u64, u64)) -> bool {
+        self.selected_workspace
+            .as_ref()
+            .is_some_and(|(controller, workspace)| {
+                *controller == owner
+                    && crate::permissions::current(self.id.as_str()).effective()
+                        == e_runtime::PermissionLevel::Full
+                    && workspace.matches(&self.cwd)
+            })
+    }
+
+    pub(super) async fn advance_workspace_trust(&mut self) {
+        if !self.owns_workspace_trust() {
+            self.fail_workspace_trust(EXPIRED).await;
+        } else if let Some(pending) = self
+            .workspace_trust
+            .as_ref()
+            .filter(|p| p.automatic && p.proof.is_none())
+        {
+            let _ = self
+                .decide_workspace_trust(pending.owner, pending.key, true)
+                .await;
+        }
     }
 
     pub(super) fn owns_workspace_trust(&self) -> bool {
@@ -86,7 +116,7 @@ impl Actor {
         if let Some(pending) = self
             .workspace_trust
             .take()
-            .filter(|pending| pending.proof.is_none())
+            .filter(|pending| !pending.automatic && pending.proof.is_none())
         {
             self.direct(
                 pending.owner.0,
@@ -129,12 +159,12 @@ impl Actor {
         key: WorkspaceTrustKey,
         trust: bool,
     ) -> anyhow::Result<()> {
-        ensure!(
-            self.workspace_trust
-                .as_ref()
-                .is_some_and(|p| p.proof.is_none() && p.key == key && p.owner == owner),
-            EXPIRED
-        );
+        let automatic = self
+            .workspace_trust
+            .as_ref()
+            .filter(|p| p.proof.is_none() && p.key == key && p.owner == owner)
+            .context(EXPIRED)?
+            .automatic;
         if !trust {
             self.fail_workspace_trust(CANCELLED).await;
             return Ok(());
@@ -158,6 +188,10 @@ impl Actor {
                 self.workspace_trust.is_some() && self.owns_workspace_trust(),
                 EXPIRED
             );
+            ensure!(
+                !automatic || self.can_trust_selected_workspace(owner),
+                EXPIRED
+            );
             self.bindings.trust_workspace(&self.cwd).await
         }
         .await;
@@ -174,10 +208,12 @@ impl Actor {
             .as_mut()
             .expect("owned workspace trust")
             .proof = Some(proof);
-        self.direct(
-            owner.0,
-            Arc::new(ServerMessage::WorkspaceTrustWithdrawn { key }),
-        );
+        if !automatic {
+            self.direct(
+                owner.0,
+                Arc::new(ServerMessage::WorkspaceTrustWithdrawn { key }),
+            );
+        }
         Ok(())
     }
 }

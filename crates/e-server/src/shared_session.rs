@@ -146,6 +146,7 @@ enum Command {
     },
     Join {
         client: u64,
+        selected_workspace: Option<cursor::SelectedWorkspace>,
         remote: Option<Remote>,
         frontend: Option<crate::prompts::Registration>,
         cursor: Option<Cursor>,
@@ -530,15 +531,18 @@ impl Service {
                 message
             },
         };
-        let cursor = match &target {
-            AttachTarget::Existing { cursor, .. } => cursor.clone(),
-            AttachTarget::NewCodex { .. }
-            | AttachTarget::NewPi { .. }
-            | AttachTarget::NewAntigravity { .. }
-            | AttachTarget::NewClaude { .. }
-            | AttachTarget::NewCursor { .. }
-            | AttachTarget::NewDsh { .. } => None,
+        let (cursor, workspace) = match &target {
+            AttachTarget::Existing { cursor, .. } => (cursor.clone(), None),
+            AttachTarget::NewCodex { cwd, .. }
+            | AttachTarget::NewPi { cwd, .. }
+            | AttachTarget::NewAntigravity { cwd, .. }
+            | AttachTarget::NewClaude { cwd, .. }
+            | AttachTarget::NewCursor { cwd, .. }
+            | AttachTarget::NewDsh { cwd, .. } => (None, cwd.as_deref()),
         };
+        let selected_workspace = workspace
+            .filter(|_| !visitor)
+            .and_then(cursor::SelectedWorkspace::capture);
         let (client, tx) = match self.session(target).await {
             Ok(session) => session,
             Err(error) => {
@@ -559,6 +563,7 @@ impl Service {
         let (reply, joined) = oneshot::channel();
         tx.send(Command::Join {
             client,
+            selected_workspace,
             remote,
             frontend,
             cursor,

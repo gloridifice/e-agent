@@ -218,7 +218,7 @@ Append `-- --desktop-discovery` to run only the detached model listing check. An
 
 The full gate also runs a real service with a local ACP peer, not the hosted Cursor service. To check native startup separately, set `EAGENT_CURSOR_PROBE_EXECUTABLE` for the test process to the absolute path of the [official launcher](development.md#build-and-run) and append `-- --native-unauthenticated` to the command. The probe creates a credential-free profile and expects a sanitized refusal. Neither check proves account access.
 
-For hosted verification, use a separately authorized Cursor profile, disposable application state and an empty workspace specifically approved for persistent trust. Verify the directory before consenting. Use synthetic data for contextual turns, streaming, advertised model selection, a one-time tool review and cancellation. Check that the session settles, history reopens without dispatch and owned processes exit. Never use a project checkout for this check or copy native credentials into the test state.
+For hosted verification, use a separately authorized Cursor profile, disposable application state and an empty workspace specifically approved for persistent trust. Verify the directory before the first send: Full access can persist trust automatically. Test Manual and Automatic in fresh directories before testing Full access. Use synthetic data for contextual turns, streaming, advertised model selection, a one-time tool review and cancellation. Check that the session settles, history reopens without dispatch and owned processes exit. Never use a project checkout for this check or copy native credentials into the test state.
 
 ## Terminal compatibility gate
 

@@ -6,7 +6,7 @@ use e_runtime::{
     BackendId, Binding, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
 };
 
-pub(super) use crate::backends::cursor::TrustProof;
+pub(super) use crate::backends::cursor::{SelectedWorkspace, TrustProof};
 
 use crate::{
     backends::cursor::{self, Retry},

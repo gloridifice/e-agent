@@ -750,6 +750,12 @@ async fn workspace_trust_suite() -> anyhow::Result<()> {
         route: None,
     };
     let mut peer = service.connect(target()).await?;
+    let manual = peer
+        .act(Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Manual),
+        })
+        .await;
+    peer.ack(manual, true).await;
     let request = peer.submit("verified workspace prompt", None).await;
     peer.ack(request, true).await;
     let first = peer.trust_review(&cwd).await;
@@ -804,8 +810,31 @@ async fn workspace_trust_suite() -> anyhow::Result<()> {
         fs::read_to_string(cwd.join("launches"))?,
         "ordinary\nordinary\ntrust\nordinary\n"
     );
+    let selected = root.join("explicit");
+    fs::create_dir(&selected)?;
+    fs::write(selected.join("requires-trust"), "correct")?;
+    let mut full = service
+        .connect(AttachTarget::NewCursor {
+            cwd: Some(selected.clone()),
+            executable: None,
+            route: None,
+        })
+        .await?;
+    let request = full.submit("verified workspace prompt", Some(MODEL)).await;
+    full.ack(request, true).await;
+    full.finish("end_turn").await;
+    assert_eq!(
+        fs::read_to_string(selected.join("launches"))?,
+        "ordinary\ntrust\n"
+    );
+    assert_eq!(
+        fs::read_to_string(selected.join("prompts"))?,
+        "verified workspace prompt\n"
+    );
+    drop(full);
     drop(peer);
     drop(next);
+    assert_cleanup(&selected).await;
     assert_cleanup(&cwd).await;
     tokio::time::timeout(WAIT, service.process.wait()).await??;
 
@@ -813,6 +842,7 @@ async fn workspace_trust_suite() -> anyhow::Result<()> {
         "takeover",
         "disconnect",
         "directory",
+        "replaced-before-send",
         "launcher",
         "rejected-again",
     ] {
@@ -847,6 +877,18 @@ async fn fenced_trust(executable: &Path, scenario: &str) -> anyhow::Result<()> {
             route: None,
         })
         .await?;
+    if scenario == "replaced-before-send" {
+        fs::rename(&cwd, root.join("selected"))?;
+        fs::create_dir(&cwd)?;
+        fs::write(cwd.join("requires-trust"), "correct")?;
+    } else {
+        let automatic = peer
+            .act(Action::SetSessionPermission {
+                level: Some(e_runtime::PermissionLevel::Automatic),
+            })
+            .await;
+        peer.ack(automatic, true).await;
+    }
     let submitted = peer.submit("verified workspace prompt", None).await;
     peer.ack(submitted, true).await;
     let review = peer.trust_review(&cwd).await;
@@ -875,6 +917,10 @@ async fn fenced_trust(executable: &Path, scenario: &str) -> anyhow::Result<()> {
             }).await;
             let request = observer.trust(review.key, true).await;
             observer.ack(request, false).await;
+        }
+        "replaced-before-send" => {
+            let request = peer.trust(review.key, false).await;
+            peer.ack(request, true).await;
         }
         "directory" | "launcher" => {
             let changed = if scenario == "directory" {
@@ -943,6 +989,12 @@ async fn replaced_windows_package(executable: &Path) -> anyhow::Result<()> {
             route: None,
         })
         .await?;
+    let manual = peer
+        .act(Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Manual),
+        })
+        .await;
+    peer.ack(manual, true).await;
     let request = peer.submit("verified workspace prompt", None).await;
     peer.ack(request, true).await;
     let review = peer.trust_review(&cwd).await;
