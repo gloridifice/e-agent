@@ -60,7 +60,7 @@ struct Offer {
     batch: delivery::CallbackBatch,
     receipt: TaskId,
     followup: PiFollowup,
-    early_receipt: Option<(Binding, Request)>,
+    receipt_received: bool,
     timing: CallbackTiming,
 }
 
@@ -373,7 +373,7 @@ impl Delegation {
             batch,
             receipt: receipt.clone(),
             followup: PiFollowup::AwaitingStart(Instant::now() + Duration::from_secs(60)),
-            early_receipt: None,
+            receipt_received: false,
             timing: CallbackTiming::new(),
         });
         let mut body = if tasks.len() == 1 {
@@ -409,65 +409,44 @@ impl Delegation {
         }
     }
 
-    pub(crate) fn settle_pi_followup(&mut self) -> Option<(Binding, Request)> {
-        let offer = self.offer.as_mut()?;
+    pub(crate) async fn settle_pi_followup(&mut self, lease: &Conversation) -> anyhow::Result<()> {
+        let Some(offer) = self.offer.as_mut() else {
+            return Ok(());
+        };
         if !matches!(offer.followup, PiFollowup::Settled(_)) {
             offer.followup = PiFollowup::Settled(Instant::now() + Duration::from_secs(15));
         }
-        offer.early_receipt.take()
+        if offer.receipt_received {
+            self.consume_pi_offer(lease).await?;
+        }
+        Ok(())
     }
 
-    pub(crate) fn gate_receipt(&mut self, binding: Binding, request: Request) -> Option<Request> {
-        let Action::Receipt { task_id, receipt } = &request.action else {
-            return Some(request);
-        };
-        if !matches!(request.caller, Caller::Pi { .. }) || !self.matches_receipt(task_id, receipt) {
-            let _ = request.reply.send(Response::error(
-                409,
-                "No matching result receipt for this binding",
-            ));
-            return None;
-        }
-        let offer = self.offer.as_mut().expect("matched offer");
-        if matches!(offer.followup, PiFollowup::Settled(_)) {
-            return Some(request);
-        }
-        // Pi's agent_end hook can reach HTTP before the JSONL settlement.
-        if offer
-            .early_receipt
-            .as_ref()
-            .is_some_and(|(_, pending)| !pending.reply.is_closed())
-        {
-            let _ = request.reply.send(Response::error(
-                409,
-                "A result receipt is already awaiting settlement",
-            ));
-        } else {
-            offer.early_receipt = Some((binding, request));
-        }
-        None
-    }
-
-    fn matches_receipt(&self, task: &str, receipt: &str) -> bool {
-        self.offer.as_ref().is_some_and(|offer| {
-            offer.batch.lead().as_str() == task && offer.receipt.as_str() == receipt
-        })
-    }
-
-    pub async fn receipt(
+    pub(crate) async fn receipt(
         &mut self,
         lease: &Conversation,
-        task: &AppTask,
+        task: &TaskId,
         receipt: &str,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
+        let offer = self
+            .offer
+            .as_mut()
+            .filter(|offer| offer.batch.lead() == task && offer.receipt.as_str() == receipt)
+            .context("No matching result receipt for this binding")?;
         ensure!(
-            self.matches_receipt(task.id.as_str(), receipt)
-                && self
-                    .offer
-                    .as_ref()
-                    .is_some_and(|offer| matches!(offer.followup, PiFollowup::Settled(_))),
-            "No matching result receipt for this binding"
+            !offer.receipt_received,
+            "A result receipt is already awaiting settlement"
         );
+        if matches!(offer.followup, PiFollowup::Settled(_)) {
+            self.consume_pi_offer(lease).await?;
+            return Ok(true);
+        }
+        // Pi's agent_end may precede agent_settled by the entire native retry.
+        offer.receipt_received = true;
+        Ok(false)
+    }
+
+    async fn consume_pi_offer(&mut self, lease: &Conversation) -> anyhow::Result<()> {
         self.offer
             .as_ref()
             .expect("matched offer")
