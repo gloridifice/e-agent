@@ -150,6 +150,12 @@ While browsing, each press steps one entry, even for multiline inputs. Down past
 
 Desktop records submitted inputs before attachment mapping. In the focused desktop composer, Ctrl+C copies a selection. Without a selection it saves the entire nonempty draft, including inline references and attachments, then clears it without submitting or interrupting work. Up can recover it immediately. Ctrl+C on an empty composer does nothing. Terminal tabs, transcript selections and Preview retain their copy behavior.
 
+### Desktop reply references
+
+Select text within one finalized assistant reply. The quote action inserts a reference at the owning composer's prior caret without replacing other text. Selection copy still works. Escape, an outside click or scrolling dismisses the action. With the action open, Tab focuses it and Enter or Space inserts the reference. Tool output, reasoning, Preview and selections spanning messages do not offer the action.
+
+Multiple references can coexist with ordinary text and attachments. Remove an editable reference with Backspace or Delete, or use Remove reference in its hover card. Click a reference or the card's Go to source action to locate the passage in the same conversation. If the source is no longer loaded or cannot be matched, keep the saved excerpt and don't jump to another reply. Reopened messages keep their reference chips but cannot be edited. Reference-only messages are ordinary prompts; slash commands do not take references.
+
 ### Desktop attachments
 
 In the desktop composer, Ctrl+V and Paste accept clipboard images as temporary PNGs. Ordinary text pastes above `paste_file_bytes` become temporary TXT files; 0 disables conversion. Shorter text and command input stay inline. Add existing files with `+` or drop them into a conversation. These stay at their original paths.

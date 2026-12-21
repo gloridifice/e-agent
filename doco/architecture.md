@@ -65,6 +65,8 @@ Desktop adapts service replies and local operation feedback to one desktop-owned
 
 Desktop requests [temporary workspace allocation and deletion](specs/configuration-and-storage.md#desktop-state) through the storage worker. Storage owns the directory identity and exclusive cleanup; the service owns live work and releases settled temporary actors after detach. The desktop groups these saved conversations independently of project folders.
 
+Desktop owns selection and navigation for [reply references](specs/interaction-and-sessions.md#desktop-reply-references). The service qualifies live reply locators with the committed assistant record sequence; replay supplies the same sequence. `e-runtime` owns the bounded reversible text representation and provider projection. The service preserves the original submission for queue editing and history while sending only the provider projection to native workers.
+
 ### Parent prompt ownership
 
 `e-runtime` defines the provider and ordered section registry. `e-server` owns [saved settings](specs/configuration-and-storage.md#prompt-injection), common providers and binding lifetime. Desktop and TUI evaluate their own providers and privately advertise bounded sections over session IPC. The service composes the [parent snapshot](specs/runtime-and-adapters.md#parent-prompt-registration) from the submitting frontend's scope and the target adapter's capabilities. A settings save does not interrupt native work.
