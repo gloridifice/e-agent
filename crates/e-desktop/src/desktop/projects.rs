@@ -1,21 +1,21 @@
 use super::*;
-use crate::i18n::tr;
+use crate::{i18n::tr, ui::HistoryKind};
+use std::path::Path;
 
 impl Desktop {
-    pub fn hide_project(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.projects.get(index) {
-            self.hidden_projects.insert(path.clone());
+    pub(crate) fn hide_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.projects.contains(&path) && !self.project_busy(&path) {
+            let latest = self.hidden_projects.values().filter_map(|at| *at).max();
+            self.hidden_projects
+                .insert(path, Some(hidden_timestamp(latest)));
         }
-        self.menu = None;
         cx.notify();
     }
 
-    pub fn restore_project(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.projects.get(index) {
-            self.hidden_projects.remove(path);
+    pub(crate) fn restore_project(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.project_busy(path) && self.hidden_projects.remove(path).is_some() {
             self.collapsed.remove(path);
         }
-        self.menu = None;
         cx.notify();
     }
 
@@ -36,12 +36,11 @@ impl Desktop {
         false
     }
 
-    pub fn delete_project(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        cx.notify();
-        let Some(path) = self.projects.get(index).cloned() else {
+    pub(crate) fn delete_project_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.projects.contains(&path) {
             return;
-        };
+        }
+        cx.notify();
         if self.deleting_project.is_some() || self.deleting_session.is_some() {
             self.local_error(tr(
                 "请等待上一次历史删除完成",
@@ -52,7 +51,7 @@ impl Desktop {
         let chats = self
             .chats
             .iter()
-            .filter(|(_, c)| c.session.info.cwd == path);
+            .filter(|(_, c)| c.remote.is_none() && c.session.info.cwd == path);
         if chats.clone().any(|(&key, c)| {
             self.voice.active(key)
                 || c.composer.pending.is_some()
@@ -66,20 +65,17 @@ impl Desktop {
                 "项目中有未发送的草稿或待确认的消息，请先处理",
                 "Resolve unsent drafts and pending messages in this project first.",
             ));
-        } else if self.chats.iter().any(|(&key, c)| {
-            c.session.info.cwd == path && (self.is_open_chat(key) || c.busy() || c.session.stopping)
-        }) {
+        } else if chats
+            .clone()
+            .any(|(&key, c)| self.is_open_chat(key) || c.busy() || c.session.stopping)
+        {
             self.local_error(tr(
                 "请先等待项目任务结束并关闭该项目的所有标签页",
                 "Wait for project tasks to finish and close all tabs for this project first.",
             ));
         } else {
-            let cached: Vec<_> = self
-                .chats
-                .iter()
-                .filter_map(|(&key, c)| {
-                    (c.session.info.cwd == path && c.composer.editor.is_some()).then_some(key)
-                })
+            let cached: Vec<_> = chats
+                .filter_map(|(&key, c)| c.composer.editor.is_some().then_some(key))
                 .collect();
             for key in cached {
                 if !self.dispatch(Command::Detach(key)) {
@@ -208,15 +204,17 @@ impl Desktop {
                 path.display()
             ),
         ));
-        // Project menus use indices. Invalidate them before compacting the vector.
-        self.menu = None;
+        // The project history panel addresses rows by path, not menu indices.
+        if !matches!(self.menu, Some((Menu::History(HistoryKind::Projects), _))) {
+            self.menu = None;
+        }
         self.projects.retain(|p| *p != path);
         self.hidden_projects.remove(&path);
         self.heights
             .remove(&crate::ui::ProjectKey::Local(path.clone()));
         self.collapsed.remove(&path);
         self.chats.retain(|_, chat| {
-            if chat.session.info.cwd != path {
+            if chat.remote.is_some() || chat.session.info.cwd != path {
                 return true;
             }
             self.aliases.remove(&chat.session.info.id);

@@ -19,7 +19,7 @@ use e_runtime::{BackendId, PermissionLevel, shared_session::Route};
 pub(crate) use fonts::FontPicker;
 pub(crate) use models::ModelPicker;
 pub(crate) use settings::ShortcutMenu;
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{cell::Cell, rc::Rc};
 use yummy_gpui::kit::{base::ElementExt, component::native_menu::NativeMenu};
 
 const PERMISSION_LEVELS: [PermissionLevel; 3] = [
@@ -47,8 +47,7 @@ pub enum Menu {
     View,
     Help,
     Dock(Id),
-    HiddenProjects,
-    ProjectHistory,
+    History(HistoryKind),
     ConfirmDelete(usize),
     ConfirmTerminal(Key),
     ConfirmChatPanels(Key, ChatClose),
@@ -104,7 +103,6 @@ enum Op {
     Apply,
     Hide,
     HiddenProjects,
-    Restore(PathBuf),
     ConfirmDelete,
     Delete,
     Cancel,
@@ -336,10 +334,8 @@ impl Desktop {
                                 s.import_paths(key, paths, w, cx);
                             }
                         } else if let Some(path) = paths.into_iter().next() {
-                            if s.hidden_projects.contains(&path)
-                                && let Some(i) = s.projects.iter().position(|p| p == &path)
-                            {
-                                s.restore_project(i, w, cx);
+                            if s.hidden_projects.contains_key(&path) {
+                                s.restore_project(&path, cx);
                             } else {
                                 s.create(path, None, w, cx);
                                 if s.devices.data.host.listening.is_some() {
@@ -590,21 +586,16 @@ impl Desktop {
             .take()
             .map_or_else(|| w.mouse_position(), |(_, p)| p);
         match op {
-            Op::HiddenProjects => self.popup_at(Menu::HiddenProjects, anchor, w, cx),
-            Op::Restore(path) => {
-                if let Some(i) = self.projects.iter().position(|p| p == &path) {
-                    self.restore_project(i, w, cx);
-                }
-            }
+            Op::HiddenProjects => self.open_history(None, anchor.y, w, cx),
             Op::Hide | Op::ConfirmDelete | Op::Delete => {
                 // The project index can be replaced while either surface is open.
                 if let Some(path) = self.menu_project.take()
                     && let Some(i) = self.projects.iter().position(|p| p == &path)
                 {
                     match op {
-                        Op::Hide => self.hide_project(i, w, cx),
+                        Op::Hide => self.hide_project(path, cx),
                         Op::ConfirmDelete => self.popup_at(Menu::ConfirmDelete(i), anchor, w, cx),
-                        Op::Delete => self.delete_project(i, w, cx),
+                        Op::Delete => self.delete_project_history(path, cx),
                         _ => unreachable!(),
                     }
                 }
@@ -840,7 +831,7 @@ impl Desktop {
             }
         } else if key == "escape" && !m.modified() && self.active_menu().is_some() {
             if !e.is_held {
-                if self.active_menu() == Some(Menu::ProjectHistory) {
+                if matches!(self.active_menu(), Some(Menu::History(_))) {
                     self.history_escape(w, cx);
                 } else {
                     self.dismiss_menu(w, cx);
@@ -882,7 +873,7 @@ impl Desktop {
             | Menu::UsageStatistics
             | Menu::Setup
             | Menu::Models(_)
-            | Menu::ProjectHistory => {}
+            | Menu::History(_) => {}
             Menu::Permissions(k) => {
                 let label = tr("跟随默认", "Use default");
                 if let Some(global) = self
@@ -944,18 +935,6 @@ impl Desktop {
                 add(tr("恢复默认布局", "Reset layout"), Op::Reset);
             }
             Menu::Help => {}
-            Menu::HiddenProjects => {
-                for path in self
-                    .projects
-                    .iter()
-                    .filter(|p| self.hidden_projects.contains(*p))
-                {
-                    add(
-                        &format!("{} · {}", tr("恢复", "Restore"), path.display()),
-                        Op::Restore(path.clone()),
-                    );
-                }
-            }
             Menu::ConfirmTerminal(k) => {
                 add(tr("取消", "Cancel"), Op::Cancel);
                 add(
@@ -1136,7 +1115,7 @@ impl Desktop {
         match m {
             Menu::Setup => return self.setup_modal(w, cx).into_any_element(),
             Menu::UsageStatistics => return self.statistics_modal(w, cx).into_any_element(),
-            Menu::ProjectHistory => return self.project_history_popup(p, w, cx),
+            Menu::History(kind) => return self.project_history_popup(kind, p, w, cx),
             Menu::Settings => {
                 return self
                     .settings_modal(settings_progress, w, cx)
@@ -1279,16 +1258,11 @@ impl Desktop {
                 );
             list = list.header(warning, size(w.rem_size() * 25., w.rem_size() * 11.));
         } else if count == 0 && m != Menu::Help {
-            let message = if m == Menu::HiddenProjects {
-                tr("暂无已隐藏项目", "No hidden projects")
-            } else {
-                tr("暂无可用选项", "No options available")
-            };
             list = list.header(
                 div()
                     .p(px(10.))
                     .text_color(rgb(colors.text_secondary))
-                    .child(message),
+                    .child(tr("暂无可用选项", "No options available")),
                 size(px(150.), px(40.)),
             );
         }

@@ -94,6 +94,8 @@ pub struct Saved {
     pub temporary_root: Option<PathBuf>,
     #[serde(default)]
     pub hidden_projects: HashSet<PathBuf>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub hidden_project_at_ms: HashMap<PathBuf, i64>,
     pub collapsed: HashSet<PathBuf>,
     pub reduced: bool,
     #[serde(default = "enabled_by_default")]

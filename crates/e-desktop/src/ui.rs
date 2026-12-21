@@ -65,7 +65,7 @@ mod menus;
 mod navigation;
 mod paging;
 mod project_history;
-pub(crate) use project_history::ProjectHistory;
+pub(crate) use project_history::{HistoryKind, ProjectHistory};
 mod sidebar;
 mod statistics;
 mod usage;
@@ -421,7 +421,7 @@ impl Desktop {
             )
         })
     }
-    fn explorer(&mut self, width: f32, w: &mut Window, cx: &mut Cx) -> Div {
+    fn explorer(&mut self, width: f32, show_actions: bool, w: &mut Window, cx: &mut Cx) -> Div {
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let search = self.search.read(cx);
@@ -442,21 +442,25 @@ impl Desktop {
                     .truncate()
                     .child(tr("项目", "Projects")),
             );
-        #[cfg(any(debug_assertions, feature = "device-entry"))]
-        let head = head.when(e_runtime::lan::SUPPORTED || self.demo, |row| {
-            row.child(self.device_globe(w, cx))
-        });
         let head = head
-            .child(
-                sidebar_tool(
-                    w,
-                    cx,
-                    "project-usage-statistics",
-                    Glyph::ChartNoAxesColumn,
-                    tr("历史", "History"),
+            .when(show_actions, |head| {
+                #[cfg(any(debug_assertions, feature = "device-entry"))]
+                let head = head.when(e_runtime::lan::SUPPORTED || self.demo, |row| {
+                    row.child(self.device_globe(w, cx))
+                });
+                let open = self.active_menu() == Some(Menu::History(HistoryKind::Projects));
+                head.child(
+                    sidebar_tool(
+                        w,
+                        cx,
+                        "project-usage-statistics",
+                        Glyph::ChartNoAxesColumn,
+                        tr("使用统计", "Usage statistics"),
+                    )
+                    .on_click(click(cx, |s, w, cx| s.open_statistics(None, w, cx))),
                 )
-                .on_click(click(cx, |s, w, cx| s.open_statistics(None, w, cx))),
-            )
+                .child(self.history_trigger(None, open, w, cx))
+            })
             .child(
                 sidebar_tool(
                     w,
@@ -514,7 +518,7 @@ impl Desktop {
             .enumerate()
             .filter(|(_, path)| {
                 (q.is_empty() || grouped.contains_key(*path))
-                    && (!q.trim().is_empty() || !self.hidden_projects.contains(*path))
+                    && (!q.trim().is_empty() || !self.hidden_projects.contains_key(*path))
             })
             .map(|(i, path)| (path.clone(), i));
         let projects = std::iter::once((std::path::PathBuf::new(), usize::MAX)).chain(projects);
@@ -763,7 +767,7 @@ impl Desktop {
         }
         let scope = project.scope();
         let (header, hover) = interactive(scope.clone(), w, cx);
-        let history_open = self.active_menu() == Some(Menu::ProjectHistory)
+        let history_open = self.active_menu() == Some(Menu::History(HistoryKind::Conversations))
             && matches!(project, ProjectKey::Local(path) if self.menu_project.as_ref() == Some(path));
         let over = if history_open { 1. } else { hover };
         let angle = w.with_element_namespace(scope, |w| {
@@ -893,7 +897,7 @@ impl Desktop {
                                             open_workspace(&folder, cx)
                                         })),
                                     )
-                                    .child(self.history_trigger(path, history_open, w, cx))
+                                    .child(self.history_trigger(Some(path), history_open, w, cx))
                             })
                             .when(online, |action| {
                                 action.child(
@@ -1921,8 +1925,10 @@ impl Render for Desktop {
             corners.push((id, rect));
             let key = d.active;
             let head = self.header(&d, rect.w, w, cx);
-            let body = if key == 0 {
-                self.explorer(rect.w, w, cx)
+            let sidebar_hover =
+                (key == 0).then(|| effects::hover_state(&("sidebar-actions", id).into(), w));
+            let body = if let Some((hovered, _)) = &sidebar_hover {
+                self.explorer(rect.w, *hovered, w, cx)
             } else if let Some(panel) = self.panels.get(&key) {
                 Self::terminal_body(key, panel, cx)
             } else {
@@ -1931,6 +1937,7 @@ impl Render for Desktop {
             root = root.child(
                 place(rect)
                     .id(("dock", id))
+                    .when_some(sidebar_hover, |dock, (_, change)| dock.on_hover(change))
                     .flex()
                     .flex_col()
                     .dock(cx)

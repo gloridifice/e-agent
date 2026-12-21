@@ -47,6 +47,11 @@ pub(crate) enum ChatClose {
     Replace,
 }
 
+fn hidden_timestamp(latest: Option<i64>) -> i64 {
+    let now = chrono::Utc::now().timestamp_millis();
+    latest.map_or(now, |at| now.max(at.saturating_add(1)))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowAction {
     Stop,
@@ -107,8 +112,8 @@ pub struct Desktop {
     pub projects: Vec<PathBuf>,
     pub ordered_groups: HashSet<PathBuf>,
     pub branches: crate::ui::Branches,
-    pub hidden_projects: HashSet<PathBuf>,
-    deleting_project: Option<PathBuf>,
+    pub hidden_projects: HashMap<PathBuf, Option<i64>>,
+    pub(crate) deleting_project: Option<PathBuf>,
     pub(crate) deleting_session: Option<Key>,
     pub(crate) project_history: crate::ui::ProjectHistory,
     pub temporary_root: Option<PathBuf>,
@@ -412,7 +417,7 @@ impl Desktop {
             projects: vec![],
             ordered_groups: HashSet::new(),
             branches: Default::default(),
-            hidden_projects: HashSet::new(),
+            hidden_projects: HashMap::new(),
             deleting_project: None,
             deleting_session: None,
             project_history: crate::ui::ProjectHistory::new(window, cx),
@@ -597,7 +602,12 @@ impl Desktop {
                 })
                 .collect(),
             temporary_root: self.temporary_root.clone(),
-            hidden_projects: self.hidden_projects.clone(),
+            hidden_projects: self.hidden_projects.keys().cloned().collect(),
+            hidden_project_at_ms: self
+                .hidden_projects
+                .iter()
+                .filter_map(|(path, at)| at.map(|at| (path.clone(), at)))
+                .collect(),
             collapsed: self.collapsed.clone(),
             voice: self.voice.settings(cx),
             terminal: self.shell.config(cx),
@@ -678,7 +688,7 @@ impl Desktop {
         } else {
             if q.trim().is_empty() {
                 return chat.session.settled.is_none()
-                    && !self.hidden_projects.contains(&chat.session.info.cwd);
+                    && !self.hidden_projects.contains_key(&chat.session.info.cwd);
             }
             format!("{} {}", self.title(key), chat.session.info.cwd.display())
         }
@@ -742,7 +752,11 @@ impl Desktop {
             self.collapsed = s.collapsed.clone();
             self.aliases = s.aliases.clone();
             self.projects = s.projects.clone();
-            self.hidden_projects = s.hidden_projects.clone();
+            self.hidden_projects = s
+                .hidden_projects
+                .iter()
+                .map(|path| (path.clone(), s.hidden_project_at_ms.get(path).copied()))
+                .collect();
             self.remote_visibility = s.remote_visibility.clone();
             if !self.demo {
                 self.devices.sharing = s.lan_sharing.clone();
@@ -873,7 +887,7 @@ impl Desktop {
         }
         if self.current == 0
             && self.setup.is_none()
-            && !self.hidden_projects.contains(&self.default_dir)
+            && !self.hidden_projects.contains_key(&self.default_dir)
             && saved
                 .as_ref()
                 .is_none_or(|s| !s.tabs.is_empty() && s.projects.contains(&self.default_dir))
@@ -1312,7 +1326,7 @@ impl Desktop {
             crate::profile::switch::begin(key, attach);
             if local
                 && !self.search.read(cx).value().trim().is_empty()
-                && self.hidden_projects.remove(&cwd)
+                && self.hidden_projects.remove(&cwd).is_some()
             {
                 self.collapsed.remove(&cwd);
             }
@@ -1374,10 +1388,9 @@ impl Desktop {
             .max();
         let session = &mut self.chats.get_mut(&key).unwrap().session;
         session.settled = Some(Settlement::Hidden);
-        session.hidden_at_ms.get_or_insert_with(|| {
-            let now = chrono::Utc::now().timestamp_millis();
-            latest.map_or(now, |at| now.max(at.saturating_add(1)))
-        });
+        session
+            .hidden_at_ms
+            .get_or_insert_with(|| hidden_timestamp(latest));
     }
     fn reveal(&mut self, k: Key) {
         let c = self.chats.get_mut(&k).unwrap();
