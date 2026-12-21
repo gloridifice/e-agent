@@ -1432,14 +1432,12 @@ impl Client {
                     )
                     .await;
             }
-            AppTaskAction::Cancel(task)
-                if matches!(self.backend, BackendId::Pi | BackendId::Codex) =>
-            {
+            AppTaskAction::Delegate { .. } => Err(anyhow::anyhow!(
+                "Manual delegation requires a shared Pi or Codex binding"
+            )),
+            AppTaskAction::Cancel(task) => {
                 return self.request(Some(Action::CancelChild { task }), None).await;
             }
-            _ => Err(anyhow::anyhow!(
-                "Manual delegation and task cancellation require a shared Pi or Codex binding"
-            )),
         };
         match result {
             Ok(message) => self.notice(message),
