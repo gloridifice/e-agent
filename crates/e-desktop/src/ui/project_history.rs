@@ -166,6 +166,7 @@ impl Desktop {
         let max_height = (viewport.height - px(self.viewport.y) - margin * 2.)
             .max(px(1.))
             .min(w.rem_size() * 38.);
+        let header_height = px(28.);
         let row_height = (w.rem_size() * 1.85).max(px(28.));
         let confirm = self
             .project_history
@@ -203,7 +204,7 @@ impl Desktop {
             .occlude()
             .child(
                 row()
-                    .h(px(28.))
+                    .h(header_height)
                     .flex_none()
                     .pl(px(6.))
                     .gap(px(8.))
@@ -230,14 +231,20 @@ impl Desktop {
                             ),
                     )
                     .child(
-                        sidebar_tool(
-                            w,
-                            cx,
-                            "close-project-history",
-                            Glyph::Close,
-                            tr("关闭", "Close"),
-                        )
-                        .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx))),
+                        row()
+                            .size(header_height)
+                            .flex_none()
+                            .justify_center()
+                            .child(
+                                sidebar_tool(
+                                    w,
+                                    cx,
+                                    "close-project-history",
+                                    Glyph::Close,
+                                    tr("关闭", "Close"),
+                                )
+                                .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx))),
+                            ),
                     ),
             );
         let panel = if let Some(key) = confirm {
