@@ -96,7 +96,8 @@ pub(super) fn sample(demo: &Demo, scope: Scope) -> Data {
                     cache_read_tokens: 1800 + wave * 940 / (call + 1),
                     cache_write_tokens: call * 650,
                 };
-                let cost = (wave % 7 != 0).then_some(4_000_000 + wave * 560_000 / (call + 1));
+                let cost =
+                    (!wave.is_multiple_of(7)).then_some(4_000_000 + wave * 560_000 / (call + 1));
                 totals.observe_model_call(Some(tokens), cost);
                 calls.push(Call {
                     kind: CallKind::Model {
@@ -114,7 +115,7 @@ pub(super) fn sample(demo: &Demo, scope: Scope) -> Data {
                     at += search;
                 }
                 if call == 1 {
-                    calls.push(tool("Command", at, at + verify, wave % 11 != 0));
+                    calls.push(tool("Command", at, at + verify, !wave.is_multiple_of(11)));
                     at += verify;
                 }
             }
