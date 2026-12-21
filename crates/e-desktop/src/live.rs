@@ -20,8 +20,8 @@ use e_runtime::shared_session::{AttachMode, ClientMessage};
 use e_runtime::{
     AgentLifecycle, BackendId, Binding,
     agent::{
-        AgentEvent, AgentStatus, CatalogEvent, InteractionEvent, ModelProvider, SessionEvent,
-        TimelineEvent, TimelineFact, TokenUsage,
+        AgentEvent, AgentStatus, CatalogEvent, InteractionEvent, ModelProvider, ModelSelection,
+        SessionEvent, TimelineEvent, TimelineFact, TokenUsage,
     },
     local_ipc::Endpoint,
     prompt_queue::PromptDelivery,
@@ -61,7 +61,7 @@ use e_client::conversation::Transcript;
 pub(crate) use preferences::Preferences;
 pub(crate) use transcript::{completion_time, remote_preview, snapshot_detail};
 
-type Models = (BackendId, Vec<ModelProvider>);
+type Models = (BackendId, Vec<ModelProvider>, Option<ModelSelection>);
 
 mod probes;
 use probes::{Probe, Probes};
@@ -206,11 +206,11 @@ async fn run(
             }
             update = async {
                 tokio::select! {
-                    Some(probe) = async { probes.as_mut()?.next().await } => (probe, false),
-                    Ok((backend, providers)) = updates.recv() => (Probe::Models(backend, Ok(providers)), true),
+                    Some(probe) = async { probes.as_mut()?.next().await } => (probe, false, None),
+                    Ok((backend, providers, current)) = updates.recv() => (Probe::Models(backend, Ok(providers)), true, current),
                 }
             } => {
-                let (probe, live) = update;
+                let (probe, live, current) = update;
                 let (backend, result) = match probe {
                     Probe::Usage(backend, windows) => {
                         out.send(Event::Usage(backend, windows)).await?;
@@ -218,7 +218,7 @@ async fn run(
                     }
                     Probe::Models(backend, result) => (backend, result),
                 };
-                if !catalog.prefs.agents.contains(backend) || backend == BackendId::Dsh { continue; }
+                if !catalog.prefs.agents.contains(backend) { continue; }
                 let providers = match result {
                     Ok(providers) => providers,
                     Err(error) => {
@@ -236,7 +236,7 @@ async fn run(
                         out.send(Event::Discovery(backend, status)).await?;
                     }
                 }
-                if let Err(error) = catalog.replace(&host, backend, providers, live).await {
+                if let Err(error) = catalog.replace(&host, backend, providers, live, current.as_ref()).await {
                     out.send(Event::local_error(None, format!(
                         "{}: {error:#}",
                         tr("保存模型列表失败", "Failed to save model catalog")
@@ -1969,7 +1969,9 @@ impl Client {
                             .filter(|n| *n > 0)
                     });
                 if let Origin::Local { models, .. } = &self.origin {
-                    models.send((self.session.route.backend, providers)).await?;
+                    models
+                        .send((self.session.route.backend, providers, current))
+                        .await?;
                 }
             }
             AgentEvent::Interaction(InteractionEvent::Error { message, .. }) => {

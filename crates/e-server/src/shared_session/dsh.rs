@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::ensure;
 use e_runtime::{
-    agent::{AgentStatus, AttachedSession},
+    agent::{AgentStatus, AttachedSession, ModelSelection},
     BackendId, Binding, HostMcpServer, RuntimeHandle,
 };
 
@@ -22,6 +22,7 @@ impl Plan {
         lease: &Conversation,
         cwd: &Path,
         executable: Option<PathBuf>,
+        route: Option<ModelSelection>,
         binding: Binding,
         host_mcp: HostMcpServer,
         prompts: crate::prompts::Inputs,
@@ -32,6 +33,7 @@ impl Plan {
             binding,
             cwd.to_owned(),
             executable.or_else(acp::configured_executable),
+            route,
             Some(host_mcp),
             Some(prompts.for_backend(BackendId::Dsh)),
         );

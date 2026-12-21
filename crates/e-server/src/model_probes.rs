@@ -102,8 +102,8 @@ impl ModelProbes {
 impl AgentLifecycle for ModelProbes {
     fn register(&mut self, id: BackendId) {
         let desktop = self.desktop;
-        let supported =
-            Self::supported(id) || desktop && matches!(id, BackendId::Claude | BackendId::Cursor);
+        let supported = Self::supported(id)
+            || desktop && matches!(id, BackendId::Claude | BackendId::Cursor | BackendId::Dsh);
         if !supported || self.pending(id) {
             return;
         }
@@ -133,12 +133,6 @@ impl AgentLifecycle for ModelProbes {
 
 pub(crate) async fn discover_desktop(id: BackendId, cwd: PathBuf) -> Directory {
     use e_runtime::RuntimeErrorKind;
-    if id == BackendId::Dsh {
-        return Err(RuntimeError::new(
-            RuntimeErrorKind::Unsupported,
-            "no detached catalog",
-        ));
-    }
     let mut delays = [1, 3, 8].into_iter();
     loop {
         let result = discover(id, cwd.clone(), None).await;

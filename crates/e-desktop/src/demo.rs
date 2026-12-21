@@ -620,9 +620,7 @@ impl Demo {
                     .chain(defaults)
                     .chain(examples)
                 {
-                    if !self.prefs.agents.contains(route.backend)
-                        || (route.backend == BackendId::Dsh && route.model.is_some())
-                    {
+                    if !self.prefs.agents.contains(route.backend) {
                         continue;
                     }
                     if !models.iter().any(|r| same_model(r, &route)) {

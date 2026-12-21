@@ -351,8 +351,11 @@ impl StartupModelPreference {
         let valid = |id: &str| {
             !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
         };
-        (backend != e_runtime::BackendId::Dsh && valid(&self.provider) && valid(&self.model))
-            .then_some((backend, self.provider.as_str(), self.model.as_str()))
+        (valid(&self.provider) && valid(&self.model)).then_some((
+            backend,
+            self.provider.as_str(),
+            self.model.as_str(),
+        ))
     }
 }
 

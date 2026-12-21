@@ -263,12 +263,6 @@ impl Actor {
                 retry: false,
             });
         }
-        if backend == BackendId::Dsh {
-            ensure!(
-                route.is_none(),
-                "DSH managed children use the native default model"
-            );
-        }
         let mut native = NativeLaunch::defaults(backend, cwd);
         native.execution = execution;
         if executable.is_some() {
@@ -1110,10 +1104,17 @@ fn child_route(
     explicit: Option<&str>,
     reasoning_effort: Option<String>,
 ) -> anyhow::Result<Option<ModelSelection>> {
+    if target == BackendId::Dsh {
+        ensure!(
+            explicit.is_none() && reasoning_effort.is_none(),
+            "DSH managed children use the native default model"
+        );
+        return Ok(None);
+    }
     let (provider, model) = if let Some(id) = explicit {
         id.split_once('/')
             .context("Use an exact provider/model-id")?
-    } else if let Some(route) = current.filter(|_| target == parent && target != BackendId::Dsh) {
+    } else if let Some(route) = current.filter(|_| target == parent) {
         (route.provider.as_str(), route.model.as_str())
     } else {
         ensure!(

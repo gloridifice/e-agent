@@ -262,8 +262,7 @@ impl Preferences {
     fn startup(&self) -> Option<Route> {
         let model = self.startup_model.as_ref()?;
         let backend = BackendId::from_name(&model.agent)?;
-        (backend != BackendId::Dsh && valid(&model.provider, &model.model))
-            .then(|| exact(backend, &model.provider, &model.model))
+        valid(&model.provider, &model.model).then(|| exact(backend, &model.provider, &model.model))
     }
 
     fn marked(&self, letter: char) -> Option<Route> {
@@ -299,7 +298,7 @@ impl Preferences {
         let model = route
             .model
             .as_ref()
-            .filter(|m| route.backend != BackendId::Dsh && valid(&m.provider, &m.model))
+            .filter(|m| valid(&m.provider, &m.model))
             .context(tr("请选择具体模型", "Choose an exact model"))?;
         let target = exact(route.backend, &model.provider, &model.model);
         if matches!(edit, ModelPreference::Startup) {
@@ -496,7 +495,7 @@ model_marks = {custom = 'untouched'}
         let prefs = Preferences::save_at(&path, &codex, Mark('x'))?;
         assert_eq!(prefs.marked('x'), Some(codex));
         let saved = read(&path)?;
-        assert!(Preferences::save_at(&path, &exact(BackendId::Dsh, "p", "m"), Startup).is_err());
+        assert!(Preferences::save_at(&path, &exact(BackendId::Pi, "", "m"), Startup).is_err());
         assert_eq!(read(&path)?, saved);
         for invalid in [
             "runtime_models = [",

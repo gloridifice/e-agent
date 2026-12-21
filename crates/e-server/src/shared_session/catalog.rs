@@ -3,7 +3,6 @@ use std::{io, time::Duration};
 use e_runtime::{
     local_catalog::{Reply, Request, Window},
     local_ipc::Connection,
-    BackendId,
 };
 use tokio::time::timeout;
 
@@ -62,10 +61,6 @@ impl Service {
                     .await
                     .map_err(|error| error.to_string()),
             ),
-            Request::Save {
-                backend: BackendId::Dsh,
-                ..
-            } => Reply::Saved(Err("no detached DSH catalog".into())),
             Request::Save { backend, providers } => Reply::Saved(
                 self.0
                     .store

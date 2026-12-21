@@ -81,9 +81,12 @@ impl NativeLaunch {
                 .discover_models(&self.cwd)
                 .await
             }
+            BackendId::Dsh => {
+                crate::backends::dsh::discovery::discover_models(&self.cwd, self.executable).await
+            }
             _ => Err(e_runtime::RuntimeError::new(
                 e_runtime::RuntimeErrorKind::Rejected,
-                "Expected a Codex or Antigravity discovery target",
+                "Unsupported native discovery target",
             )),
         }
     }
@@ -109,15 +112,14 @@ impl NativeLaunch {
         }
         if self.backend == BackendId::Dsh {
             anyhow::ensure!(
-                continuation.is_none()
-                    && initial_route.is_none()
-                    && self.execution == e_runtime::ExecutionBoundary::Native,
-                "DSH managed children use the native default model in a fresh session"
+                continuation.is_none() && self.execution == e_runtime::ExecutionBoundary::Native,
+                "DSH requires a fresh ACP session with its native execution boundary"
             );
             return Ok(acp::open(
                 binding,
                 self.cwd,
                 self.executable,
+                initial_route,
                 host_mcp,
                 None,
             ));

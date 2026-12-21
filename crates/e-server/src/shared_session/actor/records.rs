@@ -377,14 +377,14 @@ impl Actor {
                             if owner.baseline.as_ref() != Some(&current) {
                                 let route = Route {
                                     backend: self.backend,
-                                    model: Some(current),
+                                    model: Some(current.clone()),
                                 };
                                 self.lease
                                     .as_ref()
                                     .context("Missing Record lease")?
                                     .save_shared_route(serde_json::to_string(&route)?)
                                     .await?;
-                                self.publish_confirmed_route(route, false)?;
+                                self.publish_confirmed_route(route, Some(&current))?;
                             }
                             return self.finish_record().await;
                         }

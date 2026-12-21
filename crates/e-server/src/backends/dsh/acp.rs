@@ -3,7 +3,8 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 use e_runtime::{
     agent::{
         dsh_notice, ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent,
-        MessageSource, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolCapability,
+        MessageSource, ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
+        ToolCapability,
     },
     spawn_runtime,
     tool_observation::{Shell, ToolCall, ToolInvocation, ToolResult},
@@ -17,6 +18,8 @@ use tokio::time::{sleep_until, Instant};
 
 use crate::native_acp::{rpc_error, Frame, ProcessError, Transport};
 use crate::permissions::handlers::Acp;
+
+use super::catalog::{Catalog, EFFORT, MODEL};
 
 const SETUP_LIMIT: Duration = Duration::from_secs(20);
 const CANCEL_LIMIT: Duration = Duration::from_secs(8);
@@ -45,21 +48,32 @@ pub(crate) fn locate_executable(override_path: Option<PathBuf>) -> Option<PathBu
     e_runtime::platform::find_executable("dsh")
 }
 
+pub(super) fn command(
+    executable: &std::path::Path,
+    cwd: &std::path::Path,
+) -> tokio::process::Command {
+    let mut cmd = e_runtime::background_process::async_command(executable);
+    cmd.args(["--profile", "acp"]).current_dir(cwd);
+    cmd
+}
+
 pub(crate) fn open(
     binding: Binding,
     cwd: PathBuf,
     executable: Option<PathBuf>,
+    initial_route: Option<ModelSelection>,
     host_mcp: Option<HostMcpServer>,
     guidance: Option<crate::backends::Guidance>,
 ) -> RuntimeHandle {
     spawn_runtime(binding, |endpoint| {
-        run(cwd, executable, host_mcp, guidance, endpoint)
+        run(cwd, executable, initial_route, host_mcp, guidance, endpoint)
     })
 }
 
 async fn run(
     cwd: PathBuf,
     executable: Option<PathBuf>,
+    initial_route: Option<ModelSelection>,
     host_mcp: Option<HostMcpServer>,
     guidance: Option<crate::backends::Guidance>,
     mut endpoint: RuntimeEndpoint,
@@ -70,8 +84,7 @@ async fn run(
     ));
     let executable = locate_executable(executable)
         .ok_or_else(|| install_hint(hint.as_deref().unwrap_or(dsh_notice::MISSING)))?;
-    let mut cmd = e_runtime::background_process::async_command(&executable);
-    cmd.args(["--profile", "acp"]).current_dir(&cwd);
+    let cmd = command(&executable, &cwd);
     let mut io = Transport::spawn(cmd, "DSH", 8 * 1024 * 1024).map_err(|cause| {
         let (stage, cause) = match cause {
             ProcessError::Spawn(cause) => ("launch", cause),
@@ -87,7 +100,7 @@ async fn run(
     let outcome = tokio::select! {
         biased;
         _ = stop.wait_for(|stop| *stop) => Ok(None),
-        result = drive(&mut io, &cwd, host_mcp, guidance, &mut unsettled, &mut endpoint) => result,
+        result = drive(&mut io, &cwd, initial_route, host_mcp, guidance, &mut unsettled, &mut endpoint) => result,
     };
     io.close().await.map_err(|cause| {
         error(
@@ -165,6 +178,7 @@ struct Pending {
 async fn drive(
     io: &mut Transport,
     cwd: &std::path::Path,
+    initial_route: Option<ModelSelection>,
     host_mcp: Option<HostMcpServer>,
     guidance: Option<crate::backends::Guidance>,
     unsettled: &mut bool,
@@ -196,6 +210,12 @@ async fn drive(
     let session = identifier(&created["sessionId"])
         .ok_or_else(|| err("DSH ACP did not return a valid session ID"))?
         .to_owned();
+    let mut catalog =
+        Catalog::parse(&created).ok_or_else(|| err("DSH returned malformed ACP model options"))?;
+    if let Some(target) = initial_route {
+        select_route(io, &session, &mut catalog, &target, false).await?;
+    }
+    let current = catalog.as_ref().map(|c| &c.current);
     emit(
         ep,
         None,
@@ -204,14 +224,15 @@ async fn drive(
             max_frame_bytes: None,
             id: session.clone(),
             status: AgentStatus::Idle,
-            provider: None,
-            model: None,
+            provider: current.map(|m| m.provider.clone()),
+            model: current.map(|m| m.model.clone()),
             mode: None,
             title: None,
             workspace: cwd.to_str().map(str::to_owned),
         })),
     )
     .await?;
+    publish_catalog(ep, None, catalog.as_ref()).await?;
     let available = || Support::Available {
         constraints: Vec::new(),
     };
@@ -249,6 +270,15 @@ async fn drive(
                         active = Some(Prompt { id, operation: op, text: Some(text), cancel: None, tools: HashMap::new(), settled: Default::default(), approvals: Default::default(), decisions: 0 });
                         interaction(ep, op, InteractionEvent::PromptDispatched { record_id: None, request_id: id.to_string(), session_id: session.clone() }).await?;
                         status(ep, op, AgentStatus::Running).await?;
+                    }
+                    RuntimeCommand::Agent(AgentRequest::ModelGet) => publish_catalog(ep, Some(op), catalog.as_ref()).await?,
+                    RuntimeCommand::Agent(AgentRequest::ModelSet { provider, model, reasoning_effort }) if active.is_none() => {
+                        let target = ModelSelection { provider, model, reasoning_effort };
+                        match select_route(io, &session, &mut catalog, &target, true).await {
+                            Ok(()) => publish_catalog(ep, Some(op), catalog.as_ref()).await?,
+                            Err(error) if error.kind == RuntimeErrorKind::Rejected => ep.events.send(Some(op), RuntimeEventKind::Error(error)).await?,
+                            Err(error) => return Err(error),
+                        }
                     }
                     RuntimeCommand::Agent(AgentRequest::Interrupt) if active.as_ref().is_some_and(|p| p.cancel.is_none()) => {
                         let p = active.as_mut().unwrap();
@@ -294,7 +324,14 @@ async fn drive(
                     settle(ep, &session, p, reason, true).await?;
                 }
                 Frame::Notification { method, params } if method == "session/update" && params["sessionId"] == session => {
-                    if let Some(p) = active.as_mut().filter(|p| p.cancel.is_none()) {
+                    let update_state = &params["update"];
+                    if update_state["sessionUpdate"] == "config_option_update" {
+                        let refreshed = Catalog::parse(update_state).flatten().filter(|fresh| {
+                            catalog.as_ref().is_some_and(|confirmed| confirmed.current == fresh.current)
+                        }).ok_or_else(|| route_uncertain("DSH reported a different or unverified model outside an owned route request"))?;
+                        catalog = Some(refreshed);
+                        publish_catalog(ep, None, catalog.as_ref()).await?;
+                    } else if let Some(p) = active.as_mut().filter(|p| p.cancel.is_none()) {
                         update(io, ep, &session, p, &params["update"]).await?;
                     }
                 }
@@ -320,6 +357,103 @@ async fn drive(
             }
         }
     }
+}
+
+async fn publish_catalog(
+    ep: &RuntimeEndpoint,
+    op: Option<OperationId>,
+    catalog: Option<&Catalog>,
+) -> Result<(), RuntimeError> {
+    if let Some(catalog) = catalog {
+        emit(ep, op, AgentEvent::Catalog(catalog.event())).await?;
+    }
+    Ok(())
+}
+
+fn route_uncertain(message: &str) -> RuntimeError {
+    error(RuntimeErrorKind::Uncertain, message)
+}
+
+async fn select_route(
+    io: &mut Transport,
+    session: &str,
+    catalog: &mut Option<Catalog>,
+    target: &ModelSelection,
+    live: bool,
+) -> Result<(), RuntimeError> {
+    let unavailable = || {
+        error(
+            RuntimeErrorKind::Rejected,
+            "DSH did not advertise the requested model or reasoning effort",
+        )
+    };
+    let current = catalog.as_mut().ok_or_else(unavailable)?;
+    let value = current.value(target).ok_or_else(unavailable)?.to_owned();
+    let changes_model =
+        current.current.provider != target.provider || current.current.model != target.model;
+    if changes_model {
+        *current = set_option(io, session, MODEL, &value).await?;
+        if current.current.provider != target.provider || current.current.model != target.model {
+            return Err(route_uncertain("DSH did not confirm the requested model"));
+        }
+    }
+    if let Some(effort) = &target.reasoning_effort {
+        if !current.supports_effort(effort) {
+            return Err(if changes_model {
+                route_uncertain(
+                    "DSH changed model but did not advertise the requested reasoning effort",
+                )
+            } else {
+                unavailable()
+            });
+        }
+        if current.current.reasoning_effort.as_ref() != Some(effort) {
+            *current = set_option(io, session, EFFORT, effort).await?;
+            if current.current != *target {
+                return Err(route_uncertain(
+                    "DSH did not confirm the requested model and reasoning effort",
+                ));
+            }
+        }
+    } else if live && !changes_model && current.current.reasoning_effort.is_some() {
+        let has_provider_default = current.supports_effort("");
+        *current = if has_provider_default {
+            set_option(io, session, EFFORT, "").await?
+        } else {
+            // DSH's model setter drops the former explicit effort and resolves the new default.
+            set_option(io, session, MODEL, &value).await?
+        };
+        if current.current.provider != target.provider
+            || current.current.model != target.model
+            || (has_provider_default && current.current.reasoning_effort.is_some())
+        {
+            return Err(route_uncertain(
+                "DSH did not confirm the model's default reasoning effort",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn set_option(
+    io: &mut Transport,
+    session: &str,
+    config: &str,
+    value: &str,
+) -> Result<Catalog, RuntimeError> {
+    let failed = || {
+        route_uncertain(
+            "DSH ACP did not confirm the requested configuration change; no input was sent",
+        )
+    };
+    let response = setup(
+        io,
+        "session/set_config_option",
+        json!({"sessionId":session,"configId":config,"value":value}),
+    )
+    .await
+    .map_err(|_| failed())?;
+    Catalog::parse(&response).flatten().ok_or_else(failed)
 }
 
 fn install_hint(message: &str) -> RuntimeError {

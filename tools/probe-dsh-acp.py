@@ -48,6 +48,7 @@ child_aborted = threading.Event()
 watch_child_job = threading.Event()
 job_command = None
 model_paths = []
+route_budgets = {}
 
 
 class Messages(http.server.BaseHTTPRequestHandler):
@@ -57,7 +58,7 @@ class Messages(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         model_paths.append(self.path)
-        assert self.path == '/v1/messages', self.path
+        assert self.path in ('/v1/messages', '/v1/messages?beta=true'), self.path
         prompt = next((m['content'] for m in reversed(req['messages']) if m['role'] == 'user'), '')
         prompt_blocks = [block.get('text', '') for block in prompt if isinstance(block, dict)] if isinstance(prompt, list) else [prompt]
         request_text = '\n'.join(prompt_blocks).split('\n<user_request>\n', 1)[-1].split('\n<historical-reference>', 1)[0]
@@ -69,6 +70,13 @@ class Messages(http.server.BaseHTTPRequestHandler):
             marker = 'probe-managed-retire'
         else:
             marker = markers[-1] if markers else 'probe-parent'
+        if req['model'] in ('route-alpha', 'route-beta'):
+            marker = 'probe-' + req['model']
+            thinking = req['thinking']
+            assert thinking['type'] == 'enabled' and thinking['budget_tokens'] > 0, thinking
+            route_budgets[marker] = thinking['budget_tokens']
+            if len(route_budgets) == 2:
+                assert route_budgets['probe-route-beta'] > route_budgets['probe-route-alpha'], route_budgets
         managed_result = any('<e_task_result>' in text.splitlines() for text in prompt_blocks)
         if managed_result:
             assert 'reply probe-managed-child' in json.dumps(prompt), prompt
