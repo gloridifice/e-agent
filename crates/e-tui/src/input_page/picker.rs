@@ -72,8 +72,10 @@ impl ModelPicker {
                 .filter(|provider| !provider.models.is_empty())
                 .count();
             for provider in &providers {
-                let default_row =
-                    usize::from(matches!(backend, BackendId::Claude | BackendId::Cursor));
+                let default_row = usize::from(matches!(
+                    backend,
+                    BackendId::Claude | BackendId::Cursor | BackendId::Dsh
+                ));
                 rows = rows.max(provider.models.len() + default_row);
             }
             page.list_rows = page.list_rows.max(rows);
@@ -237,9 +239,11 @@ impl ModelPicker {
 
     pub(crate) fn has_backend_default(&self) -> bool {
         !self.backends.is_empty()
-            && (matches!(self.backend, BackendId::Claude | BackendId::Cursor)
-                || (self.providers.is_empty()
-                    && matches!(self.status(self.backend), ModelDiscovery::Available { .. })))
+            && (matches!(
+                self.backend,
+                BackendId::Claude | BackendId::Cursor | BackendId::Dsh
+            ) || (self.providers.is_empty()
+                && matches!(self.status(self.backend), ModelDiscovery::Available { .. })))
     }
 
     pub(crate) fn backend_default(&self) -> bool {
@@ -317,9 +321,7 @@ impl ModelPicker {
             Command(Action::Close) => return PageOutcome::close(),
             Command(Action::Back) => return PageOutcome::close(),
             Command(Action::Confirm) => return self.confirm(config),
-            Command(Action::ToggleStartupModel)
-                if self.column == Column::Model && self.backend != BackendId::Dsh =>
-            {
+            Command(Action::ToggleStartupModel) if self.column == Column::Model => {
                 if let (Some(provider), Some(model)) = (&self.provider, self.selected_model()) {
                     let preference = crate::config::StartupModelPreference {
                         agent: self.backend.name().into(),

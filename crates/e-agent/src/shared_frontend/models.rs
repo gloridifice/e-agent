@@ -103,9 +103,6 @@ pub(super) fn probe(
 }
 
 fn initial(backend: BackendId, cached: Option<&Vec<ModelProvider>>) -> Option<Update> {
-    if backend == BackendId::Dsh {
-        return None;
-    }
     let status = if let Some(providers) = cached.filter(|p| !p.is_empty()) {
         ModelDiscovery::Cached {
             providers: providers.clone(),

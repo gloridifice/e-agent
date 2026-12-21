@@ -151,7 +151,10 @@ The deterministic service test needs no installed DSH. To qualify a CLI upgrade 
 cargo test --locked -p e-server --test dsh_acp
 cargo test --locked -p e-server --test dsh_acp -- --native
 cargo test --locked -p e-server --test dsh_acp -- --native-parity
+cargo test --locked -p e-server --test dsh_acp -- --native-models
 ```
+
+`--native-models` reads a disposable two-model ACP profile without mounting it, selects exact models and separate efforts through the service, and verifies which route reaches the loopback Messages fixture. The deterministic service test also checks native-default restoration and that an unconfirmed effort does not reach a prompt. Neither check contacts a hosted inference service.
 
 `--native-parity` uses a separate local-only scenario. It checks the inspect-only side prompt without parent tools, the fresh prompt after local compaction and actual DSH MCP search/read results against omitted history. It does not grant interactive permission.
 

@@ -260,15 +260,11 @@ pub(super) fn render_picker(
         rows[1],
     );
     let hint = page_key_hints(config, KeyScope::Page);
-    let startup = if page.backend != e_runtime::BackendId::Dsh {
-        crate::help::key_hints(
-            config,
-            KeyScope::PageModel,
-            &[KeyAction::ToggleStartupModel],
-        )
-    } else {
-        String::new()
-    };
+    let startup = crate::help::key_hints(
+        config,
+        KeyScope::PageModel,
+        &[KeyAction::ToggleStartupModel],
+    );
     let hint = format!("{hint}   {startup}   {}", tr("input_page.model.marks_hint"));
     frame.render_widget(
         Paragraph::new(hint).style(Style::default().fg(theme.dim)),

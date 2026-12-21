@@ -7,7 +7,10 @@ use std::{
 };
 
 use e_runtime::{
-    agent::{AgentStatus, InteractionEvent, SessionEvent, TimelineEvent, TimelineFact},
+    agent::{
+        AgentStatus, InteractionEvent, ModelSelection, SessionEvent, TimelineEvent, TimelineFact,
+    },
+    local_catalog::{Reply as CatalogReply, Request as CatalogRequest},
     local_ipc::{Connection, Endpoint},
     prompt_queue::PromptDelivery,
     shared_session::{Action, AttachTarget, ClientMessage, Route, ServerMessage, Update},
@@ -28,8 +31,12 @@ pub fn main() -> ExitCode {
             peer();
             ExitCode::SUCCESS
         }
-        Some(flag @ ("--native" | "--native-parity")) => {
-            run(native(flag == "--native-parity"), 100);
+        Some(flag @ ("--native" | "--native-parity" | "--native-models")) => {
+            run(native(flag), 100);
+            ExitCode::SUCCESS
+        }
+        Some("--model-selection") => {
+            run(model_selection(), 35);
             ExitCode::SUCCESS
         }
         Some("--managed-live") => {
@@ -39,6 +46,8 @@ pub fn main() -> ExitCode {
         _ => {
             run(
                 async {
+                    println!("Detached model discovery and confirmed ACP selection");
+                    model_selection().await;
                     println!("Routed handoff");
                     desktop_handoff().await;
                     println!("Cold reopen, cancellation and fresh activation");
@@ -162,7 +171,8 @@ impl Client {
                 cmd.env("DSH_PERMISSION_MODE", "workspace-write");
             }
         } else {
-            cmd.env("EAGENT_DSH_ACP_EXECUTABLE", &exe);
+            cmd.env("EAGENT_DSH_ACP_EXECUTABLE", &exe)
+                .env("DSH_HOME", root.join("dsh-home"));
         }
         let mut server = cmd.spawn().unwrap();
         let mut connection = loop {
@@ -423,6 +433,104 @@ fn new_dsh(cwd: &Path) -> AttachTarget {
         cwd: Some(cwd.to_owned()),
         executable: None,
     }
+}
+
+async fn discover(root: &Path, cwd: &Path) -> Vec<e_runtime::agent::ModelProvider> {
+    let endpoint = Endpoint::new(root.join("state")).unwrap();
+    let mut conn = endpoint.connect().await.unwrap();
+    conn.send(&ClientMessage::LocalCatalog {
+        request: CatalogRequest::Models {
+            backend: BackendId::Dsh,
+            cwd: cwd.into(),
+        },
+    })
+    .await
+    .unwrap();
+    let CatalogReply::Models(result) = conn.recv().await.unwrap().unwrap() else {
+        panic!("expected model directory")
+    };
+    result.unwrap()
+}
+
+async fn model_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    fs::write(cwd.join("model-selection"), "").unwrap();
+    let profile = cwd.join("dsh-home/profiles/acp");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(profile.join("cordis.yml"), "native sentinel").unwrap();
+    fs::write(profile.join("cordis.patch.yml"), "[]").unwrap();
+    let (mut client, mut server) = Client::connect(cwd, cwd, None, Some(new_dsh(cwd))).await;
+    let providers = discover(cwd, cwd).await;
+    let [provider] = providers.as_slice() else {
+        panic!("expected configured provider")
+    };
+    assert_eq!(provider.id, "fixture");
+    assert_eq!(
+        provider
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["default", "family/selected"]
+    );
+    assert_eq!(provider.models[1].name, "Selected Model");
+    assert_eq!(
+        provider.models[1]
+            .reasoning
+            .as_ref()
+            .unwrap()
+            .efforts
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        ["low", "high", "max"]
+    );
+    assert_eq!(
+        fs::read_to_string(profile.join("cordis.yml")).unwrap(),
+        "native sentinel"
+    );
+    let trace = cwd.join("acp-fixture.log");
+    assert!(
+        !trace.exists(),
+        "model discovery must not create an ACP session"
+    );
+
+    for (text, effort) in [
+        ("route-first", Some("high")),
+        ("route-second", Some("low")),
+        ("route-effort-default", None),
+        ("route-default", None),
+        ("route-failed", Some("max")),
+    ] {
+        let model = (text != "route-default").then(|| ModelSelection {
+            provider: "fixture".into(),
+            model: "family/selected".into(),
+            reasoning_effort: effort.map(str::to_owned),
+        });
+        let id = client
+            .act(Action::Submit {
+                text: text.into(),
+                route: Route {
+                    backend: BackendId::Dsh,
+                    model,
+                },
+                delivery: PromptDelivery::Asap,
+            })
+            .await;
+        assert_eq!(client.reply(id).await, None);
+        if text == "route-failed" {
+            client.receive_until(|msg| matches!(msg, ServerMessage::Update { update: Update::Failure(message), .. } if message.contains("confirm the requested model and reasoning effort"))).await;
+        } else {
+            client.answer(text).await;
+            client.finish("end_turn").await;
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(trace).unwrap(),
+        "launch\nroute-first\nroute-second\nroute-effort-default\nlaunch\nroute-default\n"
+    );
+    stop_server(&mut server).await;
 }
 
 async fn desktop_resume() {
@@ -842,7 +950,9 @@ async fn startup_failures() {
     }
 }
 
-async fn native(parity: bool) {
+async fn native(flag: &str) {
+    let parity = flag == "--native-parity";
+    let models = flag == "--native-models";
     let root = tempfile::tempdir().unwrap();
     let launcher =
         std::env::var_os("E_TEST_DSH_LAUNCHER").expect("set E_TEST_DSH_LAUNCHER to DSH lib/bin.js");
@@ -862,8 +972,65 @@ async fn native(parity: bool) {
     config["parity"] = json!(parity);
     let cwd = Path::new(config["cwd"].as_str().unwrap());
     let desktop = tempfile::tempdir().unwrap();
+    if models {
+        let home = cwd.join("home");
+        fs::create_dir(&home).unwrap();
+        let model = |id: &str, name: &str| json!({"id":id,"name":name,"contextWindow":256000,"maxTokens":32000,"reasoningEfforts":{"low":"low","high":"high"}});
+        // JSON is also YAML, so no extra test-side parser or template substitutions.
+        let patches = json!([
+            {"id":"llm-pi-ai","config":{"providers":{"fixture":{
+                "baseURL":config["baseUrl"],"apiKeyEnv":"DEEPSEEK_API_KEY","api":"anthropic-messages",
+                "models":[model("route-alpha", "Route Alpha"), model("route-beta", "Route Beta")]
+            }}}},
+            {"id":"acp","config":{"provider":"fixture","model":"route-alpha"}}
+        ]);
+        fs::write(home.join("cordis.patch.yml"), patches.to_string()).unwrap();
+    }
     let (mut client, mut server) =
         Client::connect(desktop.path(), cwd, Some(&config), Some(new_dsh(cwd))).await;
+    if models {
+        let providers = discover(desktop.path(), cwd).await;
+        assert!(
+            providers.iter().any(|provider| provider.id == "fixture"
+                && provider
+                    .models
+                    .iter()
+                    .any(|model| model.id == "route-beta" && model.name == "Route Beta")),
+            "the real CLI dump did not produce the configured route"
+        );
+        assert!(
+            !cwd.join("home/profiles").exists(),
+            "discovery touched the native profile"
+        );
+        for (model, effort) in [("route-beta", "high"), ("route-alpha", "low")] {
+            println!("Select {model} with {effort} effort");
+            let expected = ModelSelection {
+                provider: "fixture".into(),
+                model: model.into(),
+                reasoning_effort: Some(effort.into()),
+            };
+            let id = client
+                .act(Action::Submit {
+                    text: format!("probe-{model}"),
+                    route: Route {
+                        backend: BackendId::Dsh,
+                        model: Some(expected.clone()),
+                    },
+                    delivery: PromptDelivery::Asap,
+                })
+                .await;
+            assert_eq!(client.reply(id).await, None);
+            client.receive_until(|msg| matches!(msg, ServerMessage::Update { update: Update::Route(route), .. } if route.model.as_ref() == Some(&expected))).await;
+            println!("Confirmed {model}/{effort}");
+            client.answer(&format!("reply probe-{model}")).await;
+            client.finish("end_turn").await;
+            println!("Settled {model}/{effort}");
+        }
+        stop_server(&mut server).await;
+        drop(fixture.stdin.take());
+        assert!(fixture.wait().await.unwrap().success());
+        return;
+    }
     for input in ["probe-first", "probe-second"] {
         let id = client.submit(input).await;
         assert_eq!(client.reply(id).await, None);
@@ -1200,7 +1367,45 @@ async fn managed_roundtrip(
     );
 }
 
+fn route_options(model: &str, effort: &str) -> Value {
+    let value = |id: &str| json!(["fixture", id]).to_string();
+    json!([
+        {"type":"select","id":"model","category":"model","currentValue":value(model),
+          "options":[{"group":"fixture","name":"Fixture","options":[
+              {"value":value("default"),"name":"Default Model"},
+              {"value":value("family/selected"),"name":"Selected Model"}]}]},
+        {"type":"select","id":"reasoning_effort","category":"thought_level","currentValue":effort,
+          "options":[{"value":"","name":"Provider default"},{"value":"low","name":"Low"},{"value":"high","name":"High"},{"value":"max","name":"Max"}]}
+    ])
+}
+
 fn peer() {
+    if std::env::args().nth(3).as_deref() == Some("--dump-config") {
+        let staged =
+            std::path::PathBuf::from(std::env::var_os("DSH_HOME").unwrap()).join("profiles/acp");
+        fs::write(staged.join("cordis.yml"), "generated by CLI").unwrap();
+        assert!(
+            matches!(std::env::args().skip(4).collect::<Vec<_>>().as_slice(), [flag, patch] if flag == "--patch" && Path::new(patch).ends_with("profiles/acp/cordis.patch.yml"))
+        );
+        let yaml = "\
+- id: other
+  name: unused
+  config: !!js irrelevant
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      fixture:
+        models:
+        - id: default
+          name: Default Model
+        - id: family/selected
+          name: Selected Model
+          contextWindow: 64000
+          reasoningEfforts: {low: low, high: high, max: max}";
+        println!("{yaml}");
+        return;
+    }
     let agy = std::env::args().nth(1).as_deref() == Some("acp");
     if !agy {
         assert_eq!(
@@ -1216,6 +1421,9 @@ fn peer() {
         .unwrap();
     writeln!(trace, "launch").unwrap();
     let mut session = None;
+    let routed = cwd.join("model-selection").exists();
+    let mut model = "default";
+    let mut effort = "";
     let mut cancelled = None;
     let mut lines = std::io::stdin().lock().lines();
     while let Some(line) = lines.next() {
@@ -1266,7 +1474,36 @@ fn peer() {
                 let servers = params["mcpServers"].as_array().unwrap();
                 assert!(matches!(servers.as_slice(), [] | [_]));
                 session = Some(format!("fixture-{}", std::process::id()));
-                reply(id, json!({"sessionId":session}));
+                reply(
+                    id,
+                    if routed {
+                        json!({"sessionId":session,"configOptions":route_options(model, effort)})
+                    } else {
+                        json!({"sessionId":session})
+                    },
+                );
+            }
+            Some("session/set_config_option") if routed => {
+                assert_eq!(params["sessionId"], json!(session));
+                match params["configId"].as_str() {
+                    Some("model") => {
+                        assert_eq!(
+                            params["value"],
+                            json!(["fixture", "family/selected"]).to_string()
+                        );
+                        model = "family/selected";
+                        effort = "";
+                    }
+                    Some("reasoning_effort") => match params["value"].as_str() {
+                        Some("low") => effort = "low",
+                        Some("high") => effort = "high",
+                        Some("") => effort = "",
+                        Some("max") => (), // Deliberately acknowledge a different effort.
+                        _ => panic!("unexpected effort"),
+                    },
+                    _ => panic!("unexpected option"),
+                }
+                reply(id, json!({"configOptions":route_options(model, effort)}));
             }
             Some("session/prompt") => {
                 assert_eq!(params["sessionId"], json!(session));
@@ -1275,6 +1512,21 @@ fn peer() {
                     .split_once("<user_request>\n")
                     .and_then(|(_, text)| text.strip_suffix("\n</user_request>"))
                     .unwrap_or(input);
+                if routed {
+                    let text = input.lines().next().unwrap();
+                    let expected = match text {
+                        "route-first" => ("family/selected", "high"),
+                        "route-second" => ("family/selected", "low"),
+                        "route-effort-default" => ("family/selected", ""),
+                        "route-default" => ("default", ""),
+                        _ => panic!("unconfirmed route reached native prompt"),
+                    };
+                    assert_eq!((model, effort), expected);
+                    writeln!(trace, "{text}").unwrap();
+                    message(text);
+                    reply(id, json!({"stopReason":"end_turn"}));
+                    continue;
+                }
                 let input = if input.starts_with("cancel-early\n") {
                     assert!(!agy && input.contains("answer-first"));
                     "cancel-early"

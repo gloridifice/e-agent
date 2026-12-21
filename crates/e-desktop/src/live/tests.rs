@@ -763,6 +763,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                 }],
             }],
             false,
+            None,
         )
         .await?;
     discovery
@@ -781,6 +782,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                 }],
             }],
             false,
+            None,
         )
         .await?;
     let cursor_catalog = Catalog::new(&inspection, Preferences::default()).await?;
@@ -922,29 +924,6 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         if let Event::Rejected(2, text, reason, NoticeSource::Service) = next(&events).await {
             assert_eq!(text, draft);
             assert!(reason.contains("attached agent"), "{reason}");
-            break;
-        }
-    }
-    // DSH can only use the native default; reject an exact model before activation.
-    commands
-        .send(Command::Send(
-            2,
-            "private draft".into(),
-            Route {
-                backend: BackendId::Dsh,
-                model: Some(e_runtime::agent::ModelSelection {
-                    provider: "unsupported".into(),
-                    model: "exact".into(),
-                    reasoning_effort: None,
-                }),
-            },
-            PromptDelivery::Asap,
-        ))
-        .await?;
-    loop {
-        if let Event::Rejected(2, text, reason, NoticeSource::Service) = next(&events).await {
-            assert_eq!(text, "private draft");
-            assert!(reason.contains("DSH"), "{reason}");
             break;
         }
     }

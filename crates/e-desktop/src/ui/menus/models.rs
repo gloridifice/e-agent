@@ -252,11 +252,13 @@ impl Desktop {
     fn native_choices(&self) -> impl Iterator<Item = &Route> {
         self.models.iter().filter(|r| {
             r.model.is_none()
-                && (matches!(r.backend, BackendId::Claude | BackendId::Cursor)
-                    || !self
-                        .models
-                        .iter()
-                        .any(|m| m.backend == r.backend && m.model.is_some()))
+                && (matches!(
+                    r.backend,
+                    BackendId::Claude | BackendId::Cursor | BackendId::Dsh
+                ) || !self
+                    .models
+                    .iter()
+                    .any(|m| m.backend == r.backend && m.model.is_some()))
         })
     }
 

@@ -50,11 +50,20 @@ impl Catalog {
         &mut self,
         host: &LocalHost,
         backend: BackendId,
-        providers: Vec<ModelProvider>,
+        mut providers: Vec<ModelProvider>,
         live: bool,
+        current: Option<&ModelSelection>,
     ) -> Result<()> {
-        if !self.prefs.agents.contains(backend) || backend == BackendId::Dsh {
+        if !self.prefs.agents.contains(backend) {
             return Ok(());
+        }
+        if backend == BackendId::Dsh {
+            if providers.iter().all(|p| p.models.is_empty()) {
+                return Ok(());
+            }
+            if live && let Some(previous) = self.directories.get(&backend) {
+                enrich_dsh_choices(&mut providers, current, previous);
+            }
         }
         if live && matches!(backend, BackendId::Claude | BackendId::Cursor) {
             if !providers.is_empty() {
@@ -81,7 +90,7 @@ impl Catalog {
             })
             .collect();
         routes.sort_by_key(|r| r.backend == BackendId::Dsh);
-        for backend in self.prefs.agents.iter().filter(|id| *id != BackendId::Dsh) {
+        for backend in self.prefs.agents.iter() {
             for provider in self.directories.get(&backend).into_iter().flatten() {
                 for model in &provider.models {
                     if !seen.insert((backend, &provider.id, &model.id)) {
@@ -188,15 +197,34 @@ impl Catalog {
                 executable,
                 route: route.model,
             },
-            BackendId::Dsh => {
-                ensure!(
-                    route.model.is_none(),
-                    "{}",
-                    tr("DSH 不支持指定模型", "DSH does not support exact models")
-                );
-                AttachTarget::NewDsh { cwd, executable }
-            }
+            BackendId::Dsh => AttachTarget::NewDsh { cwd, executable },
         })
+    }
+}
+
+// ACP reports reasoning only for the current model and no context windows.
+// Keep matching metadata without adding routes that ACP did not advertise.
+fn enrich_dsh_choices(
+    providers: &mut [ModelProvider],
+    current: Option<&ModelSelection>,
+    previous: &[ModelProvider],
+) {
+    for provider in providers {
+        let Some(old) = previous.iter().find(|old| old.id == provider.id) else {
+            continue;
+        };
+        let by_id: HashMap<_, _> = old.models.iter().map(|m| (m.id.as_str(), m)).collect();
+        for model in &mut provider.models {
+            let Some(old) = by_id.get(model.id.as_str()) else {
+                continue;
+            };
+            model.context_window = model.context_window.or(old.context_window);
+            if !current.is_some_and(|c| c.provider == provider.id && c.model == model.id)
+                && model.reasoning.is_none()
+            {
+                model.reasoning.clone_from(&old.reasoning);
+            }
+        }
     }
 }
 

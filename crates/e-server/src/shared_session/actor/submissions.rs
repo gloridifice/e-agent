@@ -99,10 +99,6 @@ impl Actor {
             "Invalid model route"
         );
         ensure!(
-            route.backend != BackendId::Dsh || route.model.is_none(),
-            "DSH requires the native default model"
-        );
-        ensure!(
             self.operations.cancellation().is_none(),
             "Waiting for DSH ACP cancellation and process-tree teardown"
         );
@@ -406,10 +402,10 @@ impl Actor {
     fn route_matches(&self, route: &Route) -> bool {
         route.backend == self.backend
             && match &route.model {
-                Some(expected) => self
-                    .live_model
-                    .as_ref()
-                    .is_some_and(|current| confirms(current, expected)),
+                Some(expected) => self.live_model.as_ref().is_some_and(|current| {
+                    confirms(current, expected)
+                        && !(self.using_explicit_dsh_effort && expected.reasoning_effort.is_none())
+                }),
                 None => self.using_backend_default,
             }
     }
@@ -558,6 +554,10 @@ impl Actor {
                 self.begin_switch(head.route, head.id, false).await
             }
             Decision::Send => self.send_submission(&head, false).await,
+            Decision::Configure if self.dsh_default_reset(&head.route) => {
+                self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Switching)?;
+                self.begin_switch(head.route, head.id, true).await
+            }
             Decision::Configure => self.prepare_live_model(&head).await,
             _ => unreachable!(),
         }
@@ -706,8 +706,9 @@ impl Actor {
                 .context("Missing live lease")?
                 .save_shared_route(serde_json::to_string(&route)?)
                 .await?;
+            let requested = head.route.model.clone();
             self.operations.take_route();
-            self.publish_confirmed_route(route, false)?;
+            self.publish_confirmed_route(route, requested.as_ref())?;
         } else {
             self.fail_route_control(
                 "Native binding did not confirm the requested model and effort",

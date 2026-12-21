@@ -1334,20 +1334,14 @@ impl Client {
             self.task_command(task, state_dir).await?;
         }
         if let Some(selection) = model {
-            if selection.backend == BackendId::Dsh
-                && matches!(selection.target, ModelRouteTarget::Exact(_))
-            {
-                self.error("Shared DSH does not support model or effort selection");
-            } else {
-                self.state
-                    .lock()
-                    .unwrap()
-                    .set_pending_model_route(Some(selection.clone()));
-                if !self.waiting_for_models() {
-                    self.startup_effort = None;
-                }
-                self.selection = Some(selection);
+            self.state
+                .lock()
+                .unwrap()
+                .set_pending_model_route(Some(selection.clone()));
+            if !self.waiting_for_models() {
+                self.startup_effort = None;
             }
+            self.selection = Some(selection);
         }
         let submitting =
             (record.is_some() || prompt.is_some() || btw.is_some()) && self.pending.is_none();

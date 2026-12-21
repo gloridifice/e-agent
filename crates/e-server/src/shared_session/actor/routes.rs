@@ -6,13 +6,22 @@ impl Actor {
     pub(super) fn publish_confirmed_route(
         &mut self,
         route: Route,
-        using_backend_default: bool,
+        requested: Option<&ModelSelection>,
     ) -> anyhow::Result<()> {
         self.backend = route.backend;
-        self.using_backend_default = using_backend_default;
+        self.using_backend_default = requested.is_none();
+        self.using_explicit_dsh_effort = route.backend == BackendId::Dsh
+            && requested.is_some_and(|model| model.reasoning_effort.is_some());
         self.send_model.clone_from(&route.model);
         self.live_model.clone_from(&route.model);
         self.broadcast(Update::Route(route))
+    }
+
+    pub(super) fn dsh_default_reset(&self, route: &Route) -> bool {
+        self.backend == BackendId::Dsh
+            && route.backend == BackendId::Dsh
+            && route.model.is_none()
+            && !self.using_backend_default
     }
 
     pub(super) async fn begin_switch(
@@ -24,7 +33,10 @@ impl Actor {
         let source = self.binding().context("No committed source binding")?;
         let refresh = route.backend == self.backend;
         if refresh {
-            ensure!(self.needs_refresh(), "No eligible prompt refresh");
+            ensure!(
+                self.needs_refresh() || self.dsh_default_reset(&route),
+                "No eligible binding refresh"
+            );
             self.facts().check(Operation::Refresh(source))?;
         } else {
             self.facts().check(Operation::Handoff(source))?;
@@ -211,7 +223,7 @@ impl Actor {
             self.text.reset_binding();
             self.live = LiveState::default();
         }
-        self.publish_confirmed_route(ready.route, ready.using_default)?;
+        self.publish_confirmed_route(ready.route, ready.requested_model.as_ref())?;
         retired?;
         let settings_changed = self.applied_prompts != self.preparing_prompts;
         self.compacted_binding = None;

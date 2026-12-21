@@ -90,9 +90,7 @@ impl Probes {
 
 impl AgentLifecycle for Probes {
     fn register(&mut self, id: BackendId) {
-        if id != BackendId::Dsh {
-            self.schedule(id, Kind::Models, Duration::ZERO);
-        }
+        self.schedule(id, Kind::Models, Duration::ZERO);
         if USAGE_AGENTS.contains(&id) {
             self.schedule(id, Kind::Usage, Duration::ZERO);
         }

@@ -120,11 +120,17 @@ impl Plan {
                 Ok((Self::Claude(plan), worker))
             }
             BackendId::Dsh => {
-                anyhow::ensure!(route.is_none(), "DSH requires the native default model");
                 let bridge = Bridge::shared_mcp(backend).await?;
-                let (plan, worker) =
-                    dsh::Plan::open(lease, cwd, executable, binding, bridge.host_mcp(), prompts)
-                        .await?;
+                let (plan, worker) = dsh::Plan::open(
+                    lease,
+                    cwd,
+                    executable,
+                    route,
+                    binding,
+                    bridge.host_mcp(),
+                    prompts,
+                )
+                .await?;
                 Ok((Self::Dsh(plan, bridge), worker))
             }
         }
